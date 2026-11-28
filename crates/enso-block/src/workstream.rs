@@ -72,9 +72,10 @@ impl Workstream {
         Self::build_with(root, BuildOptions { realtime: true, ..Default::default() })
     }
 
-    pub fn build_with(root: impl Block, options: BuildOptions) -> Result<Self, BuildError> {
+    pub fn build_with<R: Block>(root: R, options: BuildOptions) -> Result<Self, BuildError> {
         let id = options.id.unwrap_or_else(BlockId::random);
-        let (control, graph, targets, queues) = Control::new(Box::new(root), id, options.realtime)?;
+        let root_type = std::any::type_name::<R>();
+        let (control, graph, targets, queues) = Control::new(Box::new(root), root_type, id, options.realtime)?;
         Ok(Self { graph, targets, queues, control: Some(control), steps: 0, disabled: Vec::new() })
     }
 
@@ -82,9 +83,9 @@ impl Workstream {
     /// kept (see the type's docs). Takes effect immediately. Only for
     /// workstreams not controlled by an engine; otherwise use
     /// `Engine::rebuild`.
-    pub fn rebuild(&mut self, root: impl Block) -> Result<(), BuildError> {
+    pub fn rebuild<R: Block>(&mut self, root: R) -> Result<(), BuildError> {
         let control = self.control.as_mut().ok_or(BuildError::Controlled)?;
-        control.rebuild(Box::new(root))?;
+        control.rebuild(Box::new(root), std::any::type_name::<R>())?;
         self.apply_commands();
         self.collect_garbage();
         Ok(())

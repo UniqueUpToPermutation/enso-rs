@@ -189,6 +189,15 @@ even with no annotated fields, because `Ports` is a supertrait.
   build display paths (`Workstream::disabled`, error messages,
   `Interface::path`).
 
+## Inspection
+
+`Engine::snapshot()` → `EngineSnapshot` (`snapshot.rs`): workstreams,
+block trees, interfaces, port/mail links and execution order, as plain
+data, built from the control side's `Layout` (which keeps tree, links and
+order for this). `Engine::revision()` counts structural changes (add,
+rebuild, connect, listen). Used by `enso-remote`; see
+[enso-remote.md](enso-remote.md#the-snapshot-enso-blocksrcsnapshotrs).
+
 ## API notes
 
 - `Registrar::get(child)` reads a child's handles during `register`, to

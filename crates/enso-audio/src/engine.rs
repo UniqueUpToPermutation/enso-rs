@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use enso_block::{BlockId, BuildError, Engine, EngineError, InterfaceId, Key, Workstream, WorkstreamId};
+use enso_block::{BlockId, BuildError, Engine, EngineError, EngineSnapshot, InterfaceId, Key, Workstream, WorkstreamId};
 use enso_core::{Clock, MidiEvent, Timestamp};
 
 use crate::{
@@ -164,6 +164,23 @@ impl BlockAudioEngine {
     /// [`submit`]: AudioEngine::submit
     pub fn collect_garbage(&mut self) {
         self.engine.collect_garbage();
+    }
+
+    /// The block engine's structure (workstreams, blocks, links), for
+    /// inspection tools like the VS Code extension (`enso-remote`). Plain
+    /// data; allocates, so take one only when [`revision`](Self::revision)
+    /// moved.
+    ///
+    /// Deliberately not on [`AudioEngine`]: it shows this implementation's
+    /// blocks, which the trait hides.
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.engine.snapshot()
+    }
+
+    /// Changes whenever the block structure does (a node or wire change
+    /// that rebuilt the tree). Cheap.
+    pub fn revision(&self) -> u64 {
+        self.engine.revision()
     }
 
     /// The block tree the world describes.

@@ -1,13 +1,21 @@
 [package]
 name = "enso-ui"
-description = "egui panels for enso: the patch editor."
+description = "egui panels for enso: the patch editor and the compute-graph view."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+# Cargo features are compile-time switches. `patch-editor` (on by default)
+# pulls in the audio engine; the WebAssembly graph viewer (enso-inspector)
+# turns default features off so it builds without audio or MIDI.
+[features]
+default = ["patch-editor"]
+patch-editor = ["dep:egui-snarl", "dep:enso-audio", "dep:enso-core"]
+
 [dependencies]
 egui.workspace = true
-egui-snarl.workspace = true
-enso-audio.workspace = true
-enso-core.workspace = true
+egui-snarl = { workspace = true, optional = true }
+enso-audio = { workspace = true, optional = true }
+enso-core = { workspace = true, optional = true }
+enso-protocol.workspace = true
 log.workspace = true

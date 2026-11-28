@@ -54,6 +54,9 @@ pub(crate) use context::{AudioContext, BlockEvent, MidiEvents, midi_events};
 pub use device::{AudioStream, DeviceError, OutputDevice, output_device_names};
 pub use driver::Stats;
 pub use engine::{AudioError, BlockAudioEngine, MidiSender};
+/// What [`BlockAudioEngine::snapshot`] returns: plain data describing the
+/// blocks underneath, for inspection only.
+pub use enso_block::EngineSnapshot;
 pub use node::{
     InputPin, NodeDesc, NodeId, OutputPin, Param, ParamInfo, ParamKey, ParamKind, ParamType, ParamValue, PinInfo,
     SPEAKER_INPUTS, Signal,

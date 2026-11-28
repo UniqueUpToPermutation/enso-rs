@@ -26,6 +26,15 @@ only (no blocks; enso-ui doesn't depend on `enso-block`).
 Adding a node kind: see [enso-audio.md](enso-audio.md#adding-a-node-kind),
 then add it to `MENU`.
 
+The patch editor is behind the default feature **`patch-editor`** (it pulls
+in egui-snarl and enso-audio). Without it, enso-ui is just egui +
+enso-protocol and builds for WebAssembly.
+
+- `graph_view.rs`: `GraphView`, a read-only view of the block engine's
+  compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
+  extension's webview (`enso-inspector`); usable in the app too. See
+  [enso-remote.md](enso-remote.md#the-graph-view-enso-uisrcgraph_viewrs).
+
 ## crates/enso: the app
 
 `cargo run -p enso [-- <output name>]`. eframe 0.37 (wgpu backend, the
@@ -36,7 +45,10 @@ same wgpu 30 as the renderer). At startup:
 2. Connect every MIDI input to `audio.midi_sender()` (wrapped to implement
    enso-io's `MidiSink`).
 
-Each frame: `editor.show`, `editor.sync(&mut audio)`. With no audio
+Each frame: `editor.show`, `editor.sync(&mut audio)`, then publish the
+block graph to VS Code if `audio.revision()` moved (`enso-remote`; status
+bar shows "VS Code: connected"; `ENSO_REMOTE` configures it, see
+[enso-remote.md](enso-remote.md)). With no audio
 device, `audio.render` into a scratch buffer applies changes silently. The
 status bar shows the device, buffer, load (`audio.stats()`), MIDI inputs, crashed blocks, and editor errors.
 

@@ -3,6 +3,11 @@
 //! Run with:   cargo run -p enso
 //!             cargo run -p enso -- "audio output name"
 //!
+//! With the VS Code extension (`tools/vscode-enso`) running, the app
+//! connects to it and shows its block graph there. `ENSO_REMOTE=host:port`
+//! changes where it looks (default `127.0.0.1:7878`); `ENSO_REMOTE=off`
+//! turns it off.
+//!
 //! Right-click the background to add nodes, right-click a node to remove
 //! it, drag between pins to wire (orange squares = MIDI, blue circles =
 //! audio). Wiring changes are applied while it plays (nodes keep their
@@ -14,6 +19,7 @@ use eframe::egui;
 use enso_audio::{AudioConfig, AudioEngine, AudioStream, BlockAudioEngine, MidiSender, OutputDevice, Stats};
 use enso_core::{Clock, MidiEvent};
 use enso_io::midi::MidiInputs;
+use enso_remote::{RemoteClient, Status};
 use enso_ui::{MidiPort, PatchEditor};
 
 fn main() -> eframe::Result {
@@ -39,6 +45,10 @@ struct Enso {
     editor: PatchEditor,
     last_poll: Instant,
     stats: Stats,
+    /// The VS Code extension, if enabled.
+    remote: Option<RemoteClient>,
+    /// The engine revision last published to it.
+    published: Option<u64>,
 }
 
 /// Lets `MidiInputs` (enso-io) send to the engine's `MidiSender`.
@@ -76,6 +86,8 @@ impl Enso {
         let mut inputs = MidiInputs::new(clock, MidiForward(audio.midi_sender()));
         inputs.refresh();
 
+        let remote = enso_remote::address_from_env().map(RemoteClient::connect);
+
         Self {
             clock,
             audio,
@@ -86,6 +98,19 @@ impl Enso {
             editor,
             last_poll: Instant::now(),
             stats: Stats::default(),
+            remote,
+            published: None,
+        }
+    }
+
+    /// Send the block graph to VS Code when it changed. Checking is a
+    /// number comparison; the snapshot is only built on a change.
+    fn publish(&mut self) {
+        let Some(remote) = &self.remote else { return };
+        let revision = self.audio.revision();
+        if self.published != Some(revision) {
+            remote.publish(&self.audio.snapshot());
+            self.published = Some(revision);
         }
     }
 
@@ -140,6 +165,14 @@ impl Enso {
                     format!("{} node(s) crashed and were switched off", self.stats.disabled_blocks),
                 );
             }
+            if let Some(remote) = &self.remote {
+                ui.separator();
+                match remote.status() {
+                    Status::Connected => ui.label("VS Code: connected"),
+                    Status::Connecting(_) => ui.weak("VS Code: not connected"),
+                }
+                .on_hover_text(format!("Inspection host at {} (set ENSO_REMOTE to change)", remote.address()));
+            }
             if let Some(err) = self.editor.error() {
                 ui.separator();
                 ui.colored_label(ui.visuals().error_fg_color, err);
@@ -164,6 +197,7 @@ impl eframe::App for Enso {
             self.inputs.connected().iter().map(|i| MidiPort { id: i.port(), name: i.name().to_owned() }).collect();
         egui::CentralPanel::default().show(ui, |ui| self.editor.show(ui, &ports));
         self.editor.sync(&mut self.audio);
+        self.publish();
 
         // Without a device, render here (into nothing) so changes still apply.
         if self.stream.is_none() {

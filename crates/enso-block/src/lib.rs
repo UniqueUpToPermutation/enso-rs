@@ -59,6 +59,7 @@ mod graph;
 mod ids;
 mod mail;
 mod merge;
+mod snapshot;
 mod workstream;
 
 pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, Ports};
@@ -71,4 +72,5 @@ pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
 pub use enso_block_derive::Ports;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar};
 pub use merge::{Events, Merge, MergeMode, Stamped};
+pub use snapshot::{BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, WorkstreamSnapshot};
 pub use workstream::{AccessError, BuildOptions, Io, Receive, ValuePort, Workstream};

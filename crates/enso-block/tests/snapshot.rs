@@ -1,0 +1,146 @@
+//! `Engine::snapshot`: the plain-data picture inspection tools see.
+
+use enso_block::{
+    Block, Child, Delivery, Engine, EngineMailLink, In, Inbox, InterfaceKind, Io, LinkError, Linker, Out, Outbox,
+    Ports, Workstream,
+};
+
+#[derive(Ports, Default)]
+struct Constant {
+    #[output(initial = 1.0)]
+    out: Out<f32>,
+}
+impl Block for Constant {}
+
+#[derive(Ports, Default)]
+struct Double {
+    #[input(name = "in")]
+    input: In<f32>,
+    #[input(default = 2.0)]
+    factor: In<f32>,
+    #[output]
+    out: Out<f32>,
+    #[outbox]
+    level: Outbox<u32>,
+}
+impl Block for Double {
+    fn process(&mut self, io: &Io) {
+        *io.write(self.out) = *io.read(self.input) * *io.read(self.factor);
+    }
+}
+
+#[derive(Ports, Default)]
+struct Meter {
+    #[inbox(latest)]
+    level: Inbox<u32>,
+}
+impl Block for Meter {}
+
+/// `source → double` by port, `double.level → meter.level` by mail.
+#[derive(Ports, Default)]
+struct Chain {
+    #[child]
+    source: Child<Constant>,
+    #[child]
+    double: Child<Double>,
+    #[child]
+    meter: Child<Meter>,
+}
+impl Block for Chain {
+    fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
+        l.connect(l[self.source].out, l[self.double].input)?;
+        l.connect_mail(l[self.double].level, l[self.meter].level)
+    }
+}
+
+/// Nests a `Chain`, to check parents and paths.
+#[derive(Ports, Default)]
+struct Outer {
+    #[child]
+    chain: Child<Chain>,
+}
+impl Block for Outer {}
+
+#[test]
+fn describes_tree_links_and_order() {
+    let mut engine = Engine::new();
+    let ws = engine.add("main", Workstream::build(Outer::default()).unwrap());
+    let snapshot = engine.snapshot();
+
+    assert_eq!(snapshot.workstreams.len(), 1);
+    let w = &snapshot.workstreams[0];
+    assert_eq!((w.id, w.label.as_str(), w.realtime), (ws, "main", false));
+
+    let paths: Vec<&str> = w.blocks.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(paths, ["", "chain", "chain/source", "chain/double", "chain/meter"]);
+    let block = |path: &str| w.blocks.iter().find(|b| b.path == path).unwrap();
+    assert_eq!(w.root, block("").id);
+    assert!(block("").type_name.ends_with("::Outer"));
+    assert!(block("chain/double").type_name.ends_with("::Double"));
+    assert_eq!(block("chain/double").parent, Some(block("chain").id));
+    assert_eq!(block("chain").children.len(), 3);
+
+    // The source runs before what it feeds.
+    assert!(block("chain/source").order < block("chain/double").order);
+
+    let double = block("chain/double");
+    let kinds: Vec<(&str, InterfaceKind, bool)> =
+        double.interfaces.iter().map(|i| (i.label.as_str(), i.kind, i.knob)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("in", InterfaceKind::In, false),
+            ("factor", InterfaceKind::In, true),
+            ("out", InterfaceKind::Out, false),
+            ("level", InterfaceKind::Outbox, false),
+        ]
+    );
+    assert_eq!(double.interfaces[1].path, "chain/double/factor");
+    assert!(double.interfaces.iter().all(|i| i.exposed));
+
+    let id = |path: &str, label: &str| block(path).interfaces.iter().find(|i| i.label == label).unwrap().id;
+    assert_eq!(w.links.len(), 1);
+    assert_eq!((w.links[0].from, w.links[0].to), (id("chain/source", "out"), id("chain/double", "in")));
+    assert_eq!(w.mail_links.len(), 1);
+    assert_eq!(w.mail_links[0].to, id("chain/meter", "level"));
+    assert!(snapshot.mail_links.is_empty());
+}
+
+#[test]
+fn engine_links_resolve_to_inboxes_across_workstreams() {
+    let mut engine = Engine::new();
+    let a = engine.add("a", Workstream::build(Chain::default()).unwrap());
+    let b = engine.add("b", Workstream::build(Chain::default()).unwrap());
+    let level = engine.get(engine.root::<Chain>(a).unwrap().double).unwrap().level;
+    let meter = engine.get(engine.root::<Chain>(b).unwrap().meter).unwrap().level;
+    let before = engine.revision();
+    engine.connect_mail(level, meter).unwrap();
+    let _listener = engine.listen(level, Delivery::Latest).unwrap();
+    assert_eq!(engine.revision(), before + 2);
+
+    let snapshot = engine.snapshot();
+    let find = |ws: usize, path: &str, label: &str| {
+        let w = &snapshot.workstreams[ws];
+        let block = w.blocks.iter().find(|b| b.path == path).unwrap();
+        block.interfaces.iter().find(|i| i.label == label).unwrap().id
+    };
+    let from = find(0, "double", "level");
+    let mut expected =
+        vec![EngineMailLink { from, to: Some(find(1, "meter", "level")) }, EngineMailLink { from, to: None }];
+    expected.sort();
+    assert_eq!(snapshot.mail_links, expected);
+}
+
+#[test]
+fn revision_moves_on_rebuild_and_snapshot_follows() {
+    let mut engine = Engine::new();
+    let ws = engine.add("main", Workstream::build(Chain::default()).unwrap());
+    let first = engine.snapshot();
+    engine.rebuild(ws, Outer::default()).unwrap();
+    let second = engine.snapshot();
+    assert!(second.revision > first.revision);
+    assert_ne!(first, second);
+    assert_eq!(second.workstreams[0].blocks.len(), 5);
+    // Unchanged engine: equal snapshots, so tools can skip resending.
+    assert_eq!(second, engine.snapshot());
+}

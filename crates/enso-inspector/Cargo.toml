@@ -1,0 +1,30 @@
+[package]
+name = "enso-inspector"
+description = "The compute-graph viewer in the VS Code extension's webview: enso-ui's GraphView, compiled to WebAssembly."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+# cdylib: a .wasm module for the browser. rlib: so native tests (and
+# `cargo check --workspace`) can still build it as a normal library.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+egui.workspace = true
+# Without default features: just the graph view, no audio engine.
+enso-ui = { workspace = true, default-features = false }
+enso-protocol.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# Only when compiling to WebAssembly. `glow` renders with WebGL2, which
+# every webview has; wgpu here would need WebGPU.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { workspace = true, features = ["glow"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement"] }

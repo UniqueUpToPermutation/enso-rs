@@ -4,9 +4,10 @@
 use std::any::TypeId;
 
 use crate::{
-    AccessError, Block, BuildError, Child, Delivery, In, Inbox, InterfaceId, InterfaceKind, MailReceiver,
-    MailSender, Message, Outbox, PortHandle, Workstream, WorkstreamId,
+    AccessError, Block, BuildError, Child, Delivery, EngineSnapshot, In, Inbox, InterfaceId, InterfaceKind,
+    MailReceiver, MailSender, Message, Outbox, PortHandle, Workstream, WorkstreamId,
     control::Control,
+    snapshot,
     graph::Layout,
     mail::{Mailbox, receiver},
 };
@@ -81,6 +82,9 @@ struct Entry {
 #[derive(Default)]
 pub struct Engine {
     entries: Vec<Entry>,
+    /// Bumped whenever the engine's structure changes (see
+    /// [`revision`](Self::revision)).
+    revision: u64,
 }
 
 impl Engine {
@@ -94,6 +98,7 @@ impl Engine {
         let control = workstream.take_control().expect("a fresh workstream has its control side");
         let id = WorkstreamId(control.layout.tree);
         self.entries.push(Entry { label: label.to_owned(), control, runner: Some(workstream) });
+        self.revision += 1;
         id
     }
 
@@ -102,10 +107,11 @@ impl Engine {
     /// still exist with the same type and interfaces keep running with their
     /// state; knobs, outputs, inbox mailboxes and engine-made links carry
     /// over; handles stay valid.
-    pub fn rebuild(&mut self, id: WorkstreamId, root: impl Block) -> Result<(), EngineError> {
+    pub fn rebuild<R: Block>(&mut self, id: WorkstreamId, root: R) -> Result<(), EngineError> {
         self.collect_garbage();
         let entry = self.entry_mut(id)?;
-        entry.control.rebuild(Box::new(root))?;
+        entry.control.rebuild(Box::new(root), std::any::type_name::<R>())?;
+        self.revision += 1;
         Ok(())
     }
 
@@ -259,6 +265,31 @@ impl Engine {
         }
     }
 
+    /// A counter that changes whenever the engine's structure does: a
+    /// workstream added or rebuilt, a mailbox connected or listened to. Knob
+    /// settings don't count. Cheap: check it every frame and take a
+    /// [`snapshot`](Self::snapshot) only when it moved.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// A plain-data picture of every workstream's tree and the links between
+    /// them, for inspection tools. Taken from the control side, so it works
+    /// while workstreams step elsewhere; allocates, so not every frame (see
+    /// [`revision`](Self::revision)).
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let layouts = self.entries.iter().map(|e| &*e.control.layout);
+        EngineSnapshot {
+            revision: self.revision,
+            workstreams: self
+                .entries
+                .iter()
+                .map(|e| snapshot::workstream(WorkstreamId(e.control.layout.tree), &e.label, &e.control.layout))
+                .collect(),
+            mail_links: snapshot::engine_mail_links(layouts, self.entries.iter().map(|e| e.control.external())),
+        }
+    }
+
     /// The workstreams, with their display labels.
     pub fn workstreams(&self) -> impl Iterator<Item = (WorkstreamId, &str)> {
         self.entries.iter().map(|e| (WorkstreamId(e.control.layout.tree), e.label.as_str()))
@@ -300,6 +331,7 @@ impl Engine {
         self.check_realtime(from_ws, from_port)?;
         let mailbox = self.layout(to_ws).port(to_port).mailbox.clone().expect("inboxes have mailboxes");
         self.entries[from_ws].control.add_target(from_port, mailbox)?;
+        self.revision += 1;
         Ok(())
     }
 
@@ -314,6 +346,7 @@ impl Engine {
         self.check_realtime(ws, port)?;
         let (receiver, mailbox) = receiver::<M>(delivery);
         self.entries[ws].control.add_target(port, mailbox)?;
+        self.revision += 1;
         Ok(receiver)
     }
 

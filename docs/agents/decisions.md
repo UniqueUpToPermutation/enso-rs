@@ -189,8 +189,36 @@ forgets one doesn't make the sound jump. A world that can't be built keeps
 the previous wiring playing and returns its error until the world changes.
 enso-ui now depends only on the trait.
 
+**2026-11-28: VS Code inspection: enso connects, the extension listens;
+the graph viewer is Rust compiled to WebAssembly.** (Owner asked for enso
+to "connect via a socket to a remote host in vscode" that displays all
+workstreams and the compute graph, then chose the WASM viewer so code is
+shared.) Agent's choices, pending owner review:
+- **Direction:** the extension listens on loopback (`127.0.0.1:7878`), enso
+  connects and retries, so start order doesn't matter and several enso
+  processes can attach. `ENSO_REMOTE=host:port|off`.
+- **Protocol:** newline-delimited JSON over TCP, unknown types/fields
+  ignored, `PROTOCOL_VERSION` for breaking changes; IDs as strings (64-bit
+  keys would round in JavaScript). Its types live in their own serde-only
+  crate (`enso-protocol`) so native and WebAssembly share them.
+- **Structure only, for now:** `Engine::snapshot()` (plain data, from the
+  control side) plus `Engine::revision()`, so the app sends only on
+  change and never touches the stepping threads. Live values (knobs,
+  meters, step counts, crashed blocks) would need the runner's
+  cooperation: a later step.
+- **`enso_audio::EngineSnapshot`** is re-exported (plain data) and
+  `BlockAudioEngine::snapshot` is inherent, not on the `AudioEngine` trait:
+  a small, deliberate window onto the private blocks, for inspection only.
+- **Viewer:** `enso_ui::GraphView` (egui), in the webview via eframe web
+  with the glow (WebGL2) renderer; the extension itself is plain JS (no
+  build step) because VS Code only runs JavaScript.
+
 ## Open proposals (not decided)
 
+- Inspection: live values in the graph (knob settings, `Latest` outbox
+  values, steps, disabled blocks), editing from VS Code, a `GraphView`
+  panel in the app itself, eframe without default features in the wasm
+  build (smaller bundle).
 - Winit-free `WindowSurface` helper in enso-visual for surface boilerplate.
 - `snap` flag on `MeshDraw` to skip interpolation for intentional jumps.
 - Map shader error line numbers back to the user's file.

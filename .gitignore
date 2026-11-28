@@ -3,3 +3,7 @@
 # Golden-image test output (review with `cargo xtask golden`)
 *.actual.png
 *.diff.png
+
+# Built by `cargo xtask inspector` (WebAssembly graph viewer)
+/tools/vscode-enso/media/inspector/
+/tools/vscode-enso/*.vsix

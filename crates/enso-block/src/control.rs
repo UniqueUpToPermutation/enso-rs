@@ -68,11 +68,12 @@ impl Control {
     /// targets, and the stepping side's queue ends.
     pub fn new(
         root: Box<dyn Block>,
+        root_type: &'static str,
         root_id: crate::BlockId,
         realtime: bool,
     ) -> Result<(Self, Box<Graph>, Box<TargetTable>, RunnerQueues), BuildError> {
         let tree = crate::ids::next_tree();
-        let build = Build::new(root, root_id, tree, None)?;
+        let build = Build::new(root, root_type, root_id, tree, None)?;
         let (graph, targets) = compile(build, root_id, realtime, None, &HashMap::new())?;
         let table = TargetTable::new(&graph.layout, &targets);
         let (commands, command_rx) = rtrb::RingBuffer::new(QUEUE);
@@ -85,13 +86,13 @@ impl Control {
     /// Build `root` again (same root ID, same tree), compile it with stable
     /// indices, and send it to the stepping side, which swaps it in at the
     /// start of its next step.
-    pub fn rebuild(&mut self, root: Box<dyn Block>) -> Result<(), BuildError> {
+    pub fn rebuild(&mut self, root: Box<dyn Block>, root_type: &'static str) -> Result<(), BuildError> {
         self.collect_garbage();
         if self.commands.slots() == 0 {
             return Err(BuildError::Busy);
         }
         let old = self.layout.clone();
-        let build = Build::new(root, old.root_id, old.tree, Some(&old))?;
+        let build = Build::new(root, root_type, old.root_id, old.tree, Some(&old))?;
         let (graph, targets) = compile(build, old.root_id, old.realtime, Some(&old), &self.external)?;
         let new = graph.layout.clone();
         let table = TargetTable::new(&new, &targets);
@@ -116,6 +117,11 @@ impl Control {
         self.targets[port].push(mailbox);
         let table = TargetTable::new(&self.layout, &self.targets);
         self.send(Command::Targets(Box::new(table))).map_err(|_| AccessError::Busy)
+    }
+
+    /// Targets the engine added (outbox ID → mailboxes), for inspection.
+    pub fn external(&self) -> &HashMap<InterfaceId, Vec<AnyMailbox>> {
+        &self.external
     }
 
     /// Replace the value of the knob in `slot`.

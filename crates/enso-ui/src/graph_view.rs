@@ -1,0 +1,696 @@
+//! [`GraphView`]: draws an engine's compute graph (an
+//! [`EngineGraph`](enso_protocol::EngineGraph)) read-only, for inspection.
+//!
+//! Used by the VS Code extension's webview (`enso-inspector`, compiled to
+//! WebAssembly), and usable in the app itself. It only needs the wire
+//! types, never the engine, which is what lets it run in a browser.
+//!
+//! Layout: one horizontal **lane per workstream**, stacked. In a lane,
+//! blocks that do work (leaves, or blocks with interfaces of their own) are
+//! boxes; composites only appear in the tree ([`GraphView::show_tree`]).
+//! A block's **column** is its depth along port links (a block sits right
+//! of everything it reads), and within a column blocks follow execution
+//! order. Port links are solid curves; mailbox links are dashed, and those
+//! the engine made between workstreams are drawn in the accent colour.
+
+use std::collections::HashMap;
+
+use egui::{
+    Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
+    epaint::{CubicBezierShape, Hsva},
+    pos2, vec2,
+};
+use enso_protocol::{BlockNode, EngineGraph, InterfaceNode};
+
+// Layout metrics, in scene units (pixels at zoom 1).
+const HEADER: f32 = 38.0;
+const ROW: f32 = 18.0;
+const PAD: f32 = 8.0;
+const CHAR: f32 = 7.2;
+const MIN_WIDTH: f32 = 150.0;
+const COLUMN_GAP: f32 = 90.0;
+const NODE_GAP: f32 = 24.0;
+const LANE_TITLE: f32 = 30.0;
+const LANE_GAP: f32 = 50.0;
+const PIN: f32 = 4.5;
+
+/// A read-only view of an engine's compute graph, with pan (drag), zoom
+/// (scroll or pinch) and selection (click a block).
+///
+/// ```ignore
+/// view.set_graph(graph);                 // whenever a new snapshot arrives
+/// egui::Panel::left("tree").show(ui, |ui| view.show_tree(ui));
+/// egui::Panel::right("details").show(ui, |ui| view.show_details(ui));
+/// egui::CentralPanel::default().show(ui, |ui| view.show(ui));
+/// ```
+pub struct GraphView {
+    graph: Option<EngineGraph>,
+    layout: GraphLayout,
+    scene_rect: Rect,
+    /// Block ID.
+    selected: Option<String>,
+    /// Fit the whole graph on the next frame.
+    fit: bool,
+}
+
+impl Default for GraphView {
+    fn default() -> Self {
+        // `Rect::ZERO` is invalid as a scene rect: the first frame resets it.
+        Self { graph: None, layout: GraphLayout::default(), scene_rect: Rect::ZERO, selected: None, fit: false }
+    }
+}
+
+impl GraphView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Show `graph` (a new snapshot). Selection and view position are kept
+    /// where they still make sense; the first graph is fitted to the view.
+    pub fn set_graph(&mut self, graph: EngineGraph) {
+        self.fit |= self.graph.is_none();
+        self.layout = GraphLayout::new(&graph);
+        if let Some(id) = &self.selected
+            && !graph.workstreams.iter().any(|w| w.blocks.iter().any(|b| &b.id == id))
+        {
+            self.selected = None;
+        }
+        self.graph = Some(graph);
+    }
+
+    /// Forget the graph (e.g. the app disconnected).
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn graph(&self) -> Option<&EngineGraph> {
+        self.graph.as_ref()
+    }
+
+    /// The selected block's ID.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// Select a block by ID and bring it into view.
+    pub fn select(&mut self, block: &str) {
+        self.selected = Some(block.to_owned());
+        if let Some(node) = self.layout.nodes.iter().find(|n| n.block == block) {
+            // Same zoom, centred on the block.
+            let size = if self.scene_rect.is_positive() { self.scene_rect.size() } else { node.rect.size() * 3.0 };
+            self.scene_rect = Rect::from_center_size(node.rect.center(), size);
+        }
+    }
+
+    /// Fit the whole graph on the next frame.
+    pub fn fit(&mut self) {
+        self.fit = true;
+    }
+
+    /// The graph itself: fills the available space.
+    pub fn show(&mut self, ui: &mut Ui) {
+        let Some(graph) = &self.graph else {
+            ui.centered_and_justified(|ui| ui.weak("Waiting for enso…"));
+            return;
+        };
+        if self.fit && self.layout.bounds.is_positive() {
+            self.scene_rect = self.layout.bounds.expand(40.0);
+            self.fit = false;
+        }
+        let blocks: HashMap<&str, &BlockNode> =
+            graph.workstreams.iter().flat_map(|w| &w.blocks).map(|b| (b.id.as_str(), b)).collect();
+        let layout = &self.layout;
+        let mut clicked = None;
+        let scene = egui::Scene::new().zoom_range(0.1..=4.0);
+        scene.show(ui, &mut self.scene_rect, |ui| {
+            let painter = ui.painter().clone();
+            let visuals = ui.visuals().clone();
+            let text = visuals.text_color();
+            let weak = visuals.weak_text_color();
+
+            for lane in &layout.lanes {
+                painter.rect_filled(lane.rect, 6.0, visuals.faint_bg_color);
+                painter.text(
+                    lane.rect.left_top() + vec2(PAD, PAD),
+                    Align2::LEFT_TOP,
+                    &lane.title,
+                    FontId::proportional(15.0),
+                    text,
+                );
+            }
+
+            let selected = self.selected.as_deref();
+            for edge in &layout.edges {
+                let touches = |id: &Option<String>| id.as_deref().is_some_and(|b| Some(b) == selected);
+                let highlight = touches(&edge.from_block) || touches(&edge.to_block);
+                let color = match edge.kind {
+                    EdgeKind::Port => type_color(&edge.type_name),
+                    EdgeKind::Mail => weak,
+                    EdgeKind::Engine => visuals.selection.stroke.color,
+                };
+                let stroke = Stroke::new(if highlight { 3.0 } else { 1.6 }, color);
+                draw_curve(&painter, edge.from, edge.to, stroke, edge.kind != EdgeKind::Port);
+                if edge.listener {
+                    painter.text(edge.to, Align2::LEFT_CENTER, " host", FontId::proportional(11.0), weak);
+                }
+            }
+
+            for node in &layout.nodes {
+                let Some(block) = blocks.get(node.block.as_str()) else { continue };
+                let response =
+                    ui.interact(node.rect, egui::Id::unique(("enso-graph-block", &node.block)), Sense::click());
+                if response.clicked() {
+                    clicked = Some(node.block.clone());
+                }
+                let is_selected = selected == Some(node.block.as_str());
+                let stroke = if is_selected {
+                    Stroke::new(2.5, visuals.selection.stroke.color)
+                } else if response.hovered() {
+                    visuals.widgets.hovered.bg_stroke
+                } else {
+                    visuals.widgets.noninteractive.bg_stroke
+                };
+                painter.rect(node.rect, 5.0, visuals.window_fill, stroke, egui::StrokeKind::Inside);
+                painter.text(
+                    node.rect.left_top() + vec2(PAD, 5.0),
+                    Align2::LEFT_TOP,
+                    title(block),
+                    FontId::proportional(14.0),
+                    text,
+                );
+                painter.text(
+                    node.rect.left_top() + vec2(PAD, 22.0),
+                    Align2::LEFT_TOP,
+                    format!("{} · #{}", short_type(&block.type_name), block.order),
+                    FontId::proportional(11.0),
+                    weak,
+                );
+                for pin in &node.pins {
+                    let Some(interface) = block.interfaces.iter().find(|i| i.id == pin.interface) else { continue };
+                    draw_pin(&painter, pin, interface, text, weak);
+                    let hit = Rect::from_center_size(pin.pos, Vec2::splat(ROW));
+                    ui.interact(hit, egui::Id::unique(("enso-graph-pin", &pin.interface)), Sense::hover())
+                        .on_hover_text(interface_tooltip(interface));
+                }
+            }
+        });
+        if let Some(block) = clicked {
+            self.selected = Some(block);
+        }
+    }
+
+    /// Every workstream's block tree. Clicking a block selects it.
+    pub fn show_tree(&mut self, ui: &mut Ui) {
+        let Some(graph) = &self.graph else { return };
+        let mut select = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for ws in &graph.workstreams {
+                let blocks: HashMap<&str, &BlockNode> = ws.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
+                let header = format!("{}{}", ws.label, if ws.realtime { " · real-time" } else { "" });
+                egui::CollapsingHeader::new(header).id_salt(ws.id).default_open(true).show(ui, |ui| {
+                    if let Some(root) = blocks.get(ws.root.as_str()) {
+                        tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select);
+                    }
+                });
+            }
+        });
+        if let Some(id) = select {
+            self.select(&id);
+        }
+    }
+
+    /// The selected block: identity, interfaces, links.
+    pub fn show_details(&mut self, ui: &mut Ui) {
+        let Some(graph) = &self.graph else { return };
+        let Some(id) = self.selected.as_deref() else {
+            ui.weak("Click a block to see its details.");
+            return;
+        };
+        let Some((ws, block)) = graph.workstreams.iter().find_map(|w| Some((w, w.blocks.iter().find(|b| b.id == id)?)))
+        else {
+            return;
+        };
+        ui.heading(title(block));
+        egui::Grid::new("block").num_columns(2).striped(true).show(ui, |ui| {
+            let mut row = |name: &str, value: String| {
+                ui.weak(name);
+                ui.label(value);
+                ui.end_row();
+            };
+            row("workstream", ws.label.clone());
+            row("path", if block.path.is_empty() { "(root)".into() } else { block.path.clone() });
+            row("type", block.type_name.clone());
+            row("runs", format!("#{} of {}", block.order, ws.blocks.len()));
+            row("children", block.children.len().to_string());
+            row("id", block.id.clone());
+        });
+        if !block.interfaces.is_empty() {
+            ui.add_space(8.0);
+            ui.strong("Interfaces");
+            egui::Grid::new("interfaces").num_columns(3).striped(true).show(ui, |ui| {
+                for i in &block.interfaces {
+                    ui.label(format!("{} {}", kind_symbol(&i.kind), i.label)).on_hover_text(interface_tooltip(i));
+                    ui.weak(short_type(&i.type_name));
+                    let mut flags = Vec::new();
+                    if i.knob {
+                        flags.push("knob");
+                    }
+                    if i.merge != "single" {
+                        flags.push(i.merge.as_str());
+                    }
+                    if !i.exposed {
+                        flags.push("private");
+                    }
+                    ui.weak(flags.join(", "));
+                    ui.end_row();
+                }
+            });
+        }
+        let names: HashMap<&str, &str> = graph
+            .workstreams
+            .iter()
+            .flat_map(|w| &w.blocks)
+            .flat_map(|b| &b.interfaces)
+            .map(|i| (i.id.as_str(), i.path.as_str()))
+            .collect();
+        let own = |id: &str| block.interfaces.iter().any(|i| i.id == id);
+        let links: Vec<String> = ws
+            .links
+            .iter()
+            .chain(&ws.mail_links)
+            .map(|l| (l.from.as_str(), Some(l.to.as_str())))
+            .chain(graph.mail_links.iter().map(|l| (l.from.as_str(), l.to.as_deref())))
+            .filter(|(from, to)| own(from) || to.is_some_and(own))
+            .map(|(from, to)| {
+                let name = |id: &str| names.get(id).copied().unwrap_or("?").to_owned();
+                format!("{} → {}", name(from), to.map_or("(host listener)".to_owned(), name))
+            })
+            .collect();
+        if !links.is_empty() {
+            ui.add_space(8.0);
+            ui.strong("Links");
+            for link in links {
+                ui.label(link);
+            }
+        }
+    }
+}
+
+fn tree_node(
+    ui: &mut Ui,
+    block: &BlockNode,
+    blocks: &HashMap<&str, &BlockNode>,
+    selected: Option<&str>,
+    select: &mut Option<String>,
+) {
+    let label = format!("{}  {}", title(block), short_type(&block.type_name));
+    let is_selected = selected == Some(block.id.as_str());
+    if block.children.is_empty() {
+        if ui.selectable_label(is_selected, label).clicked() {
+            *select = Some(block.id.clone());
+        }
+        return;
+    }
+    let header = egui::CollapsingHeader::new(label).id_salt(&block.id).default_open(true).show(ui, |ui| {
+        for child in &block.children {
+            if let Some(child) = blocks.get(child.as_str()) {
+                tree_node(ui, child, blocks, selected, select);
+            }
+        }
+    });
+    if header.header_response.double_clicked() {
+        *select = Some(block.id.clone());
+    }
+}
+
+fn draw_pin(painter: &egui::Painter, pin: &PinBox, interface: &InterfaceNode, text: Color32, weak: Color32) {
+    let color = if interface.knob { weak } else { type_color(&interface.type_name) };
+    let mailbox = interface.kind == "inbox" || interface.kind == "outbox";
+    if mailbox {
+        painter.rect_filled(Rect::from_center_size(pin.pos, Vec2::splat(PIN * 2.0)), 1.0, color);
+    } else if interface.knob {
+        painter.circle_stroke(pin.pos, PIN, Stroke::new(1.5, color));
+    } else {
+        painter.circle_filled(pin.pos, PIN, color);
+    }
+    let (offset, align) = if pin.input {
+        (vec2(PIN + 5.0, 0.0), Align2::LEFT_CENTER)
+    } else {
+        (vec2(-PIN - 5.0, 0.0), Align2::RIGHT_CENTER)
+    };
+    painter.text(
+        pin.pos + offset,
+        align,
+        &interface.label,
+        FontId::proportional(12.0),
+        if interface.knob { weak } else { text },
+    );
+}
+
+fn draw_curve(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) {
+    let dx = ((to.x - from.x).abs() * 0.5).max(40.0);
+    let curve = CubicBezierShape::from_points_stroke(
+        [from, from + vec2(dx, 0.0), to - vec2(dx, 0.0), to],
+        false,
+        Color32::TRANSPARENT,
+        stroke,
+    );
+    if dashed {
+        painter.extend(Shape::dashed_line(&curve.flatten(Some(0.5)), stroke, 6.0, 4.0));
+    } else {
+        painter.add(curve);
+    }
+}
+
+fn interface_tooltip(i: &InterfaceNode) -> String {
+    let mut tip = format!("{} ({})\n{}\nmerge: {}", i.path, i.kind, i.type_name, i.merge);
+    if i.knob {
+        tip.push_str("\nunconnected input: a knob");
+    }
+    if !i.exposed {
+        tip.push_str("\nprivate (not exposed by the root)");
+    }
+    tip.push_str(&format!("\nid: {}", i.id));
+    tip
+}
+
+fn kind_symbol(kind: &str) -> &'static str {
+    match kind {
+        "in" => "▶",
+        "out" => "◀",
+        "inbox" => "✉▶",
+        "outbox" => "✉◀",
+        _ => "?",
+    }
+}
+
+/// A block's display name: its label, or its type for the root.
+fn title(block: &BlockNode) -> String {
+    if block.label.is_empty() { format!("{} (root)", short_type(&block.type_name)) } else { block.label.clone() }
+}
+
+/// `enso_audio::blocks::Gain` → `Gain`; `a::Events<b::MidiEvent>` →
+/// `Events<MidiEvent>`: every path shortened to its last segment.
+pub fn short_type(type_name: &str) -> String {
+    let mut out = String::with_capacity(type_name.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, out: &mut String| {
+        out.push_str(token.rsplit("::").next().unwrap_or(token));
+        token.clear();
+    };
+    for c in type_name.chars() {
+        if c.is_alphanumeric() || c == '_' || c == ':' {
+            token.push(c);
+        } else {
+            flush(&mut token, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut token, &mut out);
+    out
+}
+
+/// A stable colour per type, so links carrying the same type look alike.
+fn type_color(type_name: &str) -> Color32 {
+    // FNV-1a: stable across runs and platforms.
+    let hash = type_name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    Hsva::new((hash % 360) as f32 / 360.0, 0.55, 0.9, 1.0).into()
+}
+
+// ---- layout (pure: no egui context needed, so it's unit-tested) ---------------------
+
+#[derive(Debug)]
+struct GraphLayout {
+    lanes: Vec<LaneBox>,
+    nodes: Vec<NodeBox>,
+    edges: Vec<EdgeLine>,
+    bounds: Rect,
+}
+
+impl Default for GraphLayout {
+    fn default() -> Self {
+        Self { lanes: Vec::new(), nodes: Vec::new(), edges: Vec::new(), bounds: Rect::NOTHING }
+    }
+}
+
+#[derive(Debug)]
+struct LaneBox {
+    title: String,
+    rect: Rect,
+}
+
+#[derive(Debug)]
+struct NodeBox {
+    block: String,
+    #[cfg_attr(not(test), allow(dead_code))] // checked by the tests
+    column: usize,
+    rect: Rect,
+    pins: Vec<PinBox>,
+}
+
+#[derive(Debug)]
+struct PinBox {
+    interface: String,
+    input: bool,
+    pos: Pos2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeKind {
+    Port,
+    Mail,
+    Engine,
+}
+
+#[derive(Debug)]
+struct EdgeLine {
+    from: Pos2,
+    to: Pos2,
+    kind: EdgeKind,
+    type_name: String,
+    from_block: Option<String>,
+    to_block: Option<String>,
+    /// Ends at a listener outside the engine (no inbox to point at).
+    listener: bool,
+}
+
+fn is_input(kind: &str) -> bool {
+    kind == "in" || kind == "inbox"
+}
+
+/// Blocks drawn as boxes: those doing work, not pure composites.
+fn drawn(block: &BlockNode) -> bool {
+    !block.interfaces.is_empty() || (block.children.is_empty() && block.parent.is_some())
+}
+
+impl GraphLayout {
+    fn new(graph: &EngineGraph) -> Self {
+        let mut layout = GraphLayout::default();
+        // Interface ID → (block ID, input?, type).
+        let mut owner: HashMap<&str, (&str, &InterfaceNode)> = HashMap::new();
+        for block in graph.workstreams.iter().flat_map(|w| &w.blocks) {
+            for i in &block.interfaces {
+                owner.insert(&i.id, (&block.id, i));
+            }
+        }
+
+        let mut top = 0.0;
+        for ws in &graph.workstreams {
+            let mut blocks: Vec<&BlockNode> = ws.blocks.iter().filter(|b| drawn(b)).collect();
+            blocks.sort_by_key(|b| b.order);
+            // Column = depth along port links. Execution order puts every
+            // source before what it feeds, so one pass suffices.
+            let mut column: HashMap<&str, usize> = HashMap::new();
+            for block in &blocks {
+                let depth = ws
+                    .links
+                    .iter()
+                    .filter(|l| block.interfaces.iter().any(|i| i.id == l.to))
+                    .filter_map(|l| column.get(owner.get(l.from.as_str())?.0).map(|c| c + 1))
+                    .max()
+                    .unwrap_or(0);
+                column.insert(&block.id, depth);
+            }
+            let columns = column.values().max().map_or(0, |c| c + 1);
+            let width = |b: &BlockNode| {
+                let longest_in = b.interfaces.iter().filter(|i| is_input(&i.kind)).map(|i| i.label.len()).max();
+                let longest_out = b.interfaces.iter().filter(|i| !is_input(&i.kind)).map(|i| i.label.len()).max();
+                let pins = (longest_in.unwrap_or(0) + longest_out.unwrap_or(0)) as f32 * CHAR + 50.0;
+                let header = title(b).len().max(short_type(&b.type_name).len() + 5) as f32 * CHAR + 2.0 * PAD;
+                pins.max(header).max(MIN_WIDTH)
+            };
+            let mut column_width = vec![0.0f32; columns];
+            for b in &blocks {
+                column_width[column[b.id.as_str()]] = column_width[column[b.id.as_str()]].max(width(b));
+            }
+            let mut column_x = Vec::with_capacity(columns);
+            let mut x = PAD * 2.0;
+            for w in &column_width {
+                column_x.push(x);
+                x += w + COLUMN_GAP;
+            }
+
+            let lane_top = top;
+            let mut column_y = vec![lane_top + LANE_TITLE + PAD; columns];
+            for b in &blocks {
+                let c = column[b.id.as_str()];
+                let inputs: Vec<&InterfaceNode> = b.interfaces.iter().filter(|i| is_input(&i.kind)).collect();
+                let outputs: Vec<&InterfaceNode> = b.interfaces.iter().filter(|i| !is_input(&i.kind)).collect();
+                let rows = inputs.len().max(outputs.len()) as f32;
+                let rect = Rect::from_min_size(
+                    pos2(column_x[c], column_y[c]),
+                    vec2(column_width[c], HEADER + rows * ROW + PAD),
+                );
+                column_y[c] = rect.bottom() + NODE_GAP;
+                let pin = |(row, i): (usize, &&InterfaceNode), input: bool| PinBox {
+                    interface: i.id.clone(),
+                    input,
+                    pos: pos2(
+                        if input { rect.left() } else { rect.right() },
+                        rect.top() + HEADER + (row as f32 + 0.5) * ROW,
+                    ),
+                };
+                let mut pins: Vec<PinBox> = inputs.iter().enumerate().map(|p| pin(p, true)).collect();
+                pins.extend(outputs.iter().enumerate().map(|p| pin(p, false)));
+                layout.nodes.push(NodeBox { block: b.id.clone(), column: c, rect, pins });
+            }
+            let lane_bottom = column_y.iter().copied().fold(lane_top + LANE_TITLE + 40.0, f32::max);
+            let realtime = if ws.realtime { " · real-time" } else { "" };
+            layout.lanes.push(LaneBox {
+                title: format!("{}{realtime}", ws.label),
+                rect: Rect::from_min_max(
+                    pos2(0.0, lane_top),
+                    pos2(x.max(MIN_WIDTH + 4.0 * PAD) - COLUMN_GAP + 2.0 * PAD, lane_bottom),
+                ),
+            });
+            top = lane_bottom + LANE_GAP;
+        }
+
+        let pins: HashMap<&str, (Pos2, &str)> = layout
+            .nodes
+            .iter()
+            .flat_map(|n| n.pins.iter().map(move |p| (p.interface.as_str(), (p.pos, n.block.as_str()))))
+            .collect();
+        let mut edge = |from: &str, to: Option<&str>, kind: EdgeKind| {
+            let Some(&(start, from_block)) = pins.get(from) else { return };
+            let end = to.and_then(|to| pins.get(to)).copied();
+            let type_name = owner.get(from).map(|(_, i)| i.type_name.clone()).unwrap_or_default();
+            layout.edges.push(EdgeLine {
+                from: start,
+                to: end.map_or(start + vec2(60.0, 0.0), |(p, _)| p),
+                kind,
+                type_name,
+                from_block: Some(from_block.to_owned()),
+                to_block: end.map(|(_, b)| b.to_owned()),
+                listener: to.is_none(),
+            });
+        };
+        for ws in &graph.workstreams {
+            for l in &ws.links {
+                edge(&l.from, Some(&l.to), EdgeKind::Port);
+            }
+            for l in &ws.mail_links {
+                edge(&l.from, Some(&l.to), EdgeKind::Mail);
+            }
+        }
+        for l in &graph.mail_links {
+            edge(&l.from, l.to.as_deref(), EdgeKind::Engine);
+        }
+
+        layout.bounds = layout.lanes.iter().map(|l| l.rect).reduce(|a, b| a.union(b)).unwrap_or(Rect::NOTHING);
+        layout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use enso_protocol::{EngineMailLink, Link, WorkstreamGraph};
+
+    use super::*;
+
+    fn interface(id: &str, kind: &str) -> InterfaceNode {
+        InterfaceNode {
+            id: id.into(),
+            label: id.into(),
+            path: id.into(),
+            kind: kind.into(),
+            type_name: "f32".into(),
+            merge: "single".into(),
+            exposed: true,
+            knob: false,
+        }
+    }
+
+    fn block(id: &str, parent: Option<&str>, order: usize, interfaces: Vec<InterfaceNode>) -> BlockNode {
+        BlockNode {
+            id: id.into(),
+            label: id.into(),
+            path: id.into(),
+            type_name: format!("crate::{id}"),
+            parent: parent.map(Into::into),
+            children: Vec::new(),
+            order,
+            interfaces,
+        }
+    }
+
+    /// root → (a → b), plus a second workstream `c` mailed from b.
+    fn graph() -> EngineGraph {
+        let mut root = block("root", None, 0, Vec::new());
+        root.children = vec!["a".into(), "b".into()];
+        let a = block("a", Some("root"), 1, vec![interface("a.out", "out")]);
+        let b = block("b", Some("root"), 2, vec![interface("b.in", "in"), interface("b.level", "outbox")]);
+        let c = block("c", None, 0, vec![interface("c.level", "inbox")]);
+        let lane = |id, label: &str, blocks, links| WorkstreamGraph {
+            id,
+            label: label.into(),
+            realtime: false,
+            root: "root".into(),
+            blocks,
+            links,
+            mail_links: Vec::new(),
+        };
+        EngineGraph {
+            revision: 1,
+            workstreams: vec![
+                lane(0, "audio", vec![root, a, b], vec![Link { from: "a.out".into(), to: "b.in".into() }]),
+                lane(1, "render", vec![c], Vec::new()),
+            ],
+            mail_links: vec![
+                EngineMailLink { from: "b.level".into(), to: Some("c.level".into()) },
+                EngineMailLink { from: "b.level".into(), to: None },
+            ],
+        }
+    }
+
+    #[test]
+    fn layout_columns_lanes_and_edges() {
+        let layout = GraphLayout::new(&graph());
+        let node = |id: &str| layout.nodes.iter().find(|n| n.block == id).unwrap();
+        // The pure composite root isn't a box; the root of `render` is (it
+        // has interfaces).
+        assert_eq!(layout.nodes.len(), 3);
+        assert!(layout.nodes.iter().all(|n| n.block != "root"));
+        assert_eq!((node("a").column, node("b").column), (0, 1));
+        assert!(node("a").rect.right() < node("b").rect.left());
+        assert_eq!(layout.lanes.len(), 2);
+        assert!(layout.lanes[0].rect.bottom() < layout.lanes[1].rect.top());
+        assert!(layout.lanes[1].rect.contains_rect(node("c").rect));
+
+        let kinds: Vec<EdgeKind> = layout.edges.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [EdgeKind::Port, EdgeKind::Engine, EdgeKind::Engine]);
+        // The port link runs from a's output pin (right edge) to b's input (left edge).
+        let port = &layout.edges[0];
+        assert_eq!((port.from.x, port.to.x), (node("a").rect.right(), node("b").rect.left()));
+        assert!(layout.edges[2].listener);
+        assert!(layout.bounds.contains_rect(node("c").rect));
+    }
+
+    #[test]
+    fn short_type_names() {
+        assert_eq!(short_type("enso_audio::blocks::synth::TestSynth"), "TestSynth");
+        assert_eq!(short_type("enso_block::Events<enso_core::midi::MidiEvent>"), "Events<MidiEvent>");
+        assert_eq!(short_type("f32"), "f32");
+        assert_eq!(short_type("(f32, alloc::vec::Vec<u8>)"), "(f32, Vec<u8>)");
+    }
+}

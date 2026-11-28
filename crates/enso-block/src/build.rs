@@ -104,6 +104,8 @@ pub(crate) struct BlockEntry {
     /// The block's Rust type (to decide whether a running instance can be
     /// kept across a rebuild).
     pub type_id: TypeId,
+    /// The same, for display (inspection tools).
+    pub type_name: &'static str,
     pub label: String,
     /// Labels from the root, for display: "" for the root, "voice/osc" below.
     pub path: String,
@@ -162,6 +164,7 @@ impl Build {
     /// interfaces keep their indices.
     pub fn new(
         root: Box<dyn Block>,
+        root_type: &'static str,
         root_id: BlockId,
         tree: u32,
         previous: Option<&Layout>,
@@ -192,6 +195,7 @@ impl Build {
         let type_id = (*root).type_id();
         let entry = build.block_mut(root_index);
         entry.type_id = type_id;
+        entry.type_name = root_type;
         entry.block = Some(root);
         build.check()?;
 
@@ -328,6 +332,7 @@ impl BlockEntry {
             block: None,
             id,
             type_id: TypeId::of::<()>(),
+            type_name: "",
             label,
             path,
             children: Vec::new(),
@@ -444,6 +449,7 @@ impl Registrar<'_> {
         block.register(&mut r);
         let entry = self.build.block_mut(index);
         entry.type_id = TypeId::of::<B>();
+        entry.type_name = std::any::type_name::<B>();
         entry.block = Some(Box::new(block));
         Child::new(index, self.build.tree)
     }

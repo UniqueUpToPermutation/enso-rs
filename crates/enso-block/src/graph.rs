@@ -32,11 +32,20 @@ pub(crate) struct MergeStep {
 pub(crate) struct BlockInfo {
     pub id: BlockId,
     pub type_id: TypeId,
+    pub type_name: &'static str,
+    pub label: String,
     pub path: String,
+    /// Block indices (`None` for the root).
+    pub parent: Option<u32>,
+    pub children: Vec<u32>,
 }
 
 pub(crate) struct PortInfo {
     pub id: InterfaceId,
+    /// The declaring block's index.
+    pub owner: u32,
+    pub label: String,
+    pub merge: MergeMode,
     pub kind: InterfaceKind,
     pub type_id: TypeId,
     pub type_name: &'static str,
@@ -67,6 +76,14 @@ pub(crate) struct Layout {
     pub interfaces: Vec<Interface>,
     /// Ports reachable from outside (in the root's dictionary).
     pub exposed: Vec<bool>,
+    /// Block indices in registration order (parents before children).
+    pub registration: Vec<u32>,
+    /// Block indices in execution order.
+    pub execution: Vec<u32>,
+    /// Port links (output, input) and in-tree mail links (outbox, inbox),
+    /// by port index. Kept for inspection ([`crate::EngineSnapshot`]).
+    pub links: Vec<(u32, u32)>,
+    pub mail_links: Vec<(u32, u32)>,
 }
 
 impl Layout {
@@ -275,6 +292,8 @@ pub(crate) fn compile(
         exposed[interface.port as usize] = true;
     }
 
+    let parents: HashMap<u32, u32> =
+        build.order.iter().flat_map(|&p| build.block(p).children.iter().map(move |&c| (c, p))).collect();
     let layout = Layout {
         tree: build.tree,
         root_id: root_block,
@@ -282,9 +301,18 @@ pub(crate) fn compile(
         blocks: build
             .blocks
             .iter()
-            .map(|b| {
+            .enumerate()
+            .map(|(i, b)| {
                 let b = b.as_ref()?;
-                Some(BlockInfo { id: b.id, type_id: b.type_id, path: b.path.clone() })
+                Some(BlockInfo {
+                    id: b.id,
+                    type_id: b.type_id,
+                    type_name: b.type_name,
+                    label: b.label.clone(),
+                    path: b.path.clone(),
+                    parent: parents.get(&(i as u32)).copied(),
+                    children: b.children.clone(),
+                })
             })
             .collect(),
         ports: (0..port_count)
@@ -292,6 +320,9 @@ pub(crate) fn compile(
                 let p = build.ports[i].as_ref()?;
                 Some(PortInfo {
                     id: InterfaceId { block: build.block(p.owner).id, key: p.key },
+                    owner: p.owner,
+                    label: p.label.clone(),
+                    merge: p.merge,
                     kind: p.kind,
                     type_id: p.type_id,
                     type_name: p.type_name,
@@ -311,6 +342,10 @@ pub(crate) fn compile(
             .collect(),
         interfaces,
         exposed,
+        registration: build.order.clone(),
+        execution: order.clone(),
+        links: build.links.clone(),
+        mail_links: build.mail_links.clone(),
     };
     debug_assert_eq!(layout.root_id, root_id);
 

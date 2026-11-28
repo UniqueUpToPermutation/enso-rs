@@ -26,6 +26,52 @@
       "args": ["build", "-p", "enso-visual", "--example", "static_mesh"],
       "problemMatcher": ["$rustc"],
       "group": { "kind": "build", "isDefault": true }
+    },
+
+    // ---- the VS Code extension (tools/vscode-enso) ----
+    {
+      // The WebAssembly graph viewer the extension's webview runs.
+      "label": "enso: build inspector (wasm)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["xtask", "inspector"],
+      "problemMatcher": ["$rustc"],
+      "group": "build"
+    },
+    {
+      "label": "enso: package extension (.vsix)",
+      "dependsOn": "enso: build inspector (wasm)",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "package"],
+      "options": { "cwd": "${workspaceFolder}/tools/vscode-enso" },
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      // Builds, packages and installs into this VS Code; then run
+      // "Developer: Reload Window".
+      "label": "enso: install extension",
+      "dependsOn": "enso: package extension (.vsix)",
+      "type": "shell",
+      "command": "code",
+      "args": ["--install-extension", "${workspaceFolder}/tools/vscode-enso/vscode-enso.vsix", "--force"],
+      "problemMatcher": []
+    },
+    {
+      // A small engine that connects to the extension and rebuilds every 3 s.
+      "label": "enso: run remote demo",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "enso-remote", "--example", "demo"],
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "enso: run app",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "enso"],
+      "problemMatcher": ["$rustc"]
     }
   ]
 }

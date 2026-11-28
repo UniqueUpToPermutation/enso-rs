@@ -11,8 +11,12 @@ enso/
 │   ├── enso-plugin/  (planned) VST3 hosting behind a safe API; plugins become audio nodes
 │   ├── enso-visual/  wgpu renderer                                  ← exists
 │   ├── enso-engine/  bevy_ecs world + systems; bridges io/audio/visual
-│   ├── enso-ui/      egui panels: PatchEditor (egui-snarl)  ← exists
+│   ├── enso-ui/      egui panels: PatchEditor (egui-snarl), GraphView  ← exists
+│   ├── enso-protocol/ inspection wire types (serde only, builds for wasm)  ← exists
+│   ├── enso-remote/  client: sends Engine snapshots to VS Code over TCP  ← exists
+│   ├── enso-inspector/ GraphView as a WebAssembly app for the extension's webview  ← exists
 │   └── enso/         binary: eframe app, owns the window + main loop, wires everything  ← exists
+├── tools/vscode-enso/ VS Code extension (plain JS) hosting enso-inspector
 └── third_party/      vendored crates ported to our egui version
 ```
 

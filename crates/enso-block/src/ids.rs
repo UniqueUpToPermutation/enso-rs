@@ -137,6 +137,14 @@ impl From<String> for Spec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkstreamId(pub(crate) u32);
 
+impl WorkstreamId {
+    /// The number behind the ID: unique within the process, for display
+    /// and wire formats.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
 /// Every build gets a fresh tree number; handles carry it, so a handle used
 /// with the wrong workstream is caught.
 pub(crate) fn next_tree() -> u32 {
