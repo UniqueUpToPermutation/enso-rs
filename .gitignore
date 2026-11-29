@@ -4,6 +4,6 @@
 *.actual.png
 *.diff.png
 
-# Built by `cargo xtask inspector` (WebAssembly graph viewer)
-/tools/vscode-enso/media/inspector/
-/tools/vscode-enso/*.vsix
+# Built by `cargo xtask webview` (WebAssembly graph viewer)
+/tools/enso-vscode/media/webview/
+/tools/enso-vscode/*.vsix

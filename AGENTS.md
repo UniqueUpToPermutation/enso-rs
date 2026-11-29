@@ -19,9 +19,10 @@ behind Rust/Cargo choices briefly when you make them.
 | `crates/enso-block` (+ `enso-block-derive`) | Block platform steps 1–3: blocks, ports, interfaces, linking, `Workstream`, `#[derive(Ports)]`, mailboxes, `Engine`, rebuilding while running. Audio runs on it; ECS and sim next |
 | `crates/enso-ui` | Working: `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph, builds for WebAssembly) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
-| `crates/enso-protocol`, `crates/enso-remote` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
-| `crates/enso-inspector`, `tools/vscode-enso` | Working: VS Code extension (plain JS: socket server, sidebar) whose webview runs `GraphView` compiled to WebAssembly |
-| `enso-engine` (ECS), `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md) |
+| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`), `audio` module, project template + `enso-project` tool |
+| `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
+| `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webview running `GraphView` compiled to WebAssembly |
+| ECS, `visual` module, `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
 | `third_party/` | Vendored egui-snarl + egui-scale, ported to egui 0.37. See its README |
 
 ## Commands
@@ -36,9 +37,10 @@ cargo run -p enso-visual --example notes            # plays from any MIDI input
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI
 cargo run -p enso                                   # the app: patch editor + audio + MIDI
-cargo run -p enso-remote --example demo             # a small engine for the VS Code extension
-cargo xtask inspector                               # build the extension's WebAssembly graph viewer
-(cd tools/vscode-enso && npm test)                  # extension tests (Node, no dependencies)
+cargo run -p enso-vscode --example demo             # a small engine for the VS Code extension
+cargo run -p enso-engine --bin enso-project -- new <dir> --name <name>   # create a project
+cargo xtask webview                                 # build the extension's WebAssembly graph viewer
+(cd tools/enso-vscode && npm test)                  # extension tests (Node, no dependencies)
 cargo doc -p enso-visual --no-deps --open           # browse the public API
 ```
 
@@ -90,10 +92,13 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-audio.md](docs/agents/enso-audio.md): engine/processor split, patches, real-time rules, timing
 - [enso-block.md](docs/agents/enso-block.md): how the block platform's build/compile/step is implemented
 - [enso-ui.md](docs/agents/enso-ui.md): patch editor (graph → engine sync), the enso app, adding node kinds
-- [enso-remote.md](docs/agents/enso-remote.md): VS Code inspection: protocol, client, snapshot, graph view, WebAssembly build
+- [enso-engine.md](docs/agents/enso-engine.md): modules, runtime threads, project config, template
+- [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
 - [dependency-notes.md](docs/agents/dependency-notes.md): API gotchas in wgpu 30 / glam 0.34 / winit 0.30
 - [workflow.md](docs/agents/workflow.md): verifying changes, Windows shell quirks, git conventions
 - [decisions.md](docs/agents/decisions.md): decision log with reasons; append to it
+- [design/engine.md](docs/design/engine.md): **the engine, modules and projects** (what a
+  project looks like, module lifecycle, threads now and later)
 - [design/blocks.md](docs/design/blocks.md): **the block compute platform** (blocks, ports,
   mailboxes, workstreams, engine, ECS). The planned foundation for audio, render, sim and UI;
   read it before structural work

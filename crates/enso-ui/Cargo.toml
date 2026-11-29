@@ -6,7 +6,7 @@ version.workspace = true
 license.workspace = true
 
 # Cargo features are compile-time switches. `patch-editor` (on by default)
-# pulls in the audio engine; the WebAssembly graph viewer (enso-inspector)
+# pulls in the audio engine; the WebAssembly graph viewer (enso-webview)
 # turns default features off so it builds without audio or MIDI.
 [features]
 default = ["patch-editor"]

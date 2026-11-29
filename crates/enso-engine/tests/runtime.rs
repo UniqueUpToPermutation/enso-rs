@@ -1,0 +1,142 @@
+//! The runtime with small test modules: threads, ticks, failures, audio.
+
+use std::time::{Duration, Instant};
+
+use enso_block::{Block, Delivery, InterfaceKind, Io, MailReceiver, Outbox, Ports, Workstream};
+use enso_engine::{
+    Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Schedule, Settings, Tick,
+};
+
+/// Mails the index of every tick it's stepped with.
+#[derive(Ports, Default)]
+struct Ticker {
+    #[outbox]
+    ticks: Outbox<u64>,
+}
+
+impl Block for Ticker {
+    fn process(&mut self, io: &Io) {
+        if let Some(tick) = io.context::<Tick>() {
+            io.send(self.ticks, tick.index);
+        }
+    }
+}
+
+struct TickerModule {
+    rate: f64,
+    listener: std::sync::Arc<std::sync::Mutex<Option<MailReceiver<u64>>>>,
+}
+
+impl Module for TickerModule {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        let workstream = Workstream::build(Ticker::default())?;
+        let id = cx.add_workstream(cx.name(), workstream, Schedule::Thread { rate: self.rate })?;
+        let mut engine = cx.engine();
+        let ticks = engine.root::<Ticker>(id)?.ticks;
+        *self.listener.lock().unwrap() = Some(engine.listen(ticks, Delivery::Queue(10_000))?);
+        Ok(())
+    }
+}
+
+struct Failing;
+
+impl Module for Failing {
+    fn configure(&mut self, _cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        Err("deliberately broken".into())
+    }
+}
+
+fn project(modules: &[(&str, &str, &str)]) -> Project {
+    let modules = modules
+        .iter()
+        .map(|(name, kind, settings)| ModuleConfig {
+            name: (*name).into(),
+            kind: (*kind).into(),
+            settings: Settings::new(toml::from_str(settings).unwrap()),
+        })
+        .collect();
+    let config = EngineConfig { modules, vscode: None, update_rate: 30.0 };
+    Project::in_memory(std::env::temp_dir(), "test", config)
+}
+
+type Listener = std::sync::Arc<std::sync::Mutex<Option<MailReceiver<u64>>>>;
+
+fn registry(listener: &Listener) -> Registry {
+    let mut registry = Registry::builtin();
+    let listener = listener.clone();
+    registry.add("ticker", move |settings| {
+        let rate = settings.table().get("rate").and_then(|v| v.as_float()).unwrap_or(200.0);
+        Ok(Box::new(TickerModule { rate, listener: listener.clone() }))
+    });
+    registry.add("failing", |_| Ok(Box::new(Failing)));
+    registry
+}
+
+#[test]
+fn scheduled_workstreams_step_on_their_own_threads() {
+    let listener = Listener::default();
+    let runtime = Runtime::start(project(&[("clock", "ticker", "rate = 200.0")]), &registry(&listener));
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["clock"]);
+
+    let receiver = listener.lock().unwrap().take().unwrap();
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while seen.len() < 20 && start.elapsed() < Duration::from_secs(5) {
+        seen.extend(receiver.drain());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Ticks arrive in order, counted from 0, at about the rate asked for.
+    assert!(seen.len() >= 20, "only {} ticks in 5 s", seen.len());
+    assert_eq!(seen[..20], (0..20).collect::<Vec<u64>>()[..]);
+    assert!(start.elapsed() >= Duration::from_millis(80), "200 Hz shouldn't give 20 ticks in {:?}", start.elapsed());
+
+    // Dropping the runtime stops and joins the thread.
+    drop(runtime);
+    let after = receiver.drain().count();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(receiver.drain().count(), 0, "still ticking after shutdown ({after} drained)");
+}
+
+#[test]
+fn broken_modules_are_left_out_and_the_rest_runs() {
+    let listener = Listener::default();
+    let runtime = Runtime::start(
+        project(&[
+            ("nope", "no-such-kind", ""),
+            ("bad", "failing", ""),
+            ("clock", "ticker", "rate = 0.0"),
+            ("ok", "ticker", ""),
+        ]),
+        &registry(&listener),
+    );
+    let failed: Vec<&str> = runtime.failed().iter().map(|f| f.module.as_str()).collect();
+    assert_eq!(failed, ["nope", "bad", "clock"]);
+    assert!(runtime.failed()[0].error.contains("no module kind \"no-such-kind\""));
+    assert!(runtime.failed()[2].error.contains("rate must be a positive number"));
+    assert_eq!(runtime.modules().collect::<Vec<_>>(), ["ok"]);
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["ok"]);
+}
+
+#[test]
+fn audio_module_joins_the_shared_engine() {
+    let listener = Listener::default();
+    let mut runtime = Runtime::start(
+        project(&[("audio", "audio", r#"device = "none""#), ("clock", "ticker", "")]),
+        &registry(&listener),
+    );
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    runtime.update();
+    let snapshot = runtime.engine().lock().unwrap().snapshot();
+    let labels: Vec<(&str, bool)> = snapshot.workstreams.iter().map(|w| (w.label.as_str(), w.realtime)).collect();
+    assert_eq!(labels, [("audio", true), ("clock", false)]);
+    // The synth patch is built: MIDI in → synth → gain → speakers.
+    let audio = &snapshot.workstreams[0];
+    let types: Vec<&str> = audio.blocks.iter().map(|b| b.type_name.rsplit("::").next().unwrap()).collect();
+    for wanted in ["MidiFilter", "TestSynth", "Gain", "AudioOut"] {
+        assert!(types.contains(&wanted), "{wanted} missing from {types:?}");
+    }
+    assert!(audio.blocks.iter().flat_map(|b| &b.interfaces).any(|i| i.kind == InterfaceKind::Inbox));
+    // The audio thread isn't a runtime thread: the sound card steps it.
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["clock"]);
+}

@@ -195,8 +195,8 @@ even with no annotated fields, because `Ports` is a supertrait.
 block trees, interfaces, port/mail links and execution order, as plain
 data, built from the control side's `Layout` (which keeps tree, links and
 order for this). `Engine::revision()` counts structural changes (add,
-rebuild, connect, listen). Used by `enso-remote`; see
-[enso-remote.md](enso-remote.md#the-snapshot-enso-blocksrcsnapshotrs).
+rebuild, connect, listen). Used by `enso-vscode`; see
+[enso-vscode.md](enso-vscode.md#the-snapshot-enso-blocksrcsnapshotrs).
 
 ## API notes
 

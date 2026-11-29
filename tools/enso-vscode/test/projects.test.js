@@ -1,0 +1,109 @@
+// @ts-check
+// `npm test`. The create test runs cargo (compiling enso's project tool
+// on first use), so it only runs with ENSO_TEST_CREATE=1.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const projects = require("../projects");
+
+function scratch() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "enso-projects-test-"));
+}
+
+function fakeProject(dir, name, modules) {
+  fs.mkdirSync(path.join(dir, "config"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "enso.toml"), `# a comment\n[project]\nname = "${name}"\n`);
+  fs.writeFileSync(
+    path.join(dir, "config", "engine.toml"),
+    `[engine]\nmodules = [${modules.map((m) => `"${m}"`).join(", ")}]\n`,
+  );
+}
+
+test("lists projects in the folder and recents elsewhere", () => {
+  const root = scratch();
+  const folder = path.join(root, "projects");
+  fakeProject(path.join(folder, "b"), "Beta", ["audio"]);
+  fakeProject(path.join(folder, "a"), "Alpha", ["audio", "pulse"]);
+  fs.mkdirSync(path.join(folder, "not-a-project"));
+  fakeProject(path.join(root, "elsewhere"), "Elsewhere", []);
+  const gone = path.join(root, "deleted");
+
+  const list = projects.listProjects(folder, [path.join(root, "elsewhere"), gone, path.join(folder, "a")]);
+  assert.deepStrictEqual(
+    list.map((p) => [p.name, p.exists, p.modules]),
+    [
+      ["Alpha", true, ["audio", "pulse"]],
+      ["Beta", true, ["audio"]],
+      ["deleted", false, []],
+      ["Elsewhere", true, []],
+    ],
+  );
+  // A missing projects folder is just empty.
+  assert.deepStrictEqual(projects.listProjects(path.join(root, "nope"), []), []);
+  fs.rmSync(root, { recursive: true });
+});
+
+test("names and folders", () => {
+  assert.strictEqual(projects.slug("My Show!"), "my-show");
+  assert.strictEqual(projects.slug("  "), "enso-project");
+  assert.strictEqual(projects.resolveFolder(""), projects.defaultProjectsFolder());
+  assert.strictEqual(projects.resolveFolder("~/x"), path.join(os.homedir(), "x"));
+  assert.strictEqual(projects.resolveFolder("/abs"), "/abs");
+});
+
+const source = path.resolve(__dirname, "..", "..", "..");
+
+test("links a project to enso, never by a path in its files", () => {
+  const root = scratch();
+  const dir = path.join(root, "show");
+  fakeProject(dir, "Show", []);
+  assert.strictEqual(projects.ensoSourceOf(dir), null); // not linked yet
+  projects.linkEnso(dir, source);
+  assert.strictEqual(projects.ensoSourceOf(dir), fs.realpathSync(source));
+  projects.linkEnso(dir, source); // relinking replaces the link
+  assert.strictEqual(projects.ensoSourceOf(dir), fs.realpathSync(source));
+  assert.throws(() => projects.linkEnso(dir, root), /isn't the enso source/);
+  // A real folder in the way is never replaced.
+  fs.unlinkSync(path.join(dir, projects.ENSO_LINK));
+  fs.mkdirSync(path.join(dir, projects.ENSO_LINK));
+  assert.throws(() => projects.linkEnso(dir, source), /real folder/);
+  // Removing the project removes the link, not enso.
+  fs.rmdirSync(path.join(dir, projects.ENSO_LINK));
+  projects.linkEnso(dir, source);
+  fs.rmSync(root, { recursive: true });
+  assert.ok(projects.isEnsoSource(source));
+});
+
+test("creates a project with enso's tool", { skip: process.env.ENSO_TEST_CREATE !== "1" }, async () => {
+  assert.ok(projects.isEnsoSource(source), `${source} should be the enso repository`);
+  const root = scratch();
+  const dir = path.join(root, "new-show");
+  await projects.createProject({ source, dir, name: "New Show" });
+  assert.ok(projects.isProject(dir));
+  const described = projects.describe(dir);
+  assert.strictEqual(described.name, "New Show");
+  assert.deepStrictEqual(described.modules, ["audio", "pulse"]);
+  // Linked to this enso; no file in it names this machine's folders.
+  assert.strictEqual(projects.ensoSourceOf(dir), fs.realpathSync(source));
+  assert.ok(fs.existsSync(path.join(dir, projects.WORKSPACE_FILE)));
+  const walk = (d) =>
+    fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.name === projects.ENSO_LINK ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)],
+    );
+  for (const file of walk(dir)) {
+    const text = fs.readFileSync(file, "utf8");
+    assert.ok(!text.includes(fs.realpathSync(source)), `${file} names the enso folder`);
+    assert.ok(!text.includes(os.homedir()), `${file} names the home folder`);
+  }
+  // Not over an existing one: the tool's error comes through.
+  await assert.rejects(projects.createProject({ source, dir, name: "Again" }), /isn't empty/);
+  fs.rmSync(root, { recursive: true });
+});
+
+test("refuses a folder that isn't enso", async () => {
+  await assert.rejects(projects.createProject({ source: os.tmpdir(), dir: "x", name: "x" }), /isn't the enso source/);
+});

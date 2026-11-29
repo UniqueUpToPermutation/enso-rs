@@ -1,0 +1,156 @@
+# Design: the engine, modules and projects
+
+**Status:** first slice implemented in `crates/enso-engine` (see
+[enso-engine.md](../agents/enso-engine.md)). Builds on
+[blocks.md](blocks.md): the engine described here *hosts* the block
+platform's `Engine` and its workstreams.
+
+**Owner's brief (2026-11-28):** Build the core engine in a module-based
+fashion. Audio, visual, etc. are each a module; on startup the modules
+configure the engine's workstreams as they want. Every workstream
+generally runs on its own thread; for now those threads run the compute
+graphs, later a thread pool does and the workstream threads (except
+audio) only control. An enso **project** is a folder with `config/`
+(TOML configuring the engine, e.g. which modules to create), `content/`
+(textures, sounds, ...) and `crates/` (crates unique to the project). The
+VS Code extension becomes `enso-vscode`, with a projects page to see
+existing projects and create new ones.
+
+**Owner's choices (2026-11-28):** a project is a **Cargo workspace** (its
+binary links enso and the project's crates and registers their modules);
+the projects page lists a **projects folder** (`enso.projectsFolder`,
+default `~/enso-projects`) **plus recently opened projects**; the
+extension **and** the app-side crate are renamed `enso-vscode`.
+
+## 1. Projects
+
+```
+my-show/
+├── enso.toml          [project] name = "My Show"   (marks the folder)
+├── Cargo.toml         [workspace] members = ["crates/*"], exclude = [".enso"];
+│                      enso as path = ".enso/crates/..." (relative)
+├── Cargo.lock         copied from enso at creation (same versions)
+├── .enso              link to this machine's enso source (git-ignored)
+├── enso.code-workspace  the project + .enso, for VS Code
+├── config/engine.toml which modules, in order, and their settings
+├── content/           assets, found by modules via cx.content_dir()
+└── crates/
+    ├── app/           main() { enso_engine::main(registry) }
+    └── pulse/         an example module, to copy
+```
+
+- **Why a Cargo workspace:** Rust has no stable ABI, so loading project
+  code as plugins (dylibs) is fragile and unsafe. Linking it statically is
+  normal Rust: the compiler checks everything, and running a project is
+  `cargo run -p app`. Hot-reloading project code is a later question.
+- **No project file names a path on the machine** (owner, 2026-11-29).
+  enso isn't published, so a project depends on it by path, but only by
+  the relative path `.enso/...`. `.enso` is a git-ignored link (symlink, or
+  a junction on Windows) to the machine's enso checkout, made by
+  `enso-project link` or the extension. A clone on another machine, or a
+  moved checkout, just needs relinking. Where enso is gets found at run
+  time (`--enso`, `ENSO_SOURCE`, the tool's own location), never compiled
+  in.
+- **The template lives in Rust** (`crates/enso-engine/template/`,
+  compiled in), and the extension creates projects by running
+  `enso-project new`, so the format is defined in one place. The example
+  module's source is compiled by enso's tests.
+
+## 2. `config/engine.toml`
+
+```toml
+[engine]
+modules = ["audio", "pulse"]   # created and configured in this order
+update_rate = 30               # host updates per second
+
+[modules.audio]                # one module instance, named "audio";
+kind = "audio"                 # optional: the kind defaults to the name
+device = "default"
+
+[vscode]
+address = "127.0.0.1:7878"     # "off" to not connect; ENSO_VSCODE overrides
+```
+
+- The **list gives the order**, because modules may connect to earlier
+  modules' mailboxes while configuring. Sections are named instances, so
+  a kind can appear twice (two output windows, say) with `kind = ...`.
+- Typos are errors (`deny_unknown_fields`), except that a module's own
+  settings are checked by the module. A section not listed is warned
+  about and ignored: an easy way to switch a module off.
+
+## 3. Modules
+
+```rust
+pub trait Module {
+    fn configure(&mut self, cx: &mut Configure) -> Result<(), ModuleError>; // add workstreams, link mail
+    fn start(&mut self, cx: &mut Context) -> Result<(), ModuleError>;        // devices
+    fn update(&mut self, cx: &mut Context);                                  // housekeeping, ~30 Hz
+    fn stop(&mut self);
+}
+```
+
+- **One shared block `Engine`** (`Arc<Mutex<Engine>>`) for all modules, so
+  mailboxes connect across modules and inspection sees everything. Only
+  control-side work locks it (configuration, rebuilds, knob settings, host
+  updates); stepping never does, since each runner owns its graph and gets
+  changes through the lock-free command queues.
+- **`Configure::add_workstream(label, ws, Schedule::Thread { rate })`**:
+  the runtime gives the workstream a thread once every module is
+  configured. A module that steps a workstream itself (audio, from the
+  sound card's callback) takes the runner out of the engine instead.
+- **Registry:** kinds by name; `Registry::builtin()` has `audio`; a
+  project's `app` adds its own (`pulse::register(&mut registry)`).
+- **Failures are contained:** a module that can't be created, configured
+  or started is logged, listed by `Runtime::failed()`, and left out; the
+  others run. A show shouldn't fail to start because the second screen is
+  unplugged.
+- **Visual:** not a module yet. Rendering doesn't run on blocks yet (the
+  app's main thread owns the window and calls the renderer). It becomes a
+  module once a render workstream exists (blocks.md §8: the sim publishes
+  `RenderWorld` through a `Latest` mailbox); the window must stay on the
+  main thread on some platforms, so its schedule will be "main thread".
+
+## 4. Threads
+
+```
+host thread (main): module start/update, engine.collect_garbage, VS Code snapshots
+├── enso:pulse/pulse   step at 60 Hz, Tick context { index, period, time }
+├── enso:sim/sim       ...
+└── sound card thread  steps the audio workstream (not a runtime thread)
+```
+
+- **Now:** one thread per scheduled workstream, stepping its whole graph
+  at a fixed rate (sleep until the next deadline; if far behind, skip
+  ahead rather than burst).
+- **Later (owner):** a thread pool runs the graphs (blocks.md §3: blocks
+  whose inputs are ready run in parallel), and the workstream threads
+  only *control*: decide when a step happens, hand work to the pool, wait.
+  The audio workstream keeps its own real-time thread. Blocks don't
+  change; `Schedule` grows (e.g. `Pool { rate }`, `MainThread`).
+- **Shutdown:** dropping the `Runtime` halts and joins the threads (each
+  finishes its step), then stops modules in reverse order. Ctrl-C ends
+  the process without that for now (no signal handling yet).
+
+## 5. The VS Code extension (`tools/enso-vscode`)
+
+- **Projects page** (*enso: Show Projects*): a new-project form (name,
+  folder, defaulting to the projects folder) and the projects found (open,
+  open in new window, run, reveal, forget). **Projects view** in the enso
+  sidebar; *enso: New Project…* also in **File → New File…**.
+- **Inspection** as before: running engines connect and show their
+  workstreams and graphs (a project's app connects under the project's
+  name).
+
+## 6. Open questions
+
+1. **Live reconfiguration:** reload `engine.toml` while running (add or
+   remove modules), or only on restart?
+2. **Module dependencies and links in config:** should `engine.toml` wire
+   mailboxes between modules (by path), or do modules find each other in
+   code?
+3. **Content:** a content-server workstream (blocks.md §9) reading
+   `content/`, with hot reload?
+4. **Shipping a project:** a release build bundling `content/`; enso from
+   crates.io or git instead of a path.
+5. **The `enso` app:** become a project host (its patch editor a UI
+   module) or stay a standalone tool?

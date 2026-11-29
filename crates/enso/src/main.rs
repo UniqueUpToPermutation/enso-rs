@@ -3,9 +3,9 @@
 //! Run with:   cargo run -p enso
 //!             cargo run -p enso -- "audio output name"
 //!
-//! With the VS Code extension (`tools/vscode-enso`) running, the app
-//! connects to it and shows its block graph there. `ENSO_REMOTE=host:port`
-//! changes where it looks (default `127.0.0.1:7878`); `ENSO_REMOTE=off`
+//! With the VS Code extension (`tools/enso-vscode`) running, the app
+//! connects to it and shows its block graph there. `ENSO_VSCODE=host:port`
+//! changes where it looks (default `127.0.0.1:7878`); `ENSO_VSCODE=off`
 //! turns it off.
 //!
 //! Right-click the background to add nodes, right-click a node to remove
@@ -19,7 +19,7 @@ use eframe::egui;
 use enso_audio::{AudioConfig, AudioEngine, AudioStream, BlockAudioEngine, MidiSender, OutputDevice, Stats};
 use enso_core::{Clock, MidiEvent};
 use enso_io::midi::MidiInputs;
-use enso_remote::{RemoteClient, Status};
+use enso_vscode::{RemoteClient, Status};
 use enso_ui::{MidiPort, PatchEditor};
 
 fn main() -> eframe::Result {
@@ -86,7 +86,7 @@ impl Enso {
         let mut inputs = MidiInputs::new(clock, MidiForward(audio.midi_sender()));
         inputs.refresh();
 
-        let remote = enso_remote::address_from_env().map(RemoteClient::connect);
+        let remote = enso_vscode::address_from_env().map(RemoteClient::connect);
 
         Self {
             clock,
@@ -171,7 +171,7 @@ impl Enso {
                     Status::Connected => ui.label("VS Code: connected"),
                     Status::Connecting(_) => ui.weak("VS Code: not connected"),
                 }
-                .on_hover_text(format!("Inspection host at {} (set ENSO_REMOTE to change)", remote.address()));
+                .on_hover_text(format!("Inspection host at {} (set ENSO_VSCODE to change)", remote.address()));
             }
             if let Some(err) = self.editor.error() {
                 ui.separator();

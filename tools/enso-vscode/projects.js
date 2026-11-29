@@ -1,0 +1,200 @@
+// @ts-check
+// enso projects on disk: finding them, describing them, creating them.
+// No `vscode` import, so it's testable with plain Node (`npm test`).
+//
+// A project is a folder with an `enso.toml` (layout: crates/enso-engine/
+// src/project.rs). Creating one runs enso's own tool (`enso-project new`,
+// in crates/enso-engine) so the template lives in one place, in Rust.
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const MANIFEST = "enso.toml";
+const ENGINE_CONFIG = path.join("config", "engine.toml");
+
+/** The default place for projects: ~/enso-projects. */
+function defaultProjectsFolder() {
+  return path.join(os.homedir(), "enso-projects");
+}
+
+/** `~/x` → home + x; empty → the default folder. */
+function resolveFolder(folder) {
+  if (!folder || !folder.trim()) return defaultProjectsFolder();
+  const f = folder.trim();
+  return f === "~" || f.startsWith("~/") || f.startsWith("~\\") ? path.join(os.homedir(), f.slice(1)) : f;
+}
+
+function isProject(dir) {
+  try {
+    return fs.statSync(path.join(dir, MANIFEST)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the page shows about a project. Display only: the files are read
+ * loosely (a TOML parser isn't worth a dependency here); the engine is
+ * what checks them properly.
+ * @param {string} dir
+ */
+function describe(dir) {
+  const read = (file) => {
+    try {
+      return fs.readFileSync(path.join(dir, file), "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const manifest = read(MANIFEST);
+  const engine = read(ENGINE_CONFIG) || "";
+  const name = manifest && /^\s*name\s*=\s*"([^"]*)"/m.exec(manifest);
+  const list = /^\s*modules\s*=\s*\[([^\]]*)\]/m.exec(engine);
+  const modules = list ? [...list[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]) : [];
+  let modified = 0;
+  try {
+    modified = fs.statSync(path.join(dir, MANIFEST)).mtimeMs;
+  } catch {}
+  return {
+    path: dir,
+    name: name ? name[1] : path.basename(dir),
+    modules,
+    exists: manifest !== null,
+    /** Its `.enso` link leads to an enso source folder on this machine. */
+    linked: manifest !== null && ensoSourceOf(dir) !== null,
+    modified,
+  };
+}
+
+/**
+ * Projects directly inside `folder`, plus `recents` (paths) elsewhere.
+ * Missing recents are listed with `exists: false` so they can be removed.
+ * @param {string} folder @param {string[]} recents
+ */
+function listProjects(folder, recents = []) {
+  const found = new Map();
+  let entries = [];
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch {}
+  for (const entry of entries) {
+    const dir = path.join(folder, entry.name);
+    if (entry.isDirectory() && isProject(dir)) found.set(path.resolve(dir), describe(dir));
+  }
+  for (const recent of recents) {
+    const key = path.resolve(recent);
+    if (!found.has(key)) found.set(key, describe(recent));
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A folder name from a project name: "My Show!" → "my-show". */
+function slug(name) {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "enso-project"
+  );
+}
+
+/** Whether `dir` is the enso source folder (it has the engine crate). */
+function isEnsoSource(dir) {
+  try {
+    return fs.statSync(path.join(dir, "crates", "enso-engine", "Cargo.toml")).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Create a project by running `enso-project new` from the enso source
+ * folder. Resolves when done; rejects with the tool's error output.
+ * `onOutput` gets cargo's progress (first use compiles the tool).
+ * @param {{source: string, dir: string, name: string, cargo?: string, onOutput?: (text: string) => void}} o
+ */
+function createProject({ source, dir, name, cargo = "cargo", onOutput = () => {} }) {
+  return new Promise((resolve, reject) => {
+    if (!isEnsoSource(source)) {
+      reject(new Error(`${source} isn't the enso source folder (no crates/enso-engine)`));
+      return;
+    }
+    const args = ["run", "-q", "-p", "enso-engine", "--bin", "enso-project", "--", "new", dir, "--name", name, "--enso", source];
+    const child = spawn(cargo, args, { cwd: source, shell: false });
+    let errors = "";
+    child.stdout.on("data", (d) => onOutput(String(d)));
+    child.stderr.on("data", (d) => {
+      errors += d;
+      onOutput(String(d));
+    });
+    child.on("error", (err) => reject(new Error(`couldn't run cargo: ${err.message}`)));
+    child.on("close", (code) => {
+      if (code === 0 && isProject(dir)) resolve(dir);
+      else {
+        const line = errors.split("\n").reverse().find((l) => l.startsWith("error"));
+        reject(new Error(line ? line.replace(/^error:\s*/, "") : `enso-project exited with ${code}`));
+      }
+    });
+  });
+}
+
+/** The link inside a project to this machine's enso source folder. */
+const ENSO_LINK = ".enso";
+
+/**
+ * The enso source folder a project is linked to (its `.enso` link,
+ * resolved), or null if the link is missing or leads elsewhere. Projects
+ * never name enso's location in their files; the link is per machine.
+ * @param {string} dir
+ */
+function ensoSourceOf(dir) {
+  try {
+    const source = fs.realpathSync(path.join(dir, ENSO_LINK));
+    return isEnsoSource(source) ? source : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Point a project's `.enso` link at `source` (an enso source folder),
+ * replacing an old link but never a real folder. A junction on Windows
+ * (no special rights needed), a symlink elsewhere.
+ * @param {string} dir @param {string} source
+ */
+function linkEnso(dir, source) {
+  if (!isEnsoSource(source)) throw new Error(`${source} isn't the enso source folder (no crates/enso-engine)`);
+  if (!isProject(dir)) throw new Error(`${dir} isn't an enso project (no ${MANIFEST})`);
+  const link = path.join(dir, ENSO_LINK);
+  let existing = null;
+  try {
+    existing = fs.lstatSync(link);
+  } catch {}
+  if (existing) {
+    if (!existing.isSymbolicLink()) throw new Error(`${link} is a real folder, not a link; move it away first`);
+    fs.unlinkSync(link);
+  }
+  fs.symlinkSync(fs.realpathSync(source), link, "junction");
+}
+
+/** The workspace file a project opens with in a window of its own. */
+const WORKSPACE_FILE = "enso.code-workspace";
+
+module.exports = {
+  WORKSPACE_FILE,
+  ENSO_LINK,
+  ensoSourceOf,
+  linkEnso,
+  MANIFEST,
+  defaultProjectsFolder,
+  resolveFolder,
+  isProject,
+  describe,
+  listProjects,
+  slug,
+  isEnsoSource,
+  createProject,
+};

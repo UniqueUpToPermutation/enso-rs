@@ -1,0 +1,25 @@
+# The project is a Cargo workspace: its own crates (crates/*) plus enso.
+# enso is reached through `.enso`, a git-ignored link to this machine's
+# enso source folder (made by `enso-project link`, or the enso VS Code
+# extension when it opens the project), so no path here is a machine's.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Needed for the link: Cargo makes path dependencies inside a workspace's
+# folder members of that workspace, so without this, enso's crates would
+# be adopted into this one (and fail to find their own workspace settings).
+exclude = [".enso"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.dependencies]
+enso-engine = { path = ".enso/crates/enso-engine" }
+enso-block = { path = ".enso/crates/enso-block" }
+serde = { version = "1", features = ["derive"] }
+
+# Optimise dependencies even in debug builds (audio and graphics code is
+# painfully slow unoptimised), while the project's own crates build fast.
+[profile.dev.package."*"]
+opt-level = 3

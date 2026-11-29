@@ -1,7 +1,7 @@
 //! [`GraphView`]: draws an engine's compute graph (an
 //! [`EngineGraph`](enso_protocol::EngineGraph)) read-only, for inspection.
 //!
-//! Used by the VS Code extension's webview (`enso-inspector`, compiled to
+//! Used by the VS Code extension's webview (`enso-webview`, compiled to
 //! WebAssembly), and usable in the app itself. It only needs the wire
 //! types, never the engine, which is what lets it run in a browser.
 //!

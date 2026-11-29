@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use enso_block::{BlockId, BuildError, Engine, EngineError, EngineSnapshot, InterfaceId, Key, Workstream, WorkstreamId};
@@ -89,7 +89,11 @@ struct Node {
 ///   [`render`](Self::render) computes it offline.
 pub struct BlockAudioEngine {
     config: AudioConfig,
-    engine: Engine,
+    /// The block engine this audio workstream lives in: its own, or one
+    /// shared with other modules (`enso-engine`). Locked only on control
+    /// threads (the UI, the engine host), never by the audio callback,
+    /// which owns the stepping side.
+    engine: Arc<Mutex<Engine>>,
     workstream: WorkstreamId,
     /// Until `start` moves it to the audio thread.
     driver: Option<AudioDriver>,
@@ -109,16 +113,25 @@ impl BlockAudioEngine {
     /// An engine with no nodes. For a sound card, use its
     /// [`OutputDevice::audio_config`].
     pub fn new(config: AudioConfig) -> Self {
+        Self::in_engine(config, Arc::new(Mutex::new(Engine::new())), "audio")
+    }
+
+    /// Like [`new`](Self::new), adding the audio workstream (labelled
+    /// `label`) to a block engine shared with others, so their workstreams
+    /// can exchange mail with it and inspection sees them all. The audio
+    /// thread never locks `engine`.
+    pub fn in_engine(config: AudioConfig, engine: Arc<Mutex<Engine>>, label: &str) -> Self {
         let applied = PatchSpec::default();
         let workstream =
             Workstream::build_realtime(PatchRoot::new(config, applied.clone())).expect("an empty patch always builds");
-        let mut engine = Engine::new();
-        let id = engine.add("audio", workstream);
-        let root = engine.root::<PatchRoot>(id).expect("just added");
-        let inbox = engine.get(root.source).expect("built").input;
-        let output = engine.get(root.output).expect("built").input;
-        let mail = engine.sender(inbox).expect("the root exposes its MIDI source");
-        let driver = AudioDriver::new(engine.take(id).expect("just added"), output, config);
+        let mut guard = lock(&engine);
+        let id = guard.add(label, workstream);
+        let root = guard.root::<PatchRoot>(id).expect("just added");
+        let inbox = guard.get(root.source).expect("built").input;
+        let output = guard.get(root.output).expect("built").input;
+        let mail = guard.sender(inbox).expect("the root exposes its MIDI source");
+        let driver = AudioDriver::new(guard.take(id).expect("just added"), output, config);
+        drop(guard);
         Self {
             config,
             stats: driver.stats(),
@@ -163,24 +176,33 @@ impl BlockAudioEngine {
     ///
     /// [`submit`]: AudioEngine::submit
     pub fn collect_garbage(&mut self) {
-        self.engine.collect_garbage();
+        self.engine().collect_garbage();
     }
 
     /// The block engine's structure (workstreams, blocks, links), for
-    /// inspection tools like the VS Code extension (`enso-remote`). Plain
+    /// inspection tools like the VS Code extension (`enso-vscode`). Plain
     /// data; allocates, so take one only when [`revision`](Self::revision)
     /// moved.
     ///
     /// Deliberately not on [`AudioEngine`]: it shows this implementation's
     /// blocks, which the trait hides.
     pub fn snapshot(&self) -> EngineSnapshot {
-        self.engine.snapshot()
+        self.engine().snapshot()
     }
 
     /// Changes whenever the block structure does (a node or wire change
     /// that rebuilt the tree). Cheap.
     pub fn revision(&self) -> u64 {
-        self.engine.revision()
+        self.engine().revision()
+    }
+
+    /// The audio workstream's ID in its block engine.
+    pub fn workstream(&self) -> WorkstreamId {
+        self.workstream
+    }
+
+    fn engine(&self) -> MutexGuard<'_, Engine> {
+        lock(&self.engine)
     }
 
     /// The block tree the world describes.
@@ -228,7 +250,10 @@ impl BlockAudioEngine {
         {
             return Err(AudioError::Patch(why.clone()));
         }
-        match self.engine.rebuild(self.workstream, PatchRoot::new(self.config, spec.clone())) {
+        // Bound first: a guard in a `match` scrutinee would stay locked
+        // (and borrow `self`) for the whole match.
+        let rebuilt = self.engine().rebuild(self.workstream, PatchRoot::new(self.config, spec.clone()));
+        match rebuilt {
             Ok(()) => {
                 self.applied = spec;
                 self.failed = None;
@@ -253,7 +278,7 @@ impl BlockAudioEngine {
             }
             let input = InterfaceId { block: node.block, key: setting.param.0 };
             let result = match setting.value {
-                ParamValue::F32(value) => self.engine.set_id(input, value),
+                ParamValue::F32(value) => self.engine().set_id(input, value),
             };
             // On error (the node's block isn't built yet because its rebuild
             // failed or is waiting, or the queue is full), try again at the
@@ -316,11 +341,18 @@ impl AudioEngine for BlockAudioEngine {
     fn submit(&mut self, world: &AudioWorld) -> Result<(), AudioError> {
         let wiring = self.apply_wiring(world);
         self.apply_params(world);
-        self.engine.collect_garbage();
+        self.engine().collect_garbage();
         wiring
     }
 
     fn stats(&self) -> Stats {
         self.stats.read()
     }
+}
+
+/// Lock the shared engine. A thread that panicked while holding it leaves
+/// it usable (control-side data only), so poisoning is ignored: the show
+/// goes on.
+fn lock(engine: &Mutex<Engine>) -> MutexGuard<'_, Engine> {
+    engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

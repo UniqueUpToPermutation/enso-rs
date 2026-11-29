@@ -128,6 +128,13 @@ any thread ◀──StatsHandle (atomics)─────────────
 
 ## Using it (see `examples/play.rs`)
 
+`BlockAudioEngine::new` makes its own block `Engine`;
+`BlockAudioEngine::in_engine(config, Arc<Mutex<Engine>>, label)` adds the
+audio workstream to a shared one instead (the `audio` module of
+`enso-engine` does this, so other modules can mail it and inspection sees
+it). The engine is locked only on control threads (`submit`, `snapshot`),
+never by the audio callback.
+
 ```rust
 let mut audio = BlockAudioEngine::new(device.audio_config());
 let synth = audio.create_node(&NodeDesc::TestSynth)?;

@@ -1,0 +1,222 @@
+{
+  "name": "enso-vscode",
+  "displayName": "enso",
+  "description": "enso in VS Code: create and open enso projects, and inspect a running engine's workstreams and compute graph.",
+  "version": "0.1.0",
+  "publisher": "enso",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Debuggers",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test/",
+    "package": "npx --yes @vscode/vsce@3.2.2 package --allow-missing-repository --skip-license --out enso-vscode.vsix"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "enso.showProjects",
+        "title": "Show Projects",
+        "category": "enso",
+        "icon": "$(home)"
+      },
+      {
+        "command": "enso.newProject",
+        "title": "New Project\u2026",
+        "category": "enso",
+        "icon": "$(add)",
+        "shortTitle": "enso Project"
+      },
+      {
+        "command": "enso.openProject",
+        "title": "Add Project to Workspace\u2026",
+        "category": "enso",
+        "icon": "$(root-folder-opened)"
+      },
+      {
+        "command": "enso.openProjectInNewWindow",
+        "title": "Open Project in New Window\u2026",
+        "category": "enso",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "enso.removeProjectFromWorkspace",
+        "title": "Remove Project from Workspace",
+        "category": "enso",
+        "icon": "$(close)"
+      },
+      {
+        "command": "enso.runProject",
+        "title": "Run Project",
+        "category": "enso",
+        "icon": "$(play)"
+      },
+      {
+        "command": "enso.linkProject",
+        "title": "Link Project to enso on This Machine\u2026",
+        "category": "enso",
+        "icon": "$(link)"
+      },
+      {
+        "command": "enso.showGraph",
+        "title": "Show Compute Graph",
+        "category": "enso",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "enso.restartServer",
+        "title": "Restart Inspection Server",
+        "category": "enso"
+      },
+      {
+        "command": "enso.clearDisconnected",
+        "title": "Forget Disconnected Sessions",
+        "category": "enso",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "enso.selectBlock",
+        "title": "Show Block in Graph",
+        "category": "enso"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "enso",
+          "title": "enso",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "enso": [
+        {
+          "id": "enso.projects",
+          "name": "Projects"
+        },
+        {
+          "id": "enso.sessions",
+          "name": "Workstreams"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "enso.projects",
+        "contents": "No enso projects yet.\n[New Project](command:enso.newProject)\n[Show Projects Page](command:enso.showProjects)"
+      },
+      {
+        "view": "enso.sessions",
+        "contents": "Waiting for enso to connect.\nRun `cargo run -p enso` (or `cargo run -p enso-vscode --example demo`) in this workspace; it connects to the port in the `enso.port` setting."
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "enso.newProject",
+          "when": "view == enso.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "enso.showProjects",
+          "when": "view == enso.projects",
+          "group": "navigation@2"
+        },
+        {
+          "command": "enso.clearDisconnected",
+          "when": "view == enso.sessions",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "enso.showGraph",
+          "when": "view == enso.sessions && viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "enso.runProject",
+          "when": "view == enso.projects && viewItem =~ /^project/",
+          "group": "inline"
+        },
+        {
+          "command": "enso.openProjectInNewWindow",
+          "when": "view == enso.projects && viewItem =~ /^project/",
+          "group": "1_open"
+        },
+        {
+          "command": "enso.removeProjectFromWorkspace",
+          "when": "view == enso.projects && viewItem == project.inWorkspace",
+          "group": "1_open"
+        },
+        {
+          "command": "enso.linkProject",
+          "when": "view == enso.projects && viewItem =~ /^project/",
+          "group": "2_link"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "enso.selectBlock",
+          "when": "false"
+        },
+        {
+          "command": "enso.removeProjectFromWorkspace",
+          "when": "false"
+        }
+      ],
+      "file/newFile": [
+        {
+          "command": "enso.newProject",
+          "group": "enso"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "enso",
+      "properties": {
+        "enso.port": {
+          "type": "number",
+          "default": 7878,
+          "description": "Port the inspection server listens on. enso connects to it (set ENSO_VSCODE=127.0.0.1:<port> for enso if you change it)."
+        },
+        "enso.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Address to listen on. Keep it on loopback unless enso runs on another machine: anyone who can reach it can see the engine's structure."
+        },
+        "enso.openGraphOnConnect": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the compute graph when enso connects."
+        },
+        "enso.projectsFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Where new projects go, and where the projects page looks for existing ones. Empty: `~/enso-projects`."
+        },
+        "enso.sourceFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "This machine's enso source folder (the repository with `crates/enso-engine`): what new projects, and projects without a working `.enso` link, are linked to. Empty: an open workspace folder that is enso, or you'll be asked."
+        },
+        "enso.addSourceToWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "When an enso project is in the workspace, also add the enso source folder it's linked to (its `.enso` link), so enso's code and tasks are at hand."
+        }
+      }
+    }
+  }
+}

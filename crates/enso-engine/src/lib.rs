@@ -1,0 +1,74 @@
+//! # enso-engine
+//!
+//! The engine an enso **project** runs: built from **modules** (audio,
+//! visuals, the project's own), each of which sets up workstreams in one
+//! shared block engine at startup.
+//!
+//! ```text
+//!  config/engine.toml ──▶ Registry ──▶ modules ──configure──▶ shared enso_block::Engine
+//!   modules = [...]        (kinds)        │                     │ workstreams
+//!                                         │ start / update      ▼
+//!                                         │                  one thread each (Schedule::Thread),
+//!                                         ▼                  or the device's (audio)
+//!                                      host thread: updates, garbage, → VS Code
+//! ```
+//!
+//! - [`Project`]: the folder (`enso.toml`, `config/`, `content/`,
+//!   `crates/`); [`create_project`] makes one from the template.
+//! - [`Module`]: configure → start → update → stop, all on the host
+//!   thread. Workstreams added with [`Configure::add_workstream`] each get
+//!   a thread. (Later, a thread pool runs the graphs and these threads
+//!   only control them; the audio workstream stays on the device's
+//!   thread.)
+//! - [`Registry`]: module kinds by name; [`Registry::builtin`] has
+//!   `audio`. A project's app registers its own and calls [`main`].
+//! - [`Runtime`]: does all of the above and connects to the VS Code
+//!   extension (`enso-vscode`), which shows every workstream's graph.
+
+mod module;
+pub mod modules;
+mod project;
+mod runtime;
+mod template;
+
+use std::{path::PathBuf, process::ExitCode};
+
+pub use module::{Configure, Context, Module, ModuleError, Registry, Schedule};
+pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, ProjectError, Settings};
+pub use runtime::{ModuleFailure, Runtime, StopHandle, Tick};
+pub use template::{
+    CreateError, ENSO_LINK, SOURCE_VAR, create_project, find_enso_source, is_enso_source, link_enso, linked_enso,
+};
+
+/// The environment variable naming the project folder to run.
+pub const PROJECT_VAR: &str = "ENSO_PROJECT";
+
+/// Run a project until the process is stopped (Ctrl-C): the `main` of a
+/// project's `app` crate.
+///
+/// The project is the folder given as the first argument, else
+/// `ENSO_PROJECT`, else the one containing the current directory (so
+/// `cargo run -p app` works from anywhere in the project).
+pub fn main(registry: Registry) -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let start = std::env::args_os()
+        .nth(1)
+        .or_else(|| std::env::var_os(PROJECT_VAR))
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let project = match Project::find(&start) {
+        Ok(project) => project,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    log::info!("{}: starting ({})", project.name(), project.root().display());
+    let runtime = Runtime::start(project, &registry);
+    for failure in runtime.failed() {
+        eprintln!("warning: module {:?} isn't running: {}", failure.module, failure.error);
+    }
+    runtime.run();
+    ExitCode::SUCCESS
+}

@@ -4,7 +4,7 @@
 //! workspace instead of shell scripts, so they work the same on every OS.
 
 mod golden;
-mod inspector;
+mod webview;
 
 use std::process::ExitCode;
 
@@ -17,8 +17,8 @@ commands:
   golden accept <name>…  accept the new rendering(s) of the named examples
   golden accept --all    accept every failing example
   golden clean           delete leftover .actual.png / .diff.png files
-  inspector              build the VS Code graph viewer (WebAssembly) into
-                         tools/vscode-enso/media/inspector
+  webview                build the VS Code graph viewer (WebAssembly) into
+                         tools/enso-vscode/media/webview
 ";
 
 fn main() -> ExitCode {
@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         ["golden"] | ["golden", "review"] => golden::review(),
         ["golden", "accept", names @ ..] if !names.is_empty() => golden::accept(names),
         ["golden", "clean"] => golden::clean(),
-        ["inspector"] => inspector::build(),
+        ["webview"] => webview::build(),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;

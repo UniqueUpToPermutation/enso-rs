@@ -21,7 +21,7 @@ enso-block = { path = "crates/enso-block" }
 enso-block-derive = { path = "crates/enso-block-derive" }
 enso-visual = { path = "crates/enso-visual" }
 enso-ui = { path = "crates/enso-ui" }
-enso-remote = { path = "crates/enso-remote" }
+enso-vscode = { path = "crates/enso-vscode" }
 enso-protocol = { path = "crates/enso-protocol" }
 # Vendored and ported to egui 0.37 (see third_party/README.md).
 egui-snarl = { path = "third_party/egui-snarl" }
@@ -59,10 +59,12 @@ crossbeam-queue = "0.3"
 uuid = { version = "1", features = ["v4", "v5"] }
 # Audio devices on every desktop OS (WASAPI, CoreAudio, ALSA/PipeWire).
 cpal = "0.18"
-# The VS Code inspection protocol (enso-remote): newline-delimited JSON.
+# The VS Code inspection protocol (enso-vscode): newline-delimited JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# WebAssembly (enso-inspector, the VS Code graph view). wasm-bindgen is
+# Project and engine configuration files (enso-engine).
+toml = "1"
+# WebAssembly (enso-webview, the VS Code graph view). wasm-bindgen is
 # pinned exactly: the `wasm-bindgen` CLI that post-processes the .wasm
 # must be the same version (`cargo install wasm-bindgen-cli --version ...`).
 wasm-bindgen = "=0.2.130"
@@ -82,7 +84,7 @@ opt-level = 3
 [profile.release]
 debug = true # keep symbols so release builds can be profiled
 
-# The WebAssembly graph viewer (`cargo xtask inspector`): small and fast to
+# The WebAssembly graph viewer (`cargo xtask webview`): small and fast to
 # load in a webview, so no debug info, and optimised for size.
 [profile.wasm]
 inherits = "release"

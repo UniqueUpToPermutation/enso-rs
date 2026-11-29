@@ -1,0 +1,12 @@
+//! The project's binary. `cargo run -p app` (from anywhere in the project)
+//! starts the engine with the modules listed in `config/engine.toml`.
+//!
+//! The registry is what config can ask for: enso's built-in modules plus
+//! this project's own. Add a module crate to the workspace, depend on it
+//! here, and register it.
+
+fn main() -> std::process::ExitCode {
+    let mut registry = enso_engine::Registry::builtin();
+    pulse::register(&mut registry);
+    enso_engine::main(registry)
+}

@@ -10,19 +10,27 @@ enso/
 │   ├── enso-audio/   AudioEngine trait over a block workstream, cpal output  ← exists
 │   ├── enso-plugin/  (planned) VST3 hosting behind a safe API; plugins become audio nodes
 │   ├── enso-visual/  wgpu renderer                                  ← exists
-│   ├── enso-engine/  bevy_ecs world + systems; bridges io/audio/visual
+│   ├── enso-engine/  modules (audio, ...), projects, runtime threads; hosts the block Engine  ← exists
+│   │                 (the ECS, our own per design/blocks.md §8, comes later)
 │   ├── enso-ui/      egui panels: PatchEditor (egui-snarl), GraphView  ← exists
 │   ├── enso-protocol/ inspection wire types (serde only, builds for wasm)  ← exists
-│   ├── enso-remote/  client: sends Engine snapshots to VS Code over TCP  ← exists
-│   ├── enso-inspector/ GraphView as a WebAssembly app for the extension's webview  ← exists
+│   ├── enso-vscode/  client: sends Engine snapshots to the VS Code extension over TCP  ← exists
+│   ├── enso-webview/ GraphView as a WebAssembly app for the extension's webview  ← exists
 │   └── enso/         binary: eframe app, owns the window + main loop, wires everything  ← exists
-├── tools/vscode-enso/ VS Code extension (plain JS) hosting enso-inspector
+├── tools/enso-vscode/ VS Code extension (plain JS): projects, inspection (hosts enso-webview)
 └── third_party/      vendored crates ported to our egui version
 ```
 
 Dependencies only point downward: `enso` → `enso-engine`/`enso-ui` →
 `enso-audio`/`enso-visual`/`enso-io` → `enso-core`. Lower crates never know
 about the ECS.
+
+## Engine and projects
+
+Projects (Cargo workspaces with `config/`, `content/`, `crates/`) run on
+`enso-engine`: modules named in `config/engine.toml` configure one shared
+block `Engine`; each scheduled workstream gets a thread. See
+[design/engine.md](../design/engine.md).
 
 ## Threads and data flow
 

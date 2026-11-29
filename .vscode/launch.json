@@ -6,13 +6,13 @@
     {
       // Builds the WebAssembly viewer, then opens a second VS Code window
       // ("Extension Development Host") on this repo with the extension
-      // loaded from tools/vscode-enso (no install needed). Then run the
+      // loaded from tools/enso-vscode (no install needed). Then run the
       // task "enso: run remote demo" or "enso: run app" to connect.
       "name": "Run enso extension",
       "type": "extensionHost",
       "request": "launch",
-      "preLaunchTask": "enso: build inspector (wasm)",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}/tools/vscode-enso", "${workspaceFolder}"]
+      "preLaunchTask": "enso: build webview (wasm)",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}/tools/enso-vscode", "${workspaceFolder}"]
     },
     {
       "name": "Debug static_mesh",

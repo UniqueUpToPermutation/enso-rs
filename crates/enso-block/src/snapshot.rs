@@ -1,5 +1,5 @@
 //! [`EngineSnapshot`]: a plain-data picture of an engine's structure, for
-//! inspection tools (the VS Code extension, through `enso-remote`).
+//! inspection tools (the VS Code extension, through `enso-vscode`).
 //!
 //! Taken on the control side ([`Engine::snapshot`](crate::Engine::snapshot)),
 //! so it works while the workstreams step on other threads, and never

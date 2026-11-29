@@ -213,6 +213,50 @@ shared.) Agent's choices, pending owner review:
   with the glow (WebGL2) renderer; the extension itself is plain JS (no
   build step) because VS Code only runs JavaScript.
 
+**2026-11-28: The engine is modules configuring one shared block engine;
+a project is a Cargo workspace.** (Owner's brief and choices in
+[design/engine.md](../design/engine.md): modules configure workstreams at
+startup, one thread per workstream for now, a thread pool later; project
+= `config/`, `content/`, `crates/`; Cargo workspace; projects folder plus
+recents; extension and crate renamed `enso-vscode`.) Agent's choices,
+pending owner review:
+- **`enso-engine` is the module host**, not the ECS (the name was
+  reserved for "bevy_ecs world + systems" before decision 17; our ECS will
+  be its own crate or module).
+- **One `Arc<Mutex<Engine>>`**, locked only on control threads.
+  `BlockAudioEngine::in_engine` joins it, which puts `enso_block::Engine`
+  in enso-audio's public API: the price of modules sharing an engine.
+- **Order from `engine.modules`**, settings from `[modules.<name>]`
+  (named instances, `kind` defaults to the name), typos are errors.
+- **Failed modules are left out, not fatal.**
+- **The template lives in Rust** and the extension calls `enso-project
+  new`, so the project format has one definition; the example module is
+  compiled by enso's tests. enso is linked by path; enso's `Cargo.lock` is
+  copied in.
+- **No `visual` module yet**: rendering isn't on blocks. Not faked.
+
+**2026-11-28: Projects open in the current workspace; the extension
+installs into an `enso` profile.** (Owner asked for projects to open in
+the current workspace rather than a new window, and for the extension's
+installation to be local to the enso repository.) VS Code can't install
+per folder, so a profile associated with the folder is the mechanism;
+created by the owner (copying Default, to keep other extensions), then
+`code --profile enso --install-extension`. Projects are appended as
+workspace folders so the first folder, and the extension host, stay put.
+
+**2026-11-29: No hardcoded paths: projects reach enso through a
+git-ignored `.enso` link.** (Owner: "make sure there is never a hardcoded
+path anywhere".) Projects had enso's absolute path in `Cargo.toml` and
+the tool had it compiled in (`env!("CARGO_MANIFEST_DIR")`). Cargo can't
+read dependency paths from variables, so a machine-local link carries
+the location instead; `exclude = [".enso"]` keeps Cargo from adopting
+enso's crates into the project's workspace. Rejected: a git dependency
+patched locally (Cargo fetches the git source regardless, so offline
+builds fail and the repo must be reachable). `env!("CARGO_MANIFEST_DIR")`
+stays only in build-time tools that use it in place and never write it
+anywhere (xtask, golden-image tests, enso-visual examples): it's Cargo
+telling the code where the crate is in this checkout.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

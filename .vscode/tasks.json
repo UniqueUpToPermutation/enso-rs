@@ -28,34 +28,48 @@
       "group": { "kind": "build", "isDefault": true }
     },
 
-    // ---- the VS Code extension (tools/vscode-enso) ----
+    // ---- the VS Code extension (tools/enso-vscode) ----
     {
       // The WebAssembly graph viewer the extension's webview runs.
-      "label": "enso: build inspector (wasm)",
+      "label": "enso: build webview (wasm)",
       "type": "shell",
       "command": "cargo",
-      "args": ["xtask", "inspector"],
+      "args": ["xtask", "webview"],
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
     {
       "label": "enso: package extension (.vsix)",
-      "dependsOn": "enso: build inspector (wasm)",
+      "dependsOn": "enso: build webview (wasm)",
       "type": "shell",
       "command": "npm",
       "args": ["run", "package"],
-      "options": { "cwd": "${workspaceFolder}/tools/vscode-enso" },
+      "options": { "cwd": "${workspaceFolder}/tools/enso-vscode" },
       "problemMatcher": [],
       "group": "build"
     },
     {
-      // Builds, packages and installs into this VS Code; then run
+      // Builds, packages and installs into the VS Code profile "enso" only,
+      // so the extension is there in windows using that profile (this
+      // folder, once associated) and nowhere else. The profile must exist:
+      // "Profiles: New Profile…", name it enso, copy from Default (to keep
+      // your other extensions), use it for this window. Then run
       // "Developer: Reload Window".
-      "label": "enso: install extension",
+      "label": "enso: install extension (enso profile)",
+      "dependsOn": "enso: package extension (.vsix)",
+      "type": "shell",
+      // A script, so a missing profile gets instructions, not just an error.
+      "command": "node",
+      "args": ["${workspaceFolder}/tools/enso-vscode/scripts/install.js", "enso"],
+      "problemMatcher": []
+    },
+    {
+      // Everywhere (the Default profile), if you'd rather have it in every window.
+      "label": "enso: install extension (all windows)",
       "dependsOn": "enso: package extension (.vsix)",
       "type": "shell",
       "command": "code",
-      "args": ["--install-extension", "${workspaceFolder}/tools/vscode-enso/vscode-enso.vsix", "--force"],
+      "args": ["--install-extension", "${workspaceFolder}/tools/enso-vscode/enso-vscode.vsix", "--force"],
       "problemMatcher": []
     },
     {
@@ -63,7 +77,7 @@
       "label": "enso: run remote demo",
       "type": "shell",
       "command": "cargo",
-      "args": ["run", "-p", "enso-remote", "--example", "demo"],
+      "args": ["run", "-p", "enso-vscode", "--example", "demo"],
       "problemMatcher": ["$rustc"]
     },
     {

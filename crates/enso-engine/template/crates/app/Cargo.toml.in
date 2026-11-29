@@ -1,0 +1,10 @@
+[package]
+name = "app"
+description = "The project's binary: creates the engine from config/engine.toml."
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+enso-engine.workspace = true
+pulse = { path = "../pulse" }

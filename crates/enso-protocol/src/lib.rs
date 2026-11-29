@@ -3,9 +3,9 @@
 //! The wire protocol between enso (the client) and an inspection host
 //! (the VS Code extension). Plain serde types and nothing else, so it
 //! builds everywhere, including WebAssembly: the app sends these and the
-//! extension's graph view (`enso-inspector`, in a webview) reads them.
-//! Specified in `docs/agents/enso-remote.md`;
-//! keep that page and `tools/vscode-enso` in step with this file.
+//! extension's graph view (`enso-webview`, in a webview) reads them.
+//! Specified in `docs/agents/enso-vscode.md`;
+//! keep that page and `tools/enso-vscode` in step with this file.
 //!
 //! One JSON object per line (UTF-8, `\n`-terminated), each with a `type`
 //! field. Unknown types and unknown fields are ignored on both sides, so
@@ -116,7 +116,7 @@ pub struct EngineMailLink {
 mod tests {
     use super::*;
 
-    /// The JSON shape the extension relies on (docs/agents/enso-remote.md).
+    /// The JSON shape the extension relies on (docs/agents/enso-vscode.md).
     #[test]
     fn wire_shape() {
         let hello = ClientMessage::Hello { protocol: 1, app: "enso".into(), pid: 7 };
