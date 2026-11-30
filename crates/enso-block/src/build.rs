@@ -127,6 +127,8 @@ pub(crate) struct PortEntry {
     pub kind: InterfaceKind,
     pub type_id: TypeId,
     pub type_name: &'static str,
+    /// What the type is made of, if it can say (`Describe`).
+    pub schema: Option<enso_core::TypeDesc>,
     pub merge: MergeMode,
     /// For merging inputs.
     pub clear: Option<ClearFn>,
@@ -464,6 +466,16 @@ impl Registrar<'_> {
     /// Keep `port` (this block's own, or one a child exposes) out of this
     /// block's dictionary. This block can still link it; its parent can't
     /// see it.
+    /// Record what `port` carries, for inspection tools. `#[derive(Ports)]`
+    /// calls this for every port whose type implements
+    /// [`Describe`](crate::Describe).
+    #[doc(hidden)]
+    pub fn describe(&mut self, port: impl PortHandle, desc: Option<enso_core::TypeDesc>) {
+        if let Some(Some(entry)) = self.build.ports.get_mut(port.port_index() as usize) {
+            entry.schema = desc;
+        }
+    }
+
     pub fn private(&mut self, port: impl PortHandle) {
         let port = port.port_index();
         self.build.block_mut(self.block).hidden.push(port);
@@ -527,6 +539,7 @@ impl PortEntry {
             kind,
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
+            schema: None,
             merge: MergeMode::Single,
             clear: None,
             merge_fn: None,

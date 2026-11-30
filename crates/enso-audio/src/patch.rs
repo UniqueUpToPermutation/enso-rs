@@ -1,6 +1,13 @@
 //! The block tree behind [`BlockAudioEngine`](crate::BlockAudioEngine):
-//! [`PatchRoot`], a *data-defined* composite (design §6) built from a
-//! [`PatchSpec`] and rebuilt whenever the spec changes.
+//!
+//! ```text
+//! audio  Audio        the workstream's root: links the patch to the output
+//! ├─ patch  Patch     data-defined (design §6) from a PatchSpec: MIDI source + nodes
+//! └─ output AudioOut  what the device plays; sums everything linked to it
+//! ```
+//!
+//! The whole tree is rebuilt whenever the spec changes; blocks keep their
+//! state, since their IDs derive from the root's, which stays.
 
 use enso_block::{Block, BlockId, Child, InterfaceId, Key, LinkError, Linker, Ports, Registrar};
 
@@ -14,7 +21,7 @@ use crate::{
 pub(crate) enum Endpoint {
     /// An interface of a node's block.
     Pin(BlockId, Key),
-    /// The root's [`AudioOut`].
+    /// The [`AudioOut`] (a sibling of the patch, under the root).
     Speakers,
 }
 
@@ -25,27 +32,63 @@ pub(crate) struct PatchSpec {
     pub wires: Vec<(Endpoint, Endpoint)>,
 }
 
-/// A [`MidiSource`] (where live MIDI enters), an [`AudioOut`] (what the
-/// device plays), and the spec's nodes, wired as the spec says.
+/// The audio workstream's root. Does no processing itself: it holds the
+/// patch and the single output, and links the patch's speaker wires to
+/// the output (a parent links its children, decision 8).
 #[derive(Ports)]
-pub(crate) struct PatchRoot {
+pub(crate) struct Audio {
+    config: AudioConfig,
+    spec: PatchSpec,
+    /// Node interfaces wired to the speakers (taken out of the spec: the
+    /// patch doesn't own the output).
+    speakers: Vec<Endpoint>,
+    #[child(init = Patch::new(self.config, std::mem::take(&mut self.spec)))]
+    pub patch: Child<Patch>,
+    #[child(init = AudioOut::new(self.config))]
+    pub output: Child<AudioOut>,
+}
+
+impl Audio {
+    pub fn new(config: AudioConfig, mut spec: PatchSpec) -> Self {
+        let (speakers, wires) = spec.wires.into_iter().partition(|(_, to)| *to == Endpoint::Speakers);
+        spec.wires = wires;
+        let speakers = speakers.into_iter().map(|(from, _)| from).collect();
+        Self { config, spec, speakers, patch: Child::default(), output: Child::default() }
+    }
+}
+
+impl Block for Audio {
+    fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
+        // The nodes' interfaces float up through the patch, so they can be
+        // linked from here by ID (decision 14).
+        let output = InterfaceId { block: l.id_of(self.output), key: Key::named("input") };
+        for &from in &self.speakers {
+            let Endpoint::Pin(block, key) = from else { continue };
+            l.connect_ids(InterfaceId { block, key }, output)?;
+        }
+        Ok(())
+    }
+}
+
+/// A [`MidiSource`] (where live MIDI enters) and the spec's nodes, wired
+/// as the spec says. Its speaker wires are the root's to make.
+#[derive(Ports)]
+pub(crate) struct Patch {
     config: AudioConfig,
     spec: PatchSpec,
     #[child]
     pub source: Child<MidiSource>,
-    #[child(init = AudioOut::new(self.config))]
-    pub output: Child<AudioOut>,
     /// "MIDI in" nodes: fed from `source`.
     filters: Vec<Child<MidiFilter>>,
 }
 
-impl PatchRoot {
+impl Patch {
     pub fn new(config: AudioConfig, spec: PatchSpec) -> Self {
-        Self { config, spec, source: Child::default(), output: Child::default(), filters: Vec::new() }
+        Self { config, spec, source: Child::default(), filters: Vec::new() }
     }
 }
 
-impl Block for PatchRoot {
+impl Block for Patch {
     fn register(&mut self, r: &mut Registrar) {
         let config = self.config;
         for &(id, desc) in &self.spec.nodes {
@@ -67,13 +110,10 @@ impl Block for PatchRoot {
         for &filter in &self.filters {
             l.connect(l[self.source].out, l[filter].input)?;
         }
-        let speakers = InterfaceId { block: l.id_of(self.output), key: Key::named("input") };
-        let resolve = |end: Endpoint| match end {
-            Endpoint::Pin(block, key) => InterfaceId { block, key },
-            Endpoint::Speakers => speakers,
-        };
         for &(from, to) in &self.spec.wires {
-            l.connect_ids(resolve(from), resolve(to))?;
+            // Speaker wires were taken out by `Audio::new`.
+            let (Endpoint::Pin(fb, fk), Endpoint::Pin(tb, tk)) = (from, to) else { continue };
+            l.connect_ids(InterfaceId { block: fb, key: fk }, InterfaceId { block: tb, key: tk })?;
         }
         Ok(())
     }

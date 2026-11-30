@@ -35,7 +35,7 @@
 mod client;
 mod convert;
 
-pub use convert::{block_id, graph, interface_id};
+pub use convert::{block_id, graph, interface_id, schema};
 /// The wire protocol (a re-export, so users of the client needn't depend
 /// on `enso-protocol` themselves).
 pub use enso_protocol as protocol;

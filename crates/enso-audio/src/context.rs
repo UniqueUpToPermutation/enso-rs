@@ -62,7 +62,8 @@ impl AudioContext {
 }
 
 /// A MIDI message placed in a step, as it flows between audio blocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Describe`: shown field by field in the VS Code graph view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, enso_block::Describe)]
 pub struct BlockEvent {
     /// When it happens (keeps merged streams in order).
     pub time: Timestamp,

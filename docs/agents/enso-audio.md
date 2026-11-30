@@ -43,11 +43,15 @@ ALSA/PipeWire). Nothing in the engine is OS-specific; keep it that way.
     (batched into one rebuild).
   - `start(device, clock)` moves the driver to the device;
     `render(out, channels, now)` steps it offline (tests, no device).
-- `patch.rs` (private): `PatchRoot`, the data-defined composite: fixed
-  `MidiSource` and `AudioOut` children, one `child_with_id(node's random
-  BlockId)` per node, "MIDI in" nodes are `MidiFilter`s fed from the
-  source, wires via `connect_ids` (`Endpoint::Speakers` → the `AudioOut`
-  input).
+- `patch.rs` (private): the root `Audio` (the workstream, shown as
+  `audio`) has two children, `patch: Patch` and `output: AudioOut` (sums
+  its inputs; the device plays it), and links speaker wires
+  (`Endpoint::Speakers`, split out of the spec in `Audio::new`) from the
+  patch's floated-up node outputs to the output by ID. `Patch` is the
+  data-defined composite: a fixed
+  `MidiSource` child, one `child_with_id(node's random BlockId)` per
+  node, "MIDI in" nodes are `MidiFilter`s fed from the source, node-to-node
+  wires via `connect_ids`.
 - Live MIDI bypasses ticks (`MidiSender` → `MidiSource` inbox) for
   latency. A future **sequencer will be a node** (on the audio thread), not
   something that feeds the world per tick (owner, 2026-11-22).
@@ -57,7 +61,7 @@ ALSA/PipeWire). Nothing in the engine is OS-specific; keep it that way.
 1. The block in `src/blocks/` (knobs as `In<f32>` with `DEFAULT_*`
    consts, state as `#[state]`).
 2. A `NodeDesc` variant and its `title`/`inputs`/`outputs`/`params` (names
-   = field names) in `node.rs`; an arm in `PatchRoot::register`.
+   = field names) in `node.rs`; an arm in `Patch::register`.
 3. Use it in `tests/no_alloc.rs`; add it to the editor's `MENU`.
 
 ## Shape (underneath)

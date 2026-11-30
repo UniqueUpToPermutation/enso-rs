@@ -98,6 +98,45 @@ pub struct InterfaceNode {
     pub merge: String,
     pub exposed: bool,
     pub knob: bool,
+    /// What the type is made of, if it says (`Describe`). Missing from
+    /// older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<TypeSchema>,
+}
+
+/// A type's structure, for showing it as a tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypeSchema {
+    /// The full Rust type name.
+    pub name: String,
+    /// `value` (no parts), `struct`, `enum`, `list` or `unknown` (not
+    /// described).
+    pub kind: String,
+    /// A struct's fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldSchema>,
+    /// An enum's variants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<VariantSchema>,
+    /// A list's item type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Box<TypeSchema>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldSchema {
+    /// `0`, `1`, ... for tuple fields.
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeSchema,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VariantSchema {
+    pub name: String,
+    /// Empty for a unit variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldSchema>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,5 +164,26 @@ mod tests {
         assert_eq!(request, HostMessage::RequestSnapshot);
         let future: HostMessage = serde_json::from_str(r#"{"type":"select_block","id":"x"}"#).unwrap();
         assert_eq!(future, HostMessage::Unknown);
+    }
+
+    /// Interfaces from engines without schemas still parse; schemas travel
+    /// compactly (empty parts left out).
+    #[test]
+    fn schemas_are_optional_and_compact() {
+        let old = r#"{"id":"a","label":"in","path":"in","kind":"in","type_name":"f32","merge":"single","exposed":true,"knob":false}"#;
+        let node: InterfaceNode = serde_json::from_str(old).unwrap();
+        assert_eq!(node.schema, None);
+
+        let value = TypeSchema { name: "u8".into(), kind: "value".into(), fields: vec![], variants: vec![], item: None };
+        let note = TypeSchema {
+            name: "Note".into(),
+            kind: "struct".into(),
+            fields: vec![FieldSchema { name: "key".into(), ty: value }],
+            variants: vec![],
+            item: None,
+        };
+        let json = serde_json::to_string(&note).unwrap();
+        assert_eq!(json, r#"{"name":"Note","kind":"struct","fields":[{"name":"key","type":{"name":"u8","kind":"value"}}]}"#);
+        assert_eq!(serde_json::from_str::<TypeSchema>(&json).unwrap(), note);
     }
 }

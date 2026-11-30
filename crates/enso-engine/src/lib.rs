@@ -33,9 +33,9 @@ mod template;
 
 use std::{path::PathBuf, process::ExitCode};
 
-pub use module::{Configure, Context, Module, ModuleError, Registry, Schedule};
+pub use module::{Configure, Context, HostLoop, Module, ModuleError, Registry, Schedule};
 pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, ProjectError, Settings};
-pub use runtime::{ModuleFailure, Runtime, StopHandle, Tick};
+pub use runtime::{Host, ModuleFailure, Runtime, StopHandle, Tick};
 pub use template::{
     CreateError, ENSO_LINK, SOURCE_VAR, create_project, find_enso_source, is_enso_source, link_enso, linked_enso,
 };

@@ -286,11 +286,16 @@ class SessionTree {
     }
     if (parent.kind === "session") {
       return graph.workstreams.map((ws) => {
+        // A workstream is shown as its root block, which carries its name.
+        const root = ws.blocks.find((b) => b.id === ws.root);
         const item = new vscode.TreeItem(ws.label, vscode.TreeItemCollapsibleState.Collapsed);
-        item.description = `${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
+        const type = root ? `${shortType(root.type_name)} · ` : "";
+        item.description = `${type}${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
         item.iconPath = new vscode.ThemeIcon(ws.realtime ? "pulse" : "server-process");
         item.id = `${parent.session.id}/${ws.id}/${graph.revision}`;
-        const root = ws.blocks.find((b) => b.id === ws.root);
+        if (root) {
+          item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [parent.session, root.id] };
+        }
         return Object.assign(item, { session: parent.session, ws, block: root, kind: "workstream" });
       });
     }

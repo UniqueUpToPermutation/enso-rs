@@ -257,6 +257,42 @@ stays only in build-time tools that use it in place and never write it
 anywhere (xtask, golden-image tests, enso-visual examples): it's Cargo
 telling the code where the crate is in this checkout.
 
+**2026-11-29: A `winit` module in enso-ui, on the `ui` workstream; input
+in enso's own types.** (Owner: a winit module running on the ui
+workstream, forwarding mouse and keyboard events, a default module; not
+winit's types for the events; the winit code in enso-ui, enso-core never
+depending on it.)
+- **Input types in `enso_core::input`** (`Key` named like W3C
+  `KeyboardEvent.code`, by position; `MouseButton`, `ScrollDelta`,
+  `Modifiers`, window events), translated at the edge like MIDI. All but
+  `TextEvent` are `Copy`, so real-time workstreams may take them.
+- **The host thread runs winit's event loop**, through a generic
+  `Module::host_loop` hook (`HostLoop`, `Host`) in enso-engine: macOS,
+  iOS and the web require the main thread, and the runtime mustn't
+  depend on winit. At most one module may take the loop.
+- **The `ui` workstream steps right after input arrives** (and at least
+  `rate` times a second), so the ui adds no tick of latency.
+- **Other modules find the outboxes by the root's type** (`find`), in
+  their `configure`; so `winit` is listed first.
+- **"Default" = in the template**, registered by the app with
+  `enso_ui::register`: `Registry::builtin()` (enso-engine) can't name it
+  without a dependency cycle (enso-ui → enso-engine). enso-ui's `winit`
+  feature keeps it out of the WebAssembly build.
+- **`exit_on_close` (default true)**; synthetic key presses on focus are
+  dropped, synthetic releases kept (no stuck notes). An event loop that
+  can't be made (no display, off the main thread: winit panics there,
+  caught) fails the module, not the show.
+
+**2026-11-30: Type structure in the graph view through `Describe`.**
+(Owner: an expandable drop-down showing an event's fields; the
+structure, not live values, for now.) Rust has no runtime reflection, so
+a trait records it: `Describe` in `enso_core::describe` (plain data, no
+dependencies, so enso-core describes its own types by hand), derived
+elsewhere with `#[derive(Describe)]`. The `Ports` derive captures it per
+port by autoref specialization, so no port type has to implement it.
+Rejected: `bevy_reflect`/`facet`/`serde_reflection` (a dependency in
+enso-core, more machinery than needed).
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

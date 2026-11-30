@@ -1,5 +1,8 @@
-//! egui panels for enso.
+//! enso's user interface: the window and egui panels.
 //!
+//! * [`winit`] (feature `winit`, on by default): the engine module that
+//!   opens the window and forwards keyboard, mouse and window events on
+//!   the `ui` workstream. A project's app adds it with [`register`].
 //! * [`PatchEditor`] (feature `patch-editor`, on by default): the audio
 //!   patch as a node graph (egui-snarl), applied to any
 //!   [`AudioEngine`](enso_audio::AudioEngine): it creates and destroys
@@ -12,7 +15,17 @@
 mod graph_view;
 #[cfg(feature = "patch-editor")]
 mod patch_editor;
+#[cfg(feature = "winit")]
+pub mod winit;
 
 pub use graph_view::{GraphView, short_type};
 #[cfg(feature = "patch-editor")]
 pub use patch_editor::{MidiPort, PatchEditor, PatchNode};
+
+/// Make enso-ui's engine modules available to `config/engine.toml`:
+/// `winit`. A project's app calls this next to
+/// `enso_engine::Registry::builtin()`.
+#[cfg(feature = "winit")]
+pub fn register(registry: &mut enso_engine::Registry) {
+    registry.add("winit", |settings| Ok(Box::new(winit::WinitModule::new(settings.parse()?))));
+}

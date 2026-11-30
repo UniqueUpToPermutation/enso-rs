@@ -1,6 +1,9 @@
 //! `#[derive(Ports)]`: generates `enso_block::Ports::register_ports` from a
 //! block struct's annotated fields. Documented on the re-export,
 //! `enso_block::Ports`.
+//!
+//! `#[derive(Describe)]`: generates `enso_block::Describe` (what a type is
+//! made of, for inspection). Documented on the re-export.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
@@ -122,7 +125,20 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         };
         let private = port.private.then(|| quote_spanned! {*span=> r.private(self.#ident); });
-        quote! { #register #private }
+        // What the port carries, if its type can say (see
+        // `enso_core::describe`: autoref specialization picks `Describe` when
+        // implemented, else nothing). Not for children.
+        let describe = (!matches!(port.kind, Kind::Child { .. })).then(|| {
+            quote_spanned! {*span=>
+                {
+                    #[allow(unused_imports)]
+                    use ::enso_block::describe::{ViaDescribe as _, ViaUnknown as _};
+                    let desc = (&&::enso_block::describe_port(&self.#ident)).port_desc();
+                    r.describe(self.#ident, desc);
+                }
+            }
+        });
+        quote! { #register #private #describe }
     });
 
     // On a rebuild, `#[state]` fields move over from the running instance.
@@ -255,4 +271,67 @@ fn outer_type_name(ty: &Type) -> Option<String> {
         Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,
     }
+}
+
+#[proc_macro_derive(Describe)]
+pub fn derive_describe(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_describe(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// `Field { name, ty }` for each of `fields`; tuple fields are named `0`,
+/// `1`, ... Field types that don't implement `Describe` are named only.
+fn describe_fields(fields: &Fields) -> Tokens {
+    let fields = fields.iter().enumerate().map(|(n, field)| {
+        let name = match &field.ident {
+            Some(ident) => LitStr::new(&ident.to_string(), ident.span()),
+            None => LitStr::new(&n.to_string(), field.span()),
+        };
+        let ty = &field.ty;
+        quote! {
+            ::enso_block::describe::Field {
+                name: #name,
+                ty: (&&::enso_block::describe::Probe::<#ty>::new()).type_desc(depth),
+            }
+        }
+    });
+    quote! { ::std::vec![#(#fields),*] }
+}
+
+fn expand_describe(input: &DeriveInput) -> syn::Result<Tokens> {
+    let shape = match &input.data {
+        Data::Struct(data) => {
+            let fields = describe_fields(&data.fields);
+            quote! { ::enso_block::describe::Shape::Struct(#fields) }
+        }
+        Data::Enum(data) => {
+            let variants = data.variants.iter().map(|variant| {
+                let name = LitStr::new(&variant.ident.to_string(), variant.ident.span());
+                let fields = describe_fields(&variant.fields);
+                quote! { ::enso_block::describe::Variant { name: #name, fields: #fields } }
+            });
+            quote! { ::enso_block::describe::Shape::Enum(::std::vec![#(#variants),*]) }
+        }
+        Data::Union(_) => return Err(syn::Error::new(input.span(), "#[derive(Describe)] works on structs and enums")),
+    };
+    // Generic parameters must be describable too, so `Wrapper<KeyEvent>`
+    // shows the key event's fields.
+    let mut generics = input.generics.clone();
+    for param in generics.type_params_mut() {
+        param.bounds.push(syn::parse_quote!(::enso_block::Describe));
+    }
+    let ident = &input.ident;
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics ::enso_block::Describe for #ident #type_generics #where_clause {
+            fn shape(depth: u8) -> ::enso_block::describe::Shape {
+                #[allow(unused_imports)]
+                use ::enso_block::describe::{ViaDescribe as _, ViaUnknown as _};
+                #shape
+            }
+        }
+    })
 }

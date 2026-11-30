@@ -213,6 +213,32 @@ handle!(
     Child
 );
 
+/// The value type of a port or mailbox handle (`In<T>` → `T`).
+#[doc(hidden)]
+pub trait PortValue {
+    type Value;
+}
+
+impl<T> PortValue for In<T> {
+    type Value = T;
+}
+impl<T> PortValue for Out<T> {
+    type Value = T;
+}
+impl<T> PortValue for Inbox<T> {
+    type Value = T;
+}
+impl<T> PortValue for Outbox<T> {
+    type Value = T;
+}
+
+/// What `#[derive(Ports)]` probes for a [`Describe`](crate::Describe)
+/// impl (see `enso_core::describe`).
+#[doc(hidden)]
+pub fn describe_port<H: PortValue>(_port: &H) -> enso_core::describe::Probe<H::Value> {
+    enso_core::describe::Probe::new()
+}
+
 /// Any interface handle (port or mailbox), for [`Registrar::private`] and
 /// [`Registrar::alias`].
 pub trait PortHandle {

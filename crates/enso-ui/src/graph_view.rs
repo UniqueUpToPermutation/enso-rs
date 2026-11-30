@@ -20,7 +20,7 @@ use egui::{
     epaint::{CubicBezierShape, Hsva},
     pos2, vec2,
 };
-use enso_protocol::{BlockNode, EngineGraph, InterfaceNode};
+use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema};
 
 // Layout metrics, in scene units (pixels at zoom 1).
 const HEADER: f32 = 38.0;
@@ -199,19 +199,18 @@ impl GraphView {
         }
     }
 
-    /// Every workstream's block tree. Clicking a block selects it.
+    /// Every workstream's block tree, each shown as its root (which carries
+    /// the workstream's name). Clicking a block selects it.
     pub fn show_tree(&mut self, ui: &mut Ui) {
         let Some(graph) = &self.graph else { return };
         let mut select = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for ws in &graph.workstreams {
                 let blocks: HashMap<&str, &BlockNode> = ws.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-                let header = format!("{}{}", ws.label, if ws.realtime { " · real-time" } else { "" });
-                egui::CollapsingHeader::new(header).id_salt(ws.id).default_open(true).show(ui, |ui| {
-                    if let Some(root) = blocks.get(ws.root.as_str()) {
-                        tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select);
-                    }
-                });
+                if let Some(root) = blocks.get(ws.root.as_str()) {
+                    let suffix = if ws.realtime { " · real-time" } else { "" };
+                    tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select, suffix);
+                }
             }
         });
         if let Some(id) = select {
@@ -244,56 +243,256 @@ impl GraphView {
             row("children", block.children.len().to_string());
             row("id", block.id.clone());
         });
-        if !block.interfaces.is_empty() {
-            ui.add_space(8.0);
-            ui.strong("Interfaces");
-            egui::Grid::new("interfaces").num_columns(3).striped(true).show(ui, |ui| {
-                for i in &block.interfaces {
-                    ui.label(format!("{} {}", kind_symbol(&i.kind), i.label)).on_hover_text(interface_tooltip(i));
-                    ui.weak(short_type(&i.type_name));
-                    let mut flags = Vec::new();
-                    if i.knob {
-                        flags.push("knob");
-                    }
-                    if i.merge != "single" {
-                        flags.push(i.merge.as_str());
-                    }
-                    if !i.exposed {
-                        flags.push("private");
-                    }
-                    ui.weak(flags.join(", "));
-                    ui.end_row();
-                }
-            });
-        }
-        let names: HashMap<&str, &str> = graph
+        let (inputs, outputs): (Vec<&InterfaceNode>, Vec<&InterfaceNode>) =
+            block.interfaces.iter().partition(|i| is_input(&i.kind));
+        interface_table(ui, "Input Interfaces", &inputs);
+        interface_table(ui, "Output Interfaces", &outputs);
+
+        // Interface ID → (workstream, path, type), across every workstream:
+        // links may end in another one.
+        let names: HashMap<&str, (&str, &str, &str)> = graph
             .workstreams
             .iter()
-            .flat_map(|w| &w.blocks)
-            .flat_map(|b| &b.interfaces)
-            .map(|i| (i.id.as_str(), i.path.as_str()))
+            .flat_map(|w| w.blocks.iter().map(move |b| (w, b)))
+            .flat_map(|(w, b)| b.interfaces.iter().map(move |i| (w, i)))
+            .map(|(w, i)| (i.id.as_str(), (w.label.as_str(), i.path.as_str(), i.type_name.as_str())))
             .collect();
         let own = |id: &str| block.interfaces.iter().any(|i| i.id == id);
-        let links: Vec<String> = ws
+        let links: Vec<(EdgeKind, &str, Option<&str>)> = ws
             .links
             .iter()
-            .chain(&ws.mail_links)
-            .map(|l| (l.from.as_str(), Some(l.to.as_str())))
-            .chain(graph.mail_links.iter().map(|l| (l.from.as_str(), l.to.as_deref())))
-            .filter(|(from, to)| own(from) || to.is_some_and(own))
-            .map(|(from, to)| {
-                let name = |id: &str| names.get(id).copied().unwrap_or("?").to_owned();
-                format!("{} → {}", name(from), to.map_or("(host listener)".to_owned(), name))
-            })
+            .map(|l| (EdgeKind::Port, l.from.as_str(), Some(l.to.as_str())))
+            .chain(ws.mail_links.iter().map(|l| (EdgeKind::Mail, l.from.as_str(), Some(l.to.as_str()))))
+            .chain(graph.mail_links.iter().map(|l| (EdgeKind::Engine, l.from.as_str(), l.to.as_deref())))
+            .filter(|(_, from, to)| own(from) || to.is_some_and(own))
             .collect();
         if !links.is_empty() {
             ui.add_space(8.0);
             ui.strong("Links");
-            for link in links {
-                ui.label(link);
+            for (kind, from, to) in links {
+                let from = names.get(from).copied();
+                // The output on one line, the input it feeds on the next.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    path_chips(ui, from);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let color = match kind {
+                        EdgeKind::Port => type_color(from.map_or("", |(_, _, t)| t)),
+                        EdgeKind::Mail => ui.visuals().weak_text_color(),
+                        EdgeKind::Engine => ui.visuals().selection.stroke.color,
+                    };
+                    let tip = match kind {
+                        EdgeKind::Port => "port link: same step, sets the order",
+                        EdgeKind::Mail => "mailbox link: delivered next step",
+                        EdgeKind::Engine => "mailbox link between workstreams",
+                    };
+                    arrow(ui, color, kind != EdgeKind::Port).on_hover_text(tip);
+                    match to {
+                        Some(to) => path_chips(ui, names.get(to).copied()),
+                        None => {
+                            ui.label(egui::RichText::new("host listener").italics().weak());
+                        }
+                    }
+                });
+                ui.add_space(6.0);
             }
         }
     }
+}
+
+/// A block's interfaces of one direction (nothing if none). One row each;
+/// a type that says what it's made of (`Describe`) opens into its fields.
+fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode]) {
+    if interfaces.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.strong(heading);
+    for i in interfaces {
+        let mut flags = Vec::new();
+        if i.knob {
+            flags.push("knob");
+        }
+        if i.merge != "single" {
+            flags.push(i.merge.as_str());
+        }
+        if !i.exposed {
+            flags.push("private");
+        }
+        let mut text = egui::text::LayoutJob::default();
+        let style = ui.style();
+        let strong = egui::TextFormat::simple(egui::TextStyle::Body.resolve(style), ui.visuals().text_color());
+        let weak = egui::TextFormat::simple(egui::TextStyle::Body.resolve(style), ui.visuals().weak_text_color());
+        text.append(&format!("{} {}", kind_symbol(&i.kind), i.label), 0.0, strong);
+        text.append(&short_type(&i.type_name), 10.0, weak.clone());
+        if !flags.is_empty() {
+            text.append(&flags.join(", "), 10.0, weak);
+        }
+        match i.schema.as_ref().filter(|s| has_parts(s)) {
+            Some(schema) => {
+                let header = egui::CollapsingHeader::new(text).id_salt(("schema", &i.id)).show(ui, |ui| {
+                    schema_tree(ui, schema, &i.id);
+                });
+                header.header_response.on_hover_text(interface_tooltip(i));
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    // Line up with the headers' text, past their arrow.
+                    ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+                    ui.label(text).on_hover_text(interface_tooltip(i));
+                });
+            }
+        }
+    }
+}
+
+/// Whether a type has anything to open: fields, variants, list items.
+fn has_parts(schema: &TypeSchema) -> bool {
+    match schema.kind.as_str() {
+        "struct" => !schema.fields.is_empty(),
+        "enum" => !schema.variants.is_empty(),
+        "list" => schema.item.is_some(),
+        _ => false,
+    }
+}
+
+/// A type's parts, as rows that open into their own parts. `path` keeps
+/// each row's open/closed state apart.
+fn schema_tree(ui: &mut Ui, schema: &TypeSchema, path: &str) {
+    match schema.kind.as_str() {
+        "struct" => {
+            for field in &schema.fields {
+                field_row(ui, field, path);
+            }
+        }
+        "list" => {
+            if let Some(item) = &schema.item {
+                let each = FieldSchema { name: "each".into(), ty: (**item).clone() };
+                field_row(ui, &each, path);
+            }
+        }
+        "enum" => {
+            // All unit variants (a key, a button): one wrapped line.
+            if schema.variants.iter().all(|v| v.fields.is_empty()) {
+                ui.label(egui::RichText::new(format!("one of ({})", schema.variants.len())).weak());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for v in &schema.variants {
+                        ui.label(egui::RichText::new(&v.name).monospace().small());
+                    }
+                });
+                return;
+            }
+            for v in &schema.variants {
+                let path = format!("{path}/{}", v.name);
+                match v.fields.as_slice() {
+                    [] => {
+                        leaf_row(ui, egui::RichText::new(&v.name).italics());
+                    }
+                    // `Key(KeyEvent)`: open straight into the one field's type.
+                    [only] if only.name == "0" => {
+                        let text = format!("{}({})", v.name, short_type(&only.ty.name));
+                        if has_parts(&only.ty) {
+                            egui::CollapsingHeader::new(egui::RichText::new(text).italics())
+                                .id_salt(&path)
+                                .show(ui, |ui| schema_tree(ui, &only.ty, &path));
+                        } else {
+                            leaf_row(ui, egui::RichText::new(text).italics());
+                        }
+                    }
+                    fields => {
+                        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+                        let text = format!("{} {{ {} }}", v.name, names.join(", "));
+                        egui::CollapsingHeader::new(egui::RichText::new(text).italics()).id_salt(&path).show(ui, |ui| {
+                            for field in fields {
+                                field_row(ui, field, &path);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `name: Type`, opening into the type's parts if it has any.
+fn field_row(ui: &mut Ui, field: &FieldSchema, path: &str) {
+    let mut text = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    text.append(&field.name, 0.0, egui::TextFormat::simple(font.clone(), ui.visuals().text_color()));
+    let type_name = short_type(&field.ty.name);
+    let type_text = if field.ty.kind == "unknown" { format!("{type_name} ?") } else { type_name };
+    text.append(&type_text, 8.0, egui::TextFormat::simple(font, ui.visuals().weak_text_color()));
+    if has_parts(&field.ty) {
+        let path = format!("{path}/{}", field.name);
+        egui::CollapsingHeader::new(text).id_salt(&path).show(ui, |ui| schema_tree(ui, &field.ty, &path));
+    } else {
+        let response = leaf_row(ui, text);
+        if field.ty.kind == "unknown" {
+            response.on_hover_text(format!("{}
+not described (no `Describe`)", field.ty.name));
+        }
+    }
+}
+
+/// A row with nothing to open, lined up with the headers' text.
+fn leaf_row(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+        ui.label(text)
+    })
+    .inner
+}
+
+/// An interface's place as boxes, `audio › patch › synth › out`: the
+/// workstream, each block on the way, then the interface itself (bold).
+fn path_chips(ui: &mut Ui, interface: Option<(&str, &str, &str)>) {
+    let Some((workstream, path, _)) = interface else {
+        ui.weak("?");
+        return;
+    };
+    let segments: Vec<&str> = std::iter::once(workstream).chain(path.split('/').filter(|s| !s.is_empty())).collect();
+    let last = segments.len() - 1;
+    for (n, segment) in segments.into_iter().enumerate() {
+        if n > 0 {
+            ui.weak("›");
+        }
+        let visuals = ui.visuals();
+        let (fill, text) = if n == last {
+            (visuals.widgets.inactive.weak_bg_fill, egui::RichText::new(segment).strong())
+        } else {
+            (visuals.faint_bg_color, egui::RichText::new(segment))
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(visuals.widgets.noninteractive.bg_stroke)
+            .corner_radius(3.0)
+            .inner_margin(egui::Margin::symmetric(5, 1))
+            .show(ui, |ui| ui.label(text));
+    }
+}
+
+/// A drawn elbow arrow from the output on the line above down into the
+/// input after it: solid for ports, dashed for mail.
+fn arrow(ui: &mut Ui, color: Color32, dashed: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(34.0, ui.spacing().interact_size.y), Sense::hover());
+    let y = rect.center().y;
+    // Starts just under the line above (across the gap between lines).
+    let top = pos2(rect.left() + 10.0, rect.top() - ui.spacing().item_spacing.y);
+    let (corner, tip) = (pos2(top.x, y), pos2(rect.right() - 3.0, y));
+    let shaft = [top, corner, tip - vec2(7.0, 0.0)];
+    let stroke = Stroke::new(2.0, color);
+    let painter = ui.painter();
+    if dashed {
+        painter.extend(Shape::dashed_line(&shaft, stroke, 4.0, 3.0));
+    } else {
+        painter.add(Shape::line(shaft.to_vec(), stroke));
+    }
+    painter.add(Shape::convex_polygon(vec![tip, tip + vec2(-9.0, -5.0), tip + vec2(-9.0, 5.0)], color, Stroke::NONE));
+    response
 }
 
 fn tree_node(
@@ -302,8 +501,9 @@ fn tree_node(
     blocks: &HashMap<&str, &BlockNode>,
     selected: Option<&str>,
     select: &mut Option<String>,
+    suffix: &str,
 ) {
-    let label = format!("{}  {}", title(block), short_type(&block.type_name));
+    let label = format!("{}  {}{suffix}", title(block), short_type(&block.type_name));
     let is_selected = selected == Some(block.id.as_str());
     if block.children.is_empty() {
         if ui.selectable_label(is_selected, label).clicked() {
@@ -314,7 +514,7 @@ fn tree_node(
     let header = egui::CollapsingHeader::new(label).id_salt(&block.id).default_open(true).show(ui, |ui| {
         for child in &block.children {
             if let Some(child) = blocks.get(child.as_str()) {
-                tree_node(ui, child, blocks, selected, select);
+                tree_node(ui, child, blocks, selected, select, "");
             }
         }
     });
@@ -384,7 +584,8 @@ fn kind_symbol(kind: &str) -> &'static str {
     }
 }
 
-/// A block's display name: its label, or its type for the root.
+/// A block's display name: its label (a root's is its workstream's), or,
+/// from engines that don't name roots, its type.
 fn title(block: &BlockNode) -> String {
     if block.label.is_empty() { format!("{} (root)", short_type(&block.type_name)) } else { block.label.clone() }
 }
@@ -618,6 +819,7 @@ mod tests {
             merge: "single".into(),
             exposed: true,
             knob: false,
+            schema: None,
         }
     }
 

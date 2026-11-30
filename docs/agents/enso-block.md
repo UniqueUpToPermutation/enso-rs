@@ -87,6 +87,26 @@ even with no annotated fields, because `Ports` is a supertrait.
   is an error) and reports **all** bad fields at once, with spans. It uses
   syn 2 (also in the tree: syn 3, pulled in by other crates).
 
+## `#[derive(Describe)]` and port schemas
+
+- The trait and data (`Describe`, `TypeDesc`, `Shape`) live in
+  `enso_core::describe` (plain data, no dependencies), so enso-core
+  describes its own types by hand (a macro whose exhaustive pattern breaks
+  the build if a struct gains a field; a `match` per enum). enso-block
+  re-exports the module and the trait, and the derive
+  (`enso-block-derive`) generates `shape(depth)`.
+- **Autoref specialization** (`Probe`, `ViaDescribe`, `ViaUnknown`):
+  `(&&Probe::<T>::new()).type_desc(d)` uses `T`'s `Describe` if it has
+  one, else names it (`Shape::Unknown`). Only works where `T` is concrete,
+  i.e. in macro output. The `Describe` derive uses it for field types (so
+  they needn't all implement it; type parameters get a `Describe` bound);
+  the `Ports` derive uses it per port (`describe_port(&self.field)` →
+  `Registrar::describe`), so hand-written `register` code and generic
+  blocks record no schema.
+- Schemas go `PortEntry` → `PortInfo` → `InterfaceSnapshot.schema` →
+  the protocol. Built at registration (off the stepping thread), cut at
+  `describe::DEPTH` (8) levels.
+
 ## Mailboxes and the engine (step 2)
 
 - `mail.rs`: `Mailbox<M>` wraps a `crossbeam_queue::ArrayQueue`. Senders

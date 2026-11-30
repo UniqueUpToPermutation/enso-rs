@@ -430,4 +430,4 @@ No blocking questions remain for a first implementation. Deferred:
    no-alloc tests must pass at every step.
 5. **The ECS and the sim workstream** (§8), feeding `RenderWorld` to the
    renderer through a `Latest` mailbox.
-6. ✅ The patch editor becomes a block-tree editor (a data-defined `PatchRoot`; done with step 4).
+6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

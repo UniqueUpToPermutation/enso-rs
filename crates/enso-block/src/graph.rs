@@ -49,6 +49,7 @@ pub(crate) struct PortInfo {
     pub kind: InterfaceKind,
     pub type_id: TypeId,
     pub type_name: &'static str,
+    pub schema: Option<enso_core::TypeDesc>,
     pub path: String,
     /// The storage slot this port reads or writes (ports only).
     pub slot: Option<u32>,
@@ -326,6 +327,7 @@ pub(crate) fn compile(
                     kind: p.kind,
                     type_id: p.type_id,
                     type_name: p.type_name,
+                    schema: p.schema.clone(),
                     path: build.port_path(i as u32),
                     slot: (port_slot[i] != u32::MAX).then_some(port_slot[i]),
                     owns_slot: owns_slot[i],

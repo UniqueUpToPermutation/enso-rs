@@ -17,7 +17,7 @@ use enso_core::{Clock, Timestamp};
 use enso_vscode::{ClientOptions, RemoteClient};
 
 use crate::{
-    Configure, Context, Module, Project, Registry, Schedule,
+    Configure, Context, HostLoop, Module, Project, Registry, Schedule,
     module::{Scheduled, lock},
 };
 
@@ -80,6 +80,8 @@ pub struct Runtime {
     stop: StopHandle,
     vscode: Option<RemoteClient>,
     published: Option<u64>,
+    /// A module's loop for the host thread, run by `run` instead of ours.
+    host_loop: Option<Box<dyn HostLoop>>,
 }
 
 impl Runtime {
@@ -142,12 +144,23 @@ impl Runtime {
         }
 
         let mut started = Vec::new();
+        let mut host_loop: Option<(String, Box<dyn HostLoop>)> = None;
         for mut instance in modules {
             let mut cx = Context { name: &instance.name, project: &project, clock, engine: &engine };
-            match instance.module.start(&mut cx) {
-                Ok(()) => started.push(instance),
-                Err(err) => fail(&instance.name, "start", err.to_string()),
+            if let Err(err) = instance.module.start(&mut cx) {
+                fail(&instance.name, "start", err.to_string());
+                continue;
             }
+            if let Some(main) = instance.module.host_loop() {
+                if let Some((owner, _)) = &host_loop {
+                    let error = format!("it needs the host thread's loop, which {owner:?} already runs");
+                    fail(&instance.name, "start", error);
+                    instance.module.stop();
+                    continue;
+                }
+                host_loop = Some((instance.name.clone(), main));
+            }
+            started.push(instance);
         }
 
         let vscode = vscode_address(&project).map(|address| {
@@ -164,6 +177,7 @@ impl Runtime {
             stop: StopHandle::default(),
             vscode,
             published: None,
+            host_loop: host_loop.map(|(_, main)| main),
         };
         log::info!(
             "{}: {} module(s) running, {} workstream thread(s): {}",
@@ -195,13 +209,32 @@ impl Runtime {
 
     /// Call [`update`](Self::update) at the configured rate until
     /// [`stop_handle`](Self::stop_handle) is used, then shut down.
+    ///
+    /// If a module took over the host thread's loop
+    /// ([`Module::host_loop`]), that loop runs instead and calls `update`
+    /// itself; when it returns (the window was closed), the engine shuts
+    /// down.
     pub fn run(mut self) {
-        let period = Duration::from_secs_f64(1.0 / self.project.engine().update_rate);
+        if let Some(main) = self.host_loop.take() {
+            main.run(&mut Host { runtime: &mut self });
+            return;
+        }
+        let period = self.update_period();
         while !self.stop.is_stopped() {
             let began = Instant::now();
             self.update();
             thread::sleep(period.saturating_sub(began.elapsed()));
         }
+    }
+
+    /// How often [`update`](Self::update) should run (`engine.update_rate`).
+    pub fn update_period(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.project.engine().update_rate)
+    }
+
+    /// Whether a module runs the host thread's loop (see [`run`](Self::run)).
+    pub fn has_host_loop(&self) -> bool {
+        self.host_loop.is_some()
     }
 
     pub fn stop_handle(&self) -> StopHandle {
@@ -234,6 +267,38 @@ impl Runtime {
     /// Labels of the workstreams that have threads.
     pub fn threads(&self) -> impl Iterator<Item = &str> {
         self.workers.iter().map(|w| w.label.as_str())
+    }
+}
+
+/// What a module's [`HostLoop`] gets: the runtime's host-side work, to do
+/// between its own.
+pub struct Host<'a> {
+    runtime: &'a mut Runtime,
+}
+
+impl Host<'_> {
+    /// One round of host work: see [`Runtime::update`].
+    pub fn update(&mut self) {
+        self.runtime.update();
+    }
+
+    /// How often to call [`update`](Self::update).
+    pub fn update_period(&self) -> Duration {
+        self.runtime.update_period()
+    }
+
+    /// The [`StopHandle`] was used: return from the loop.
+    pub fn is_stopped(&self) -> bool {
+        self.runtime.stop.is_stopped()
+    }
+
+    /// End the loop from inside (it should then return).
+    pub fn stop(&self) {
+        self.runtime.stop.stop();
+    }
+
+    pub fn clock(&self) -> Clock {
+        self.runtime.clock
     }
 }
 

@@ -1298,9 +1298,15 @@ dependencies = [
  "egui",
  "egui-snarl",
  "enso-audio",
+ "enso-block",
  "enso-core",
+ "enso-engine",
  "enso-protocol",
+ "env_logger",
  "log",
+ "serde",
+ "toml",
+ "winit",
 ]
 
 [[package]]

@@ -31,7 +31,8 @@ pub struct EngineSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkstreamSnapshot {
     pub id: WorkstreamId,
-    /// The label given to [`Engine::add`](crate::Engine::add).
+    /// The label given to [`Engine::add`](crate::Engine::add); also the
+    /// root block's label.
     pub label: String,
     pub realtime: bool,
     pub root: BlockId,
@@ -50,7 +51,7 @@ pub struct WorkstreamSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockSnapshot {
     pub id: BlockId,
-    /// Display label (`""` for the root).
+    /// Display label. The root's is its workstream's label.
     pub label: String,
     /// Labels from the root, e.g. `voice/filter` (`""` for the root).
     pub path: String,
@@ -74,6 +75,9 @@ pub struct InterfaceSnapshot {
     pub path: String,
     pub kind: InterfaceKind,
     pub type_name: &'static str,
+    /// What the type is made of, if it implements
+    /// [`Describe`](crate::Describe).
+    pub schema: Option<enso_core::TypeDesc>,
     pub merge: MergeMode,
     /// Reachable from outside the workstream (in the root's dictionary).
     pub exposed: bool,
@@ -108,6 +112,7 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
             path: port.path.clone(),
             kind: port.kind,
             type_name: port.type_name,
+            schema: port.schema.clone(),
             merge: port.merge,
             exposed: layout.exposed[i],
             knob: port.knob,
@@ -122,7 +127,8 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
             let info = layout.blocks[index as usize].as_ref().expect("live block");
             BlockSnapshot {
                 id: info.id,
-                label: info.label.clone(),
+                // The root is named after its workstream: one name for both.
+                label: if info.parent.is_none() { label.to_owned() } else { info.label.clone() },
                 path: info.path.clone(),
                 type_name: info.type_name,
                 parent: info.parent.map(block_id),

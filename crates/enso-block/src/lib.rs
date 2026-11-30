@@ -62,7 +62,7 @@ mod merge;
 mod snapshot;
 mod workstream;
 
-pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, Ports};
+pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, PortValue, Ports, describe_port};
 pub use engine::{Engine, EngineError};
 pub use ids::{BlockId, InterfaceId, Key, Spec, WorkstreamId};
 pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
@@ -70,6 +70,13 @@ pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
 /// and a trait may share a name: they live in different namespaces (like
 /// serde's `Serialize`).
 pub use enso_block_derive::Ports;
+/// What a type is made of (fields, variants), for inspection: shown in the
+/// VS Code graph view under each port and mailbox that carries it.
+/// `#[derive(Describe)]` writes it; field types without it are shown by
+/// name. See `enso_core::describe`.
+pub use enso_core::{Describe, describe};
+/// `#[derive(Describe)]`: see the [`Describe`](trait@Describe) trait.
+pub use enso_block_derive::Describe;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar};
 pub use merge::{Events, Merge, MergeMode, Stamped};
 pub use snapshot::{BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, WorkstreamSnapshot};

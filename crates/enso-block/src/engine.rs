@@ -93,7 +93,8 @@ impl Engine {
     }
 
     /// Add a built workstream (the engine takes over its control side).
-    /// `label` is for display only.
+    /// `label` names it, and its root block, for display only (`audio`,
+    /// `ui`): a workstream is shown as its root.
     pub fn add(&mut self, label: &str, mut workstream: Workstream) -> WorkstreamId {
         let control = workstream.take_control().expect("a fresh workstream has its control side");
         let id = WorkstreamId(control.layout.tree);

@@ -4,7 +4,7 @@
 
 A node-graph editor (egui-snarl, vendored; see `third_party/README.md`)
 for the audio patch, written against the `enso_audio::AudioEngine` trait
-only (no blocks; enso-ui doesn't depend on `enso-block`).
+only (no blocks: only the `winit` feature uses `enso-block`).
 
 - `patch_editor.rs`: `PatchNode { desc: Option<NodeDesc> (None = an
   "Output" node = `NodeId::SPEAKERS`), id: Option<NodeId>, applied, knobs:
@@ -30,6 +30,21 @@ The patch editor is behind the default feature **`patch-editor`** (it pulls
 in egui-snarl and enso-audio). Without it, enso-ui is just egui +
 enso-protocol and builds for WebAssembly.
 
+- `winit.rs` (feature **`winit`**, default; `enso_ui::register` adds
+  the kind): the engine module that opens the window. `configure` makes
+  the `EventLoop` (winit panics off the main thread: caught, the module
+  fails) and adds the `ui` workstream (root `Ui`, the UI's parts as children;
+  for now `window: WindowInput`: `input` inbox, capacity 1024 →
+  `pointer`, `keys`, `text`, `window`, `events` outboxes, floated up); `start` takes the runner; `host_loop` hands the event loop
+  to the runtime (see [enso-engine.md](enso-engine.md)). In the loop:
+  `window_event` → `translate` (winit → `enso_core::input`, tracking
+  modifiers) → `MailSender`; `about_to_wait` steps `ui` if anything
+  arrived or `rate` is due, runs `host.update()` at the engine's rate,
+  sleeps with `WaitUntil`. Close → step, one last update, stop.
+  `find(&engine)` returns the outboxes (by root type) for modules
+  configured later. Example: `cargo run -p enso-ui --example
+  input_monitor`. `KeyEvent` can't be built outside winit, so the
+  keyboard path is tested by hand only.
 - `graph_view.rs`: `GraphView`, a read-only view of the block engine's
   compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
   extension's webview (`enso-webview`); usable in the app too. See

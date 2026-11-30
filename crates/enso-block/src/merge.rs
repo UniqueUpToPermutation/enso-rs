@@ -125,6 +125,13 @@ impl<T: Stamped> Events<T> {
     }
 }
 
+/// A list of `T`s.
+impl<T: enso_core::Describe> enso_core::Describe for Events<T> {
+    fn shape(depth: u8) -> enso_core::Shape {
+        enso_core::Shape::List(Box::new(enso_core::describe::describe_at::<T>(depth)))
+    }
+}
+
 impl<T: Stamped + Clone + Send + 'static> Merge for Events<T> {
     fn supports(mode: MergeMode) -> bool {
         matches!(mode, MergeMode::Single | MergeMode::Append)

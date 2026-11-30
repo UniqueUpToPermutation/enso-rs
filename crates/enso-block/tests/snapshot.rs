@@ -76,6 +76,9 @@ fn describes_tree_links_and_order() {
     let block = |path: &str| w.blocks.iter().find(|b| b.path == path).unwrap();
     assert_eq!(w.root, block("").id);
     assert!(block("").type_name.ends_with("::Outer"));
+    // The root is named after its workstream (one name, not two).
+    assert_eq!(block("").label, "main");
+    assert_eq!(block("chain").label, "chain");
     assert!(block("chain/double").type_name.ends_with("::Double"));
     assert_eq!(block("chain/double").parent, Some(block("chain").id));
     assert_eq!(block("chain").children.len(), 3);

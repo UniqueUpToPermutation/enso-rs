@@ -5,7 +5,11 @@
 //! neither.
 
 use enso_block::{BlockId, EngineSnapshot, InterfaceId, InterfaceKind, MergeMode};
-use enso_protocol::{BlockNode, EngineGraph, EngineMailLink, InterfaceNode, Link, WorkstreamGraph};
+use enso_block::describe::{Field, Shape, TypeDesc};
+use enso_protocol::{
+    BlockNode, EngineGraph, EngineMailLink, FieldSchema, InterfaceNode, Link, TypeSchema, VariantSchema,
+    WorkstreamGraph,
+};
 
 /// A block ID as it travels.
 pub fn block_id(id: BlockId) -> String {
@@ -15,6 +19,39 @@ pub fn block_id(id: BlockId) -> String {
 /// An interface ID as it travels: `"<uuid>:<key hex>"`.
 pub fn interface_id(id: InterfaceId) -> String {
     format!("{}:{:016x}", id.block, id.key.get())
+}
+
+/// A type description as it travels.
+pub fn schema(desc: &TypeDesc) -> TypeSchema {
+    let fields = |fields: &[Field]| -> Vec<FieldSchema> {
+        fields.iter().map(|f| FieldSchema { name: f.name.to_owned(), ty: schema(&f.ty) }).collect()
+    };
+    let mut out = TypeSchema {
+        name: desc.name.to_owned(),
+        kind: String::new(),
+        fields: Vec::new(),
+        variants: Vec::new(),
+        item: None,
+    };
+    out.kind = match &desc.shape {
+        Shape::Value => "value",
+        Shape::Struct(f) => {
+            out.fields = fields(f);
+            "struct"
+        }
+        Shape::Enum(variants) => {
+            out.variants =
+                variants.iter().map(|v| VariantSchema { name: v.name.to_owned(), fields: fields(&v.fields) }).collect();
+            "enum"
+        }
+        Shape::List(item) => {
+            out.item = Some(Box::new(schema(item)));
+            "list"
+        }
+        Shape::Unknown => "unknown",
+    }
+    .to_owned();
+    out
 }
 
 fn kind(kind: InterfaceKind) -> &'static str {
@@ -70,6 +107,7 @@ pub fn graph(s: &EngineSnapshot) -> EngineGraph {
                                 merge: merge(i.merge).to_owned(),
                                 exposed: i.exposed,
                                 knob: i.knob,
+                                schema: i.schema.as_ref().map(schema),
                             })
                             .collect(),
                     })

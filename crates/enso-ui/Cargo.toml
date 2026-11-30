@@ -1,21 +1,35 @@
 [package]
 name = "enso-ui"
-description = "egui panels for enso: the patch editor and the compute-graph view."
+description = "enso's user interface: the window (winit engine module), the patch editor and the compute-graph view."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 # Cargo features are compile-time switches. `patch-editor` (on by default)
-# pulls in the audio engine; the WebAssembly graph viewer (enso-webview)
-# turns default features off so it builds without audio or MIDI.
+# pulls in the audio engine; `winit` (on by default) the engine module that
+# opens the window. The WebAssembly graph viewer (enso-webview) turns
+# default features off so it builds without audio, MIDI or windows.
 [features]
-default = ["patch-editor"]
+default = ["patch-editor", "winit"]
 patch-editor = ["dep:egui-snarl", "dep:enso-audio", "dep:enso-core"]
+winit = ["dep:winit", "dep:enso-engine", "dep:enso-block", "dep:enso-core", "dep:serde"]
 
 [dependencies]
 egui.workspace = true
 egui-snarl = { workspace = true, optional = true }
 enso-audio = { workspace = true, optional = true }
 enso-core = { workspace = true, optional = true }
+enso-block = { workspace = true, optional = true }
+enso-engine = { workspace = true, optional = true }
 enso-protocol.workspace = true
 log.workspace = true
+serde = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
+
+[dev-dependencies]
+env_logger.workspace = true
+toml.workspace = true
+
+[[example]]
+name = "input_monitor"
+required-features = ["winit"]

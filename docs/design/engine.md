@@ -99,8 +99,16 @@ pub trait Module {
   the runtime gives the workstream a thread once every module is
   configured. A module that steps a workstream itself (audio, from the
   sound card's callback) takes the runner out of the engine instead.
-- **Registry:** kinds by name; `Registry::builtin()` has `audio`; a
-  project's `app` adds its own (`pulse::register(&mut registry)`).
+- **Registry:** kinds by name; `Registry::builtin()` has `audio`;
+  `enso_ui::register` adds `winit`; a project's `app` adds its own
+  (`pulse::register(&mut registry)`).
+- **The window: `winit`** (enso-ui; owner, 2026-11-29). Runs winit's
+  event loop on the host thread (`Module::host_loop`: on some platforms
+  it must be the main thread) and forwards keyboard, mouse and window
+  events, as `enso_core::input` types (never winit's), through the
+  outboxes of the **`ui` workstream**, which it steps as soon as input
+  arrives. Listed first in the template so later modules can connect
+  (`enso_ui::winit::find`). Closing the window stops the engine.
 - **Failures are contained:** a module that can't be created, configured
   or started is logged, listed by `Runtime::failed()`, and left out; the
   others run. A show shouldn't fail to start because the second screen is
@@ -109,12 +117,14 @@ pub trait Module {
   app's main thread owns the window and calls the renderer). It becomes a
   module once a render workstream exists (blocks.md §8: the sim publishes
   `RenderWorld` through a `Latest` mailbox); the window must stay on the
-  main thread on some platforms, so its schedule will be "main thread".
+  main thread on some platforms: the `winit` module already owns the
+  window and the main thread, so the renderer will draw into its window.
 
 ## 4. Threads
 
 ```
-host thread (main): module start/update, engine.collect_garbage, VS Code snapshots
+host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
+│                    with `winit`: its event loop, which also steps the `ui` workstream
 ├── enso:pulse/pulse   step at 60 Hz, Tick context { index, period, time }
 ├── enso:sim/sim       ...
 └── sound card thread  steps the audio workstream (not a runtime thread)

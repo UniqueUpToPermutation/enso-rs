@@ -30,6 +30,9 @@ pub type ModuleError = Box<dyn std::error::Error + Send + Sync>;
 ///    30 Hz): housekeeping, e.g. MIDI hot-plugging;
 /// 6. [`stop`](Self::stop) at shutdown, after the threads have stopped.
 ///
+/// A module that must own the host thread's loop (a window's event loop)
+/// hands it over with [`host_loop`](Self::host_loop) after starting.
+///
 /// A module whose `configure` or `start` fails is reported and left out;
 /// the rest of the engine runs on (a show shouldn't stop because one part
 /// can't start).
@@ -46,6 +49,29 @@ pub trait Module {
     }
 
     fn stop(&mut self) {}
+
+    /// Take over the host thread's loop, if this module has to run it
+    /// itself: a window system's event loop must run on the main thread
+    /// on some platforms (macOS, iOS, the web), and windows belong to the
+    /// thread that made them. Asked once, after [`start`](Self::start);
+    /// at most one module may say yes (a second is reported and left
+    /// out). The default is no: the runtime's own loop calls
+    /// [`update`](Self::update).
+    fn host_loop(&mut self) -> Option<Box<dyn HostLoop>> {
+        None
+    }
+}
+
+/// A module's loop for the host thread (see [`Module::host_loop`]), run by
+/// [`Runtime::run`](crate::Runtime::run) in place of its own.
+///
+/// It must call [`Host::update`](crate::Host::update) about every
+/// [`Host::update_period`](crate::Host::update_period) (module updates,
+/// garbage, VS Code), and return soon after
+/// [`Host::is_stopped`](crate::Host::is_stopped) turns true. Returning
+/// (e.g. the window was closed) shuts the engine down.
+pub trait HostLoop {
+    fn run(self: Box<Self>, host: &mut crate::Host<'_>);
 }
 
 /// How a workstream added with [`Configure::add_workstream`] is stepped.
@@ -179,7 +205,8 @@ impl Registry {
         Self::default()
     }
 
-    /// The modules enso provides: `audio`.
+    /// The modules enso-engine provides: `audio`. (The window, `winit`, is
+    /// in `enso-ui`: `enso_ui::register(&mut registry)`.)
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         registry.add("audio", |settings| Ok(Box::new(crate::modules::audio::AudioModule::new(settings.parse()?))));

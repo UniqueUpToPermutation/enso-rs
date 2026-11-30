@@ -75,6 +75,11 @@ enso → host:
 {"type":"snapshot","engine":{ "revision": 7, "workstreams": [...], "mail_links": [...] }}
 ```
 
+- **A workstream is shown as its root block**: the root's `label` is the
+  workstream's (`audio`, `pulse`, `ui`; set by `Engine::add`), so the
+  graph view's tree and the sidebar show one row (`pulse  Pulse`), not a
+  workstream row over a "(root)" row. Roots from older engines have an
+  empty label; the view then shows the type.
 - `hello` first on every connection; then the latest `snapshot` (if any),
   then a snapshot whenever the engine's revision changes or the host asks.
 - `engine` is `EngineGraph`: `workstreams[]` each with `id`, `label`,
@@ -85,7 +90,12 @@ enso → host:
   plus top-level `mail_links[]` made by the engine (`to: null` = a listener
   outside any block).
 - Interfaces: `id`, `label`, `path`, `kind` (`in`/`out`/`inbox`/`outbox`),
-  `type_name`, `merge` (`single`/`append`/`sum`), `exposed`, `knob`.
+  `type_name`, `merge` (`single`/`append`/`sum`), `exposed`, `knob`,
+  and `schema` if the type implements `Describe` (omitted otherwise, and
+  from older engines): `{name, kind: value|struct|enum|list|unknown,
+  fields?: [{name, type}], variants?: [{name, fields?}], item?}`, empty
+  parts left out. Converted from `enso_core::describe::TypeDesc` by
+  `enso_vscode::schema`.
 - **IDs are strings.** Blocks: UUIDs. Interfaces: `"<uuid>:<key as 16 hex
   digits>"`. Keys are 64-bit, which JavaScript numbers would round.
 
@@ -135,6 +145,22 @@ drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
 execution order); rows by execution order. Drawing in an `egui::Scene`
 (pan/zoom). Edge colours hash the type name, so equal types look alike.
+`show_details`: identity grid, then **Input Interfaces** and **Output
+Interfaces** (split by `is_input`), then **Links**, two lines each: the
+output's path as boxes (workstream › blocks › **interface**), then a
+drawn elbow arrow (solid = port, dashed = mailbox; colour as on the
+canvas: type for ports, weak for mail, accent between workstreams) into
+the input's path. An interface with a `schema` that has parts is a
+collapsible row (closed by default): struct fields as `name Type`, list
+items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
+type; all-unit enums, like `Key`, are one wrapped line), each opening
+further. `Type ?` marks a field type without `Describe`. To click headers
+open in a preview window from a script, set `animation_time = 0` and
+leave ~1 s between clicks, or the clicks land mid-animation. To
+look at it without VS Code, a throwaway eframe example that calls
+`show_tree`/`show_details` on `enso_vscode::graph(audio.snapshot())`
+works (in eframe 0.37 it's `run_ui_native`, which paints no panel:
+wrap it in `Frame::central_panel` or the colours mislead).
 
 `enso-ui` has a default feature `patch-editor` (egui-snarl + audio);
 `enso-webview` turns it off, which is what keeps cpal and midir out of

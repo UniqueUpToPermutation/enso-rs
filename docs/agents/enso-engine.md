@@ -17,6 +17,12 @@ runtime and its threads, the project template.
   revision change), `run` (update at `engine.update_rate` until the
   `StopHandle`), `Drop` (halt + join threads, stop modules in reverse).
   `Tick` is every thread-stepped workstream's step context.
+- **Host loop:** `Module::host_loop()` (asked once after `start`) may
+  return a `HostLoop`; `Runtime::run` then runs it instead of its sleep
+  loop, handing it a `Host` (`update`, `update_period`, `is_stopped`,
+  `stop`). One per runtime: a second module asking is a failure (stopped,
+  left out). enso-ui's `winit` module uses it (winit's event loop must
+  own the main thread on some platforms).
 - `modules/audio.rs`: `AudioModule` (`device`, `midi`, `patch`,
   `gain_db`): `BlockAudioEngine::in_engine` with the shared engine; opens
   the device in `configure` (for its sample rate) and plays in `start`;
@@ -28,7 +34,8 @@ runtime and its threads, the project template.
   the machine** (owner's rule; `tests/template.rs` scans every generated
   file for the enso and home folders). enso is reached through `.enso`,
   a git-ignored link: `link_enso` (symlink; on Windows `symlink_dir`,
-  falling back to a junction via `mklink /J`, which needs no rights),
+  falling back to a junction via `mklink /J`, which needs no rights;
+  give it backslash paths: cmd reads `C:/x` as a switch),
   `linked_enso`. Where enso is comes from `find_enso_source()` at run
   time: `ENSO_SOURCE`, else above the running program, else above the
   current folder. Never `env!("CARGO_MANIFEST_DIR")`: that would bake

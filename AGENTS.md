@@ -13,13 +13,13 @@ behind Rust/Cargo choices briefly when you make them.
 | Crate | State |
 |---|---|
 | `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, interpolated `RenderWorld` API, examples with golden tests |
-| `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode) |
+| `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
 | `crates/enso-block` (+ `enso-block-derive`) | Block platform steps 1–3: blocks, ports, interfaces, linking, `Workstream`, `#[derive(Ports)]`, mailboxes, `Engine`, rebuilding while running. Audio runs on it; ECS and sim next |
-| `crates/enso-ui` | Working: `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph, builds for WebAssembly) |
+| `crates/enso-ui` | Working: `winit` engine module (feature `winit`: the window, input forwarded on the `ui` workstream); `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph, builds for WebAssembly) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
-| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`), `audio` module, project template + `enso-project` tool |
+| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`, a module may own the host loop), `audio` module, project template + `enso-project` tool |
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
 | `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webview running `GraphView` compiled to WebAssembly |
 | ECS, `visual` module, `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
@@ -37,6 +37,7 @@ cargo run -p enso-visual --example notes            # plays from any MIDI input
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI
 cargo run -p enso                                   # the app: patch editor + audio + MIDI
+cargo run -p enso-ui --example input_monitor     # a window; prints its keyboard/mouse events
 cargo run -p enso-vscode --example demo             # a small engine for the VS Code extension
 cargo run -p enso-engine --bin enso-project -- new <dir> --name <name>   # create a project
 cargo xtask webview                                 # build the extension's WebAssembly graph viewer

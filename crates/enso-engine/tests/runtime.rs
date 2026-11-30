@@ -140,3 +140,58 @@ fn audio_module_joins_the_shared_engine() {
     // The audio thread isn't a runtime thread: the sound card steps it.
     assert_eq!(runtime.threads().collect::<Vec<_>>(), ["clock"]);
 }
+
+/// Takes over the host thread's loop: runs `updates` host updates, then
+/// returns (like a window being closed).
+struct LoopModule {
+    updates: usize,
+    counted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct CountingLoop {
+    updates: usize,
+}
+
+impl enso_engine::HostLoop for CountingLoop {
+    fn run(self: Box<Self>, host: &mut enso_engine::Host<'_>) {
+        for _ in 0..self.updates {
+            assert!(!host.is_stopped());
+            host.update();
+        }
+    }
+}
+
+impl Module for LoopModule {
+    fn configure(&mut self, _cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        Ok(())
+    }
+
+    fn update(&mut self, _cx: &mut enso_engine::Context<'_>) {
+        self.counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn host_loop(&mut self) -> Option<Box<dyn enso_engine::HostLoop>> {
+        Some(Box::new(CountingLoop { updates: self.updates }))
+    }
+}
+
+#[test]
+fn a_module_can_run_the_host_loop_but_only_one() {
+    let counted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut registry = Registry::new();
+    let c = counted.clone();
+    registry.add("looper", move |_| Ok(Box::new(LoopModule { updates: 3, counted: c.clone() })));
+    let runtime = Runtime::start(project(&[("first", "looper", ""), ("second", "looper", "")]), &registry);
+
+    // The second can't have the loop too: left out, like any failure.
+    assert_eq!(runtime.modules().collect::<Vec<_>>(), ["first"]);
+    assert_eq!(runtime.failed().len(), 1);
+    assert!(runtime.failed()[0].error.contains("already runs"), "{:?}", runtime.failed());
+    assert!(runtime.has_host_loop());
+
+    // `run` hands the thread to the module's loop, whose updates reach the
+    // modules, and returns when the loop does.
+    runtime.run();
+    assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+

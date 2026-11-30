@@ -17,6 +17,16 @@ No dependencies, by design: everything depends on it, so it must stay tiny.
   `NoteName` (60 = C4), `key_frequency`.
   - A note-on with velocity 0 parses as `NoteOff { velocity: 64 }` (MIDI spec).
   - System messages (SysEx, clock, active sensing) parse to `None`.
+- `input.rs`: keyboard, mouse and window events (`InputEvent` = `Pointer`
+  | `Key` | `Text` | `Window`), each with its arrival `Timestamp`. Made by
+  enso-ui's `winit` module; **never winit's types** (owner). `Key` is a
+  position named after `KeyboardEvent.code` (`KeyA` is the key labelled A
+  on a US keyboard, Q on a French one); typed characters are
+  `TextEvent`s. Pixels are physical; divide by `ScaleFactor` for logical.
+  All but `TextEvent` are `Copy`.
+- `describe.rs`: `Describe` (a type's fields and variants, as plain data,
+  for the graph view) and its impls for std types and every enso-core
+  message type; see [enso-block.md](enso-block.md) for the derive.
 
 ## enso-io: devices
 

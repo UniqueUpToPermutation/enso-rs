@@ -12,7 +12,7 @@ use crate::{
     AudioConfig, AudioEngine, AudioStream, AudioWorld, DeviceError, NodeDesc, NodeId, OutputDevice, ParamInfo,
     ParamKey, ParamKind, ParamValue, PinInfo, SPEAKER_INPUTS, Signal, Stats,
     driver::{AudioDriver, StatsHandle},
-    patch::{Endpoint, PatchRoot, PatchSpec},
+    patch::{Audio, Endpoint, PatchSpec},
 };
 
 /// What can go wrong talking to an [`AudioEngine`]. Nothing here is fatal:
@@ -123,12 +123,14 @@ impl BlockAudioEngine {
     pub fn in_engine(config: AudioConfig, engine: Arc<Mutex<Engine>>, label: &str) -> Self {
         let applied = PatchSpec::default();
         let workstream =
-            Workstream::build_realtime(PatchRoot::new(config, applied.clone())).expect("an empty patch always builds");
+            Workstream::build_realtime(Audio::new(config, applied.clone())).expect("an empty patch always builds");
         let mut guard = lock(&engine);
         let id = guard.add(label, workstream);
-        let root = guard.root::<PatchRoot>(id).expect("just added");
-        let inbox = guard.get(root.source).expect("built").input;
-        let output = guard.get(root.output).expect("built").input;
+        let root = guard.root::<Audio>(id).expect("just added");
+        let (patch, output) = (root.patch, root.output);
+        let source = guard.get(patch).expect("built").source;
+        let inbox = guard.get(source).expect("built").input;
+        let output = guard.get(output).expect("built").input;
         let mail = guard.sender(inbox).expect("the root exposes its MIDI source");
         let driver = AudioDriver::new(guard.take(id).expect("just added"), output, config);
         drop(guard);
@@ -252,7 +254,7 @@ impl BlockAudioEngine {
         }
         // Bound first: a guard in a `match` scrutinee would stay locked
         // (and borrow `self`) for the whole match.
-        let rebuilt = self.engine().rebuild(self.workstream, PatchRoot::new(self.config, spec.clone()));
+        let rebuilt = self.engine().rebuild(self.workstream, Audio::new(self.config, spec.clone()));
         match rebuilt {
             Ok(()) => {
                 self.applied = spec;
