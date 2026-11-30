@@ -22,7 +22,7 @@ my-show/
 Creating one runs enso's own tool from the enso source folder (setting
 `enso.sourceFolder`; if it's not set and no open folder is enso, you're
 asked once). The first time, that compiles the tool, so it takes a minute.
-New projects go in `enso.projectsFolder` (default `~/enso-projects`),
+New projects go in `enso.projectsFolder` (default `~/source/repos/enso-projects` if `~/source/repos` exists, else `~/enso-projects`),
 which the page also lists, along with projects opened recently.
 
 **Opening a project adds it to the current workspace** (*Add to
@@ -133,7 +133,7 @@ What you see:
 | `enso.port` | `7878` | Where to listen. Tell enso with `ENSO_VSCODE=127.0.0.1:<port>`. |
 | `enso.host` | `127.0.0.1` | Loopback only by default. |
 | `enso.openGraphOnConnect` | `true` | Open the graph when enso connects. |
-| `enso.projectsFolder` | `~/enso-projects` | Where new projects go, and where the page looks. |
+| `enso.projectsFolder` | `~/source/repos/enso-projects` (if `~/source/repos` exists), else `~/enso-projects` | Where new projects go, and where the page looks. |
 | `enso.sourceFolder` | (detected) | The enso repository new projects link against. |
 
 `ENSO_VSCODE=off` stops enso connecting at all.

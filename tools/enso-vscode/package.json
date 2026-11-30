@@ -204,7 +204,7 @@
         "enso.projectsFolder": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Where new projects go, and where the projects page looks for existing ones. Empty: `~/enso-projects`."
+          "markdownDescription": "Where new projects go, and where the projects page looks for existing ones. Empty: `~/source/repos/enso-projects` if `~/source/repos` exists, else `~/enso-projects`."
         },
         "enso.sourceFolder": {
           "type": "string",

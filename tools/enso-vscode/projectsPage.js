@@ -72,12 +72,14 @@ function recents() {
 }
 
 async function remember(dir) {
-  const list = [path.resolve(dir), ...recents().filter((p) => path.resolve(p) !== path.resolve(dir))].slice(0, 30);
+  const key = projects.pathKey(dir);
+  const list = [path.resolve(dir), ...recents().filter((p) => projects.pathKey(p) !== key)].slice(0, 30);
   await context.globalState.update(RECENTS, list);
 }
 
 async function forget(dir) {
-  await context.globalState.update(RECENTS, recents().filter((p) => path.resolve(p) !== path.resolve(dir)));
+  const key = projects.pathKey(dir);
+  await context.globalState.update(RECENTS, recents().filter((p) => projects.pathKey(p) !== key));
   refresh();
 }
 
@@ -88,7 +90,8 @@ function workspaceProjects() {
 
 /** The workspace folder at `dir`, if it is one. */
 function workspaceFolder(dir) {
-  return (vscode.workspace.workspaceFolders || []).find((f) => path.resolve(f.uri.fsPath) === path.resolve(dir));
+  const key = projects.pathKey(dir);
+  return (vscode.workspace.workspaceFolders || []).find((f) => projects.pathKey(f.uri.fsPath) === key);
 }
 
 /**
@@ -128,6 +131,11 @@ function real(dir) {
   }
 }
 
+/** Whether two folders are the same, links resolved and case aside. */
+function realKey(dir) {
+  return projects.pathKey(real(dir));
+}
+
 /**
  * Make sure the enso each of `dirs` (projects) is linked to is a folder of
  * this workspace too, so enso's code, tasks and docs are at hand next to
@@ -137,14 +145,15 @@ function real(dir) {
  * @param {string[]} dirs
  */
 async function addEnsoToWorkspace(dirs) {
-  const sources = new Set();
+  /** @type {Map<string, string>} key → folder */
+  const sources = new Map();
   for (const dir of dirs) {
     const source = await ensureLinked(dir);
-    if (source) sources.add(real(source));
+    if (source) sources.set(realKey(source), real(source));
   }
   if (!vscode.workspace.getConfiguration("enso").get("addSourceToWorkspace", true)) return;
-  const present = new Set((vscode.workspace.workspaceFolders || []).map((f) => real(f.uri.fsPath)));
-  const missing = [...sources].filter((source) => !present.has(source));
+  const present = new Set((vscode.workspace.workspaceFolders || []).map((f) => realKey(f.uri.fsPath)));
+  const missing = [...sources].filter(([key]) => !present.has(key)).map(([, source]) => source);
   if (missing.length === 0) return;
   const count = (vscode.workspace.workspaceFolders || []).length;
   const folders = missing.map((source) => ({ uri: vscode.Uri.file(source), name: "enso" }));
@@ -165,10 +174,13 @@ function rememberOpenProject() {
 }
 
 function allProjects() {
-  const recent = new Set(recents().map((p) => path.resolve(p)));
-  return projects
-    .listProjects(settings().folder, recents())
-    .map((p) => ({ ...p, path: path.resolve(p.path), recent: recent.has(path.resolve(p.path)) }));
+  const recent = new Set(recents().map((p) => projects.pathKey(p)));
+  return projects.listProjects(settings().folder, recents()).map((p) => ({
+    ...p,
+    path: path.resolve(p.path),
+    recent: recent.has(projects.pathKey(p.path)),
+    inWorkspace: Boolean(workspaceFolder(p.path)),
+  }));
 }
 
 /**
@@ -331,7 +343,6 @@ async function refresh() {
     source: await ensoSource({ ask: false }),
     busy,
     error: lastError,
-    workspace: workspaceProjects().map((p) => path.resolve(p)),
   });
 }
 
@@ -503,7 +514,7 @@ class ProjectTree {
     return allProjects()
       .filter((p) => p.exists)
       .map((project) => {
-        const inWorkspace = Boolean(workspaceFolder(project.path));
+        const inWorkspace = project.inWorkspace;
         const item = new vscode.TreeItem(project.name, vscode.TreeItemCollapsibleState.None);
         item.description = inWorkspace ? "in workspace" : project.modules.join(" · ");
         item.tooltip = `${project.path}\nmodules: ${project.modules.join(", ") || "none"}\nClick to ${inWorkspace ? "show it in the Explorer" : "add it to the workspace"}.`;

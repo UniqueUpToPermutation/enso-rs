@@ -15,9 +15,16 @@ const { spawn } = require("child_process");
 const MANIFEST = "enso.toml";
 const ENGINE_CONFIG = path.join("config", "engine.toml");
 
-/** The default place for projects: ~/enso-projects. */
-function defaultProjectsFolder() {
-  return path.join(os.homedir(), "enso-projects");
+/**
+ * The default place for projects: ~/source/repos/enso-projects when
+ * ~/source/repos exists (Visual Studio's repos folder), else ~/enso-projects.
+ */
+function defaultProjectsFolder(home = os.homedir()) {
+  const repos = path.join(home, "source", "repos");
+  try {
+    if (fs.statSync(repos).isDirectory()) return path.join(repos, "enso-projects");
+  } catch {}
+  return path.join(home, "enso-projects");
 }
 
 /** `~/x` → home + x; empty → the default folder. */
@@ -25,6 +32,17 @@ function resolveFolder(folder) {
   if (!folder || !folder.trim()) return defaultProjectsFolder();
   const f = folder.trim();
   return f === "~" || f.startsWith("~/") || f.startsWith("~\\") ? path.join(os.homedir(), f.slice(1)) : f;
+}
+
+/**
+ * A key for comparing folders: resolved, and on Windows case-folded, since
+ * its paths are case-insensitive and VS Code hands out `c:\…` where Node
+ * (os.homedir, dialogs) gives `C:\…`.
+ * @param {string} dir
+ */
+function pathKey(dir, platform = process.platform) {
+  const resolved = (platform === "win32" ? path.win32 : path).resolve(dir);
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 function isProject(dir) {
@@ -82,10 +100,10 @@ function listProjects(folder, recents = []) {
   } catch {}
   for (const entry of entries) {
     const dir = path.join(folder, entry.name);
-    if (entry.isDirectory() && isProject(dir)) found.set(path.resolve(dir), describe(dir));
+    if (entry.isDirectory() && isProject(dir)) found.set(pathKey(dir), describe(dir));
   }
   for (const recent of recents) {
-    const key = path.resolve(recent);
+    const key = pathKey(recent);
     if (!found.has(key)) found.set(key, describe(recent));
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -191,6 +209,7 @@ module.exports = {
   MANIFEST,
   defaultProjectsFolder,
   resolveFolder,
+  pathKey,
   isProject,
   describe,
   listProjects,

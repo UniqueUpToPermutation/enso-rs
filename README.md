@@ -90,7 +90,8 @@ node tools/enso-vscode/scripts/install.js enso
 Command Palette → **enso: New Project…** (or **enso: Show Projects** for
 the projects page, or *File → New File… → enso Project*). The first
 project takes a minute: it compiles enso's project tool. New projects go
-in `~/enso-projects` (setting `enso.projectsFolder`).
+in `~/source/repos/enso-projects` if `~/source/repos` exists, else
+`~/enso-projects` (setting `enso.projectsFolder`).
 
 A project opens as a folder of your current workspace, with enso next to
 it. Run it with **Run** on the projects page, or `cargo run -p app` in the

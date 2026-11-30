@@ -47,6 +47,34 @@ test("lists projects in the folder and recents elsewhere", () => {
   fs.rmSync(root, { recursive: true });
 });
 
+test("the default projects folder is under source/repos when that exists", () => {
+  const home = scratch();
+  assert.strictEqual(projects.defaultProjectsFolder(home), path.join(home, "enso-projects"));
+  fs.mkdirSync(path.join(home, "source", "repos"), { recursive: true });
+  assert.strictEqual(projects.defaultProjectsFolder(home), path.join(home, "source", "repos", "enso-projects"));
+  fs.rmSync(home, { recursive: true });
+});
+
+test("folders differing only in case are one on Windows", () => {
+  assert.strictEqual(projects.pathKey("c:\\Users\\me\\p", "win32"), projects.pathKey("C:\\Users\\me\\p\\", "win32"));
+  assert.notStrictEqual(projects.pathKey("/home/me/P", "linux"), projects.pathKey("/home/me/p", "linux"));
+});
+
+test("a recent that differs from the folder's listing only in drive case is listed once", { skip: process.platform !== "win32" }, () => {
+  const root = scratch();
+  const folder = path.join(root, "projects");
+  const dir = path.join(folder, "a");
+  fakeProject(dir, "Alpha", []);
+  // VS Code's workspace folders look like this: a lowercase drive letter.
+  const fromVsCode = dir[0].toLowerCase() + dir.slice(1);
+  const upper = dir[0].toUpperCase() + dir.slice(1);
+  assert.deepStrictEqual(
+    projects.listProjects(upper.slice(0, -2), [fromVsCode]).map((p) => p.name),
+    ["Alpha"],
+  );
+  fs.rmSync(root, { recursive: true });
+});
+
 test("names and folders", () => {
   assert.strictEqual(projects.slug("My Show!"), "my-show");
   assert.strictEqual(projects.slug("  "), "enso-project");

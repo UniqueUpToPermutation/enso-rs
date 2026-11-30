@@ -9,7 +9,7 @@ const vscode = acquireVsCodeApi();
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const nameInput = /** @type {HTMLInputElement} */ ($("name"));
 const locationInput = /** @type {HTMLInputElement} */ ($("location"));
-let state = { projects: [], projectsFolder: "", source: null, busy: false, error: null, workspace: [] };
+let state = { projects: [], projectsFolder: "", source: null, busy: false, error: null };
 /** Has the user edited the location by hand? Then stop deriving it from the name. */
 let locationEdited = false;
 
@@ -57,7 +57,7 @@ function render() {
       b.addEventListener("click", () => vscode.postMessage({ type: action, path: p.path }));
       actions.append(b);
     };
-    const inWorkspace = state.workspace.includes(p.path);
+    const inWorkspace = p.inWorkspace;
     if (p.exists) {
       if (inWorkspace) {
         button("Show in Explorer", "open", "Reveal it in the Explorer", true);

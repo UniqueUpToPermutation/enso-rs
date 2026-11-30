@@ -19,7 +19,8 @@ existing projects and create new ones.
 **Owner's choices (2026-11-28):** a project is a **Cargo workspace** (its
 binary links enso and the project's crates and registers their modules);
 the projects page lists a **projects folder** (`enso.projectsFolder`,
-default `~/enso-projects`) **plus recently opened projects**; the
+default `~/source/repos/enso-projects` if `~/source/repos` exists, else
+`~/enso-projects`) **plus recently opened projects**; the
 extension **and** the app-side crate are renamed `enso-vscode`.
 
 ## 1. Projects
