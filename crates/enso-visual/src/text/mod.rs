@@ -6,8 +6,10 @@
 //! distance into coverage, so text stays crisp at any size and angle, and
 //! outlines, glows and weights are shader maths.
 //!
-//! * [`FontDesc`] → [`Renderer::create_font`](crate::Renderer::create_font)
-//!   builds the atlas (once, on the CPU).
+//! * A font's atlas ([`FontAtlas`]) is built ahead of time by
+//!   `enso-content` (its font importer, or `enso_content::font::build_atlas`);
+//!   [`FontDesc`] → [`Renderer::create_font`](crate::Renderer::create_font)
+//!   uploads it.
 //! * Text shaders are written against [`PRELUDE`]; materials and named
 //!   parameters work as for meshes.
 //! * Each tick, [`RenderWorld::draw_text`](crate::RenderWorld::draw_text)
@@ -15,19 +17,14 @@
 //!
 //! Layout is simple: lines split on `\n`, aligned per [`TextAlign`], no
 //! kerning or complex-script shaping (yet).
-//!
-//! **Font caveat:** the distance-field generator (`fdsm`) does not handle
-//! glyphs whose outlines *overlap* (common in fonts exported straight from a
-//! variable-font source, e.g. Inter). They show small spikes or specks where
-//! strokes join. Prefer fonts with overlaps removed (most "static" builds,
-//! e.g. Noto Sans), or remove overlaps in a font editor.
 
 mod font;
 mod renderer;
 
 use glam::Vec4;
 
-pub(crate) use font::FontAtlas;
+pub use enso_core::{FontAtlas, Glyph};
+pub(crate) use font::FontLayout;
 pub(crate) use renderer::TextRenderer;
 
 use crate::{FontId, MaterialId, Transform, world::Span};
@@ -36,43 +33,16 @@ use crate::{FontId, MaterialId, Transform, world::Span};
 /// material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
-/// Printable ASCII plus a few symbols handy for music. Characters a font
-/// lacks are skipped.
-pub const DEFAULT_CHARS: &str = concat!(
-    " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
-    "♯♭♮°·•–—…‘’“”"
-);
-
-/// A font to build an atlas from.
-#[derive(Debug, Clone)]
+/// A font to upload: its (prebuilt) MSDF atlas.
+#[derive(Debug, Clone, Copy)]
 pub struct FontDesc<'a> {
     pub label: &'a str,
-    /// The contents of a `.ttf` / `.otf` file.
-    pub data: &'a [u8],
-    /// Characters to put in the atlas.
-    pub chars: &'a str,
-    /// Atlas pixels per em. Higher = sharper corners up close, bigger atlas.
-    pub glyph_px: f64,
-    /// Distance range around each outline, in atlas pixels. Limits how far
-    /// outlines and glows can reach.
-    pub range_px: f64,
+    pub atlas: &'a FontAtlas,
 }
 
 impl<'a> FontDesc<'a> {
-    pub fn new(label: &'a str, data: &'a [u8]) -> Self {
-        Self { label, data, chars: DEFAULT_CHARS, glyph_px: 48.0, range_px: 6.0 }
-    }
-    pub fn with_chars(mut self, chars: &'a str) -> Self {
-        self.chars = chars;
-        self
-    }
-    pub fn with_glyph_px(mut self, glyph_px: f64) -> Self {
-        self.glyph_px = glyph_px;
-        self
-    }
-    pub fn with_range_px(mut self, range_px: f64) -> Self {
-        self.range_px = range_px;
-        self
+    pub fn new(label: &'a str, atlas: &'a FontAtlas) -> Self {
+        Self { label, atlas }
     }
 }
 

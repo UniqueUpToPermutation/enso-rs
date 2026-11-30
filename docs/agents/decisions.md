@@ -293,6 +293,43 @@ port by autoref specialization, so no port type has to implement it.
 Rejected: `bevy_reflect`/`facet`/`serde_reflection` (a dependency in
 enso-core, more machinery than needed).
 
+**2026-11-30: enso-content: importers, a build graph, and a content
+workstream.** (Owner's design: an importer per content type with an
+offline block (png → ktx) and an online block (ktx → a message out of a
+mailbox); `enso-content-builder` builds a block graph of the content
+folder; TOML files are configuration (`name.png.toml` for a file, a
+folder file per kind like `textures.toml`), chained defaults → folder →
+deeper folder → file → compile, each overriding only what it sets; cull
+with MD5 checksums kept in the output folder; content runs in its own
+workstream.)
+- **Culling keeps upstream TOML blocks** of every dirty compile block:
+  they supply its parameters even when unchanged (cheap: no compiling).
+- **KTX2 through the `ktx2` crate** (owner asked for an existing
+  implementation): it parses/validates and serialises the header, level
+  index and data format descriptor; it has no whole-file writer, so
+  enso lays the file out (~30 lines). Rejected: `libktx-rs` (C library
+  and CMake), `ktx2-rw` (Basis Universal, C++).
+- **One crate** (library + `src/bin/enso-content-builder.rs`), like
+  `enso-project`. Output in `<project>/target/content/` (already
+  git-ignored). Outputs keep the source extension (`a.png.ktx2`).
+- **Errors flow as values** (`Result` on the ports) so a broken TOML
+  file fails exactly the files it configures, by name; failed files
+  have no manifest entry and are retried.
+- **The `content` module builds at startup** (`build = true`), so
+  running a project is enough; the builder is for doing it by hand or in
+  a pipeline.
+
+**2026-11-30: Fonts are built by enso-content, not the renderer.**
+(Owner: move the font builder from enso-visual to enso-content.) The MSDF
+atlas builder (ttf-parser + fdsm) became enso-content's font importer;
+the atlas is plain data, `enso_core::FontAtlas`, so enso-content makes it
+and enso-visual draws it without depending on each other (enso-visual's
+only enso dependency is enso-core). `Renderer::create_font` takes a
+prebuilt atlas. Compiled fonts are one KTX2 file: the atlas as a linear
+texture, the glyph metrics in its key/value data. The builder moved
+unchanged; the `text` example's golden image matched without
+re-accepting.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

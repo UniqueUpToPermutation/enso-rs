@@ -195,8 +195,9 @@ pub trait Renderer {
 
     // ---- text ----
 
-    /// Parse a font and build its MSDF atlas for `desc.chars` (CPU work:
-    /// tens of milliseconds for a few hundred glyphs).
+    /// Upload a font's MSDF atlas (built ahead of time by `enso-content`).
+    /// An atlas whose pixels or glyphs don't add up is
+    /// [`RenderError::InvalidFont`].
     fn create_font(&mut self, desc: &FontDesc<'_>) -> Result<FontId, RenderError>;
 
     fn destroy_font(&mut self, id: FontId);

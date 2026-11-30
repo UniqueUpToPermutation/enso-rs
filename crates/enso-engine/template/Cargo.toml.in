@@ -19,6 +19,8 @@ enso-engine = { path = ".enso/crates/enso-engine" }
 enso-block = { path = ".enso/crates/enso-block" }
 # The window (`winit` module). Only what an engine needs: no patch editor.
 enso-ui = { path = ".enso/crates/enso-ui", default-features = false, features = ["winit"] }
+# Content: compiling content/ and loading it (`content` module).
+enso-content = { path = ".enso/crates/enso-content" }
 serde = { version = "1", features = ["derive"] }
 
 # Optimise dependencies even in debug builds (audio and graphics code is

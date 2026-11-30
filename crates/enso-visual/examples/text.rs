@@ -4,7 +4,8 @@
 //! Run with:   cargo run -p enso-visual --example text
 //!
 //! The font (Noto Sans, SIL Open Font License) is turned into a multi-channel
-//! signed distance field atlas at startup. `examples/shaders/text_glow.wgsl`
+//! signed distance field atlas at startup, by enso-content's font builder (a
+//! project would compile it ahead of time, from its content/ folder). `examples/shaders/text_glow.wgsl`
 //! draws outlines and the per-letter wave; it reloads when saved.
 
 mod common;
@@ -42,7 +43,8 @@ impl Example for TextExample {
         let sky_shader = setup.sky_shader("sky.wgsl");
         let renderer = &mut *setup.renderer;
 
-        let font = renderer.create_font(&FontDesc::new("Noto Sans", FONT)).unwrap();
+        let atlas = enso_content::font::build_atlas(FONT, &Default::default()).unwrap();
+        let font = renderer.create_font(&FontDesc::new("Noto Sans", &atlas)).unwrap();
         let title = renderer
             .create_material(
                 &MaterialDesc::new(text_shader)

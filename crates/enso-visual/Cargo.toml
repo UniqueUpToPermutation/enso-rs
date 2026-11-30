@@ -7,21 +7,22 @@ license.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
-fdsm.workspace = true
+# Plain data shared with the rest of enso (font atlases).
+enso-core.workspace = true
 glam.workspace = true
-# fdsm writes distance fields into `image` buffers (also used by golden tests).
-image.workspace = true
 log.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
-ttf-parser.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-# Examples only (the `notes` example plays from MIDI). The library itself
-# doesn't depend on its sibling crates.
-enso-core.workspace = true
+# Examples only (the `notes` example plays from MIDI; the `text` example
+# builds its font atlas with enso-content). The library itself depends only
+# on enso-core's plain data.
+enso-content.workspace = true
 enso-io.workspace = true
+# Golden-image tests read and write PNGs.
+image.workspace = true
 env_logger.workspace = true
 winit.workspace = true
 

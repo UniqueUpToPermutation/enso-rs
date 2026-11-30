@@ -1,0 +1,111 @@
+# enso-content
+
+Compiling a project's `content/` into runtime formats (build time) and
+loading them in a running engine (the `content` workstream). One crate: a
+library and the `enso-content-builder` executable (`src/bin/`).
+
+## Files
+
+- `importer.rs`: `Importer` (`Params`, `Asset`, `KIND`, `CONFIG` = the
+  folder override file name, `EXTENSIONS`, `OUTPUT` extension, `VERSION`,
+  `compile(bytes, params) -> bytes`, `load(bytes) -> Asset`),
+  `ContentError`, `Importers` (`builtin()` = textures; `add::<I>()`). An
+  `Importer` gets its four blocks for free through `AnyImporter` (the
+  importer with its types erased, so one build holds many kinds).
+- `params.rs`: the build blocks, generic over the importer. `Defaults<I>`
+  (output `params`, initial value = `I::Params::default()`), `Override<I>`
+  (`input` → `params`: `apply_overrides`, i.e. serialise the params to a
+  TOML table, overlay the file's table (tables merge, values replace),
+  deserialise; `deny_unknown_fields` makes typos errors), `Compile<I>`
+  (`input` → `outcome`: reads the source, compiles, writes atomically).
+  Port values are `Resolved<P> = Result<P, Arc<str>>`: a broken TOML file
+  flows down as an error naming itself, so the files it would configure
+  fail with that message.
+- `plan.rs`: scan (walkdir, sorted, hidden files skipped, paths `/`
+  separated) → `Plan` (plain data): per importer a defaults node, folder
+  overrides (`textures.toml`, shallowest first, each fed by the nearest
+  above), per source file an optional own override (`a.png.toml`) then a
+  compile node. **Every node's upstream comes before it** (dirtiness is
+  one pass). Unused TOML files → warnings.
+- `build.rs`: `build(content, out, importers, options)`. Dirty = checksum
+  differs from the manifest, or (compile) the output is missing, or
+  upstream dirty. **Kept = dirty compile nodes + everything upstream of
+  them** (their parameters come from there even when unchanged; owner's
+  "remove what isn't downstream of a change" plus this). The kept nodes
+  become a data-defined `ContentBuild` root (child per node,
+  `child_with_id(root.child(Key::named(key)))`, links `params` →
+  `input` by `connect_ids`), stepped once; outcomes read with `read_id`.
+  A panicking importer leaves `Outcome::NotRun` (the block is disabled):
+  reported as a crash. Failed files get **no manifest entry**, so they're
+  retried. Outputs of sources that are gone are deleted.
+- `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
+  hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
+  version and serialised defaults) and `outputs` (source → output path).
+  Unreadable → empty (rebuild everything).
+- `ktx.rs`: KTX2 for 8-bit RGBA (`Rgba8`: width, height, srgb, levels).
+  Reading, header/level-index serialisation and the data format
+  descriptor (`dfd::Basic::from_format`) come from the `ktx2` crate; it
+  has no whole-file writer, so `write` lays out header, level index, DFD
+  (prefixed with its total size), then levels smallest first, 4-byte
+  aligned. Tests validate output through `ktx2::Reader`.
+- `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` → `ktx2`;
+  `TextureParams { mips, srgb, max_size }`), `Texture = Rgba8`. Mips by
+  halving with a triangle filter, in sRGB values (not linear light).
+- `font.rs`: `FontImporter` (`ttf`/`otf` → `ktx2`; `FontParams { chars
+  (default DEFAULT_CHARS), glyph_px 48, range_px 6 }`, folder file
+  `fonts.toml`), `build_atlas(bytes, params) -> enso_core::FontAtlas`
+  (moved from enso-visual unchanged; the text example's golden image
+  proves the output identical). The atlas is a linear RGBA8 KTX2 (any
+  texture viewer, or the texture loader, shows it); the glyph metrics are
+  TOML in the KTX2 key/value data under `enso.font` (`ktx::write_with`
+  / `read_with`). `load` checks the atlas (`FontAtlas::check`).
+- `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
+  (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>`
+  (refuses `..` and absolute paths), the online block `Load<I>` (inbox
+  `requests: LoadRequest {id, path}` → outbox `loaded: Loaded<Asset>
+  {id, path, result: Result<Arc<Asset>, Arc<str>>}`).
+- `runtime.rs`: the `content` workstream (root `Content`, one `Load<I>`
+  child per importer, keyed by `Key::named(KIND)`; the typed handles kept
+  as `Box<dyn Any>` so `find::<I>(&engine) -> Loader { requests, loaded }`
+  can downcast them), the `content` module (`out`, `build`, `rate`:
+  builds in `configure`, logs failures, adds the workstream on its own
+  thread) and `register`.
+- `bin/enso-content-builder.rs`: no folders → the project around the
+  current directory (`enso.toml` above): `content/` → `target/content/`.
+  `--force`. Exit 1 if a file failed.
+
+## Fonts
+
+- How the atlas is made: per character in `chars`, an fdsm shape from the
+  ttf-parser outline (font y-up, offset into bitmap pixels), edges
+  coloured (`edge_coloring_simple(0.03)`), an f32 MSDF with sign and error
+  correction, converted to u8 and flipped top-down; bitmaps shelf-packed
+  (tallest first) into a 1024-wide atlas, height a power of two. Pixel =
+  distance/`range_px` + 0.5.
+- **Fonts with overlapping contours** (e.g. Inter as shipped) produce
+  spikes and specks at stroke joins: fdsm has no overlap support. Use
+  fonts with overlaps removed (Noto Sans). A real fix = boolean-union the
+  outlines before generating (not implemented).
+- Debugging an atlas: open the compiled `.ktx2` in a texture viewer (or
+  dump `FontAtlas::pixels` to a PNG). Clean MSDFs have smooth bands;
+  artifacts show as specks at corners.
+
+## Gotchas
+
+- A project can't `cargo run -p enso-content` (it's a dependency, not a
+  member): `cargo run --manifest-path .enso/Cargo.toml -p enso-content
+  --bin enso-content-builder` from the project folder.
+- Block port keys are the field names (`params`, `input`, `outcome`):
+  `build.rs` links and reads by them.
+- The build graph's IDs derive from a random root per run, so they're
+  stable within a build only.
+
+## Testing
+
+`cargo test -p enso-content`: overrides and typos, KTX2 round trips (via
+the `ktx2` parser), MD5 against RFC 1321, texture params, and
+`tests/build.rs` on a real folder: fonts (settings from `fonts.toml`
+and the file's own TOML), chains (root, folder, deeper folder,
+file), incremental rebuilds (file TOML, folder TOML, source, deleted
+output, removed source, `--force`), failures named and retried, and the
+`content` workstream answering load requests.

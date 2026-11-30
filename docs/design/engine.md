@@ -159,8 +159,12 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 2. **Module dependencies and links in config:** should `engine.toml` wire
    mailboxes between modules (by path), or do modules find each other in
    code?
-3. **Content:** a content-server workstream (blocks.md §9) reading
-   `content/`, with hot reload?
+3. **Content:** ~~a content-server workstream reading `content/`~~
+   First slice done (`enso-content`, owner 2026-11-30): importers compile
+   `content/` into `target/content/` at build time (a block graph:
+   defaults → TOML overrides → compile, culled by MD5 to what changed),
+   and the `content` workstream loads on request. Open: hot reload
+   (watch `content/`, rebuild, tell listeners).
 4. **Shipping a project:** a release build bundling `content/`; enso from
    crates.io or git instead of a path.
 5. **The `enso` app:** become a project host (its patch editor a UI

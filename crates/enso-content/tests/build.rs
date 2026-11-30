@@ -1,0 +1,202 @@
+//! Building a content folder: override chains, rebuilding only what
+//! changed, failures, and loading the results in a `content` workstream.
+
+use std::path::{Path, PathBuf};
+
+use enso_block::{Delivery, Engine, Workstream};
+use enso_content::{
+    BuildOptions, BuildReport, Content, FontImporter, Importers, LoadRequest, MANIFEST, TextureImporter, build, load,
+    runtime,
+};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("enso-content-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn png(path: &Path, width: u32, height: u32, shade: u8) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([shade, shade, shade, 255]));
+    image.save_with_format(path, image::ImageFormat::Png).unwrap();
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn run(content: &Path, out: &Path) -> BuildReport {
+    let mut report = build(content, out, &Importers::builtin(), BuildOptions::default()).unwrap();
+    report.compiled.sort();
+    report
+}
+
+/// ```text
+/// content/
+///   top.png                       defaults
+///   textures.toml                 max_size = 8
+///   art/a.png                     ← textures.toml
+///   art/b.png + b.png.toml        ← textures.toml ← srgb = false
+///   art/deep/textures.toml        mips = false (← textures.toml)
+///   art/deep/c.jpg                ← both folders
+///   notes.toml                    configures nothing: a warning
+/// ```
+fn project(name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name);
+    let content = root.join("content");
+    png(&content.join("top.png"), 16, 16, 10);
+    write(&content.join("textures.toml"), "max_size = 8\n");
+    png(&content.join("art/a.png"), 16, 16, 20);
+    png(&content.join("art/b.png"), 16, 16, 30);
+    write(&content.join("art/b.png.toml"), "srgb = false\n");
+    write(&content.join("art/deep/textures.toml"), "mips = false\n");
+    let jpg = image::RgbImage::from_pixel(16, 8, image::Rgb([40, 40, 40]));
+    std::fs::create_dir_all(content.join("art/deep")).unwrap();
+    jpg.save_with_format(content.join("art/deep/c.jpg"), image::ImageFormat::Jpeg).unwrap();
+    write(&content.join("notes.toml"), "hello = 1\n");
+    (content, root.join("out"))
+}
+
+#[test]
+fn parameters_flow_down_the_folder_tree() {
+    let (content, out) = project("chain");
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["art/a.png", "art/b.png", "art/deep/c.jpg", "top.png"]);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].starts_with("notes.toml"), "{:?}", report.warnings);
+    assert!(out.join(MANIFEST).is_file());
+
+    let texture = |path: &str| load::<TextureImporter>(&out, path).unwrap();
+    // The root's textures.toml applies everywhere below it, but not above.
+    let top = texture("top.png");
+    assert_eq!((top.width, top.levels.len(), top.srgb), (8, 4, true), "max_size from textures.toml");
+    let a = texture("art/a.png");
+    assert_eq!((a.width, a.levels.len(), a.srgb), (8, 4, true));
+    // A file's own TOML overrides only what it sets.
+    let b = texture("art/b.png");
+    assert_eq!((b.width, b.levels.len(), b.srgb), (8, 4, false));
+    // A deeper folder's TOML adds to the higher one's.
+    let c = texture("art/deep/c.jpg");
+    assert_eq!((c.width, c.height, c.levels.len()), (8, 4, 1));
+    assert_eq!(c.pixels()[0], 40);
+}
+
+#[test]
+fn only_what_changed_is_rebuilt() {
+    let (content, out) = project("incremental");
+    run(&content, &out);
+
+    // Nothing changed: nothing compiled.
+    let report = run(&content, &out);
+    assert!(report.compiled.is_empty(), "{:?}", report.compiled);
+    assert_eq!(report.up_to_date, 4);
+
+    // A file's TOML: just that file.
+    write(&content.join("art/b.png.toml"), "srgb = false\nmips = false\n");
+    assert_eq!(run(&content, &out).compiled, ["art/b.png"]);
+    assert_eq!(load::<TextureImporter>(&out, "art/b.png").unwrap().levels.len(), 1);
+
+    // A folder's TOML: everything below it.
+    write(&content.join("art/deep/textures.toml"), "mips = true\n");
+    assert_eq!(run(&content, &out).compiled, ["art/deep/c.jpg"]);
+    write(&content.join("textures.toml"), "max_size = 4\n");
+    assert_eq!(run(&content, &out).compiled, ["art/a.png", "art/b.png", "art/deep/c.jpg", "top.png"]);
+
+    // A source file: just it.
+    png(&content.join("art/a.png"), 16, 16, 99);
+    assert_eq!(run(&content, &out).compiled, ["art/a.png"]);
+    assert_eq!(load::<TextureImporter>(&out, "art/a.png").unwrap().pixels()[0], 99);
+
+    // An output deleted by hand: rebuilt.
+    std::fs::remove_file(out.join("top.png.ktx2")).unwrap();
+    assert_eq!(run(&content, &out).compiled, ["top.png"]);
+
+    // A source removed: its output goes too.
+    std::fs::remove_file(content.join("top.png")).unwrap();
+    let report = run(&content, &out);
+    assert_eq!(report.removed, ["top.png"]);
+    assert!(!out.join("top.png.ktx2").exists());
+
+    // --force: everything.
+    let report = build(&content, &out, &Importers::builtin(), BuildOptions { force: true }).unwrap();
+    assert_eq!(report.compiled.len(), 3);
+}
+
+#[test]
+fn broken_files_fail_alone_and_are_retried() {
+    let (content, out) = project("broken");
+    run(&content, &out);
+
+    // A typo in a folder's TOML: every file below it fails, naming the
+    // file; the rest is fine.
+    write(&content.join("art/deep/textures.toml"), "mip = false\n");
+    write(&content.join("art/a.png.toml"), "srgb = [broken\n");
+    let report = run(&content, &out);
+    let failed: Vec<&str> = report.failed.iter().map(|(file, _)| file.as_str()).collect();
+    assert_eq!(failed, ["art/a.png", "art/deep/c.jpg"]);
+    assert!(report.failed[0].1.contains("art/a.png.toml"), "{:?}", report.failed[0]);
+    assert!(report.failed[1].1.contains("art/deep/textures.toml") && report.failed[1].1.contains("mip"));
+
+    // Failed files are tried again until they build.
+    assert_eq!(run(&content, &out).failed.len(), 2);
+    write(&content.join("art/deep/textures.toml"), "mips = false\n");
+    std::fs::remove_file(content.join("art/a.png.toml")).unwrap();
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.compiled, ["art/a.png", "art/deep/c.jpg"]);
+
+    // A file that isn't an image.
+    write(&content.join("fake.png"), "not a png");
+    let report = run(&content, &out);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, "fake.png");
+}
+
+#[test]
+fn fonts_compile_with_their_settings_and_load() {
+    let root = scratch("fonts");
+    let content = root.join("content");
+    let out = root.join("out");
+    let noto = include_bytes!("../../enso-visual/examples/fonts/NotoSans-Regular.ttf");
+    std::fs::create_dir_all(content.join("fonts")).unwrap();
+    std::fs::write(content.join("fonts/Noto.ttf"), noto).unwrap();
+    write(&content.join("fonts/fonts.toml"), "chars = \"Ab ?\"
+");
+    write(&content.join("fonts/Noto.ttf.toml"), "range_px = 4.0
+");
+
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["fonts/Noto.ttf"], "{:?}", report.failed);
+    let atlas = load::<FontImporter>(&out, "fonts/Noto.ttf").unwrap();
+    assert_eq!(atlas.glyphs.keys().collect::<String>(), " ?Ab", "chars from fonts.toml");
+    assert_eq!(atlas.px_range, 4.0, "range_px from Noto.ttf.toml");
+    // The atlas is an ordinary (linear) texture too, e.g. to look at it.
+    let texture = load::<TextureImporter>(&out, "fonts/Noto.ttf").unwrap();
+    assert_eq!((texture.width, texture.height, texture.srgb), (atlas.width, atlas.height, false));
+}
+
+#[test]
+fn the_content_workstream_loads_on_request() {
+    let (content, out) = project("runtime");
+    run(&content, &out);
+
+    let mut engine = Engine::new();
+    engine.add(runtime::WORKSTREAM, Workstream::build(Content::new(&out, Importers::builtin())).unwrap());
+    let loader = runtime::find::<TextureImporter>(&engine).expect("a texture loader");
+    let send = engine.sender(loader.requests).unwrap();
+    let replies = engine.listen(loader.loaded, Delivery::Queue(8)).unwrap();
+
+    send.send(LoadRequest { id: 1, path: "art/a.png".into() });
+    send.send(LoadRequest { id: 2, path: "missing.png".into() });
+    send.send(LoadRequest { id: 3, path: "../escape.png".into() });
+    engine.step_all();
+
+    let replies: Vec<_> = replies.drain().collect();
+    assert_eq!(replies.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(replies[0].result.as_ref().unwrap().width, 8);
+    assert!(replies[1].result.is_err());
+    assert!(replies[2].result.as_ref().unwrap_err().contains("isn't a path in the content folder"));
+}

@@ -20,6 +20,7 @@ behind Rust/Cargo choices briefly when you make them.
 | `crates/enso-ui` | Working: `winit` engine module (feature `winit`: the window, input forwarded on the `ui` workstream); `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph, builds for WebAssembly) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
 | `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`, a module may own the host loop), `audio` module, project template + `enso-project` tool |
+| `crates/enso-content` | Working (first slice): importers (textures: png/jpg → KTX2 with mips; fonts: ttf/otf → MSDF atlas in KTX2), a block graph per build (defaults → TOML overrides → compile), MD5 manifest so only what changed rebuilds, `enso-content-builder`; at run time the `content` workstream (`Load` blocks) and `content` module |
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
 | `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webview running `GraphView` compiled to WebAssembly |
 | ECS, `visual` module, `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
@@ -40,6 +41,7 @@ cargo run -p enso                                   # the app: patch editor + au
 cargo run -p enso-ui --example input_monitor     # a window; prints its keyboard/mouse events
 cargo run -p enso-vscode --example demo             # a small engine for the VS Code extension
 cargo run -p enso-engine --bin enso-project -- new <dir> --name <name>   # create a project
+cargo run -p enso-content --bin enso-content-builder -- <content> <out>   # compile content (no args: the project here)
 cargo xtask webview                                 # build the extension's WebAssembly graph viewer
 (cd tools/enso-vscode && npm test)                  # extension tests (Node, no dependencies)
 cargo doc -p enso-visual --no-deps --open           # browse the public API
@@ -94,6 +96,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-block.md](docs/agents/enso-block.md): how the block platform's build/compile/step is implemented
 - [enso-ui.md](docs/agents/enso-ui.md): patch editor (graph → engine sync), the enso app, adding node kinds
 - [enso-engine.md](docs/agents/enso-engine.md): modules, runtime threads, project config, template
+- [enso-content.md](docs/agents/enso-content.md): importers, the build graph, culling by checksum, KTX2, the content workstream
 - [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
 - [dependency-notes.md](docs/agents/dependency-notes.md): API gotchas in wgpu 30 / glam 0.34 / winit 0.30
 - [workflow.md](docs/agents/workflow.md): verifying changes, Windows shell quirks, git conventions

@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use wgpu::util::DeviceExt;
 
-use super::{FontAtlas, FontDesc, PRELUDE, TextDraw, font::PlacedGlyph};
+use super::{FontDesc, FontLayout, PRELUDE, TextDraw, font::PlacedGlyph};
 use crate::{
     BlendMode, FontId, RenderError, ShaderDesc, TextShaderId,
     instancing::{BatchKey, InstanceBatches, InstanceData},
@@ -61,7 +61,7 @@ struct ShaderEntry {
 }
 
 struct FontEntry {
-    atlas: FontAtlas,
+    layout: FontLayout,
     bind_group: wgpu::BindGroup,
     // Kept alive by the bind group too; held for clarity.
     _texture: Texture,
@@ -148,7 +148,8 @@ impl TextRenderer {
     // ---- fonts ----
 
     pub(crate) fn create_font(&mut self, desc: &FontDesc<'_>) -> Result<FontId, RenderError> {
-        let atlas = FontAtlas::build(desc)?;
+        let atlas = desc.atlas;
+        atlas.check().map_err(|why| RenderError::InvalidFont(format!("{}: {why}", desc.label)))?;
         let gpu = &self.ctx.gpu;
         let texture = Texture::new(
             &gpu.device,
@@ -177,7 +178,7 @@ impl TextRenderer {
             ],
         });
         let id = FontId::next();
-        self.fonts.insert(id, FontEntry { atlas, bind_group, _texture: texture });
+        self.fonts.insert(id, FontEntry { layout: FontLayout::new(atlas), bind_group, _texture: texture });
         Ok(id)
     }
 
@@ -273,7 +274,7 @@ impl SubRenderer for TextRenderer {
             let model = transform.to_matrix().to_cols_array_2d();
 
             // The string is laid out fresh each frame (cheap for short text).
-            font.atlas.layout(frame.curr.text_of(curr), curr.align, &mut self.glyphs);
+            font.layout.layout(frame.curr.text_of(curr), curr.align, &mut self.glyphs);
             for glyph in &self.glyphs {
                 let instance = GlyphRaw {
                     model,

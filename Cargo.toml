@@ -24,6 +24,7 @@ enso-ui = { path = "crates/enso-ui" }
 enso-vscode = { path = "crates/enso-vscode" }
 enso-protocol = { path = "crates/enso-protocol" }
 enso-engine = { path = "crates/enso-engine" }
+enso-content = { path = "crates/enso-content" }
 # Vendored and ported to egui 0.37 (see third_party/README.md).
 egui-snarl = { path = "third_party/egui-snarl" }
 
@@ -45,7 +46,8 @@ pollster = "1.0"
 thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
-# Text: font parsing and multi-channel signed distance field generation.
+# Fonts (enso-content): font parsing and multi-channel signed distance
+# field (MSDF) atlas generation.
 ttf-parser = "0.25"
 fdsm = "0.8"
 # MIDI devices (WinMM on Windows, CoreMIDI, ALSA).
@@ -75,7 +77,12 @@ web-sys = "0.3"
 # Tests only: abort if the audio path allocates.
 assert_no_alloc = "1.1"
 # PNG only: the full default feature set compiles a dozen codecs.
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Content: checksums of source files (enso-content), walking content folders.
+md-5 = "0.11"
+# KTX2 texture files (enso-content): the established parser (as used by Bevy).
+ktx2 = "0.5"
+walkdir = "2"
 
 # Optimise dependencies even in debug builds: wgpu, naga and (later) the DSP
 # code are painfully slow unoptimised, while our own crates stay fast to build.

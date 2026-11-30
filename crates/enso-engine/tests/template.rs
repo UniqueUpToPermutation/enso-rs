@@ -80,7 +80,7 @@ fn creates_a_loadable_project() {
     let project = Project::load(&dir).unwrap();
     assert_eq!(project.name(), "My Show");
     let modules: Vec<&str> = project.engine().modules.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(modules, ["winit", "audio", "pulse"]);
+    assert_eq!(modules, ["winit", "content", "audio", "pulse"]);
     // Found from inside, too (what `cargo run -p app` relies on).
     assert_eq!(Project::find(&dir.join("crates/app/src")).unwrap().name(), "My Show");
 
@@ -108,7 +108,7 @@ fn the_template_module_runs() {
     // Only the pulse module (no sound card or window in tests), no VS Code.
     let config = std::fs::read_to_string(dir.join("config/engine.toml"))
         .unwrap()
-        .replace(r#"modules = ["winit", "audio", "pulse"]"#, r#"modules = ["pulse"]"#)
+        .replace(r#"modules = ["winit", "content", "audio", "pulse"]"#, r#"modules = ["pulse"]"#)
         .replace(r#"address = "127.0.0.1:7878""#, r#"address = "off""#)
         .replace("rate = 60 ", "rate = 500 ");
     std::fs::write(dir.join("config/engine.toml"), config).unwrap();

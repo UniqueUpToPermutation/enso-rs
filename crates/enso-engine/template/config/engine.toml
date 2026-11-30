@@ -5,9 +5,10 @@
 [engine]
 # Created and configured in this order. The names refer to the
 # [modules.<name>] sections below; the kind is the name unless `kind = ...`.
-# `winit` comes first, so later modules can connect to its input
-# (enso_ui::winit::find).
-modules = ["winit", "audio", "pulse"]
+# `winit` and `content` come first, so later modules can connect to the
+# window's input (enso_ui::winit::find) and to content loaders
+# (enso_content::runtime::find).
+modules = ["winit", "content", "audio", "pulse"]
 
 [modules.winit]
 title = ""           # the window's title; empty: the project's name
@@ -16,6 +17,11 @@ height = 720
 fullscreen = false
 exit_on_close = true # closing the window stops the engine
 rate = 60            # ui steps per second when no input arrives
+
+[modules.content]
+out = "target/content" # compiled content (from content/), relative to the project
+build = true           # compile what changed in content/ when the engine starts
+rate = 60              # steps per second: how often load requests are served
 
 [modules.audio]
 device = "default"   # an output whose name contains this, "default", or "none"

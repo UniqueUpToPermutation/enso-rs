@@ -1,0 +1,135 @@
+//! Textures: `png`, `jpg` and `jpeg` files become KTX2 files of 8-bit RGBA
+//! with a mip chain; loading gives a [`Texture`].
+//!
+//! ```toml
+//! # textures.toml (a folder's defaults) or name.png.toml (one file's)
+//! mips = true       # generate smaller levels down to 1×1
+//! srgb = true       # colour (sRGB); false for data (normal maps, masks)
+//! max_size = 0      # scale down so neither side exceeds this; 0: no limit
+//! ```
+
+use image::{RgbaImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ContentError, Importer,
+    ktx::{self, Rgba8},
+};
+
+/// Textures: see the [module docs](self).
+pub struct TextureImporter;
+
+/// How a texture is compiled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextureParams {
+    /// Generate the mip chain (smaller copies for when it's drawn small).
+    pub mips: bool,
+    /// The pixels are sRGB colour (the GPU decodes them when sampling);
+    /// false for linear data.
+    pub srgb: bool,
+    /// Scale down, keeping the aspect ratio, so neither side exceeds this.
+    /// 0: no limit.
+    pub max_size: u32,
+}
+
+impl Default for TextureParams {
+    fn default() -> Self {
+        Self { mips: true, srgb: true, max_size: 0 }
+    }
+}
+
+/// A loaded texture: 8-bit RGBA, level 0 full size. For enso-visual:
+/// `TextureDesc::rgba8(width, height, Some(texture.pixels()))` (with
+/// `format: Rgba8Unorm` if not `srgb`).
+pub type Texture = Rgba8;
+
+impl Rgba8 {
+    /// Level 0: the full-size pixels, rows tightly packed.
+    pub fn pixels(&self) -> &[u8] {
+        &self.levels[0]
+    }
+}
+
+impl Importer for TextureImporter {
+    type Params = TextureParams;
+    type Asset = Texture;
+
+    const KIND: &'static str = "texture";
+    const CONFIG: &'static str = "textures.toml";
+    const EXTENSIONS: &'static [&'static str] = &["png", "jpg", "jpeg"];
+    const OUTPUT: &'static str = "ktx2";
+    const VERSION: u32 = 1;
+
+    fn compile(source: &[u8], params: &TextureParams) -> Result<Vec<u8>, ContentError> {
+        let decoded = image::load_from_memory(source).map_err(|err| ContentError::Invalid(err.to_string()))?;
+        let mut image = decoded.to_rgba8();
+        let (w, h) = image.dimensions();
+        if params.max_size > 0 && w.max(h) > params.max_size {
+            let scale = params.max_size as f64 / w.max(h) as f64;
+            let size = |side: u32| ((side as f64 * scale).round() as u32).max(1);
+            image = image::imageops::resize(&image, size(w), size(h), FilterType::Lanczos3);
+        }
+        let (width, height) = image.dimensions();
+        let mut levels = vec![image];
+        if params.mips {
+            // Each level from the one before: halving with a triangle
+            // filter averages 2×2 blocks. (In sRGB values, not linear
+            // light: slightly dark, as most tools do.)
+            for level in 1..mip_count(width, height) {
+                let (w, h) = ktx::level_size(width, height, level);
+                let next = image::imageops::resize(levels.last().expect("level 0"), w, h, FilterType::Triangle);
+                levels.push(next);
+            }
+        }
+        let levels = levels.into_iter().map(RgbaImage::into_raw).collect();
+        ktx::write(&Rgba8 { width, height, srgb: params.srgb, levels })
+    }
+
+    fn load(compiled: &[u8]) -> Result<Texture, ContentError> {
+        ktx::read(compiled)
+    }
+}
+
+/// Levels in a full chain down to 1×1.
+fn mip_count(width: u32, height: u32) -> usize {
+    (32 - width.max(height).leading_zeros()) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = RgbaImage::from_fn(width, height, |x, y| image::Rgba([x as u8 * 10, y as u8 * 10, 200, 255]));
+        let mut bytes = Vec::new();
+        image.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn compiles_with_mips_by_default() {
+        let texture = TextureImporter::load(&TextureImporter::compile(&png(8, 4), &TextureParams::default()).unwrap())
+            .unwrap();
+        assert_eq!((texture.width, texture.height, texture.srgb), (8, 4, true));
+        assert_eq!(texture.levels.len(), 4, "8×4, 4×2, 2×1, 1×1");
+        assert_eq!(&texture.pixels()[..4], &[0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn params_change_the_result() {
+        let params = TextureParams { mips: false, srgb: false, max_size: 4 };
+        let texture = TextureImporter::load(&TextureImporter::compile(&png(8, 4), &params).unwrap()).unwrap();
+        assert_eq!((texture.width, texture.height, texture.srgb, texture.levels.len()), (4, 2, false, 1));
+    }
+
+    #[test]
+    fn mip_counts() {
+        assert_eq!([mip_count(1, 1), mip_count(2, 1), mip_count(8, 4), mip_count(9, 3)], [1, 2, 4, 4]);
+    }
+
+    #[test]
+    fn garbage_is_an_error() {
+        assert!(TextureImporter::compile(b"not an image", &TextureParams::default()).is_err());
+    }
+}

@@ -25,7 +25,7 @@ renderer.create_skinned_shader(&ShaderDesc) -> Result<SkinnedShaderId>
 renderer.update_skinned_shader(id, &ShaderDesc) -> Result<()>
 renderer.create_material(&MaterialDesc::new(mesh_or_skinned_shader)) -> Result<MaterialId>
     // .with_param("base_color", Vec3::ONE) sets a `struct Material` default
-renderer.create_font(&FontDesc::new("Noto Sans", ttf_bytes)) -> Result<FontId>   // builds the MSDF atlas
+renderer.create_font(&FontDesc::new("Noto Sans", &atlas)) -> Result<FontId>   // uploads a prebuilt MSDF atlas (enso-content)
 renderer.create_text_shader(&ShaderDesc) -> Result<TextShaderId>
 renderer.create_sprite_shader(&ShaderDesc) -> Result<SpriteShaderId>
 renderer.update_sprite_shader(id, &ShaderDesc) -> Result<()>
@@ -77,8 +77,8 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/skinned_mesh/geometry.rs` | `SkinnedVertex`, `SkinnedMeshData::tube` + tests |
 | `src/skinned_mesh/renderer.rs` | Private `SkinnedMeshRenderer`: pose interpolation, joint storage buffer, batching |
 | `src/sky/` | `SkyShaderDesc`, `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); private `SkyRenderer` (draws `world.sky`'s material) |
-| `src/text/mod.rs` | `FontDesc`, `TextDraw`, `TextAlign`, `DEFAULT_CHARS`, `PRELUDE` |
-| `src/text/font.rs` | `FontAtlas`: ttf-parser outline → fdsm MSDF (f32, sign + error correction, flipped to top-down) → shelf-packed RGBA8 atlas; `layout()` (lines, alignment, `?` fallback) + tests |
+| `src/text/mod.rs` | `FontDesc { label, atlas }`, `TextDraw`, `TextAlign`, `PRELUDE`; re-exports `enso_core::{FontAtlas, Glyph}` |
+| `src/text/font.rs` | `FontLayout` (glyph metrics + line height, from a `FontAtlas`): `layout()` (lines, alignment, `?` fallback) + tests on a made-up font |
 | `src/text/prelude.wgsl` | Text contract: `GlyphIn` (loc 0-8), `glyph_corner()`, `text_screen_distance/coverage/max_reach_px()`, groups 2 (font) and 3 (instances) |
 | `src/text/renderer.rs` | Private `TextRenderer`: fonts (atlas texture + bind group), shaders, one instance per glyph, `draw(0..6, ..)` per batch |
 | `src/sprite/mod.rs` | `SpriteDraw`, `Billboard { Fixed, Camera, Upright }`, `PRELUDE` |
@@ -306,30 +306,29 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 ## Text (MSDF)
 
-- `create_font` parses the font (ttf-parser) and, per character in
-  `FontDesc::chars`, builds an fdsm shape from the outline (in font y-up
-  orientation, offset into bitmap pixels), colours edges
-  (`edge_coloring_simple(0.03)`), generates an f32 MSDF, applies sign and
-  error correction, converts it to u8, and flips it top-down. Bitmaps are
-  shelf-packed into a 1024-wide `Rgba8Unorm` atlas (linear, not sRGB).
-  Glyph metrics are stored in ems; `TextDraw::size` = world units per em.
+- **The atlas is built ahead of time**, by enso-content's font importer
+  (`enso_content::font`, see [enso-content.md](enso-content.md)): a
+  `.ttf`/`.otf` in a project's `content/` compiles to a KTX2 atlas, loaded
+  as an `enso_core::FontAtlas`. `create_font` only checks it
+  (`FontAtlas::check` → `InvalidFont`) and uploads the pixels as
+  `Rgba8Unorm` (linear, not sRGB); the renderer keeps the metrics for
+  layout. Glyph metrics are in ems; `TextDraw::size` = world units per em.
+  The `text` example builds its atlas at startup with
+  `enso_content::font::build_atlas` (a dev-dependency), so its golden
+  image checks the builder too.
 - Encoding: pixel = distance/`range_px` + 0.5 (so `px_range` = full range).
   `text_screen_px_range` converts that to screen pixels via `fwidth(uv)`.
   **Outlines/glows must clamp to `text_max_reach_px(uv)`**: beyond the
   stored range distances saturate, and small or edge-on text would turn
   into solid boxes (this happened in the first render of the example).
-- Layout: per frame, per draw, `FontAtlas::layout` (lines on `\n`,
+- Layout: per frame, per draw, `FontLayout::layout` (lines on `\n`,
   alignment, `index` counts every char incl. spaces/newlines, missing → `?`).
   No kerning, no shaping, no wrapping. cosmic-text would be the upgrade.
 - Each glyph is an instance (`GlyphRaw`) with no vertex buffer: 6 vertices
   from `vertex_index`. All glyphs of a draw get the same `Instance` block.
   Text pipelines are forced double-sided.
-- **Fonts with overlapping contours** (e.g. Inter as shipped) produce
-  spikes and specks at stroke joins: fdsm has no overlap support. The
-  example uses Noto Sans (overlaps removed) for that reason. A real fix =
-  boolean-union the outlines before generating (not implemented).
-- Debugging an atlas: dump `FontAtlas::pixels` to a PNG (RGBA) and look.
-  Clean MSDFs have smooth bands; artifacts show as specks at corners.
+- Fonts with overlapping contours and debugging atlases: see
+  [enso-content.md](enso-content.md#fonts).
 
 ## Skinning model
 

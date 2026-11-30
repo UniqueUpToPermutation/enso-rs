@@ -8,4 +8,5 @@ publish = false
 [dependencies]
 enso-engine.workspace = true
 enso-ui.workspace = true
+enso-content.workspace = true
 pulse = { path = "../pulse" }
