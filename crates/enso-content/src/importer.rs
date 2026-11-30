@@ -63,6 +63,14 @@ pub trait Importer: Send + Sync + 'static {
 
     /// Online: the asset, from the compiled file's bytes.
     fn load(compiled: &[u8]) -> Result<Self::Asset, ContentError>;
+
+    /// The parameters, described for editors (the content browser).
+    /// Defaults to the fields of `Params::default()` without docs; override
+    /// to add docs and ranges:
+    /// `infer_properties(&Self::Params::default()).doc("mips", "...")`.
+    fn properties() -> Vec<enso_protocol::content::PropertySchema> {
+        crate::describe::infer_properties(&Self::Params::default())
+    }
 }
 
 /// The importers a build uses. [`Importers::builtin`] has enso's; a
@@ -112,6 +120,7 @@ pub(crate) trait AnyImporter: Send + Sync {
     fn config(&self) -> &'static str;
     fn handles(&self, extension: &str) -> bool;
     fn output(&self) -> &'static str;
+    fn describe(&self) -> enso_protocol::content::ContentKind;
     /// What the defaults are built from: version and default parameters.
     fn defaults_fingerprint(&self) -> String;
     fn add_defaults(&self, r: &mut Registrar<'_>, id: BlockId, label: String);
@@ -138,6 +147,10 @@ impl<I: Importer> AnyImporter for Erased<I> {
 
     fn output(&self) -> &'static str {
         I::OUTPUT
+    }
+
+    fn describe(&self) -> enso_protocol::content::ContentKind {
+        crate::describe::describe::<I>()
     }
 
     fn defaults_fingerprint(&self) -> String {

@@ -67,8 +67,12 @@ cpal = "0.18"
 # The VS Code inspection protocol (enso-vscode): newline-delimited JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Binary data (file previews) inside JSON messages to the webview.
+base64 = "0.22"
 # Project and engine configuration files (enso-engine).
 toml = "1"
+# Editing TOML files while keeping their comments, layout and key order.
+toml_edit = "0.25"
 # WebAssembly (enso-webview, the VS Code graph view). wasm-bindgen is
 # pinned exactly: the `wasm-bindgen` CLI that post-processes the .wasm
 # must be the same version (`cargo install wasm-bindgen-cli --version ...`).

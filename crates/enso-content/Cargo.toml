@@ -13,6 +13,8 @@ license.workspace = true
 enso-block.workspace = true
 enso-core.workspace = true
 enso-engine.workspace = true
+# The parameter schema (`--describe`) is a protocol type.
+enso-protocol.workspace = true
 # Shows the build graph in VS Code, like a running engine's.
 enso-vscode.workspace = true
 # Fonts: TrueType/OpenType outlines (ttf-parser) → MSDF atlases (fdsm).
@@ -22,13 +24,13 @@ ktx2.workspace = true
 log.workspace = true
 md-5.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 ttf-parser.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-# Reading what the build sends to a fake VS Code.
-serde_json.workspace = true
 # Tests make their source images with the same crate the importer reads them with.
 image.workspace = true

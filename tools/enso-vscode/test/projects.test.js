@@ -79,6 +79,36 @@ test("content is built through the .enso link, by a relative path", () => {
   const command = projects.buildContentCommand();
   assert.match(command, /--manifest-path \.enso\/Cargo\.toml/);
   assert.match(command, /-p enso-content --bin enso-content-builder$/);
+  // A crate's content builds into the same place under target/.
+  assert.match(
+    projects.buildContentCommand("crates/app/content"),
+    /enso-content-builder -- "crates\/app\/content" "target\/crates\/app\/content"$/,
+  );
+});
+
+test("finds the project's content folder and those inside crates", () => {
+  const dir = scratch();
+  for (const d of [
+    "content/ui",
+    "crates/app/content/sub/content", // inside a content folder: not separate
+    "crates/app/assets/content",
+    "crates/app/target/content", // build output: skipped
+    "crates/app/.hidden/content",
+    "crates/plugins/fx/content", // a crate in a subfolder of crates/
+    "crates/notacrate/content", // no Cargo.toml
+    "src/content", // not in a crate
+  ]) {
+    fs.mkdirSync(path.join(dir, ...d.split("/")), { recursive: true });
+  }
+  fs.writeFileSync(path.join(dir, "crates", "app", "Cargo.toml"), "");
+  fs.writeFileSync(path.join(dir, "crates", "plugins", "fx", "Cargo.toml"), "");
+  assert.deepStrictEqual(projects.contentFolders(dir), [
+    "content",
+    "crates/app/assets/content",
+    "crates/app/content",
+    "crates/plugins/fx/content",
+  ]);
+  assert.deepStrictEqual(projects.contentFolders(path.join(dir, "nope")), []);
 });
 
 test("names and folders", () => {

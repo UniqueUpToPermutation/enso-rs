@@ -46,6 +46,42 @@ pub const SIGN_OUT: char = '\u{EA6E}';
 pub const MAIL: char = '\u{EB1C}';
 /// An outbox (`send`).
 pub const SEND: char = '\u{EC0F}';
+/// Undo a change: reset to the inherited value (`discard`).
+pub const DISCARD: char = '\u{EAE2}';
+/// Modify (`edit`, a pencil).
+pub const EDIT: char = '\u{EA73}';
+/// Make a folder (`new-folder`).
+pub const NEW_FOLDER: char = '\u{EA80}';
+/// Redo (`redo`; undo is [`DISCARD`], VS Code's own undo arrow).
+pub const REDO: char = '\u{EBB0}';
+/// Delete (`trash`).
+pub const TRASH: char = '\u{EA81}';
+/// Rename (`rename`).
+pub const RENAME: char = '\u{EC61}';
+/// Bring files in (`desktop-download`).
+pub const IMPORT: char = '\u{EA78}';
+/// A folder (`folder`).
+pub const FOLDER: char = '\u{EA83}';
+/// An open folder (`folder-opened`).
+pub const FOLDER_OPENED: char = '\u{EAF7}';
+/// An image (`file-media`).
+pub const FILE_MEDIA: char = '\u{EAEA}';
+/// A file of no known kind (`file-binary`).
+pub const FILE_BINARY: char = '\u{EAE8}';
+/// A font (`text-size`).
+pub const TEXT_SIZE: char = '\u{EB69}';
+/// Reload (`refresh`).
+pub const REFRESH: char = '\u{EB37}';
+/// Build (`package`).
+pub const PACKAGE: char = '\u{EB29}';
+/// Up a folder (`arrow-up`).
+pub const ARROW_UP: char = '\u{EAA1}';
+/// The top folder (`home`).
+pub const HOME: char = '\u{EB06}';
+/// A warning (`warning`).
+pub const WARNING: char = '\u{EA6C}';
+/// Set here (`circle-filled`).
+pub const CIRCLE_FILLED: char = '\u{EA71}';
 
 #[cfg(test)]
 mod tests {
@@ -61,7 +97,34 @@ mod tests {
         // GPU this test doesn't have.
         let mut output = ctx.run_ui(Default::default(), |_| {});
         output.textures_delta.clear();
-        for icon in [SERVER_PROCESS, PULSE, SYMBOL_NAMESPACE, SYMBOL_CLASS, SIGN_IN, SIGN_OUT, MAIL, SEND] {
+        for icon in [
+            SERVER_PROCESS,
+            PULSE,
+            SYMBOL_NAMESPACE,
+            SYMBOL_CLASS,
+            SIGN_IN,
+            SIGN_OUT,
+            MAIL,
+            SEND,
+            DISCARD,
+            EDIT,
+            NEW_FOLDER,
+            REDO,
+            TRASH,
+            RENAME,
+            IMPORT,
+            FOLDER,
+            FOLDER_OPENED,
+            FILE_MEDIA,
+            FILE_BINARY,
+            TEXT_SIZE,
+            REFRESH,
+            PACKAGE,
+            ARROW_UP,
+            HOME,
+            WARNING,
+            CIRCLE_FILLED,
+        ] {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);
         }

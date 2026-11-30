@@ -16,7 +16,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use wasm_bindgen::prelude::*;
 
-use crate::Inspector;
+use crate::WebApp;
 
 /// State shared between JavaScript calls and the eframe app (one thread
 /// in the browser, so `Rc<RefCell>` is enough).
@@ -24,6 +24,10 @@ use crate::Inspector;
 struct Shared {
     inbox: Vec<String>,
     ctx: Option<egui::Context>,
+    /// Where a drag from outside is (canvas points), set by the page.
+    drag_hover: Option<egui::Pos2>,
+    /// The app's drop zones as of its last frame, for `drop_target`.
+    drop_zones: Vec<(egui::Rect, String)>,
 }
 
 #[wasm_bindgen]
@@ -43,8 +47,9 @@ impl EnsoView {
     }
 
     /// Start drawing into `canvas`. `post` is called with each JSON message
-    /// for the extension. Returns a promise.
-    pub fn start(&self, canvas: web_sys::HtmlCanvasElement, post: js_sys::Function) -> js_sys::Promise {
+    /// for the extension. `app`: `"graph"` (the default) or `"content"`.
+    /// Returns a promise.
+    pub fn start(&self, canvas: web_sys::HtmlCanvasElement, post: js_sys::Function, app: Option<String>) -> js_sys::Promise {
         let runner = self.runner.clone();
         let shared = self.shared.clone();
         wasm_bindgen_futures::future_to_promise(async move {
@@ -55,7 +60,7 @@ impl EnsoView {
                     options,
                     Box::new(move |cc| {
                         shared.borrow_mut().ctx = Some(cc.egui_ctx.clone());
-                        Ok(Box::new(App { inspector: Inspector::new(), shared, post }))
+                        Ok(Box::new(App { app: crate::app(app.as_deref().unwrap_or("graph")), shared, post }))
                     }),
                 )
                 .await?;
@@ -73,6 +78,33 @@ impl EnsoView {
         }
     }
 
+    /// A drag from outside is over the canvas at (`x`, `y`), in CSS pixels
+    /// from its top left (which are egui points: eframe scales by the
+    /// device pixel ratio). Highlights where it would land.
+    pub fn drag_hover(&self, x: f32, y: f32) {
+        let mut shared = self.shared.borrow_mut();
+        shared.drag_hover = Some(egui::pos2(x, y));
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The drag left the canvas, or was dropped.
+    pub fn drag_end(&self) {
+        let mut shared = self.shared.borrow_mut();
+        shared.drag_hover = None;
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The folder (relative to the content folder) a drop at (`x`, `y`)
+    /// goes into; `undefined` where nothing can be dropped (or in the
+    /// graph view).
+    pub fn drop_target(&self, x: f32, y: f32) -> Option<String> {
+        crate::content::drop_target(&self.shared.borrow().drop_zones, egui::pos2(x, y))
+    }
+
     /// If the app panicked, why (for the webview to show).
     pub fn panic_message(&self) -> Option<String> {
         self.runner.panic_summary().map(|s| s.message())
@@ -80,19 +112,24 @@ impl EnsoView {
 }
 
 struct App {
-    inspector: Inspector,
+    app: Box<dyn WebApp>,
     shared: Rc<RefCell<Shared>>,
     post: js_sys::Function,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let inbox = std::mem::take(&mut self.shared.borrow_mut().inbox);
+        let (inbox, hover) = {
+            let mut shared = self.shared.borrow_mut();
+            (std::mem::take(&mut shared.inbox), shared.drag_hover)
+        };
         for message in inbox {
-            self.inspector.receive(&message);
+            self.app.receive(&message);
         }
-        self.inspector.ui(ui);
-        for message in self.inspector.take_outgoing() {
+        self.app.set_drag_hover(hover);
+        self.app.ui(ui);
+        self.shared.borrow_mut().drop_zones = self.app.drop_zones();
+        for message in self.app.take_outgoing() {
             if let Err(err) = self.post.call1(&JsValue::NULL, &JsValue::from_str(&message)) {
                 log::warn!("posting to the extension failed: {err:?}");
             }

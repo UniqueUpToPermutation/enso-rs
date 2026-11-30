@@ -9,19 +9,81 @@
 //!                      └────────────── post(json) (e.g. request_snapshot) ◀───────┘
 //! ```
 //!
-//! [`Inspector`] is the whole UI (tree, graph, details) and its message
+//! Two apps, picked by the page (`EnsoView.start(canvas, post, app)`):
+//! the graph [`Inspector`] and the [`ContentBrowser`] (a project's
+//! content, with a property inspector for its build settings).
+//!
+//! [`Inspector`] is the whole graph UI (tree, graph, details) and its message
 //! handling. The three panes are dockable tabs (egui_dock): drag a tab to
 //! split, stack or float it; "Reset layout" puts them back. It's ordinary egui code, the same on every target, so it's
 //! tested natively. The `web` module (WebAssembly only) wraps it in an
 //! eframe web app and exposes it to JavaScript as `EnsoView`.
 
+pub mod content;
+pub mod history;
 #[cfg(target_arch = "wasm32")]
 mod web;
+
+pub use content::ContentBrowser;
 
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use enso_protocol::{EngineGraph, HostMessage};
 use enso_ui::GraphView;
 use serde::Deserialize;
+
+/// What the web wrapper needs of an app: messages in, messages out, a UI.
+pub trait WebApp {
+    /// One JSON message from the extension.
+    fn receive(&mut self, json: &str);
+    /// JSON messages for the extension since the last call.
+    fn take_outgoing(&mut self) -> Vec<String>;
+    fn ui(&mut self, ui: &mut egui::Ui);
+    /// Where things can be dropped (rect in points → folder), from the
+    /// last frame. Most specific first.
+    fn drop_zones(&self) -> Vec<(egui::Rect, String)> {
+        Vec::new()
+    }
+    /// A drag from outside is at this point (`None`: it left or dropped).
+    fn set_drag_hover(&mut self, _pos: Option<egui::Pos2>) {}
+}
+
+impl WebApp for Inspector {
+    fn receive(&mut self, json: &str) {
+        Inspector::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        Inspector::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        Inspector::ui(self, ui);
+    }
+}
+
+impl WebApp for ContentBrowser {
+    fn receive(&mut self, json: &str) {
+        ContentBrowser::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        ContentBrowser::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ContentBrowser::ui(self, ui);
+    }
+    fn drop_zones(&self) -> Vec<(egui::Rect, String)> {
+        ContentBrowser::drop_zones(self)
+    }
+    fn set_drag_hover(&mut self, pos: Option<egui::Pos2>) {
+        ContentBrowser::set_drag_hover(self, pos);
+    }
+}
+
+/// The app called `name` (`"graph"` or `"content"`; anything else: the graph).
+pub fn app(name: &str) -> Box<dyn WebApp> {
+    match name {
+        "content" => Box::new(ContentBrowser::new()),
+        _ => Box::new(Inspector::new()),
+    }
+}
 
 /// What the extension posts to the webview: the client's own messages
 /// (`hello`, `snapshot`), forwarded unchanged, plus a few of its own.

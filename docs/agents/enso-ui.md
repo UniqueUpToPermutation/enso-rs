@@ -49,6 +49,21 @@ enso-protocol and builds for WebAssembly.
   compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
   extension's webview (`enso-webview`); usable in the app too. See
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
+- `property_inspector.rs`: `PropertyInspector`, a schema-driven editor
+  for *layered* settings. Rows are `Property { schema: &PropertySchema
+  (enso_protocol::content), inherited, inherited_from, own }`; `show`
+  returns `PropertyChange::{Set, Reset}`. Rows are read-only until
+  modified: a pencil toggle first (`modify(property, on)`: on = `Set` to
+  the inherited value, off = `Reset`), then the name (bold when modified,
+  weak otherwise; tooltip: doc, inherited value and its source, default),
+  then the editor by `PropertyEditor` (switch / slider when both ends are
+  given, logarithmic for wide int ranges / drag value / text box / combo),
+  disabled unless modified. A value of the wrong type (hand-edited file) is shown with a
+  warning, not editable; floats accept ints. Changes are reported every
+  frame (slider drags): callers debounce. Not tied to files or to
+  enso-content, and builds for WebAssembly. No crate was used: egui-probe
+  and the like inspect Rust types compiled into the app, and these types
+  live in enso-content, which doesn't build for the browser.
 
 ## crates/enso: the app
 

@@ -202,19 +202,85 @@ function linkEnso(dir, source) {
 const WORKSPACE_FILE = "enso.code-workspace";
 
 /**
- * The command that compiles a project's content/ into target/content/
- * (enso-content-builder), run in the project folder. Through the `.enso`
+ * The command that compiles one of a project's content folders (`rel`,
+ * relative to the project, `/` separated) into `target/<rel>`
+ * (enso-content-builder), run in the project folder: `content` →
+ * `target/content` (the builder's default, so no folders are passed),
+ * `crates/foo/content` → `target/crates/foo/content`. Through the `.enso`
  * link: inside a project, enso-content is a dependency, not a workspace
  * member, so `cargo run -p` can't reach it; enso's own manifest can, and
  * the builder finds the project from the current folder.
+ * @param {string} [rel]
  */
-function buildContentCommand() {
-  return `cargo run --manifest-path ${ENSO_LINK}/Cargo.toml -p enso-content --bin enso-content-builder`;
+function buildContentCommand(rel = CONTENT_DIR) {
+  const base = `cargo run --manifest-path ${ENSO_LINK}/Cargo.toml -p enso-content --bin enso-content-builder`;
+  // Double quotes work in every shell VS Code opens (bash, zsh, PowerShell, cmd).
+  return rel === CONTENT_DIR ? base : `${base} -- "${rel}" "target/${rel}"`;
+}
+
+/** The name of content folders: the project's own, and any inside a crate. */
+const CONTENT_DIR = "content";
+/** Folders never searched for content (build output, dependencies). */
+const SKIP_DIRS = new Set(["target", "node_modules"]);
+
+/**
+ * A project's content folders, relative and `/` separated: its own
+ * `content/` first, then every folder named `content` inside a crate (a
+ * folder under `crates/` with a Cargo.toml), sorted. Hidden folders,
+ * `target` and `node_modules` aren't searched, nor are content folders
+ * themselves.
+ * @param {string} dir the project
+ * @returns {string[]}
+ */
+function contentFolders(dir) {
+  const isDir = (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const list = (p) => {
+    try {
+      return fs
+        .readdirSync(p, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name))
+        .map((e) => e.name)
+        .sort();
+    } catch {
+      return [];
+    }
+  };
+  /** @type {string[]} */
+  const found = [];
+  if (isDir(path.join(dir, CONTENT_DIR))) found.push(CONTENT_DIR);
+  /** @type {string[]} */
+  const inCrates = [];
+  /** Inside a crate: every `content` folder, at any depth (not inside one). */
+  const search = (rel, depth) => {
+    for (const name of list(path.join(dir, ...rel.split("/")))) {
+      const child = `${rel}/${name}`;
+      if (name === CONTENT_DIR) inCrates.push(child);
+      else if (depth < 6) search(child, depth + 1);
+    }
+  };
+  /** Crates can sit in subfolders of crates/ (crates/plugins/foo). */
+  const crates = (rel, depth) => {
+    for (const name of list(path.join(dir, ...rel.split("/")))) {
+      const child = `${rel}/${name}`;
+      if (fs.existsSync(path.join(dir, ...child.split("/"), "Cargo.toml"))) search(child, 0);
+      else if (depth < 2) crates(child, depth + 1);
+    }
+  };
+  crates("crates", 0);
+  return found.concat(inCrates.sort());
 }
 
 module.exports = {
   WORKSPACE_FILE,
   buildContentCommand,
+  contentFolders,
+  CONTENT_DIR,
   ENSO_LINK,
   ensoSourceOf,
   linkEnso,

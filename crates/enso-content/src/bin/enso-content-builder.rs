@@ -4,7 +4,11 @@
 //! enso-content-builder                      # in a project: content/ → target/content/
 //! enso-content-builder <content> <out>      # any folders
 //! enso-content-builder --force ...          # rebuild everything
+//! enso-content-builder --describe           # print the importers and their parameters (JSON)
 //! ```
+//!
+//! `--describe` is for editors: the VS Code content browser builds its
+//! property inspector from it (`enso_protocol::content::ContentSchema`).
 //!
 //! Exits with 1 if any file failed (the others are still built).
 //!
@@ -18,7 +22,7 @@ use std::{path::PathBuf, process::ExitCode};
 use enso_content::{BuildOptions, Importers, Inspect, build};
 use enso_engine::Project;
 
-const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]";
+const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]\n       enso-content-builder --describe";
 
 fn main() -> ExitCode {
     let mut force = false;
@@ -26,6 +30,7 @@ fn main() -> ExitCode {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--force") => force = true,
+            Some("--describe") => return describe(),
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 println!();
@@ -92,4 +97,18 @@ fn main() -> ExitCode {
         report.failed.len()
     );
     if report.failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Print the importers and their parameters as JSON (one line).
+fn describe() -> ExitCode {
+    match serde_json::to_string(&Importers::builtin().schema()) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }

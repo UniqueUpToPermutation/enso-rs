@@ -1,0 +1,390 @@
+// @ts-check
+// A project's content/ folder for the content browser: listing it, reading
+// previews, and checking the paths the browser asks to write. No `vscode`
+// import, so it's testable with plain Node (`npm test`). The panel itself
+// is contentPanel.js; the browser is crates/enso-webview/src/content.rs.
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { execFile } = require("child_process");
+const { ENSO_LINK } = require("./projects");
+
+const CONTENT = "content";
+/** Notes about the content (README.md), not content: the browser doesn't list them. */
+const IGNORED_EXTENSIONS = [".md", ".markdown"];
+/** Previews of bigger files aren't sent (they'd be slow to decode anyway). */
+const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
+
+/** @param {string} project */
+function contentDir(project) {
+  return path.join(project, CONTENT);
+}
+
+/**
+ * Everything under `root`, as the build sees it: relative `/` paths,
+ * sorted, hidden files and folders (`.git`, `.DS_Store`) skipped, and
+ * Markdown files (notes, not content) left out. TOML files come with their text (the browser shows and edits their settings).
+ * @param {string} root
+ * @returns {{ dirs: string[], files: { path: string, size: number, mtime: number, text?: string }[] }}
+ */
+function scanContent(root) {
+  /** @type {string[]} */
+  const dirs = [];
+  /** @type {{ path: string, size: number, mtime: number, text?: string }[]} */
+  const files = [];
+  /** @param {string} dir @param {string} rel */
+  const walk = (dir, rel) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        dirs.push(relPath);
+        walk(full, relPath);
+      } else if (entry.isFile()) {
+        if (IGNORED_EXTENSIONS.some((ext) => entry.name.toLowerCase().endsWith(ext))) continue;
+        let stat;
+        try {
+          stat = fs.statSync(full);
+        } catch {
+          continue;
+        }
+        /** @type {{ path: string, size: number, mtime: number, text?: string }} */
+        const file = { path: relPath, size: stat.size, mtime: stat.mtimeMs };
+        if (entry.name.toLowerCase().endsWith(".toml")) {
+          try {
+            file.text = fs.readFileSync(full, "utf8");
+          } catch {}
+        }
+        files.push(file);
+      }
+    }
+  };
+  walk(root, "");
+  return { dirs, files };
+}
+
+/**
+ * The absolute path of `rel` inside `root`, or null if it isn't a plain
+ * relative path that stays inside (no `..`, not absolute, no backslashes,
+ * no hidden parts). With `toml`, it must also be a `.toml` file: the
+ * browser only ever writes settings.
+ * @param {string} root @param {unknown} rel @param {{ toml?: boolean }} [options]
+ */
+function resolveInside(root, rel, options = {}) {
+  if (typeof rel !== "string" || rel === "" || rel.includes("\\") || rel.includes("\0")) return null;
+  if (path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel)) return null;
+  const parts = rel.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === ".." || p.startsWith("."))) return null;
+  if (options.toml && !rel.toLowerCase().endsWith(".toml")) return null;
+  const full = path.resolve(root, ...parts);
+  const base = path.resolve(root);
+  return full.startsWith(base + path.sep) ? full : null;
+}
+
+/**
+ * A file's bytes for its preview, as the `bytes` message.
+ * @param {string} root @param {string} rel
+ */
+function readPreview(root, rel) {
+  const full = resolveInside(root, rel);
+  if (!full) return { type: "bytes", path: rel, mtime: 0, error: "not a file in content/" };
+  try {
+    const stat = fs.statSync(full);
+    if (stat.size > MAX_PREVIEW_BYTES) {
+      return { type: "bytes", path: rel, mtime: stat.mtimeMs, error: `too big to preview (${Math.round(stat.size / 1e6)} MB)` };
+    }
+    return { type: "bytes", path: rel, mtime: stat.mtimeMs, data: fs.readFileSync(full).toString("base64") };
+  } catch (err) {
+    return { type: "bytes", path: rel, mtime: 0, error: String(/** @type {Error} */ (err).message || err) };
+  }
+}
+
+/** The arguments of `cargo` that print the importers' schema, run in the project. */
+function describeArgs() {
+  return [
+    "run",
+    "--quiet",
+    "--manifest-path",
+    `${ENSO_LINK}/Cargo.toml`,
+    "-p",
+    "enso-content",
+    "--bin",
+    "enso-content-builder",
+    "--",
+    "--describe",
+  ];
+}
+
+/**
+ * Ask the project's enso for its importers and their settings
+ * (`enso-content-builder --describe`). The first run compiles the
+ * builder, which can take a minute.
+ * @param {string} project @param {string} [cargo]
+ * @returns {Promise<any>} the schema
+ */
+function describe(project, cargo = "cargo") {
+  return new Promise((resolve, reject) => {
+    execFile(cargo, describeArgs(), { cwd: project, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        const lines = String(stderr || err.message).trim().split("\n");
+        reject(new Error(lines.slice(-12).join("\n")));
+        return;
+      }
+      try {
+        // The last line: anything before it is cargo's.
+        const last = String(stdout).trim().split("\n").pop() || "";
+        resolve(JSON.parse(last));
+      } catch (parseErr) {
+        reject(new Error(`unexpected output from enso-content-builder --describe: ${String(stdout).slice(0, 200)}`));
+      }
+    });
+  });
+}
+
+// ---- folders (the Projects view's tree) -----------------------------------------------
+
+/**
+ * The folders directly in `dir`, sorted, hidden ones left out.
+ * @param {string} dir
+ */
+function subfolders(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The content files directly in `dir`, sorted: not hidden, not Markdown
+ * (notes), not `.toml` (settings, edited in the browser's inspector).
+ * @param {string} dir
+ */
+function contentFiles(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.name.startsWith("."))
+      .map((e) => e.name)
+      .filter((n) => ![...IGNORED_EXTENSIONS, ".toml"].some((ext) => n.toLowerCase().endsWith(ext)))
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Why `name` can't be a folder (or file) name in `dir`, or null if it can.
+ * The same rules as the browser's (crates/enso-webview/src/content.rs
+ * `new_folder_path`): what Windows forbids, so projects stay portable, no
+ * leading dot (hidden: the build skips it), and not taken ignoring case.
+ * `self` is the name being renamed (a change of case is fine).
+ * @param {string} dir @param {string} name @param {string} [self]
+ */
+function nameProblem(dir, name, self) {
+  const trimmed = name.trim();
+  if (!trimmed) return "Type a name.";
+  if (trimmed.startsWith(".")) return "Names starting with a dot are hidden: the build skips them.";
+  const bad = [...trimmed].find((c) => '/\\<>:"|?*'.includes(c) || c.charCodeAt(0) < 32);
+  if (bad !== undefined) return `A name can't contain ${JSON.stringify(bad)}.`;
+  if (trimmed.endsWith(".")) return "A name can't end with a dot.";
+  const isSelf = self !== undefined && trimmed.toLowerCase() === self.toLowerCase();
+  if (!isSelf && takenIn(dir)(trimmed)) return `${trimmed} already exists here.`;
+  return null;
+}
+
+// ---- file operations (undoable from the browser; see crates/enso-webview/src/history.rs) --
+
+/** Stash names come from the view: keep them to plain words. */
+function validStash(stash) {
+  return typeof stash === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(stash);
+}
+
+/**
+ * `name`, or `name (2)`, `name (3)`, … (before the extension: `logo (2).png`)
+ * if `taken(name)`.
+ * @param {string} name @param {(name: string) => boolean} taken
+ */
+function uniqueName(name, taken) {
+  if (!taken(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let n = 2; ; n++) {
+    const candidate = `${stem} (${n})${ext}`;
+    if (!taken(candidate)) return candidate;
+  }
+}
+
+/** Whether `name` exists in `dir`, ignoring case (Windows and macOS do). */
+function takenIn(dir) {
+  let names;
+  try {
+    names = new Set(fs.readdirSync(dir).map((n) => n.toLowerCase()));
+  } catch {
+    names = new Set();
+  }
+  return (/** @type {string} */ name) => names.has(name.toLowerCase());
+}
+
+/**
+ * The file operations the browser asks for, on the content folder `root`
+ * with the stash folder `stashDir` (where deleted and un-created things
+ * wait, so undo can bring them back). `trashFn(path)` moves a path to the
+ * OS trash (VS Code's, in the extension). Every function checks its paths
+ * (`resolveInside`) and throws an Error with a readable message.
+ * @param {string} root @param {string} stashDir @param {(path: string) => Promise<void>} trashFn
+ */
+function fileOps(root, stashDir, trashFn) {
+  /** @param {unknown} rel */
+  const inside = (rel) => {
+    const full = resolveInside(root, rel);
+    if (!full) throw new Error(`not a path in the content folder: ${JSON.stringify(rel)}`);
+    return full;
+  };
+  /** @param {unknown} stash @param {string} rel */
+  const stashed = (stash, rel) => {
+    if (!validStash(stash)) throw new Error(`bad stash name ${JSON.stringify(stash)}`);
+    return path.join(stashDir, /** @type {string} */ (stash), ...rel.split("/"));
+  };
+  /** @param {unknown} paths */
+  const list = (paths) => {
+    if (!Array.isArray(paths) || paths.some((p) => typeof p !== "string")) throw new Error("expected a list of paths");
+    return /** @type {string[]} */ (paths);
+  };
+  /** Copy `from` over `to` (anything at `to` is replaced). */
+  const copyOver = async (from, to) => {
+    await fs.promises.rm(to, { recursive: true, force: true });
+    await fs.promises.mkdir(path.dirname(to), { recursive: true });
+    await fs.promises.cp(from, to, { recursive: true, errorOnExist: true });
+  };
+  return {
+    /** Copy into the stash, then to the OS trash. */
+    async trash(paths, stash) {
+      for (const rel of list(paths)) {
+        const full = inside(rel);
+        if (!fs.existsSync(full)) continue;
+        await copyOver(full, stashed(stash, rel));
+        await trashFn(full);
+      }
+    },
+    /** Move into the stash (undoing a creation: not worth the trash). */
+    async stash(paths, stash) {
+      for (const rel of list(paths)) {
+        const full = inside(rel);
+        if (!fs.existsSync(full)) continue;
+        await copyOver(full, stashed(stash, rel));
+        await fs.promises.rm(full, { recursive: true, force: true });
+      }
+    },
+    /** Copy back from the stash (it stays there, for redo/undo again). */
+    async restore(paths, stash) {
+      for (const rel of list(paths)) {
+        const full = inside(rel);
+        const from = stashed(stash, rel);
+        if (!fs.existsSync(from)) throw new Error(`${rel} can't be brought back: it isn't in the stash`);
+        if (fs.existsSync(full)) throw new Error(`${rel} can't be brought back: something else is there now`);
+        await fs.promises.mkdir(path.dirname(full), { recursive: true });
+        await fs.promises.cp(from, full, { recursive: true, errorOnExist: true });
+      }
+    },
+    /** Rename each `[from, to]` in order; refuses to overwrite. */
+    async rename(pairs) {
+      if (!Array.isArray(pairs)) throw new Error("expected [from, to] pairs");
+      for (const pair of pairs) {
+        const [from, to] = Array.isArray(pair) ? pair : [];
+        const source = inside(from);
+        const dest = inside(to);
+        // A change of case only is fine (the same file on Windows and macOS).
+        if (fs.existsSync(dest) && from.toLowerCase() !== to.toLowerCase()) {
+          throw new Error(`can't rename ${from} to ${to}: it exists`);
+        }
+        await fs.promises.rename(source, dest);
+      }
+    },
+    /**
+     * Copy dropped things into `target` (a folder in the content folder,
+     * `""` for the top). `sources`: absolute paths (from VS Code's
+     * Explorer). Top-level names that are taken get ` (2)`. Returns the
+     * new top-level paths.
+     * @param {unknown} target @param {string[]} sources
+     */
+    async importPaths(target, sources) {
+      const dir = target === "" ? root : inside(target);
+      const created = [];
+      for (const source of sources) {
+        const name = uniqueName(path.basename(source), takenIn(dir));
+        const dest = path.join(dir, name);
+        const resolved = path.resolve(source);
+        if (dest.startsWith(resolved + path.sep) || dest === resolved) {
+          throw new Error(`can't copy ${path.basename(source)} into itself`);
+        }
+        await fs.promises.cp(resolved, dest, { recursive: true, errorOnExist: true });
+        created.push(target === "" ? name : `${target}/${name}`);
+      }
+      return created;
+    },
+    /**
+     * Write dropped files (read by the page: `{ path, data (base64) }` or
+     * `{ path, dir: true }`, paths relative with the dropped item's name
+     * first) into `target`. Top-level names that are taken get ` (2)`;
+     * hidden parts are skipped. Returns the new top-level paths.
+     * @param {unknown} target @param {unknown} files
+     */
+    async importFiles(target, files) {
+      if (!Array.isArray(files)) throw new Error("expected a list of files");
+      if (target !== "") inside(target);
+      const dir = target === "" ? root : /** @type {string} */ (inside(target));
+      const taken = takenIn(dir);
+      /** @type {Map<string, string>} dropped top-level name → its name here */
+      const tops = new Map();
+      for (const file of files) {
+        if (!file || typeof file.path !== "string") continue;
+        const parts = file.path.split("/");
+        if (parts.some((p) => p.startsWith("."))) continue;
+        if (!tops.has(parts[0])) {
+          const name = uniqueName(parts[0], (n) => taken(n) || [...tops.values()].some((t) => t.toLowerCase() === n.toLowerCase()));
+          tops.set(parts[0], name);
+        }
+        const rel = [target, tops.get(parts[0]), ...parts.slice(1)].filter((p) => p !== "").join("/");
+        const full = inside(rel);
+        if (file.dir) {
+          await fs.promises.mkdir(full, { recursive: true });
+        } else if (typeof file.data === "string") {
+          await fs.promises.mkdir(path.dirname(full), { recursive: true });
+          await fs.promises.writeFile(full, Buffer.from(file.data, "base64"), { flag: "wx" });
+        }
+      }
+      return [...tops.values()].map((name) => (target === "" ? name : `${target}/${name}`));
+    },
+  };
+}
+
+module.exports = {
+  CONTENT,
+  MAX_PREVIEW_BYTES,
+  contentDir,
+  scanContent,
+  resolveInside,
+  readPreview,
+  describeArgs,
+  describe,
+  validStash,
+  uniqueName,
+  fileOps,
+  subfolders,
+  contentFiles,
+  nameProblem,
+};

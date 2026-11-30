@@ -204,6 +204,144 @@ corners.
 `enso-webview` turns it off, which is what keeps cpal and midir out of
 the WebAssembly build.
 
+## The content browser (`enso-webview/src/content.rs`, `contentPanel.js`)
+
+A webview per content folder. The Projects view lists each project's
+content folders as its children (`projects.contentFolders`: `content/`,
+then every folder named `content` inside a crate = a folder under
+`crates/`, up to two levels deep, with a `Cargo.toml`; searched to depth
+6, skipping hidden, `target`, `node_modules` and the inside of content
+folders; a `**/content` watcher refreshes the tree, workspace only).
+Click → `enso.openContent` (hidden from the palette) →
+`contentPanel.showContent(ctx, project, log, rel)`; inline **Build** →
+`enso.buildContent` with `{ project, content: rel }` →
+`buildContentCommand(rel)`: `content` runs the builder with no folders
+(→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
+choice, 2026-11-30: output mirrors the source path). Crate content isn't
+loaded by the `content` module yet. The schema is cached per project,
+panels per folder. Same wasm module, `<body data-app="content">` →
+`EnsoView.start(canvas, post, "content")` → `enso_webview::app`). Docked
+panes **Assets | Properties** (egui_dock, as the graph view). The
+folder tree is in the **Projects view** instead (owner's choice), under
+each content folder: `contentFolder` items (collapsed if they have
+folders or files, else leaves) with `contentSubfolder` children
+(`content.subfolders`, hidden left out) and then `contentFile` children
+(`content.contentFiles`: not hidden, Markdown or `.toml`; icons from the
+file icon theme via `resourceUri`), all carrying `{ project, content,
+folder, file? }` (`folder` `""` for the content folder, a file's own
+folder for a file). Click → `showContent(…, folder, file)`, which sends
+the browser `navigate { folder, select? }` (on `ready` for a new panel).
+Context menu: New Folder… (folders; also inline on the content folder),
+Rename… and Delete (folders and files; a file's `.toml` goes along); names checked by `content.nameProblem` (the
+browser's rules, in JS). With the browser open these go to it
+(`tellBrowser`: `tree_new_folder` / `tree_rename` / `tree_delete`) so its
+Undo covers them; otherwise the extension does them (Delete asks first,
+modal: nothing could undo it). Drops on any of these items:
+`importInto(…, folder)`. The tree refreshes on `contentPanel.onDidChangeFiles`
+(fired after every browser file operation) and on `**/content` /
+`**/content/**` create/delete (workspace only, 200 ms debounce).
+
+- **Files stay on the extension side** (webviews can't read them).
+  `content.js` (plain Node, tested): `scanContent` (like the build's scan:
+  sorted, `/` paths, hidden skipped; Markdown (`.md`, `.markdown`) left
+  out: notes, not content (owner's choice); `.toml` files carry their `text`),
+  `readPreview` (base64, ≤ 32 MB), `resolveInside` (refuses `..`,
+  absolute, backslash, hidden parts; writes must be `.toml`), `describe`.
+  `contentPanel.js` sends `content` on open and on every change (a
+  `FileSystemWatcher` on `content/**`, 150 ms debounce), answers `read`,
+  does `write`/`delete`/`create_folder`/`trash`/`stash`/`restore`/
+  `rename`/`import`/`open`/`reveal`/`build`/`describe` (file operations:
+  `content.js` `fileOps(root, stashDir, trashFn)`, tested in Node with a
+  fake trash). Message list:
+  the doc comment at the top of `content.rs`.
+- **The schema comes from Rust:** `enso-content-builder --describe`
+  prints `enso_protocol::content::ContentSchema` (kinds, config file
+  names, extensions, properties with docs, defaults and editors), run
+  through the project's `.enso` link (first time: compiles the builder;
+  cached per project for the session, "Try again" re-runs it). Not linked
+  → a `schema_error` saying so.
+- **Layers** as the build's plan: defaults → `<kind config>` in each
+  folder from the top down → `<file>.toml`. A selected file edits its own
+  TOML; nothing selected (click the background) edits the current
+  folder's, one collapsible section per kind. `resolve` gives inherited
+  values + their source file per property; a file above that won't parse
+  is skipped with a warning; the edited file not parsing disables the
+  editor (writing would lose it).
+- **Read-only until modified** (owner's choice): each row has a pencil
+  toggle; "modified" == "key present in this layer's TOML". On →
+  `Set` with the inherited value (writes the key, creating the file);
+  off → `Reset` (removes the key). Unmodified editors are disabled and
+  show the inherited value. No separate reset button.
+- **Writing:** `edit_toml` with `toml_edit` (keeps comments, layout, a
+  value's trailing comment; a removed key's leading comment moves to the
+  next key or the end). Floats are rounded to 4 decimals. Edits wait in
+  `pending` until 0.4 s without changes, then `write`, or `delete` once
+  the file has **no keys** left (comments alone don't keep it); the UI
+  reads through `pending` so it never jumps back.
+- **Undo/redo** (`enso-webview/src/history.rs`): `History` of `Action`s
+  (plain data), each knowing the `FileRequest`s that undo/redo it.
+  `Settings { path, before, after }` is recorded at `flush` (a run of
+  edits = one step: `Pending.before` is the text when the run started;
+  a run that ends where it began records nothing); undo/redo first flush.
+  `Created` (new folder, drops: `imported`) undoes by `stash` (move into
+  the panel's stash) and redoes by `restore`. `Deleted` = `trash`
+  (copy into the stash, then `vscode.workspace.fs.delete(useTrash)`):
+  VS Code can't restore from the OS trash, so undo `restore`s the stash
+  copy. `Renamed { pairs }` reverses the pairs. Stash names `s1`, `s2`, …
+  per panel; the stash is a temp folder the panel deletes when closed
+  (with the history). Requests are applied to the view at once
+  (`apply_locally`; `restore` waits for the listing the extension sends
+  after every op). Shortcuts (not while a text box has focus):
+  Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete or Cmd+Backspace,
+  F2; plus Undo/Redo toolbar buttons naming the step. A failed op
+  comes back as `op_error` (shown in the toolbar, logged).
+- **Delete / rename** (context menus on tiles, and on folders in the Projects view; not the
+  top folder): a file takes its `<file>.toml` along (deleted together,
+  renamed together). Rename uses the new-folder name rules (case-only
+  changes allowed), selects the stem, and moves the view's paths
+  (`move_locally`), so the current folder and selection follow.
+- **Drag and drop** (page JS, `media/main.js` `acceptDrops`, capture
+  listeners so eframe's own canvas handlers don't run): `drag_hover(x, y)`
+  / `drag_end()` tell the app where the pointer is (CSS px from the
+  canvas = egui points); `drop_target(x, y)` = first of last frame's
+  `drop_zones` containing it: folder tiles, then the assets
+  pane (→ the folder shown). Explorer drags carry
+  `application/vnd.code.uri-list` / `text/uri-list` → `import { target,
+  uris }` (the extension copies with `fs.cp`); OS drags are read with
+  `webkitGetAsEntry` (folders recursively, hidden skipped, ≤ 512 MB) →
+  `import { target, files: [{path, data | dir}] }`. Taken top-level names
+  get ` (2)` (`uniqueName`, before the extension). The extension answers
+  `imported { paths }`, which the view records as `Created`.
+  **VS Code opens files dropped on any editor tab, webviews included,
+  unless Shift is held**, and webviews can't opt out. So there are two
+  Shift-free ways in: the **Import** menu (Files… / Folders…:
+  `import_dialog { target, folders }` → `showOpenDialog`; Windows and
+  Linux pickers can't take both at once) and **dropping on a content
+  folder (or a folder in it) in the Projects view** (`createTreeView`
+  with a `dragAndDropController`, `text/uri-list`; trees take drops
+  directly) → `contentPanel.importInto`, through the open browser's `importers`
+  entry when there is one (so it's undoable there), else a plain copy.
+  The browser shows the Shift hint (`DROP_HINT`) in the Import menu, the
+  background menu and empty folders.
+- **New folders:** "New Folder" in the Assets toolbar, or right-click the
+  background or a folder in the tree → a name row (Enter creates, Escape
+  cancels). `new_folder_path` refuses empty names, leading dots (hidden:
+  the build skips them), a trailing dot, `/ \ < > : " | ? *` and control
+  characters (what Windows forbids, so projects stay portable) and names
+  taken by a folder or file *ignoring case* (Windows and macOS). The view
+  adds it at once and sends `create_folder`; the extension `mkdir`s it
+  (not recursive) and resends the listing.
+- **Previews:** requested per visible tile (again when `mtime` changes),
+  decoded one per frame: png/jpg via `image` (thumbnail ≤ 256 px, size
+  kept for the facts line); ttf/otf added as an egui font family of their
+  own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
+  font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
+  dot on a tile means it has its own `.toml`. Double-click opens a file,
+  right-click: Open / Reveal / open its settings file.
+- Tests: `cargo test -p enso-webview` (layers, edits and comments,
+  debounce, listing filter, previews incl. broken input, drawing headless),
+  `npm test` (`test/content.test.js`).
+
 ## The WebAssembly build
 
 `cargo xtask webview`:

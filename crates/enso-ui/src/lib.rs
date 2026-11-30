@@ -11,15 +11,20 @@
 //! * [`GraphView`]: the block engine's compute graph, read-only, from an
 //!   [`EngineGraph`](enso_protocol::EngineGraph) snapshot. Needs no engine,
 //!   so it also runs in WebAssembly (the VS Code extension's webview).
+//! * [`PropertyInspector`]: edits layered settings (inherited or set
+//!   here) described by `enso_protocol::content::PropertySchema`s; the
+//!   content browser's parameter editor. Also WebAssembly-friendly.
 
 mod graph_view;
 pub mod icons;
 #[cfg(feature = "patch-editor")]
 mod patch_editor;
+mod property_inspector;
 #[cfg(feature = "winit")]
 pub mod winit;
 
 pub use graph_view::{GraphView, short_type};
+pub use property_inspector::{Property, PropertyChange, PropertyInspector, humanize, modify};
 #[cfg(feature = "patch-editor")]
 pub use patch_editor::{MidiPort, PatchEditor, PatchNode};
 

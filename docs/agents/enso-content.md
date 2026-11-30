@@ -38,6 +38,14 @@ library and the `enso-content-builder` executable (`src/bin/`).
   A panicking importer leaves `Outcome::NotRun` (the block is disabled):
   reported as a crash. Failed files get **no manifest entry**, so they're
   retried. Outputs of sources that are gone are deleted.
+- `describe.rs`: parameters described for editors.
+  `Importer::properties()` (default: `infer_properties(&Params::default())`
+  = the top-level TOML values in declaration order, read through
+  `toml_edit` since `toml::Table` sorts; tables/arrays left out);
+  `PropertiesExt::{doc, editor}` refine by name; `Importers::schema()` →
+  `enso_protocol::content::ContentSchema`, printed by
+  `enso-content-builder --describe` for the VS Code content browser. A
+  test requires every built-in property to have a doc.
 - `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
   version and serialised defaults) and `outputs` (source → output path).

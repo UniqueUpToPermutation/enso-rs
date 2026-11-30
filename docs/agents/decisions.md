@@ -352,11 +352,51 @@ side panels. `egui_dock` over `egui_tiles`: IDE-style tabs with a small
 `TabViewer` API, and both already target egui 0.37 so either could be a
 plain dependency. Docking stays inside one window (no native tear-off).
 
+**2026-11-30: content browser in VS Code.** (Owner asked: tiles with
+previews and a docked property inspector for the content TOML files.)
+Same wasm module as the graph view, a second app. The extension owns the
+files (webviews can't read them); the importers' settings schema comes
+from `enso-content-builder --describe` so Rust stays the one source of
+truth (a project's own importers can join later). Own `PropertyInspector`
+rather than a crate: existing egui inspectors reflect Rust types the app
+links, and these live in enso-content, which doesn't build for wasm.
+Edits are saved automatically after a 0.4 s pause, with `toml_edit` so
+hand-written comments survive; building stays a separate step (the
+Build button).
+
+**2026-11-30: content folders in the Projects view.** (Owner asked.) A
+project's content folders are its children in the tree: its own
+`content/` and any folder named `content` inside a crate. Clicking one
+opens its content browser (the separate "Show Content Browser" command
+is gone); Build moved from the project to each content folder. A crate's
+content builds into `target/<same path>` (`crates/app/content` →
+`target/crates/app/content`): a rule that needs no configuration and
+can't collide. Nothing loads crate content at run time yet.
+
+**2026-11-30: content browser file operations.** (Owner asked: undo/redo,
+delete to the recycle bin, rename, drag and drop to copy in.) The history
+lives in the view (it knows what each change was); file work is done by
+the extension. Delete uses VS Code's `useTrash`, and since nothing can
+restore from the OS trash, a copy goes into a per-panel temp stash first
+so undo works; the history and stash last as long as the panel. Undoing
+a creation stashes rather than trashes (no trash clutter). Drops are
+handled in the page's JS, not eframe (which can't read folders). A file
+takes its own settings file along when deleted or renamed.
+
+**2026-11-30: content folder tree in the Projects view.** (Owner asked.)
+The browser's Folders pane moved into the Projects view, under each
+content folder (collapsed by default), with New Folder / Rename / Delete
+and drops, because a tree view takes drops directly where a webview
+needs Shift. Operations go through the folder's open browser when there
+is one, so they stay undoable.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
   values, steps, disabled blocks), editing from VS Code, a `GraphView`
-  panel in the app itself (and docking there too), saving the dock layout, eframe without default features in the wasm
+  panel in the app itself (and docking there too), saving the dock layout,
+  content browser: thumbnails of compiled output (mips, sRGB off), a
+  project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).
 - Winit-free `WindowSurface` helper in enso-visual for surface boilerplate.
 - `snap` flag on `MeshDraw` to skip interpolation for intentional jumps.

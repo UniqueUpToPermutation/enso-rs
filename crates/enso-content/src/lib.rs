@@ -39,6 +39,7 @@
 //! is never recompiled.
 
 mod build;
+pub mod describe;
 pub mod font;
 mod importer;
 pub mod ktx;
@@ -50,6 +51,7 @@ pub mod runtime;
 pub mod texture;
 
 pub use build::{BuildOptions, BuildReport, BUILD_WORKSTREAM, Inspect, build};
+pub use describe::{PropertiesExt, infer_properties};
 pub use font::{FontImporter, FontParams};
 pub use importer::{ContentError, Importer, Importers};
 pub use load::{Load, LoadRequest, Loaded, compiled_path, load};

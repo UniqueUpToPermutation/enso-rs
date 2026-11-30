@@ -8,6 +8,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const projects = require("./projects");
+const content = require("./content");
 
 const RECENTS = "enso.recentProjects";
 
@@ -29,14 +30,51 @@ function register(ctx, output) {
   addEnsoToWorkspace(workspaceProjects());
   const tree = new ProjectTree();
   ctx.subscriptions.push(
-    vscode.window.registerTreeDataProvider("enso.projects", tree),
+    vscode.window.createTreeView("enso.projects", {
+      treeDataProvider: tree,
+      // Drop files or folders (from the Explorer or the OS) on a content
+      // folder to copy them in. Unlike the content browser (a webview,
+      // where VS Code opens dropped files unless Shift is held), a tree
+      // takes drops directly.
+      dragAndDropController: {
+        dropMimeTypes: ["text/uri-list"],
+        dragMimeTypes: [],
+        async handleDrop(target, dataTransfer) {
+          if (!target || !["contentFolder", "contentSubfolder", "contentFile"].includes(target.contextValue)) {
+            vscode.window.showInformationMessage("enso: drop onto a content folder (or a folder in one) to copy things into it.");
+            return;
+          }
+          const item = dataTransfer.get("text/uri-list");
+          const text = item ? await item.asString() : "";
+          const sources = text
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line && !line.startsWith("#"))
+            .map((line) => vscode.Uri.parse(line))
+            .filter((uri) => uri.scheme === "file")
+            .map((uri) => uri.fsPath);
+          if (sources.length) {
+            await contentPanel().importInto(target.project.path, target.content, sources, log, target.folder || "");
+            refresh();
+          }
+        },
+      },
+    }),
     vscode.commands.registerCommand("enso.showProjects", () => showPage()),
     vscode.commands.registerCommand("enso.newProject", () => newProjectWizard()),
     vscode.commands.registerCommand("enso.openProject", (item) => openProject(item && item.project.path, false)),
     vscode.commands.registerCommand("enso.openProjectInNewWindow", (item) => openProject(item && item.project.path, true)),
     vscode.commands.registerCommand("enso.removeProjectFromWorkspace", (item) => item && removeFromWorkspace(item.project.path)),
     vscode.commands.registerCommand("enso.runProject", (item) => runProject(item && item.project.path)),
-    vscode.commands.registerCommand("enso.buildContent", (item) => buildContent(item && item.project.path)),
+    vscode.commands.registerCommand("enso.buildContent", (item) => buildContent(item && item.project.path, item && item.content)),
+    // Clicking a content folder in the Projects view (not in the palette).
+    vscode.commands.registerCommand("enso.openContent", (item) => {
+      if (item) contentPanel().showContent(ctx, item.project.path, log, item.content, item.folder || "", item.file);
+    }),
+    vscode.commands.registerCommand("enso.contentNewFolder", (item) => newContentFolder(item)),
+    vscode.commands.registerCommand("enso.contentRename", (item) => renameContentFolder(item)),
+    vscode.commands.registerCommand("enso.contentDelete", (item) => deleteContentFolder(item)),
+    contentPanel().onDidChangeFiles(() => refresh()),
     vscode.commands.registerCommand("enso.linkProject", async (item) => {
       const dir = (item && item.project.path) || (await pickProject("Link which enso project to enso on this machine?"));
       if (!dir) return;
@@ -60,6 +98,25 @@ function register(ctx, output) {
       if (e.affectsConfiguration("enso.projectsFolder")) refresh();
     }),
     changed.event(() => tree.refresh()),
+    // Content folders and the folders in them come and go: keep the tree
+    // current (a little after the last change: they come in bursts). Only
+    // sees the workspace's folders; the browsers' own changes are
+    // reported by contentPanel.onDidChangeFiles.
+    (() => {
+      /** @type {NodeJS.Timeout | undefined} */
+      let timer;
+      const later = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => tree.refresh(), 200);
+      };
+      const watchers = ["**/content", "**/content/**"].map((glob) => {
+        const watcher = vscode.workspace.createFileSystemWatcher(glob, false, true, false);
+        watcher.onDidCreate(later);
+        watcher.onDidDelete(later);
+        return watcher;
+      });
+      return { dispose: () => watchers.forEach((w) => w.dispose()) };
+    })(),
   );
 }
 
@@ -343,10 +400,12 @@ async function runProject(dir) {
 }
 
 /**
- * Compile the project's content/ into target/content/ (only what changed).
- * Needs the `.enso` link; offers to make it if it's missing.
+ * Compile one of the project's content folders (`rel`; default its own
+ * content/) into target/<rel> (only what changed). Needs the `.enso` link;
+ * offers to make it if it's missing.
+ * @param {string} [dir] @param {string} [rel]
  */
-async function buildContent(dir) {
+async function buildContent(dir, rel = projects.CONTENT_DIR) {
   dir = await projectOrPick(dir, "Build content of");
   if (!dir) return;
   if (!projects.ensoSourceOf(dir)) {
@@ -358,7 +417,8 @@ async function buildContent(dir) {
     if (pick === link) await vscode.commands.executeCommand("enso.linkProject", { project: { path: dir } });
     return;
   }
-  inTerminal(dir, " (content)", projects.buildContentCommand());
+  const what = rel === projects.CONTENT_DIR ? " (content)" : ` (${rel})`;
+  inTerminal(dir, what, projects.buildContentCommand(rel));
 }
 
 // ---- the page -----------------------------------------------------------------------
@@ -542,12 +602,64 @@ class ProjectTree {
     return item;
   }
 
-  getChildren() {
+  /** @param {any} [parent] */
+  getChildren(parent) {
+    if (parent && parent.content !== undefined) {
+      // In a content folder (or a folder in it): its folders, then its
+      // files. Click a folder to browse it, a file to select it there.
+      const dir = itemDir(parent);
+      const folders = content.subfolders(dir).map((name) => {
+        const folder = parent.folder ? `${parent.folder}/${name}` : name;
+        const item = new vscode.TreeItem(name, collapsibleIf(path.join(dir, name)));
+        item.iconPath = vscode.ThemeIcon.Folder;
+        item.resourceUri = vscode.Uri.file(path.join(dir, name));
+        item.tooltip = `${parent.content}/${folder}\nClick to browse it; drop files here to copy them in.`;
+        item.contextValue = "contentSubfolder";
+        item.id = `${parent.project.path}::${parent.content}::${folder}`;
+        const arg = { project: parent.project, content: parent.content, folder };
+        item.command = { command: "enso.openContent", title: "Browse Content", arguments: [arg] };
+        return Object.assign(item, arg);
+      });
+      const files = content.contentFiles(dir).map((name) => {
+        const file = parent.folder ? `${parent.folder}/${name}` : name;
+        const item = new vscode.TreeItem(name, vscode.TreeItemCollapsibleState.None);
+        // The file icon theme's icon for it (png, ttf, ...).
+        item.iconPath = vscode.ThemeIcon.File;
+        item.resourceUri = vscode.Uri.file(path.join(dir, name));
+        item.tooltip = `${parent.content}/${file}\nClick to select it in the content browser.`;
+        item.contextValue = "contentFile";
+        item.id = `${parent.project.path}::${parent.content}::${file}`;
+        // `folder` is where it is: drops on a file go next to it.
+        const arg = { project: parent.project, content: parent.content, folder: parent.folder, file };
+        item.command = { command: "enso.openContent", title: "Show in Content Browser", arguments: [arg] };
+        return Object.assign(item, arg);
+      });
+      return [...folders, ...files];
+    }
+    if (parent) {
+      // A project's content folders: click to browse, inline Build and New
+      // Folder; their folders below (collapsed to start with).
+      return projects.contentFolders(parent.project.path).map((rel) => {
+        const item = new vscode.TreeItem(rel, collapsibleIf(path.join(parent.project.path, ...rel.split("/"))));
+        item.iconPath = new vscode.ThemeIcon("file-media");
+        item.tooltip = `${parent.project.path}/${rel}\nClick to browse it; drop files here to copy them in. Build compiles it into target/${rel}.`;
+        item.contextValue = "contentFolder";
+        item.id = `${parent.project.path}::${rel}`;
+        const arg = { project: parent.project, content: rel, folder: "" };
+        item.command = { command: "enso.openContent", title: "Browse Content", arguments: [arg] };
+        return Object.assign(item, arg);
+      });
+    }
     return allProjects()
       .filter((p) => p.exists)
       .map((project) => {
         const inWorkspace = project.inWorkspace;
-        const item = new vscode.TreeItem(project.name, vscode.TreeItemCollapsibleState.None);
+        const hasContent = projects.contentFolders(project.path).length > 0;
+        const item = new vscode.TreeItem(
+          project.name,
+          hasContent ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+        );
+        item.id = project.path;
         item.description = inWorkspace ? "in workspace" : project.modules.join(" · ");
         item.tooltip = `${project.path}\nmodules: ${project.modules.join(", ") || "none"}\nClick to ${inWorkspace ? "show it in the Explorer" : "add it to the workspace"}.`;
         item.iconPath = new vscode.ThemeIcon(inWorkspace ? "folder-active" : "folder-library");
@@ -556,6 +668,125 @@ class ProjectTree {
         return Object.assign(item, { project });
       });
   }
+}
+
+/** Collapsed if `dir` has folders or content files in it, else a leaf. @param {string} dir */
+function collapsibleIf(dir) {
+  return content.subfolders(dir).length || content.contentFiles(dir).length
+    ? vscode.TreeItemCollapsibleState.Collapsed
+    : vscode.TreeItemCollapsibleState.None;
+}
+
+// ---- content folders in the Projects view: new, rename, delete -----------------------
+//
+// Done in the folder's content browser when it's open (so its Undo covers
+// them), else here directly. Items carry { project, content, folder,
+// file? }: `content` is the content folder (relative to the project),
+// `folder` the folder in it ("" for the content folder itself; a file's
+// own folder for a file), `file` a file's path in the content folder.
+
+/** The folder an item is, or (a file) is in. @param {any} item */
+function itemDir(item) {
+  return path.join(item.project.path, ...item.content.split("/"), ...(item.folder ? item.folder.split("/") : []));
+}
+
+/** A folder's or file's path in its content folder. @param {any} item */
+function itemRel(item) {
+  return item.file || item.folder;
+}
+
+/** Its absolute path. @param {any} item */
+function itemPath(item) {
+  return path.join(item.project.path, ...item.content.split("/"), ...itemRel(item).split("/"));
+}
+
+/** What renaming or deleting a file takes along: its own settings file. @param {string} full */
+function withSettings(full) {
+  const own = `${full}.toml`;
+  return fs.existsSync(own) ? [full, own] : [full];
+}
+
+/** @param {any} item */
+async function newContentFolder(item) {
+  if (!item) return;
+  const dir = itemDir(item);
+  const name = await vscode.window.showInputBox({
+    title: `New folder in ${item.content}${item.folder ? `/${item.folder}` : ""}`,
+    placeHolder: "Folder name",
+    validateInput: (n) => content.nameProblem(dir, n),
+  });
+  if (!name) return;
+  if (!contentPanel().tellBrowser(item.project.path, item.content, { type: "tree_new_folder", parent: item.folder, name: name.trim() })) {
+    try {
+      await fs.promises.mkdir(path.join(dir, name.trim()));
+    } catch (err) {
+      vscode.window.showErrorMessage(`enso: couldn't make the folder: ${/** @type {Error} */ (err).message}`);
+    }
+  }
+  refresh();
+}
+
+/** @param {any} item */
+async function renameContentFolder(item) {
+  if (!item || !itemRel(item)) return;
+  const rel = itemRel(item);
+  const full = itemPath(item);
+  const old = path.basename(full);
+  const parentDir = path.dirname(full);
+  const stem = item.file && old.lastIndexOf(".") > 0 ? old.lastIndexOf(".") : old.length;
+  const name = await vscode.window.showInputBox({
+    title: `Rename ${item.content}/${rel}`,
+    value: old,
+    // Select the name without its extension, as file managers do.
+    valueSelection: [0, stem],
+    validateInput: (n) =>
+      content.nameProblem(parentDir, n, old) ||
+      (item.file && fs.existsSync(`${full}.toml`) ? content.nameProblem(parentDir, `${n.trim()}.toml`, `${old}.toml`) : null),
+  });
+  if (!name || name.trim() === old) return;
+  const message = { type: "tree_rename", path: rel, name: name.trim() };
+  if (!contentPanel().tellBrowser(item.project.path, item.content, message)) {
+    try {
+      // A file's settings file is renamed with it.
+      for (const from of withSettings(full)) {
+        const suffix = from.slice(full.length);
+        await fs.promises.rename(from, path.join(parentDir, name.trim() + suffix));
+      }
+    } catch (err) {
+      vscode.window.showErrorMessage(`enso: couldn't rename: ${/** @type {Error} */ (err).message}`);
+    }
+  }
+  refresh();
+}
+
+/** @param {any} item */
+async function deleteContentFolder(item) {
+  if (!item || !itemRel(item)) return;
+  const rel = itemRel(item);
+  if (!contentPanel().tellBrowser(item.project.path, item.content, { type: "tree_delete", path: rel })) {
+    // No browser open, so no Undo: ask first.
+    const ok = "Move to Trash";
+    const what = item.file ? `${item.content}/${rel} (and its settings)` : `${item.content}/${rel} and everything in it`;
+    const pick = await vscode.window.showWarningMessage(
+      `Move ${what} to the trash?`,
+      { modal: true, detail: "Its content browser isn't open, so this can't be undone there." },
+      ok,
+    );
+    if (pick !== ok) return;
+    try {
+      for (const full of withSettings(itemPath(item))) {
+        await vscode.workspace.fs.delete(vscode.Uri.file(full), { recursive: true, useTrash: true });
+      }
+    } catch (err) {
+      vscode.window.showErrorMessage(`enso: couldn't delete: ${/** @type {Error} */ (err).message}`);
+    }
+  }
+  refresh();
+}
+
+/** Loaded when first needed (it pulls in the webview code). */
+function contentPanel() {
+  return require("./contentPanel");
 }
 
 module.exports = { register };

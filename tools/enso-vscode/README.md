@@ -3,6 +3,10 @@
 - **Projects:** see your enso projects and create new ones (*enso: Show
   Projects*, the **Projects** view in the enso sidebar, or *File → New
   File… → enso Project*). Open or run them from there.
+- **Content:** browse a project's `content/` folder as tiles with
+  previews (images, fonts) and edit how each file is built in a property
+  inspector (click a content folder under a project in the **Projects**
+  view).
 - **Inspection:** a running enso shows every workstream, its block tree,
   and the compute graph (blocks, port links, mailbox links, execution
   order).
@@ -52,10 +56,23 @@ Run a project with **Run** on the page, the inline ▶ in the Projects view,
 or `cargo run -p app` in the project. It connects here, and its graph
 opens.
 
-**Build Content** (on the page, or the inline 📦 in the Projects view)
-compiles what changed in the project's `content/` into `target/content/`
-in a terminal (`enso-content-builder`, run through the project's `.enso`
-link). Running the project does this too, when it starts.
+A project's content folders are listed under it in the **Projects** view:
+its own `content/`, and any folder named `content` inside one of its
+crates (`crates/<crate>/…/content`). Expand one to see its folders and
+files (collapsed to start with; settings and Markdown files aren't
+listed). Click a folder to browse it, or a file to select it in the
+browser. Right-click for **New Folder…**, **Rename…** and **Delete** (to
+the trash; a file's settings go with it); drop files or folders from the
+Explorer or your file manager onto any of them to copy them in (no Shift
+needed here; onto a file: next to it). With that content folder's browser open, these can be undone
+there. **Build**
+(the inline 📦 on a content folder, or **Build Content** on the page for
+`content/`) compiles what changed into the same path under `target/`
+(`content/` → `target/content/`, `crates/app/content/` →
+`target/crates/app/content/`), in a terminal (`enso-content-builder`, run
+through the project's `.enso` link). Running the project builds
+`content/` too, when it starts; crates' content isn't loaded at run time
+yet.
 
 ```
 enso app ──TCP, JSON lines──▶ this extension (listens on 127.0.0.1:7878)
@@ -131,6 +148,39 @@ What you see:
   workstreams; one ending in "host" goes to a listener outside the engine;
 - pins: ● port, ■ mailbox, ○ knob (an unconnected input).
 
+## The content browser
+
+Open it by clicking a content folder, or a folder in one, under a project
+in the **Projects** view (that's where the folder tree is). Two panes you
+can drag, stack or float (**Reset layout** puts them back):
+
+- **Assets:** tiles with previews. Click a tile to edit its settings,
+  click the background to edit the folder's; double-click opens a file;
+  right-click for more. A dot on a tile: it has settings of its own.
+  **New Folder** (or right-click the background) makes a folder. Right-click a file or folder to **Rename** (F2) or
+  **Delete** it (Delete key; it goes to the trash, with its settings
+  file). **Import** (Files… or Folders…) copies things into the folder
+  shown. You can also drag them in from the Explorer or your file
+  manager, but **hold Shift as you drop**: otherwise VS Code opens them
+  instead (it does that for any drop on an editor tab). Dropping onto a
+  folder tile copies into that folder. Or drop them on a folder in the
+  **Projects** view, which needs no Shift.
+- **Undo / Redo** (toolbar, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z) covers
+  settings changes, new folders, drops, renames and deletes, while the
+  browser is open.
+- **Properties:** the settings the build uses for the selection,
+  read-only until you click a setting's pencil. A pencil that's on means
+  the setting is in this file (`<file>.toml`, or the folder's
+  `textures.toml` / `fonts.toml`), starting from the value it inherited;
+  turning it off removes it from the file, and the file goes once nothing
+  is left in it. Hover a name to see where an inherited value comes from.
+  Changes are saved a moment after you stop, keeping comments.
+  **Build** compiles what changed.
+
+The settings each importer has come from `enso-content-builder
+--describe`, run through the project's `.enso` link (the first time
+compiles it, which can take a minute).
+
 ## Settings
 
 | Setting | Default | |
@@ -152,8 +202,12 @@ What you see:
 - `media/projects.js`: the projects page's script.
 - `sessions.js`: the socket server and sessions, no `vscode` import;
   tested by `npm test`.
-- `media/main.js`: runs in the webview, loads the WebAssembly viewer
-  (`crates/enso-webview`) and relays messages.
+- `contentPanel.js`: the content browser's panel (files, watcher,
+  messages); `content.js`: its file side without `vscode` (listing,
+  previews, path checks, `--describe`), tested by `npm test`.
+- `webviewHtml.js`: the page both WebAssembly webviews use.
+- `media/main.js`: runs in the webview, loads the WebAssembly app
+  (`crates/enso-webview`: graph or content browser) and relays messages.
 - Protocol: `docs/agents/enso-vscode.md`.
 
 Plain JavaScript with `// @ts-check` (VS Code type-checks it as you edit),

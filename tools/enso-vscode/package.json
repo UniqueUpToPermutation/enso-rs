@@ -1,7 +1,7 @@
 {
   "name": "enso-vscode",
   "displayName": "enso",
-  "description": "enso in VS Code: create and open enso projects, and inspect a running engine's workstreams and compute graph.",
+  "description": "enso in VS Code: create and open enso projects, browse and configure their content, and inspect a running engine's workstreams and compute graph.",
   "version": "0.1.0",
   "publisher": "enso",
   "private": true,
@@ -66,6 +66,29 @@
         "title": "Build Content",
         "category": "enso",
         "icon": "$(package)"
+      },
+      {
+        "command": "enso.openContent",
+        "title": "Browse Content",
+        "category": "enso",
+        "icon": "$(file-media)"
+      },
+      {
+        "command": "enso.contentNewFolder",
+        "title": "New Folder\u2026",
+        "category": "enso",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "enso.contentRename",
+        "title": "Rename\u2026",
+        "category": "enso"
+      },
+      {
+        "command": "enso.contentDelete",
+        "title": "Delete",
+        "category": "enso",
+        "icon": "$(trash)"
       },
       {
         "command": "enso.linkProject",
@@ -152,9 +175,34 @@
           "group": "inline"
         },
         {
+          "command": "enso.contentNewFolder",
+          "when": "view == enso.projects && viewItem == contentFolder",
+          "group": "inline@1"
+        },
+        {
           "command": "enso.buildContent",
-          "when": "view == enso.projects && viewItem =~ /^project/",
-          "group": "inline"
+          "when": "view == enso.projects && viewItem == contentFolder",
+          "group": "inline@2"
+        },
+        {
+          "command": "enso.contentNewFolder",
+          "when": "view == enso.projects && viewItem =~ /^content(Folder|Subfolder)$/",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "enso.contentRename",
+          "when": "view == enso.projects && viewItem =~ /^content(Subfolder|File)$/",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "enso.contentDelete",
+          "when": "view == enso.projects && viewItem =~ /^content(Subfolder|File)$/",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "enso.buildContent",
+          "when": "view == enso.projects && viewItem == contentFolder",
+          "group": "2_build"
         },
         {
           "command": "enso.runProject",
@@ -180,6 +228,22 @@
       "commandPalette": [
         {
           "command": "enso.selectBlock",
+          "when": "false"
+        },
+        {
+          "command": "enso.openContent",
+          "when": "false"
+        },
+        {
+          "command": "enso.contentNewFolder",
+          "when": "false"
+        },
+        {
+          "command": "enso.contentRename",
+          "when": "false"
+        },
+        {
+          "command": "enso.contentDelete",
           "when": "false"
         },
         {

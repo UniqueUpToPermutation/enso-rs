@@ -28,8 +28,10 @@ use fdsm::{
 use image::{DynamicImage, Rgb32FImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
+use enso_protocol::content::{PropertyEditor, PropertySchema};
+
 use crate::{
-    ContentError, Importer,
+    ContentError, Importer, PropertiesExt, infer_properties,
     ktx::{self, Rgba8},
 };
 
@@ -78,6 +80,16 @@ impl Importer for FontImporter {
     const EXTENSIONS: &'static [&'static str] = &["ttf", "otf"];
     const OUTPUT: &'static str = "ktx2";
     const VERSION: u32 = 1;
+
+    fn properties() -> Vec<PropertySchema> {
+        infer_properties(&FontParams::default())
+            .doc("chars", "Characters to put in the atlas. Characters the font lacks are skipped.")
+            .doc("glyph_px", "Atlas pixels per em. Higher: sharper corners up close, bigger atlas.")
+            .doc("range_px", "Distance range around each outline, in atlas pixels: how far outlines and glows can reach.")
+            .editor("chars", PropertyEditor::Text { multiline: true })
+            .editor("glyph_px", PropertyEditor::Float { min: Some(8.0), max: Some(256.0) })
+            .editor("range_px", PropertyEditor::Float { min: Some(1.0), max: Some(32.0) })
+    }
 
     fn compile(source: &[u8], params: &FontParams) -> Result<Vec<u8>, ContentError> {
         let atlas = build_atlas(source, params)?;
