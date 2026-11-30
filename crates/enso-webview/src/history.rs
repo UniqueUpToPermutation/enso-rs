@@ -1,140 +1,96 @@
-//! The content browser's undo history: what each change did, as plain
-//! data, and what undoing or redoing it asks of the extension.
+//! Undo/redo, shared by all of enso's VS Code panels: content browsers,
+//! the Properties view, and the Projects view's folder commands. The
+//! history lives in the extension (`tools/enso-vscode/undo.js`), the one
+//! place they all share, and the extension does the undoing itself, so a
+//! step can be undone after the panel that made it has closed.
 //!
-//! Files live on the extension's side, so undo/redo are requests too:
-//!
-//! - **Settings** edits keep the TOML text before and after (a slider drag
-//!   is one step: the edit is recorded when it's written, after the pause).
-//! - **Created** things (a new folder, dropped files) are undone by moving
-//!   them into the panel's *stash* (a temporary folder the extension keeps
-//!   until the panel closes) and redone by copying them back.
-//! - **Deleted** things went to the OS trash, and a copy into the stash
-//!   first, so undo can copy them back (VS Code can't restore from the
-//!   trash); redo trashes them again.
-//! - **Renamed** pairs are renamed back.
+//! The webviews' part: they send the changes that become steps
+//! ([`FileRequest`]: each is done *and recorded* by the extension), ask
+//! for `undo` / `redo` (their buttons and Ctrl/Cmd+Z), and show the labels
+//! the extension broadcasts ([`HistoryLabels`]). Before undoing, the
+//! extension asks each content browser to `flush` its waiting settings
+//! edits and waits for `flushed`, so an undo right after a drag doesn't
+//! race the write.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// One undoable change.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    /// A settings file's text, before and after (`None`: no file).
-    Settings { path: String, before: Option<String>, after: Option<String> },
-    /// Folders or files that were made (by New Folder, or dropped in).
-    Created { paths: Vec<String>, stash: String },
-    /// Folders or files moved to the trash (copied to `stash` first).
-    Deleted { paths: Vec<String>, stash: String },
-    /// `(from, to)`, in the order they were done.
-    Renamed { pairs: Vec<(String, String)> },
-}
-
-/// What the extension is asked to do to files (the history's part of
-/// `ContentRequest`).
+/// A change to files that the extension makes and records as one undo
+/// step.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FileRequest {
-    Write { path: String, text: String },
-    Delete { path: String },
-    /// Copy `paths` into the stash `stash`, then move them to the OS trash.
-    Trash { paths: Vec<String>, stash: String },
-    /// Move `paths` into the stash `stash` (no trash: undoing a creation).
-    Stash { paths: Vec<String>, stash: String },
-    /// Copy `paths` back from the stash `stash`.
-    Restore { paths: Vec<String>, stash: String },
+    /// A settings file's text went from `before` to `after` (`None`: no
+    /// file). A run of edits (a slider drag) is one of these.
+    Settings { path: String, before: Option<String>, after: Option<String> },
+    /// Move `paths` to the OS trash (the extension copies them to its
+    /// stash first, so undo can bring them back).
+    Trash { paths: Vec<String> },
     /// Rename each `from` to `to`, in order.
     Rename { pairs: Vec<(String, String)> },
 }
 
-impl Action {
-    /// For the Undo/Redo buttons' tooltips: "rename logo.png".
-    pub fn label(&self) -> String {
-        let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
-        let names = |paths: &[String]| match paths {
-            [one] => name(one),
-            many => format!("{} items", many.len()),
-        };
-        match self {
-            Action::Settings { path, .. } => format!("settings change in {}", name(path)),
-            Action::Created { paths, .. } => format!("adding {}", names(paths)),
-            Action::Deleted { paths, .. } => format!("deleting {}", names(paths)),
-            Action::Renamed { pairs } => match pairs.first() {
-                Some((from, _)) => format!("renaming {}", name(from)),
-                None => "rename".into(),
-            },
-        }
-    }
-
-    /// The requests that undo it.
-    pub fn undo(&self) -> Vec<FileRequest> {
-        match self {
-            Action::Settings { path, before, .. } => vec![set(path, before)],
-            Action::Created { paths, stash } => vec![FileRequest::Stash { paths: paths.clone(), stash: stash.clone() }],
-            Action::Deleted { paths, stash } => vec![FileRequest::Restore { paths: paths.clone(), stash: stash.clone() }],
-            Action::Renamed { pairs } => {
-                vec![FileRequest::Rename { pairs: pairs.iter().rev().map(|(f, t)| (t.clone(), f.clone())).collect() }]
-            }
-        }
-    }
-
-    /// The requests that redo it.
-    pub fn redo(&self) -> Vec<FileRequest> {
-        match self {
-            Action::Settings { path, after, .. } => vec![set(path, after)],
-            Action::Created { paths, stash } => vec![FileRequest::Restore { paths: paths.clone(), stash: stash.clone() }],
-            Action::Deleted { paths, stash } => vec![FileRequest::Trash { paths: paths.clone(), stash: stash.clone() }],
-            Action::Renamed { pairs } => vec![FileRequest::Rename { pairs: pairs.clone() }],
-        }
-    }
+/// The shared history's next steps, as the extension describes them
+/// ("renaming logo.png"); `None`: nothing to undo/redo.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HistoryLabels {
+    #[serde(default)]
+    pub undo: Option<String>,
+    #[serde(default)]
+    pub redo: Option<String>,
 }
 
-fn set(path: &str, text: &Option<String>) -> FileRequest {
-    match text {
-        Some(text) => FileRequest::Write { path: path.to_owned(), text: text.clone() },
-        None => FileRequest::Delete { path: path.to_owned() },
-    }
+/// Undo/Redo buttons for a right-to-left toolbar (Redo is added first, so
+/// it ends up on the right), labelled from `labels`; returns `(undo
+/// clicked, redo clicked)`.
+pub fn buttons(ui: &mut egui::Ui, labels: &HistoryLabels) -> (bool, bool) {
+    use enso_ui::icons;
+    let redo = ui.add_enabled(labels.redo.is_some(), egui::Button::new(format!("{} Redo", icons::REDO)));
+    let redo = redo
+        .on_hover_text(labels.redo.as_ref().map_or("Nothing to redo".into(), |l| format!("Redo {l} (Ctrl+Shift+Z)")))
+        .clicked();
+    let undo = ui.add_enabled(labels.undo.is_some(), egui::Button::new(format!("{} Undo", icons::DISCARD)));
+    let undo = undo
+        .on_hover_text(labels.undo.as_ref().map_or("Nothing to undo".into(), |l| format!("Undo {l} (Ctrl+Z)")))
+        .clicked();
+    (undo, redo)
 }
 
-/// Undo and redo stacks.
-#[derive(Debug, Default)]
-pub struct History {
-    undo: Vec<Action>,
-    redo: Vec<Action>,
+/// [`buttons`] as icons only (for a one-line toolbar); the tooltips name
+/// the step.
+pub fn icon_buttons(ui: &mut egui::Ui, labels: &HistoryLabels) -> (bool, bool) {
+    use enso_ui::icons;
+    let redo = ui.add_enabled(labels.redo.is_some(), egui::Button::new(icons::REDO.to_string()));
+    let redo = named(redo, "Redo", labels.redo.as_ref().map_or("nothing to redo".into(), |l| format!("{l} (Ctrl+Shift+Z)")));
+    let undo = ui.add_enabled(labels.undo.is_some(), egui::Button::new(icons::DISCARD.to_string()));
+    let undo = named(undo, "Undo", labels.undo.as_ref().map_or("nothing to undo".into(), |l| format!("{l} (Ctrl+Z)")));
+    (undo.clicked(), redo.clicked())
 }
 
-/// Steps kept; older ones are forgotten.
-const LIMIT: usize = 200;
+/// An icon-only button's tooltip: its `name`, then what it would do. Also
+/// while it's disabled (egui shows `on_hover_text` only on enabled ones).
+pub fn named(response: egui::Response, name: &str, detail: impl std::fmt::Display) -> egui::Response {
+    let text = format!("{name}: {detail}");
+    response.on_disabled_hover_text(&text).on_hover_text(text)
+}
 
-impl History {
-    /// Record a new change (which makes the redo stack meaningless).
-    pub fn push(&mut self, action: Action) {
-        self.redo.clear();
-        self.undo.push(action);
-        if self.undo.len() > LIMIT {
-            self.undo.remove(0);
-        }
+/// Ctrl/Cmd+Z → `(true, false)`; Ctrl/Cmd+Shift+Z or Ctrl+Y → `(false,
+/// true)`. Not while a text box has focus (it has its own undo).
+pub fn shortcuts(ctx: &egui::Context) -> (bool, bool) {
+    if ctx.egui_wants_keyboard_input() {
+        return (false, false);
     }
+    ctx.input(|i| {
+        let z = i.modifiers.command && i.key_pressed(egui::Key::Z);
+        (z && !i.modifiers.shift, (z && i.modifiers.shift) || (i.modifiers.ctrl && i.key_pressed(egui::Key::Y)))
+    })
+}
 
-    /// The change to undo, moved to the redo stack.
-    pub fn undo(&mut self) -> Option<Action> {
-        let action = self.undo.pop()?;
-        self.redo.push(action.clone());
-        Some(action)
-    }
-
-    /// The change to redo, moved back to the undo stack.
-    pub fn redo(&mut self) -> Option<Action> {
-        let action = self.redo.pop()?;
-        self.undo.push(action.clone());
-        Some(action)
-    }
-
-    pub fn next_undo(&self) -> Option<&Action> {
-        self.undo.last()
-    }
-
-    pub fn next_redo(&self) -> Option<&Action> {
-        self.redo.last()
-    }
+/// A webview's request to the extension: undo or redo the shared history.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HistoryRequest {
+    Undo,
+    Redo,
 }
 
 #[cfg(test)]
@@ -142,34 +98,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn undo_and_redo_mirror_each_other() {
-        let renamed = Action::Renamed { pairs: vec![("a.png".into(), "b.png".into()), ("a.png.toml".into(), "b.png.toml".into())] };
+    fn wire_shapes() {
+        let settings = FileRequest::Settings { path: "a.png.toml".into(), before: None, after: Some("x = 1\n".into()) };
         assert_eq!(
-            renamed.undo(),
-            [FileRequest::Rename { pairs: vec![("b.png.toml".into(), "a.png.toml".into()), ("b.png".into(), "a.png".into())] }]
+            serde_json::to_string(&settings).unwrap(),
+            r#"{"type":"settings","path":"a.png.toml","before":null,"after":"x = 1\n"}"#
         );
-        let settings = Action::Settings { path: "a.png.toml".into(), before: None, after: Some("mips = false\n".into()) };
-        assert_eq!(settings.undo(), [FileRequest::Delete { path: "a.png.toml".into() }]);
-        assert_eq!(settings.redo(), [FileRequest::Write { path: "a.png.toml".into(), text: "mips = false\n".into() }]);
-        let deleted = Action::Deleted { paths: vec!["x".into()], stash: "s1".into() };
-        assert!(matches!(deleted.undo()[0], FileRequest::Restore { .. }));
-        assert!(matches!(deleted.redo()[0], FileRequest::Trash { .. }));
-        assert_eq!(deleted.label(), "deleting x");
+        assert_eq!(serde_json::to_string(&HistoryRequest::Undo).unwrap(), r#"{"type":"undo"}"#);
+        let labels: HistoryLabels = serde_json::from_str(r#"{"undo":"renaming a.png"}"#).unwrap();
+        assert_eq!((labels.undo.as_deref(), labels.redo), (Some("renaming a.png"), None));
     }
 
+    /// Ctrl+Z and Ctrl+Shift+Z, from egui's input (modifiers arrive as an
+    /// event of their own in egui 0.37).
     #[test]
-    fn a_new_change_clears_redo() {
-        let mut h = History::default();
-        let a = |p: &str| Action::Renamed { pairs: vec![(p.into(), "z".into())] };
-        h.push(a("1"));
-        h.push(a("2"));
-        assert_eq!(h.undo(), Some(a("2")));
-        assert_eq!(h.next_redo(), Some(&a("2")));
-        h.push(a("3"));
-        assert_eq!(h.next_redo(), None);
-        assert_eq!(h.undo(), Some(a("3")));
-        assert_eq!(h.undo(), Some(a("1")));
-        assert_eq!(h.undo(), None);
-        assert_eq!(h.redo(), Some(a("1")));
+    fn shortcut_keys() {
+        let ctx = egui::Context::default();
+        let press = |shift| {
+            let modifiers = egui::Modifiers { ctrl: true, command: true, shift, ..Default::default() };
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers },
+                ],
+                ..Default::default()
+            }
+        };
+        for (shift, expected) in [(false, (true, false)), (true, (false, true))] {
+            let mut got = (false, false);
+            ctx.run_ui(press(shift), |ui| got = shortcuts(ui.ctx())).textures_delta.clear();
+            assert_eq!(got, expected);
+        }
     }
 }

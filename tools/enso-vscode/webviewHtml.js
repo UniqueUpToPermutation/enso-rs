@@ -11,8 +11,9 @@ const path = require("path");
 /**
  * The page of a webview running enso-webview (WebAssembly): `app` picks
  * which UI (`"graph"`: the compute graph; `"content"`: the content
- * browser; see crates/enso-webview/src/lib.rs).
- * @param {vscode.Webview} webview @param {vscode.Uri} media @param {"graph" | "content"} app
+ * browser; `"properties"`: the Properties view; see
+ * crates/enso-webview/src/lib.rs).
+ * @param {vscode.Webview} webview @param {vscode.Uri} media @param {"graph" | "content" | "properties"} app
  */
 function webviewHtml(webview, media, app) {
   const built = fs.existsSync(path.join(media.fsPath, "webview", "enso_webview_bg.wasm"));

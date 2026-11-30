@@ -9,6 +9,7 @@ const fs = require("fs");
 const path = require("path");
 const projects = require("./projects");
 const content = require("./content");
+const undoHub = require("./undoHub");
 
 const RECENTS = "enso.recentProjects";
 
@@ -679,8 +680,8 @@ function collapsibleIf(dir) {
 
 // ---- content folders in the Projects view: new, rename, delete -----------------------
 //
-// Done in the folder's content browser when it's open (so its Undo covers
-// them), else here directly. Items carry { project, content, folder,
+// Done in the folder's content browser when it's open (it shows them at
+// once), else here directly; undoable either way (the shared history). Items carry { project, content, folder,
 // file? }: `content` is the content folder (relative to the project),
 // `folder` the folder in it ("" for the content folder itself; a file's
 // own folder for a file), `file` a file's path in the content folder.
@@ -717,11 +718,8 @@ async function newContentFolder(item) {
   });
   if (!name) return;
   if (!contentPanel().tellBrowser(item.project.path, item.content, { type: "tree_new_folder", parent: item.folder, name: name.trim() })) {
-    try {
-      await fs.promises.mkdir(path.join(dir, name.trim()));
-    } catch (err) {
-      vscode.window.showErrorMessage(`enso: couldn't make the folder: ${/** @type {Error} */ (err).message}`);
-    }
+    const folder = item.folder ? `${item.folder}/${name.trim()}` : name.trim();
+    await direct(item, "make the folder", (steps) => steps.newFolder(folder));
   }
   refresh();
 }
@@ -746,15 +744,14 @@ async function renameContentFolder(item) {
   if (!name || name.trim() === old) return;
   const message = { type: "tree_rename", path: rel, name: name.trim() };
   if (!contentPanel().tellBrowser(item.project.path, item.content, message)) {
-    try {
-      // A file's settings file is renamed with it.
-      for (const from of withSettings(full)) {
-        const suffix = from.slice(full.length);
-        await fs.promises.rename(from, path.join(parentDir, name.trim() + suffix));
-      }
-    } catch (err) {
-      vscode.window.showErrorMessage(`enso: couldn't rename: ${/** @type {Error} */ (err).message}`);
-    }
+    // A file's settings file is renamed with it.
+    const to = rel.includes("/") ? `${rel.slice(0, rel.lastIndexOf("/"))}/${name.trim()}` : name.trim();
+    /** @type {[string, string][]} */
+    const pairs = withSettings(full).map((from) => {
+      const suffix = from.slice(full.length);
+      return [rel + suffix, to + suffix];
+    });
+    await direct(item, "rename", (steps) => steps.rename(pairs));
   }
   refresh();
 }
@@ -764,24 +761,26 @@ async function deleteContentFolder(item) {
   if (!item || !itemRel(item)) return;
   const rel = itemRel(item);
   if (!contentPanel().tellBrowser(item.project.path, item.content, { type: "tree_delete", path: rel })) {
-    // No browser open, so no Undo: ask first.
-    const ok = "Move to Trash";
-    const what = item.file ? `${item.content}/${rel} (and its settings)` : `${item.content}/${rel} and everything in it`;
-    const pick = await vscode.window.showWarningMessage(
-      `Move ${what} to the trash?`,
-      { modal: true, detail: "Its content browser isn't open, so this can't be undone there." },
-      ok,
-    );
-    if (pick !== ok) return;
-    try {
-      for (const full of withSettings(itemPath(item))) {
-        await vscode.workspace.fs.delete(vscode.Uri.file(full), { recursive: true, useTrash: true });
-      }
-    } catch (err) {
-      vscode.window.showErrorMessage(`enso: couldn't delete: ${/** @type {Error} */ (err).message}`);
-    }
+    // To the trash, with a file's settings file; undoable (enso: Undo).
+    const full = itemPath(item);
+    const paths = withSettings(full).map((p) => rel + p.slice(full.length));
+    await direct(item, "delete", (steps) => steps.trash(paths));
   }
   refresh();
+}
+
+/**
+ * Do a change in an item's content folder here (its browser isn't open)
+ * and record it in the shared undo history.
+ * @param {any} item @param {string} what
+ * @param {(steps: ReturnType<typeof undoHub.stepsFor>) => Promise<import("./undo").Step>} make
+ */
+async function direct(item, what, make) {
+  try {
+    undoHub.push(await make(undoHub.stepsFor(path.join(item.project.path, ...item.content.split("/")))));
+  } catch (err) {
+    vscode.window.showErrorMessage(`enso: couldn't ${what}: ${/** @type {Error} */ (err).message}`);
+  }
 }
 
 /** Loaded when first needed (it pulls in the webview code). */

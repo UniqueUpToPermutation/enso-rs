@@ -4,8 +4,8 @@
   Projects*, the **Projects** view in the enso sidebar, or *File → New
   File… → enso Project*). Open or run them from there.
 - **Content:** browse a project's `content/` folder as tiles with
-  previews (images, fonts) and edit how each file is built in a property
-  inspector (click a content folder under a project in the **Projects**
+  previews (images, fonts) and edit how each file is built in the
+  **Properties** view (click a content folder under a project in the **Projects**
   view).
 - **Inspection:** a running enso shows every workstream, its block tree,
   and the compute graph (blocks, port links, mailbox links, execution
@@ -64,8 +64,7 @@ listed). Click a folder to browse it, or a file to select it in the
 browser. Right-click for **New Folder…**, **Rename…** and **Delete** (to
 the trash; a file's settings go with it); drop files or folders from the
 Explorer or your file manager onto any of them to copy them in (no Shift
-needed here; onto a file: next to it). With that content folder's browser open, these can be undone
-there. **Build**
+needed here; onto a file: next to it). They can be undone (Ctrl/Cmd+Z, or *enso: Undo*). **Build**
 (the inline 📦 on a content folder, or **Build Content** on the page for
 `content/`) compiles what changed into the same path under `target/`
 (`content/` → `target/content/`, `crates/app/content/` →
@@ -134,7 +133,8 @@ releases need Node ≥ 20.19.
    item, or *enso: Show Compute Graph*.
 
 In the graph: drag to pan, scroll or pinch to zoom, click a block for its
-details, hover a pin for its type and ID. **Fit** shows everything;
+details (the **Properties** tab opens beside it, and the block's row is
+selected in the Workstreams view), hover a pin for its type and ID. **Fit** shows everything;
 **Refresh** asks enso for a fresh snapshot. Clicking a block in the sidebar
 selects it in the graph.
 
@@ -150,9 +150,12 @@ What you see:
 
 ## The content browser
 
-Open it by clicking a content folder, or a folder in one, under a project
-in the **Projects** view (that's where the folder tree is). Two panes you
-can drag, stack or float (**Reset layout** puts them back):
+It's the **Content** view in the bottom panel (next to Terminal and
+friends): click a content folder, or a folder or file in one, under a
+project in the **Projects** view (that's where the folder tree is) to
+show it there. Its top line is the folder's path and icon buttons
+(hover one for its name). The selection's settings are in the
+**Properties** tab.
 
 - **Assets:** tiles with previews. Click a tile to edit its settings,
   click the background to edit the folder's; double-click opens a file;
@@ -165,16 +168,22 @@ can drag, stack or float (**Reset layout** puts them back):
   instead (it does that for any drop on an editor tab). Dropping onto a
   folder tile copies into that folder. Or drop them on a folder in the
   **Projects** view, which needs no Shift.
-- **Undo / Redo** (toolbar, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z) covers
-  settings changes, new folders, drops, renames and deletes, while the
-  browser is open.
-- **Properties:** the settings the build uses for the selection,
-  read-only until you click a setting's pencil. A pencil that's on means
+- **Undo / Redo** (toolbar, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z) is one
+  history shared by all of enso's panels: settings changes, new folders,
+  drops, renames and deletes, from the Content view, the Properties tab and
+  the Projects view (Ctrl/Cmd+Z there too, or *enso: Undo*). It lasts for
+  the VS Code session, also after a browser is closed.
+- **Properties** (a tab in the editor area, opened beside what you're
+  working on when you select something, without taking focus, unless
+  `enso.properties.revealOnSelect` is off; or *enso: Show Properties*):
+  the settings the build
+  uses for the selection, read-only until you click a setting's pencil. A pencil that's on means
   the setting is in this file (`<file>.toml`, or the folder's
   `textures.toml` / `fonts.toml`), starting from the value it inherited;
   turning it off removes it from the file, and the file goes once nothing
   is left in it. Hover a name to see where an inherited value comes from.
-  Changes are saved a moment after you stop, keeping comments.
+  Changes are saved a moment after you stop, keeping comments; the
+  Properties tab's Undo / Redo is the same shared history.
   **Build** compiles what changed.
 
 The settings each importer has come from `enso-content-builder
@@ -190,6 +199,7 @@ compiles it, which can take a minute).
 | `enso.openGraphOnConnect` | `true` | Open the graph when enso connects. |
 | `enso.projectsFolder` | `~/source/repos/enso-projects` (if `~/source/repos` exists), else `~/enso-projects` | Where new projects go, and where the page looks. |
 | `enso.sourceFolder` | (detected) | The enso repository new projects link against. |
+| `enso.properties.revealOnSelect` | `true` | Open the Properties tab when you select something in the Content view or a compute graph. |
 
 `ENSO_VSCODE=off` stops enso connecting at all.
 

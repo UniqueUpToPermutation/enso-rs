@@ -390,11 +390,37 @@ and drops, because a tree view takes drops directly where a webview
 needs Shift. Operations go through the folder's open browser when there
 is one, so they stay undoable.
 
+**2026-11-30: a Properties view; graph and browser lose their panes.**
+(Owner asked.) The content browser's Properties pane and the graph's
+Details pane became one VS Code view, "Properties", following the enso
+tab active last (as an IDE's inspector follows the selection). The
+browser keeps its state and sends a plain-data inspector model; edits
+come back to it, so pending writes and undo work as before. The graph's
+Workstreams pane was dropped (VS Code's Workstreams view shows the same
+tree). With one pane left in each, egui_dock was removed.
+
+**2026-11-30: one undo history for all enso panels.** (Owner: first
+separate histories per window, then "all enso panels share undo
+history".) It lives in the extension, the one place every panel shares,
+and the extension undoes steps itself, so they outlive the panel that
+made them (the stash is per session, not per panel). Settings steps are
+whole-file text before/after, recorded by the browser when it writes, so
+comments survive and a drag is one step. Undo first asks every browser
+to flush, so it can't race a pending write. Changes still name their
+settings file, so they land in the right place.
+
+**2026-11-30: Content in the bottom panel, Properties in the editor
+area.** (Owner asked.) The content browser became the bottom panel's
+"Content" view, one content folder at a time (switching writes what's
+pending and reloads), with a one-line, icon-only top bar; Properties
+became an editor tab opened beside the current editor without focus
+(which also removed the focus-stealing workaround a view needed).
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
   values, steps, disabled blocks), editing from VS Code, a `GraphView`
-  panel in the app itself (and docking there too), saving the dock layout,
+  panel in the app itself,
   content browser: thumbnails of compiled output (mips, sRGB off), a
   project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).

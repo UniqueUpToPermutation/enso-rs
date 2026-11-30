@@ -14,7 +14,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 base64.workspace = true
 egui.workspace = true
-egui_dock.workspace = true
 # Decoding png/jpg previews in the content browser.
 image.workspace = true
 # Without default features: just the graph view, no audio engine.
@@ -33,5 +32,7 @@ js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
+
+
 
 

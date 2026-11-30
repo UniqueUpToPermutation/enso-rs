@@ -153,7 +153,7 @@ through `build_with`/`rebuild`, which are generic over `R: Block`).
 
 ## The graph view (`enso-ui/src/graph_view.rs`)
 
-`GraphView::set_graph`, `show` (canvas), `show_tree`, `show_details`.
+`GraphView::set_graph`, `show` (canvas), `show_details`, `set_selected`.
 Read-only. Layout is pure (unit-tested): one lane per workstream; blocks
 drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
@@ -182,23 +182,67 @@ further. `Type ?` marks a field type without `Describe`. To click headers
 open in a preview window from a script, set `animation_time = 0` and
 leave ~1 s between clicks, or the clicks land mid-animation. To
 look at it without VS Code, a throwaway eframe example that calls
-`show_tree`/`show_details` on `enso_vscode::graph(audio.snapshot())`
+`show_details` on `enso_vscode::graph(audio.snapshot())`
 works (in eframe 0.37 it's `run_ui_native`, which paints no panel:
 wrap it in `Frame::central_panel` or the colours mislead).
 
-**Docking.** `enso-webview`'s `Inspector` puts the three views in
-dockable tabs (`egui_dock` 0.22, which targets egui 0.37 so it isn't
-vendored): `Pane::{Workstreams, Graph, Details}`, a `TabViewer` (`Panes`)
-that borrows the `GraphView` per frame, default layout tree | graph |
-details (`default_layout`; a split's `fraction` is the share the *old*
-node keeps). Panes can't be closed (nothing would bring them back), only
-moved, stacked or floated (floating windows stay inside the webview's
-canvas); the toolbar's "Reset layout" restores the default. The layout is
-not saved between sessions yet (`egui_dock`'s `serde` feature would allow
-it). The graph pane has no scroll bars (it pans itself). The panel
-behind the dock needs a fill (`panel_fill`), not `Frame::NONE`: on the
-web the canvas clears to black, which shows through the tabs' rounded
-corners.
+**The graph tab is just the graph** (toolbar + `GraphView::show`): the
+block tree is VS Code's Workstreams view (the egui tree, `show_tree`,
+is gone), and the selected block's details are in the **Properties
+view** (below). `Inspector::report_selection` posts `selected { block }`
+when the selection changes or a block is clicked (`picked`);
+`extension.js` intercepts it (it isn't for enso), gives the Properties
+view `block { engine, block }` (again on every snapshot, and when the
+tab is ready), opens the view on a pick, and **selects the block's row in
+the Workstreams view** (`revealInTree`: `createTreeView` + `getParent`;
+items come from factories with stable ids, `session/<id>`,
+`<session>/<ws>/<revision>`, `…/<block>`, so `reveal` finds one it
+didn't hand out; only while that view is visible, without focus). The
+graph area is filled with `panel_fill`: with `Frame::NONE` the web
+canvas shows black. The docking (`egui_dock`)
+that held tree | graph | details, and later the content browser's
+panes, was removed with them: one pane each needs none.
+
+## The Properties tab (`enso-webview/src/properties.rs`, `propertiesView.js`)
+
+A webview **panel** in the editor area (`enso.properties`, "Properties";
+owner's choice), made on demand by `reveal()` beside the active editor
+(`ViewColumn.Beside`, `preserveFocus: true`, so it never takes focus),
+or with *enso: Show Properties*; running `PropertiesApp` (`<body data-app="properties">`). It follows the
+enso tab that was **active last**, its *source* (`propertiesView.follow`
+on creation and on `onDidChangeViewState` → active; `forget` on dispose
+→ `clear`). Each source keeps its latest message for the view (`state`)
+and handles the view's messages:
+
+- **content browser:** the browser sends `inspect { model }`
+  (`inspect.rs` `InspectModel`: title, facts, preview path + mtime, a
+  notice or sections of `Row`s = what `enso_ui::Property` needs) when the
+  model's JSON changes (`send_inspect_model`, compared each frame). The
+  view's edits come back as `inspect_change { change: InspectChange {
+  kind, target, name, value? } }`, forwarded to the browser, which
+  applies them as its own inspector did (pending writes, undo). The
+  view's `read` (its preview) is answered from that browser's folder,
+  `describe` re-asks the schema. Changes name their settings **file**
+  (`InspectChange { kind, file, name, value? }`, not "the selection"),
+  and the extension tags each browser's `inspect` with its `source` key
+  (the content folder's `pathKey`) and routes `inspect_change { change,
+  source }` to that browser (`propertiesView` `track`/`byKey`); a closed
+  browser → `error` in the view. The browser refuses a change whose
+  owner (the asset, or the folder) is gone, rather than make an orphan
+  settings file. Undo/Redo here is the shared history (below).
+- **graph:** `block { engine, block? }`; the view keeps a details-only
+  `GraphView` (`set_selected` doesn't move the view) and calls
+  `show_details`.
+
+Previews (`preview.rs`, `Previews`: request once per mtime, decode one
+per frame) are shared by the browser's tiles and the view's header.
+`retainContextWhenHidden` keeps the view's state while it's hidden.
+**Revealing:** on a *pick*, i.e. a click: the browser posts `picked` (a
+tile, folder tile or the background; also when it was already
+selected), the graph's `selected` has `picked: true`
+(`GraphView::clicked`). The panel calls `propertiesView.reveal()`
+(setting `enso.properties.revealOnSelect`, default on): makes the tab,
+or `reveal(viewColumn, true)` if it's hidden; never takes focus.
 
 `enso-ui` has a default feature `patch-editor` (egui-snarl + audio);
 `enso-webview` turns it off, which is what keeps cpal and midir out of
@@ -206,23 +250,35 @@ the WebAssembly build.
 
 ## The content browser (`enso-webview/src/content.rs`, `contentPanel.js`)
 
-A webview per content folder. The Projects view lists each project's
+The **Content view** in VS Code's bottom panel (`enso.content`, a webview
+*view* in its own panel container "Content"; owner's choice), showing one
+content folder at a time: `showContent` points it at a folder (if it's a
+different one: the current folder's `flush`, then `attach`, which
+reloads the app with `webview.html` and wires that folder's listing,
+watcher, undo subscription, flusher and Properties source, all undone by
+the attachment's `dispose`); `enso.content.focus` makes the view the
+first time (`resolveWebviewView` then attaches). The view's description
+names the project/folder, so the app's top line is just the path and
+icon buttons (each tooltip starts with the button's name;
+`history::named` also sets `on_disabled_hover_text`, since egui shows
+`on_hover_text` only on enabled widgets). It becomes the Properties
+source on a pick and when it becomes visible. The Projects view lists each project's
 content folders as its children (`projects.contentFolders`: `content/`,
 then every folder named `content` inside a crate = a folder under
 `crates/`, up to two levels deep, with a `Cargo.toml`; searched to depth
 6, skipping hidden, `target`, `node_modules` and the inside of content
 folders; a `**/content` watcher refreshes the tree, workspace only).
 Click → `enso.openContent` (hidden from the palette) →
-`contentPanel.showContent(ctx, project, log, rel)`; inline **Build** →
+`contentPanel.showContent(ctx, project, log, rel, folder, file)`; inline **Build** →
 `enso.buildContent` with `{ project, content: rel }` →
 `buildContentCommand(rel)`: `content` runs the builder with no folders
 (→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
 choice, 2026-11-30: output mirrors the source path). Crate content isn't
 loaded by the `content` module yet. The schema is cached per project,
 panels per folder. Same wasm module, `<body data-app="content">` →
-`EnsoView.start(canvas, post, "content")` → `enso_webview::app`). Docked
-panes **Assets | Properties** (egui_dock, as the graph view). The
-folder tree is in the **Projects view** instead (owner's choice), under
+`EnsoView.start(canvas, post, "content")` → `enso_webview::app`). One
+pane, **Assets**; the selection's settings are in the **Properties
+view** (see above). The folder tree is in the **Projects view** instead (owner's choice), under
 each content folder: `contentFolder` items (collapsed if they have
 folders or files, else leaves) with `contentSubfolder` children
 (`content.subfolders`, hidden left out) and then `contentFile` children
@@ -234,9 +290,10 @@ the browser `navigate { folder, select? }` (on `ready` for a new panel).
 Context menu: New Folder… (folders; also inline on the content folder),
 Rename… and Delete (folders and files; a file's `.toml` goes along); names checked by `content.nameProblem` (the
 browser's rules, in JS). With the browser open these go to it
-(`tellBrowser`: `tree_new_folder` / `tree_rename` / `tree_delete`) so its
-Undo covers them; otherwise the extension does them (Delete asks first,
-modal: nothing could undo it). Drops on any of these items:
+(`tellBrowser`: `tree_new_folder` / `tree_rename` / `tree_delete`), which
+shows them at once; otherwise the extension does them (`direct`). Either
+way they're steps in the shared undo history, so Delete doesn't ask.
+Drops on any of these items:
 `importInto(…, folder)`. The tree refreshes on `contentPanel.onDidChangeFiles`
 (fired after every browser file operation) and on `**/content` /
 `**/content/**` create/delete (workspace only, 200 ms debounce).
@@ -278,23 +335,32 @@ modal: nothing could undo it). Drops on any of these items:
   `pending` until 0.4 s without changes, then `write`, or `delete` once
   the file has **no keys** left (comments alone don't keep it); the UI
   reads through `pending` so it never jumps back.
-- **Undo/redo** (`enso-webview/src/history.rs`): `History` of `Action`s
-  (plain data), each knowing the `FileRequest`s that undo/redo it.
-  `Settings { path, before, after }` is recorded at `flush` (a run of
-  edits = one step: `Pending.before` is the text when the run started;
-  a run that ends where it began records nothing); undo/redo first flush.
-  `Created` (new folder, drops: `imported`) undoes by `stash` (move into
-  the panel's stash) and redoes by `restore`. `Deleted` = `trash`
-  (copy into the stash, then `vscode.workspace.fs.delete(useTrash)`):
-  VS Code can't restore from the OS trash, so undo `restore`s the stash
-  copy. `Renamed { pairs }` reverses the pairs. Stash names `s1`, `s2`, …
-  per panel; the stash is a temp folder the panel deletes when closed
-  (with the history). Requests are applied to the view at once
-  (`apply_locally`; `restore` waits for the listing the extension sends
-  after every op). Shortcuts (not while a text box has focus):
-  Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete or Cmd+Backspace,
-  F2; plus Undo/Redo toolbar buttons naming the step. A failed op
-  comes back as `op_error` (shown in the toolbar, logged).
+- **Undo/redo: one history shared by all enso panels** (owner's choice):
+  content browsers, the Properties view and the Projects view's folder
+  commands. It lives in the extension (`undo.js` `History`, plain Node,
+  tested; `undoHub.js` holds the session's one, registers *enso: Undo /
+  Redo*, Ctrl/Cmd+Z in the Projects view) and the extension undoes and
+  redoes by itself, so steps outlive their panels. Panels send changes
+  (`enso-webview/src/history.rs` `FileRequest`: `settings { path,
+  before, after }`, `trash { paths }`, `rename { pairs }`, plus
+  `create_folder` and drops), the extension makes each and pushes a step
+  (`undo.contentSteps(root, stashDir, trashFn, id)`: `settings`,
+  `trash`, `rename`, `newFolder`, `created`); panels send `undo` / `redo`
+  (toolbar buttons and Ctrl/Cmd+Z, `history::buttons` / `shortcuts`) and
+  show the labels the hub broadcasts (`history { undo?, redo? }`). A
+  settings step is the whole file's text before and after: the browser
+  records a run of edits when it writes it (`Pending.before` = text when
+  the run began; a run ending where it began writes nothing), so a
+  slider drag is one step and comments survive. Before every undo/redo
+  the hub asks each browser to `flush` and waits for `flushed` (≤ 0.5 s).
+  Deleted things are copied into the session's stash first (one temp
+  folder, removed on deactivate; VS Code can't restore from the OS
+  trash); undoing a creation moves it into the stash (not the trash). A
+  step that fails is dropped and reported. The browser applies its own
+  requests to its view at once (`apply_locally`); undo/redo results come
+  with the listing the hub's change triggers. Browser shortcuts (not while
+  a text box has focus): Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete or
+  Cmd+Backspace, F2.
 - **Delete / rename** (context menus on tiles, and on folders in the Projects view; not the
   top folder): a file takes its `<file>.toml` along (deleted together,
   renamed together). Rename uses the new-folder name rules (case-only

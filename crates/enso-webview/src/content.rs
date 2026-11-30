@@ -16,14 +16,16 @@
 //!                    (the Projects view's folder menu, done here so they can be undone)
 //! view → extension   read { path }  ·  create_folder { path }  ·  open { path }  ·  reveal { path }
 //!                    import_dialog { target, folders }  ·  build  ·  describe
+//!                    picked   (a tile or the background was clicked: open the Properties view)
 //!                    write { path, text }  ·  delete { path }   (settings files; delete is permanent)
 //!                    trash { paths, stash }  ·  stash { paths, stash }  ·  restore { paths, stash }
 //!                    rename { pairs: [[from, to], ...] }        (see `history`)
 //! page JS → extension  import { target, uris? | files? }   (drag and drop: media/main.js)
 //! ```
 //!
-//! Undo/redo ([`crate::history`]) covers settings edits, new folders,
-//! drops, renames and deletes. Delete sends things to the OS trash, after
+//! Undo/redo ([`crate::history`]) here covers new folders, drops, renames
+//! and deletes; settings edits are undone in the Properties view, which
+//! keeps its own history ([`crate::properties`]). Delete sends things to the OS trash, after
 //! a copy into the panel's stash so undo can bring them back. Drops are
 //! handled by the page's JavaScript (eframe's own drop handling can't read
 //! folders): it asks [`ContentBrowser::drop_target`] where the pointer is,
@@ -41,16 +43,18 @@
 //! pause (so dragging a slider doesn't write every frame), with
 //! `toml_edit`, which keeps the file's comments and layout.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-use base64::Engine as _;
-use egui::{Align2, Color32, FontFamily, FontId, Rect, RichText, Sense, TextureHandle, Ui, Vec2, vec2};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Ui, Vec2, vec2};
 use enso_protocol::content::{ContentKind, ContentSchema, PropertyValue};
-use enso_ui::{Property, PropertyChange, PropertyInspector, icons};
+use enso_ui::{PropertyChange, icons};
 use serde::{Deserialize, Serialize};
 
-use crate::history::{Action, FileRequest, History};
+use crate::{
+    history::{self, FileRequest, HistoryLabels, HistoryRequest},
+    inspect::{InspectChange, InspectModel, Notice, PreviewRef, Row, Section},
+    preview::{Preview, Previews, has_preview},
+};
 
 /// How to drop things in: VS Code opens files dropped on a webview unless
 /// Shift is held.
@@ -59,10 +63,6 @@ or drop them on a folder under the content folder in the Projects view.";
 
 /// How long edits wait for a pause before they're written.
 const WRITE_DELAY: f64 = 0.4;
-/// Thumbnails are decoded at most this big (pixels per side).
-const THUMB_SIDE: u32 = 256;
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
-const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
 
 // ---- messages -----------------------------------------------------------------------
 
@@ -95,8 +95,18 @@ pub enum ContentMessage {
     /// Things dropped into the browser were copied in, as these paths
     /// (top level: a dropped folder is one path).
     Imported { paths: Vec<String> },
+    /// The shared undo history's next steps (for the toolbar).
+    History {
+        #[serde(flatten)]
+        labels: HistoryLabels,
+    },
+    /// Write waiting settings edits now and answer `flushed` (before an
+    /// undo, so it doesn't race them).
+    Flush,
     /// A file operation failed.
     OpError { message: String },
+    /// The Properties view changed a setting.
+    InspectChange { change: InspectChange },
     /// Show this folder, and select this file in it (clicked in the
     /// Projects view).
     Navigate {
@@ -133,6 +143,9 @@ pub enum ContentRequest {
     Read { path: String },
     /// Make a folder (its parent exists).
     CreateFolder { path: String },
+    /// The user picked something (clicked a tile, or the background for
+    /// the folder's settings): the extension opens the Properties view.
+    Picked,
     /// Pick files (or, with `folders`, folders) with VS Code's dialog and
     /// copy them into `target`; answered by `imported`.
     ImportDialog { target: String, folders: bool },
@@ -290,38 +303,6 @@ pub struct Resolved {
     pub warnings: Vec<String>,
 }
 
-// ---- previews ------------------------------------------------------------------------
-
-enum Preview {
-    /// Asked for its bytes.
-    Requested,
-    Image { texture: TextureHandle, size: [u32; 2] },
-    Font { family: FontFamily },
-    Failed(String),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewKind {
-    Image,
-    Font,
-}
-
-fn preview_kind(path: &str) -> Option<PreviewKind> {
-    let ext = extension(path)?;
-    if IMAGE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-        Some(PreviewKind::Image)
-    } else if FONT_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-        Some(PreviewKind::Font)
-    } else {
-        None
-    }
-}
-
-/// TrueType, OpenType, or a collection.
-fn looks_like_font(bytes: &[u8]) -> bool {
-    matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf"))
-}
-
 // ---- the browser ---------------------------------------------------------------------
 
 /// A settings file's edit waiting to be written.
@@ -334,39 +315,11 @@ struct Pending {
     before: Option<String>,
 }
 
-/// The browser's panes, each a dockable tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentPane {
-    Assets,
-    Properties,
-}
-
-impl ContentPane {
-    fn title(self) -> &'static str {
-        match self {
-            ContentPane::Assets => "Assets",
-            ContentPane::Properties => "Properties",
-        }
-    }
-}
-
-fn default_layout() -> DockState<ContentPane> {
-    let mut dock = DockState::new(vec![ContentPane::Assets]);
-    let surface = dock.main_surface_mut();
-    // The split keeps `fraction` of the node for the old pane (the assets).
-    // (Folders are in VS Code's Projects view, under the content folder.)
-    surface.split_right(NodeIndex::root(), 0.7, vec![ContentPane::Properties]);
-    dock
-}
-
 /// The content browser: see the [module docs](self).
 pub struct ContentBrowser {
-    dock: DockState<ContentPane>,
     state: State,
 }
 
-/// Everything but the dock (so the panes can borrow it while the dock
-/// draws them).
 struct State {
     project: String,
     dirs: BTreeSet<String>,
@@ -379,14 +332,14 @@ struct State {
     folder: String,
     /// The file whose settings are edited; `None`: the folder's.
     selected: Option<String>,
-    previews: HashMap<String, (f64, Preview)>,
-    /// Bytes waiting to be decoded (one per frame).
-    decode: VecDeque<(String, f64, Vec<u8>)>,
+    previews: Previews,
+    /// The inspector last sent to the Properties view (JSON), so it's only
+    /// sent when it changes.
+    inspected: String,
     /// TOML edits not written yet, by path.
     pending: BTreeMap<String, Pending>,
-    history: History,
-    /// Names the next stash (unique for the panel's life).
-    stashes: u64,
+    /// The shared undo history's next steps, from the extension.
+    history: HistoryLabels,
     /// A file or folder being renamed: (path, new name so far, focus).
     renaming: Option<(String, String, bool)>,
     /// Where things can be dropped, from the last frame: folder tiles first,
@@ -406,7 +359,6 @@ struct State {
 impl Default for ContentBrowser {
     fn default() -> Self {
         Self {
-            dock: default_layout(),
             state: State {
                 project: String::new(),
                 dirs: BTreeSet::new(),
@@ -417,11 +369,10 @@ impl Default for ContentBrowser {
                 status: None,
                 folder: String::new(),
                 selected: None,
-                previews: HashMap::new(),
-                decode: VecDeque::new(),
+                previews: Previews::default(),
+                inspected: String::new(),
                 pending: BTreeMap::new(),
-                history: History::default(),
-                stashes: 0,
+                history: HistoryLabels::default(),
                 renaming: None,
                 drop_zones: Vec::new(),
                 drag_hover: None,
@@ -469,18 +420,15 @@ impl ContentBrowser {
                 s.status = None;
             }
             Ok(ContentMessage::Status { message }) => s.status = Some(message),
-            Ok(ContentMessage::Bytes { path, mtime, data, error }) => {
-                let bytes = data.ok_or_else(|| error.unwrap_or_else(|| "no data".into())).and_then(|data| {
-                    base64::engine::general_purpose::STANDARD.decode(data).map_err(|err| err.to_string())
-                });
-                match bytes {
-                    Ok(bytes) => s.decode.push_back((path, mtime, bytes)),
-                    Err(err) => {
-                        s.previews.insert(path, (mtime, Preview::Failed(err)));
-                    }
-                }
+            Ok(ContentMessage::Bytes { path, mtime, data, error }) => s.previews.receive(path, mtime, data, error),
+            Ok(ContentMessage::InspectChange { change }) => s.inspect_change(&change),
+            // Recorded by the extension; the listing shows them.
+            Ok(ContentMessage::Imported { .. }) => {}
+            Ok(ContentMessage::History { labels }) => s.history = labels,
+            Ok(ContentMessage::Flush) => {
+                s.flush(s.now, true);
+                s.post(&Flushed::Flushed);
             }
-            Ok(ContentMessage::Imported { paths }) => s.imported(paths),
             Ok(ContentMessage::OpError { message }) => s.error = Some(message),
             Ok(ContentMessage::Navigate { folder, select }) => {
                 // A folder made outside the browser may be newer than the
@@ -522,12 +470,9 @@ impl ContentBrowser {
         std::mem::take(&mut self.state.outgoing)
     }
 
-    pub fn dock(&self) -> &DockState<ContentPane> {
-        &self.dock
-    }
-
-    pub fn reset_layout(&mut self) {
-        self.dock = default_layout();
+    /// What the Properties view should show now.
+    pub fn inspect_model(&self) -> InspectModel {
+        self.state.inspect_model()
     }
 
     /// The folder shown.
@@ -545,7 +490,7 @@ impl ContentBrowser {
         self.state.selected = path.map(str::to_owned);
     }
 
-    /// Undo the last change (if any).
+    /// Undo the last file operation (if any): the browser's history.
     pub fn undo(&mut self) {
         self.state.undo();
     }
@@ -553,6 +498,7 @@ impl ContentBrowser {
     pub fn redo(&mut self) {
         self.state.redo();
     }
+
 
     /// Delete a file (with its own settings file) or folder: to the OS
     /// trash, undoably.
@@ -623,11 +569,12 @@ impl ContentBrowser {
         self.state.flush(now, force);
     }
 
-    /// The whole UI: toolbar, then the docked panes.
+    /// The whole UI: toolbar, then the assets. (Settings are edited in
+    /// VS Code's Properties view: see [`crate::inspect`].)
     pub fn ui(&mut self, ui: &mut Ui) {
         icons::install(ui.ctx());
         self.state.now = ui.input(|i| i.time);
-        self.state.decode_one(ui.ctx());
+        self.state.previews.decode_one(ui.ctx());
         self.state.flush(self.state.now, false);
         if !self.state.pending.is_empty() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(WRITE_DELAY));
@@ -635,57 +582,10 @@ impl ContentBrowser {
         self.state.drop_zones.clear();
         self.state.shortcuts(ui.ctx());
 
-        let mut reset = false;
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let s = &mut self.state;
-                ui.strong(if s.project.is_empty() { "enso content" } else { &s.project });
-                if let Some(status) = &s.status {
-                    ui.spinner();
-                    ui.weak(status);
-                }
-                if let Some(err) = &s.error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let redo = s.history.next_redo().map(Action::label);
-                    let button = ui.add_enabled(redo.is_some(), egui::Button::new(format!("{} Redo", icons::REDO)));
-                    if button.on_hover_text(redo.map_or("Nothing to redo".into(), |l| format!("Redo {l} (Ctrl+Shift+Z)"))).clicked() {
-                        s.redo();
-                    }
-                    let undo = s.history.next_undo().map(Action::label);
-                    let button = ui.add_enabled(undo.is_some(), egui::Button::new(format!("{} Undo", icons::DISCARD)));
-                    if button.on_hover_text(undo.map_or("Nothing to undo".into(), |l| format!("Undo {l} (Ctrl+Z)"))).clicked() {
-                        s.undo();
-                    }
-                    ui.separator();
-                    let build = format!("{} Build", icons::PACKAGE);
-                    if ui.button(build).on_hover_text("Compile what changed (enso-content-builder)").clicked() {
-                        s.flush(s.now, true);
-                        s.post(&ContentRequest::Build);
-                    }
-                    if ui.button("Reset layout").on_hover_text("Put the panes back where they started").clicked() {
-                        reset = true;
-                    }
-                    if !s.pending.is_empty() {
-                        ui.weak("saving…");
-                    }
-                });
-            });
-        });
-        if reset {
-            self.reset_layout();
-        }
-        // A fill behind the dock: on the web the canvas clears to black,
-        // which would show through the tabs' rounded corners.
-        let fill = egui::Frame::NONE.fill(ui.visuals().panel_fill);
-        egui::CentralPanel::default().frame(fill).show(ui, |ui| {
-            DockArea::new(&mut self.dock)
-                .id(egui::Id::unique("enso-content-dock"))
-                .show_leaf_collapse_buttons(false)
-                .show_leaf_close_all_buttons(false)
-                .show_inside(ui, &mut Panes { state: &mut self.state });
-        });
+        // One line on top (the folder's path, then the tools), then the tiles.
+        // The project's name is in the view's title.
+        egui::CentralPanel::default().show(ui, |ui| assets(ui, &mut self.state));
+        self.state.send_inspect_model();
     }
 }
 
@@ -728,9 +628,7 @@ impl State {
         self.new_folder = None;
         // Shown now; the extension's listing confirms it.
         self.dirs.insert(path.clone());
-        self.post(&ContentRequest::CreateFolder { path: path.clone() });
-        let stash = self.new_stash();
-        self.history.push(Action::Created { paths: vec![path], stash });
+        self.post(&ContentRequest::CreateFolder { path });
         Ok(())
     }
 
@@ -795,6 +693,11 @@ impl State {
 
     fn change(&mut self, kind: &ContentKind, path: Option<&str>, change: &PropertyChange) {
         let file = self.layer_file(kind, path);
+        self.change_file(file, change);
+    }
+
+    /// Apply `change` to the settings file `file` (written after a pause).
+    fn change_file(&mut self, file: String, change: &PropertyChange) {
         let text = self.text(&file).unwrap_or("").to_owned();
         match edit_toml(&text, change) {
             Ok(new) => {
@@ -826,11 +729,7 @@ impl State {
                 // Changed and changed back (modify on, then off): nothing to do.
                 continue;
             }
-            self.history.push(Action::Settings { path: path.clone(), before, after: text.clone() });
-            self.send(match text {
-                Some(text) => FileRequest::Write { path, text },
-                None => FileRequest::Delete { path },
-            });
+            self.send(FileRequest::Settings { path, before, after: text });
         }
     }
 
@@ -843,21 +742,19 @@ impl State {
 
     fn apply_locally(&mut self, request: &FileRequest) {
         match request {
-            FileRequest::Write { path, text } => {
+            FileRequest::Settings { path, after: Some(text), .. } => {
                 let mtime = self.files.get(path).map_or(0.0, |f| f.mtime);
                 let info = FileInfo { path: path.clone(), size: text.len() as u64, mtime, text: Some(text.clone()) };
                 self.files.insert(path.clone(), info);
             }
-            FileRequest::Delete { path } => {
+            FileRequest::Settings { path, after: None, .. } => {
                 self.files.remove(path);
             }
-            FileRequest::Trash { paths, .. } | FileRequest::Stash { paths, .. } => {
+            FileRequest::Trash { paths } => {
                 for path in paths {
                     self.forget(path);
                 }
             }
-            // What comes back is in the next listing.
-            FileRequest::Restore { .. } => {}
             FileRequest::Rename { pairs } => {
                 for (from, to) in pairs {
                     self.move_locally(from, to);
@@ -871,7 +768,7 @@ impl State {
         let inside = |p: &String| p == path || p.starts_with(&format!("{path}/"));
         self.files.retain(|p, _| !inside(p));
         self.dirs.retain(|p| !inside(p));
-        self.previews.retain(|p, _| !inside(p));
+        self.previews.retain(|p| !inside(&p.to_owned()));
         if self.selected.as_ref().is_some_and(inside) {
             self.selected = None;
         }
@@ -900,7 +797,7 @@ impl State {
             })
             .collect();
         self.dirs = std::mem::take(&mut self.dirs).into_iter().map(|p| moved(&p).unwrap_or(p)).collect();
-        self.previews.retain(|p, _| moved(p).is_none());
+        self.previews.retain(|p| moved(p).is_none());
         if let Some(new) = self.selected.as_deref().and_then(moved) {
             self.selected = Some(new);
         }
@@ -909,29 +806,16 @@ impl State {
         }
     }
 
-    /// A name for a new stash (unique for the panel's life).
-    fn new_stash(&mut self) -> String {
-        self.stashes += 1;
-        format!("s{}", self.stashes)
-    }
-
+    /// Undo/redo the shared history (the extension does it, after asking
+    /// every browser to flush; this one flushes now anyway).
     fn undo(&mut self) {
-        // Edits still waiting are a step of their own: write them first.
         self.flush(self.now, true);
-        if let Some(action) = self.history.undo() {
-            for request in action.undo() {
-                self.send(request);
-            }
-        }
+        self.post(&HistoryRequest::Undo);
     }
 
     fn redo(&mut self) {
         self.flush(self.now, true);
-        if let Some(action) = self.history.redo() {
-            for request in action.redo() {
-                self.send(request);
-            }
-        }
+        self.post(&HistoryRequest::Redo);
     }
 
     /// What deleting `path` removes: a file takes its own settings file along.
@@ -950,12 +834,7 @@ impl State {
         }
         self.flush(self.now, true);
         let paths = self.with_settings(path);
-        let stash = self.new_stash();
-        let action = Action::Deleted { paths, stash };
-        for request in action.redo() {
-            self.send(request);
-        }
-        self.history.push(action);
+        self.send(FileRequest::Trash { paths });
     }
 
     fn start_rename(&mut self, path: &str) {
@@ -993,21 +872,8 @@ impl State {
             return Ok(());
         }
         self.flush(self.now, true);
-        let action = Action::Renamed { pairs };
-        for request in action.redo() {
-            self.send(request);
-        }
-        self.history.push(action);
+        self.send(FileRequest::Rename { pairs });
         Ok(())
-    }
-
-    /// A drop was copied in: undoable like a new folder.
-    fn imported(&mut self, paths: Vec<String>) {
-        if paths.is_empty() {
-            return;
-        }
-        let stash = self.new_stash();
-        self.history.push(Action::Created { paths, stash });
     }
 
     /// Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete, F2: not while
@@ -1038,57 +904,14 @@ impl State {
         }
     }
 
-    /// Decode one file's preview (they can be big: one per frame keeps
-    /// the UI responsive).
-    fn decode_one(&mut self, ctx: &egui::Context) {
-        let Some((path, mtime, bytes)) = self.decode.pop_front() else { return };
-        let preview = match preview_kind(&path) {
-            Some(PreviewKind::Image) => match image::load_from_memory(&bytes) {
-                Ok(image) => {
-                    let size = [image.width(), image.height()];
-                    let thumb = image.thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgba8();
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                        [thumb.width() as usize, thumb.height() as usize],
-                        thumb.as_raw(),
-                    );
-                    let texture = ctx.load_texture(format!("content:{path}"), pixels, egui::TextureOptions::LINEAR);
-                    Preview::Image { texture, size }
-                }
-                Err(err) => Preview::Failed(err.to_string()),
-            },
-            Some(PreviewKind::Font) if looks_like_font(&bytes) => {
-                // A family of its own, named by path and time, so a
-                // changed file is loaded again.
-                let name = format!("content:{path}@{mtime}");
-                let family = FontFamily::Name(name.as_str().into());
-                ctx.add_font(egui::epaint::text::FontInsert {
-                    name,
-                    data: egui::FontData::from_owned(bytes),
-                    families: vec![egui::epaint::text::InsertFontFamily {
-                        family: family.clone(),
-                        priority: egui::epaint::text::FontPriority::Highest,
-                    }],
-                });
-                Preview::Font { family }
-            }
-            Some(PreviewKind::Font) => Preview::Failed("not a TrueType or OpenType font".into()),
-            None => return,
-        };
-        self.previews.insert(path, (mtime, preview));
-        ctx.request_repaint();
-    }
-
     /// The preview of `path`, asking for its bytes the first time (and
     /// when the file changed).
     fn preview(&mut self, path: &str) -> Option<&Preview> {
-        preview_kind(path)?;
         let mtime = self.files.get(path).map_or(0.0, |f| f.mtime);
-        let stale = self.previews.get(path).is_none_or(|(at, _)| *at != mtime);
-        if stale {
-            self.previews.insert(path.to_owned(), (mtime, Preview::Requested));
+        if self.previews.request(path, mtime) {
             self.post(&ContentRequest::Read { path: path.to_owned() });
         }
-        self.previews.get(path).map(|(_, p)| p)
+        self.previews.get(path)
     }
 
     /// Settings files are shown on their files' tiles, not as tiles.
@@ -1117,49 +940,17 @@ impl State {
     }
 }
 
-// ---- panes ---------------------------------------------------------------------------
-
-struct Panes<'a> {
-    state: &'a mut State,
-}
-
-impl TabViewer for Panes<'_> {
-    type Tab = ContentPane;
-
-    fn id(&mut self, pane: &mut ContentPane) -> egui::Id {
-        egui::Id::unique(("enso-content-pane", pane.title()))
-    }
-
-    fn title(&mut self, pane: &mut ContentPane) -> egui::WidgetText {
-        pane.title().into()
-    }
-
-    fn ui(&mut self, ui: &mut Ui, pane: &mut ContentPane) {
-        match pane {
-            ContentPane::Assets => assets(ui, self.state),
-            ContentPane::Properties => properties(ui, self.state),
-        }
-    }
-
-    fn is_closeable(&self, _pane: &ContentPane) -> bool {
-        false
-    }
-
-    // The assets pane scrolls its tiles itself (its toolbar stays put).
-    fn scroll_bars(&self, pane: &ContentPane) -> [bool; 2] {
-        [false, *pane != ContentPane::Assets]
-    }
-}
-
 fn assets(ui: &mut Ui, s: &mut State) {
-    // Path, filter, tile size.
+    // One line: the folder's path on the left; undo/redo, build, state,
+    // tile size, filter, import and new folder on the right.
     ui.horizontal(|ui| {
         let up = ui.add_enabled(!s.folder.is_empty(), egui::Button::new(icons::ARROW_UP.to_string()).frame(false));
-        if up.on_hover_text("Up a folder").clicked() {
+        if history::named(up, "Up", "the folder above").clicked() {
             let up = parent(&s.folder).to_owned();
             s.open_folder(&up);
         }
-        if ui.add(egui::Button::new(format!("{} content", icons::HOME)).frame(false)).clicked() {
+        let top = ui.add(egui::Button::new(icons::HOME.to_string()).frame(false));
+        if history::named(top, "Top", "the content folder itself").clicked() {
             s.open_folder("");
         }
         let folders: Vec<String> = folders_down_to(&s.folder).iter().skip(1).map(|f| (*f).to_owned()).collect();
@@ -1170,12 +961,38 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Slider::new(&mut s.tile, 64.0..=192.0).show_value(false)).on_hover_text("Tile size");
-            ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text("Filter").desired_width(120.0));
+            let (undo, redo) = history::icon_buttons(ui, &s.history.clone());
+            if undo {
+                s.undo();
+            }
+            if redo {
+                s.redo();
+            }
+            let build = ui.button(icons::PACKAGE.to_string());
+            if history::named(build, "Build", "compile what changed (enso-content-builder)").clicked() {
+                s.flush(s.now, true);
+                s.post(&ContentRequest::Build);
+            }
+            ui.separator();
+            // State, small: an error (click to dismiss), work going on.
+            if let Some(err) = s.error.clone() {
+                let warn = RichText::new(icons::WARNING.to_string()).color(ui.visuals().error_fg_color);
+                if ui.add(egui::Button::new(warn).frame(false)).on_hover_text(format!("Error: {err}\n(click to dismiss)")).clicked() {
+                    s.error = None;
+                }
+            }
+            if let Some(status) = &s.status {
+                ui.spinner().on_hover_text(format!("Working: {status}"));
+            } else if !s.pending.is_empty() {
+                ui.spinner().on_hover_text("Saving settings…");
+            }
+            ui.add(egui::Slider::new(&mut s.tile, 64.0..=192.0).show_value(false))
+                .on_hover_text("Tile size: how big the previews are");
+            ui.add(egui::TextEdit::singleline(&mut s.filter).hint_text("Filter").desired_width(100.0));
             // VS Code opens files dropped on a webview unless Shift is held,
             // so importing has a button (and the Projects view takes drops).
             ui.add_enabled_ui(s.loaded, |ui| {
-                ui.menu_button(format!("{} Import", icons::IMPORT), |ui| {
+                let import = ui.menu_button(icons::IMPORT.to_string(), |ui| {
                     for (label, folders) in [("Files…", false), ("Folders…", true)] {
                         if ui.button(label).clicked() {
                             s.post(&ContentRequest::ImportDialog { target: s.folder.clone(), folders });
@@ -1184,11 +1001,11 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     ui.separator();
                     ui.weak(DROP_HINT);
                 })
-                .response
-                .on_hover_text(format!("Copy files or folders in here.\n{DROP_HINT}"));
+                .response;
+                history::named(import, "Import", format!("copy files or folders in here.\n{DROP_HINT}"));
             });
-            let new = ui.add_enabled(s.loaded, egui::Button::new(format!("{} New Folder", icons::NEW_FOLDER)));
-            if new.on_hover_text("Make a folder here").clicked() {
+            let new = ui.add_enabled(s.loaded, egui::Button::new(format!("{}", icons::NEW_FOLDER)));
+            if history::named(new, "New Folder", "make a folder here").clicked() {
                 let here = s.folder.clone();
                 s.start_new_folder(&here);
             }
@@ -1215,9 +1032,10 @@ fn assets(ui: &mut Ui, s: &mut State) {
         let background = ui.interact(ui.max_rect(), ui.scope_id().with("background"), Sense::click());
         if background.clicked() {
             s.selected = None;
+            s.post(&ContentRequest::Picked);
         }
         background.context_menu(|ui| {
-            if ui.button(format!("{} New Folder…", icons::NEW_FOLDER)).clicked() {
+            if ui.button(format!("{}", icons::NEW_FOLDER)).clicked() {
                 let here = s.folder.clone();
                 s.start_new_folder(&here);
             }
@@ -1239,6 +1057,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
                 s.drop_zones.push((response.rect, dir.clone()));
                 if response.clicked() {
                     s.open_folder(dir);
+                    s.post(&ContentRequest::Picked);
                 }
                 response.context_menu(|ui| {
                     if ui.button("Open").clicked() {
@@ -1253,6 +1072,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     s.post(&ContentRequest::Open { path: file.clone() });
                 } else if response.clicked() {
                     s.selected = Some(file.clone());
+                    s.post(&ContentRequest::Picked);
                 }
                 response.context_menu(|ui| {
                     if ui.button("Open").clicked() {
@@ -1444,131 +1264,138 @@ fn tile(ui: &mut Ui, s: &mut State, path: &str, is_dir: bool) -> egui::Response 
     response.on_hover_text(path)
 }
 
-fn properties(ui: &mut Ui, s: &mut State) {
-    let Some(schema) = s.schema.clone() else {
-        match (&s.schema_error, &s.status) {
-            (Some(err), _) => {
-                ui.colored_label(ui.visuals().error_fg_color, "Couldn't read the importers' settings:");
-                ui.label(RichText::new(err).monospace().small());
-                if ui.button(format!("{} Try again", icons::REFRESH)).clicked() {
-                    s.schema_error = None;
-                    s.post(&ContentRequest::Describe);
-                }
-            }
-            (None, Some(status)) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.weak(status);
-                });
-            }
-            (None, None) => {
-                ui.weak("Waiting for the importers' settings…");
-            }
+impl State {
+    /// The Properties view's content: the selected file's settings, or
+    /// (nothing selected) the folder's, a section per kind.
+    fn inspect_model(&self) -> InspectModel {
+        let folder_title = if self.folder.is_empty() { "content".to_owned() } else { format!("content/{}", self.folder) };
+        let Some(schema) = &self.schema else {
+            let notice = match (&self.schema_error, &self.status) {
+                (Some(err), _) => Notice { text: format!("Couldn't read the importers' settings:\n{err}"), error: true, busy: false },
+                (None, Some(status)) => Notice { text: status.clone(), error: false, busy: true },
+                (None, None) => Notice { text: "Waiting for the importers' settings…".into(), error: false, busy: true },
+            };
+            return InspectModel { title: folder_title, notice: Some(notice), ..Default::default() };
+        };
+        let Some(path) = &self.selected else {
+            let sections = schema
+                .kinds
+                .iter()
+                .map(|kind| self.section(kind, None, Some(enso_ui::humanize(&kind.kind))))
+                .collect();
+            return InspectModel { title: folder_title, sections, ..Default::default() };
+        };
+
+        let mut facts = Vec::new();
+        let kind = schema.kind_for_extension(extension(path).unwrap_or(""));
+        if let Some(kind) = kind {
+            facts.push(kind.kind.clone());
         }
-        return;
-    };
-
-    ui.weak(format!("Click {} to modify a value.", icons::EDIT));
-    ui.add_space(4.0);
-    match s.selected.clone() {
-        Some(path) => file_properties(ui, s, &schema, &path),
-        None => folder_properties(ui, s, &schema),
-    }
-}
-
-fn file_properties(ui: &mut Ui, s: &mut State, schema: &ContentSchema, path: &str) {
-    // Preview, name and facts.
-    let width = ui.available_width();
-    let mut facts = Vec::new();
-    match s.preview(path) {
-        Some(Preview::Image { texture, size }) => {
-            let fit = vec2(size[0] as f32, size[1] as f32);
-            let scale = (width / fit.x).min(200.0 / fit.y).min(1.0);
-            ui.vertical_centered(|ui| ui.image((texture.id(), fit * scale)));
+        let file = self.files.get(path);
+        if let Some(file) = file {
+            facts.push(size_text(file.size));
+        }
+        if let Some(Preview::Image { size, .. }) = self.previews.get(path) {
             facts.push(format!("{}×{}", size[0], size[1]));
         }
-        Some(Preview::Font { family }) => {
-            let family = family.clone();
-            ui.label(RichText::new("Aa Bb Cc 123").font(FontId::new(32.0, family.clone())));
-            ui.label(RichText::new("The quick brown fox jumps over the lazy dog ♯♭").font(FontId::new(15.0, family)));
-        }
-        Some(Preview::Failed(err)) => {
-            let err = err.clone();
-            ui.colored_label(ui.visuals().warn_fg_color, format!("{} No preview: {err}", icons::WARNING));
-        }
-        _ => {}
-    }
-    ui.add_space(4.0);
-    ui.label(RichText::new(file_name(path)).heading());
-    if let Some(file) = s.files.get(path) {
-        facts.insert(0, size_text(file.size));
-    }
-    let kind = schema.kind_for_extension(extension(path).unwrap_or("")).cloned();
-    if let Some(kind) = &kind {
-        facts.insert(0, kind.kind.clone());
-    }
-    ui.weak(facts.join(" · "));
-    ui.separator();
-
-    let Some(kind) = kind else {
-        let ext = extension(path).unwrap_or("");
-        ui.weak(format!("No importer handles .{ext} files: the build leaves this file alone."));
-        return;
-    };
-    layer_editor(ui, s, &kind, Some(path));
-}
-
-fn folder_properties(ui: &mut Ui, s: &mut State, schema: &ContentSchema) {
-    for kind in &schema.kinds {
-        let title = enso_ui::humanize(&kind.kind);
-        egui::CollapsingHeader::new(RichText::new(title).strong())
-            .id_salt(("folder-kind", &kind.kind))
-            .default_open(true)
-            .show(ui, |ui| layer_editor(ui, s, kind, None));
-    }
-}
-
-/// The inspector for one layer: `kind`'s settings of `path`, or of the
-/// current folder.
-fn layer_editor(ui: &mut Ui, s: &mut State, kind: &ContentKind, path: Option<&str>) {
-    let file = s.layer_file(kind, path);
-    let resolved = s.resolve(kind, path);
-    for warning in &resolved.warnings {
-        ui.colored_label(ui.visuals().warn_fg_color, format!("{} {warning}", icons::WARNING));
-    }
-    let own = match resolved.own {
-        Ok(own) => own,
-        Err(err) => {
-            // Don't edit a file we can't read: writing would lose it.
-            ui.colored_label(ui.visuals().error_fg_color, format!("Can't read {err}"));
-            if ui.button(format!("Open {}", file_name(&file))).clicked() {
-                s.post(&ContentRequest::Open { path: file });
+        let preview = has_preview(path).then(|| PreviewRef { path: path.clone(), mtime: file.map_or(0.0, |f| f.mtime) });
+        let mut model = InspectModel { title: file_name(path).to_owned(), facts, preview, ..Default::default() };
+        match kind {
+            Some(kind) => model.sections.push(self.section(kind, Some(path), None)),
+            None => {
+                let ext = extension(path).unwrap_or("");
+                model.notice = Some(Notice {
+                    text: format!("No importer handles .{ext} files: the build leaves this file alone."),
+                    error: false,
+                    busy: false,
+                });
             }
+        }
+        model
+    }
+
+    /// One kind's settings of `path` (or the folder shown).
+    fn section(&self, kind: &ContentKind, path: Option<&str>, heading: Option<String>) -> Section {
+        let file = self.layer_file(kind, path);
+        let resolved = self.resolve(kind, path);
+        let mut section = Section {
+            kind: kind.kind.clone(),
+            heading,
+            target: path.map(str::to_owned),
+            file: file.clone(),
+            warnings: resolved.warnings,
+            error: None,
+            rows: Vec::new(),
+            unknown: Vec::new(),
+        };
+        match resolved.own {
+            Ok(own) => {
+                section.rows = kind
+                    .properties
+                    .iter()
+                    .map(|schema| {
+                        let (inherited, from) = resolved
+                            .inherited
+                            .get(&schema.name)
+                            .cloned()
+                            .unwrap_or((schema.default.clone(), "default".into()));
+                        Row { schema: schema.clone(), inherited, inherited_from: from, own: own.get(&schema.name).cloned() }
+                    })
+                    .collect();
+                section.unknown =
+                    own.keys().filter(|k| !kind.properties.iter().any(|p| &p.name == *k)).cloned().collect();
+            }
+            // Don't edit a file we can't read: writing would lose it.
+            Err(err) => section.error = Some(format!("Can't read {err}")),
+        }
+        section
+    }
+
+    /// Send the Properties view's content if it changed.
+    fn send_inspect_model(&mut self) {
+        let model = self.inspect_model();
+        let Ok(json) = serde_json::to_string(&model) else { return };
+        if json != self.inspected {
+            self.inspected = json;
+            self.post(&InspectMessage::Inspect { model });
+        }
+    }
+
+    /// A change made in the Properties view.
+    /// It names the settings file it's for, so it applies there whatever
+    /// is shown now (an undo in the Properties view may come later). The
+    /// file's owner must still exist: a file's asset, or a folder.
+    fn inspect_change(&mut self, change: &InspectChange) {
+        let Some(kind) = self.schema.as_ref().and_then(|s| s.kinds.iter().find(|k| k.kind == change.kind)) else {
+            return;
+        };
+        let file = &change.file;
+        let owner_exists = if file_name(file) == kind.config {
+            let dir = parent(file);
+            dir.is_empty() || self.dirs.contains(dir)
+        } else {
+            file.strip_suffix(".toml").is_some_and(|asset| self.files.contains_key(asset))
+        };
+        if !owner_exists {
+            self.error = Some(format!("Can't change {file}: what it configures isn't there any more."));
             return;
         }
-    };
-    let rows: Vec<Property<'_>> = kind
-        .properties
-        .iter()
-        .map(|schema| {
-            let (inherited, from) =
-                resolved.inherited.get(&schema.name).cloned().unwrap_or((schema.default.clone(), "default".into()));
-            Property { schema, inherited, inherited_from: from, own: own.get(&schema.name).cloned() }
-        })
-        .collect();
-    let changes = PropertyInspector::new((&kind.kind, &file)).show(ui, &rows);
-    for change in &changes {
-        s.change(kind, path, change);
+        self.change_file(file.clone(), &change.property_change());
     }
+}
 
-    let extra: Vec<&String> = own.keys().filter(|k| !kind.properties.iter().any(|p| &p.name == *k)).collect();
-    if !extra.is_empty() {
-        let names: Vec<&str> = extra.iter().map(|k| k.as_str()).collect();
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!("{} Unknown settings in the file (the build will fail): {}", icons::WARNING, names.join(", ")),
-        );
-    }
+/// Answers `flush`.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Flushed {
+    Flushed,
+}
+
+/// The content browser's message to the Properties view (via the extension).
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum InspectMessage {
+    Inspect { model: InspectModel },
 }
 
 fn size_text(bytes: u64) -> String {
@@ -1581,6 +1408,7 @@ fn size_text(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use enso_protocol::content::{PropertyEditor, PropertySchema};
 
     use super::*;
@@ -1660,12 +1488,19 @@ mod tests {
         assert_eq!(b.resolve(&kind, Some("ui/icons/play.png")).own.unwrap()["max_size"], PropertyValue::Int(128));
         b.flush(1.0, false);
         let out = b.take_outgoing();
-        assert_eq!(out, [r##"{"type":"write","path":"ui/icons/play.png.toml","text":"max_size = 128  # tiny\n"}"##]);
+        // One step for the run, with the text before it started.
+        assert_eq!(
+            out,
+            [r##"{"type":"settings","path":"ui/icons/play.png.toml","before":"max_size = 64  # tiny\n","after":"max_size = 128  # tiny\n"}"##]
+        );
 
         // A new file for a file without one.
         b.change(&kind, Some("ui/logo.png"), &PropertyChange::Set { name: "mips".into(), value: PropertyValue::Bool(false) });
         b.flush(0.0, true);
-        assert_eq!(b.take_outgoing(), [r#"{"type":"write","path":"ui/logo.png.toml","text":"mips = false\n"}"#]);
+        assert_eq!(
+            b.take_outgoing(),
+            [r#"{"type":"settings","path":"ui/logo.png.toml","before":null,"after":"mips = false\n"}"#]
+        );
 
         // Turning off the last modified setting deletes the file, even
         // with a comment left in it.
@@ -1675,11 +1510,14 @@ mod tests {
         b.flush(0.0, true);
         assert_eq!(
             b.take_outgoing(),
-            [r#"{"type":"delete","path":"ui/icons/play.png.toml"}"#, r#"{"type":"delete","path":"ui/textures.toml"}"#]
+            [
+                r##"{"type":"settings","path":"ui/icons/play.png.toml","before":"max_size = 128  # tiny\n","after":null}"##,
+                r##"{"type":"settings","path":"ui/textures.toml","before":"# small things\nmips = false\n","after":null}"##,
+            ]
         );
 
         // Modify on, then off before it was ever written: nothing to do.
-        let p = Property {
+        let p = enso_ui::Property {
             schema: &kind.properties[0],
             inherited: PropertyValue::Bool(true),
             inherited_from: "default".into(),
@@ -1692,64 +1530,25 @@ mod tests {
         b.flush(0.0, true);
         // logo.png.toml was written above (mips = false); removing its only
         // key deletes it; README.md.toml never existed.
-        assert_eq!(b.take_outgoing(), [r#"{"type":"delete","path":"ui/logo.png.toml"}"#]);
-    }
-
-    /// A run of edits (a slider drag) is one undo step; undo and redo
-    /// write the text back.
-    #[test]
-    fn settings_undo_and_redo() {
-        let mut b = browser();
-        let kind = texture_kind();
-        let set = |value| PropertyChange::Set { name: "max_size".into(), value: PropertyValue::Int(value) };
-        for v in [65, 70, 80] {
-            b.change(&kind, Some("ui/icons/play.png"), &set(v));
-        }
-        b.flush(1.0, false);
-        b.take_outgoing();
-        b.undo();
         assert_eq!(
             b.take_outgoing(),
-            [r##"{"type":"write","path":"ui/icons/play.png.toml","text":"max_size = 64  # tiny\n"}"##]
+            [r#"{"type":"settings","path":"ui/logo.png.toml","before":"mips = false\n","after":null}"#]
         );
-        assert_eq!(b.resolve(&kind, Some("ui/icons/play.png")).own.unwrap()["max_size"], PropertyValue::Int(64));
-        b.redo();
-        assert_eq!(
-            b.take_outgoing(),
-            [r##"{"type":"write","path":"ui/icons/play.png.toml","text":"max_size = 80  # tiny\n"}"##]
-        );
-        // A new file: undo deletes it.
-        b.change(&kind, Some("ui/logo.png"), &set(32));
-        b.undo(); // writes the pending edit first, then undoes it
-        assert_eq!(
-            b.take_outgoing(),
-            [
-                r#"{"type":"write","path":"ui/logo.png.toml","text":"max_size = 32\n"}"#,
-                r#"{"type":"delete","path":"ui/logo.png.toml"}"#,
-            ]
-        );
-        assert!(!b.state.exists("ui/logo.png.toml"));
     }
 
     #[test]
     fn delete_rename_and_their_undo() {
         let mut b = browser();
-        // A file goes with its settings file, to the trash via a stash.
+        // A file goes with its settings file, to the trash.
         b.select(Some("ui/icons/play.png"));
         b.delete("ui/icons/play.png");
-        assert_eq!(
-            b.take_outgoing(),
-            [r#"{"type":"trash","paths":["ui/icons/play.png","ui/icons/play.png.toml"],"stash":"s1"}"#]
-        );
+        assert_eq!(b.take_outgoing(), [r#"{"type":"trash","paths":["ui/icons/play.png","ui/icons/play.png.toml"]}"#]);
         assert!(!b.state.files.contains_key("ui/icons/play.png"));
         assert_eq!(b.state.selected, None);
+        // Undo and redo are the extension's (the shared history).
         b.undo();
-        assert_eq!(
-            b.take_outgoing(),
-            [r#"{"type":"restore","paths":["ui/icons/play.png","ui/icons/play.png.toml"],"stash":"s1"}"#]
-        );
         b.redo();
-        assert!(b.take_outgoing()[0].contains(r#""type":"trash""#));
+        assert_eq!(b.take_outgoing(), [r#"{"type":"undo"}"#, r#"{"type":"redo"}"#]);
 
         // Renaming a file renames its settings file too; a folder moves
         // everything under it, and the view follows.
@@ -1771,33 +1570,32 @@ mod tests {
         b.start_rename("art/icons/Logo.png");
         assert!(b.rename("../x.png").is_err());
         b.take_outgoing();
-        b.undo();
-        assert_eq!(b.take_outgoing(), [r#"{"type":"rename","pairs":[["art","ui"]]}"#]);
-        assert_eq!(b.folder(), "ui/icons");
         // The content folder itself can't go.
         b.delete("");
         assert!(b.take_outgoing().is_empty());
     }
 
+    /// The extension keeps the history and asks before undoing: labels
+    /// arrive for the toolbar, `flush` writes waiting edits and answers.
     #[test]
-    fn drops_and_new_folders_undo_into_the_stash() {
+    fn shared_history() {
         let mut b = browser();
-        b.receive(r#"{"type":"imported","paths":["ui/pack","ui/a.png"]}"#);
-        b.undo();
-        assert_eq!(b.take_outgoing(), [r#"{"type":"stash","paths":["ui/pack","ui/a.png"],"stash":"s1"}"#]);
-        b.redo();
-        assert_eq!(b.take_outgoing(), [r#"{"type":"restore","paths":["ui/pack","ui/a.png"],"stash":"s1"}"#]);
+        b.receive(r#"{"type":"history","undo":"renaming logo.png","redo":null}"#);
+        assert_eq!(b.state.history.undo.as_deref(), Some("renaming logo.png"));
+        let kind = texture_kind();
+        b.change(&kind, Some("ui/logo.png"), &PropertyChange::Set { name: "mips".into(), value: PropertyValue::Bool(false) });
+        b.receive(r#"{"type":"flush"}"#);
+        let out = b.take_outgoing();
+        assert!(out[0].starts_with(r#"{"type":"settings","path":"ui/logo.png.toml""#));
+        assert_eq!(out[1], r#"{"type":"flushed"}"#);
+        // New folders and drops are the extension's to record.
         b.start_new_folder("");
         b.create_folder("sprites").unwrap();
-        b.take_outgoing();
-        b.undo();
-        assert_eq!(b.take_outgoing(), [r#"{"type":"stash","paths":["sprites"],"stash":"s2"}"#]);
+        assert_eq!(b.take_outgoing(), [r#"{"type":"create_folder","path":"sprites"}"#]);
         b.receive(r#"{"type":"op_error","message":"Couldn't undo: nope"}"#);
         assert_eq!(b.state.error.as_deref(), Some("Couldn't undo: nope"));
     }
 
-    /// The Projects view's folder menu goes through the browser, so its
-    /// changes are undoable there.
     #[test]
     fn tree_operations() {
         let mut b = browser();
@@ -1814,20 +1612,69 @@ mod tests {
         b.receive(r#"{"type":"tree_delete","path":"ui/icons/go.png"}"#);
         assert_eq!(
             b.take_outgoing(),
-            [r#"{"type":"trash","paths":["ui/icons/go.png","ui/icons/go.png.toml"],"stash":"s1"}"#]
+            [r#"{"type":"trash","paths":["ui/icons/go.png","ui/icons/go.png.toml"]}"#]
         );
         b.receive(r#"{"type":"tree_new_folder","parent":"ui","name":"sprites"}"#);
         assert_eq!(b.take_outgoing(), [r#"{"type":"create_folder","path":"ui/sprites"}"#]);
         b.receive(r#"{"type":"tree_rename","path":"ui/sprites","name":"art"}"#);
         assert_eq!(b.take_outgoing(), [r#"{"type":"rename","pairs":[["ui/sprites","ui/art"]]}"#]);
         b.receive(r#"{"type":"tree_delete","path":"ui/art"}"#);
-        assert_eq!(b.take_outgoing(), [r#"{"type":"trash","paths":["ui/art"],"stash":"s3"}"#]);
-        b.undo();
-        assert_eq!(b.take_outgoing(), [r#"{"type":"restore","paths":["ui/art"],"stash":"s3"}"#]);
+        assert_eq!(b.take_outgoing(), [r#"{"type":"trash","paths":["ui/art"]}"#]);
+
         // A bad name is reported, not done.
         b.receive(r#"{"type":"tree_new_folder","parent":"ui","name":"icons"}"#);
         assert!(b.take_outgoing().is_empty());
         assert!(b.state.error.as_deref().unwrap().contains("already exists"));
+    }
+
+    /// What the Properties view gets, and its changes coming back.
+    #[test]
+    fn inspect_model_and_changes() {
+        let mut b = browser();
+        b.open_folder("ui");
+        let model = b.inspect_model();
+        assert_eq!(model.title, "content/ui");
+        assert_eq!(model.sections.len(), 1, "a section per kind");
+        let section = &model.sections[0];
+        assert_eq!((section.target.as_deref(), section.file.as_str()), (None, "ui/textures.toml"));
+        let mips = section.rows.iter().find(|r| r.schema.name == "mips").unwrap();
+        assert_eq!(mips.own, Some(PropertyValue::Bool(false)));
+
+        b.select(Some("ui/icons/play.png"));
+        let model = b.inspect_model();
+        assert_eq!(model.title, "play.png");
+        assert_eq!(model.preview.as_ref().map(|p| p.path.as_str()), Some("ui/icons/play.png"));
+        let size = model.sections[0].rows.iter().find(|r| r.schema.name == "max_size").unwrap();
+        assert_eq!(size.own, Some(PropertyValue::Int(64)));
+
+        let change = r#"{"type":"inspect_change","change":{"kind":"texture","file":"ui/icons/play.png.toml","name":"max_size","value":128}}"#;
+        b.receive(change);
+        b.flush(0.0, true);
+        assert_eq!(
+            b.take_outgoing(),
+            [r##"{"type":"settings","path":"ui/icons/play.png.toml","before":"max_size = 64  # tiny\n","after":"max_size = 128  # tiny\n"}"##]
+        );
+        // A change for something that's gone is refused, not made.
+        b.receive(r#"{"type":"inspect_change","change":{"kind":"texture","file":"ui/gone.png.toml","name":"mips","value":false}}"#);
+        b.receive(r#"{"type":"inspect_change","change":{"kind":"texture","file":"nope/textures.toml","name":"mips","value":false}}"#);
+        b.flush(0.0, true);
+        assert!(b.take_outgoing().is_empty());
+        assert!(b.state.error.as_deref().unwrap().contains("isn't there"));
+        // A folder's change applies to that folder, whatever is shown.
+        b.open_folder("");
+        b.receive(r#"{"type":"inspect_change","change":{"kind":"texture","file":"ui/textures.toml","name":"mips","value":true}}"#);
+        b.flush(0.0, true);
+        assert_eq!(
+            b.take_outgoing(),
+            [r##"{"type":"settings","path":"ui/textures.toml","before":"# small things\nmips = false\n","after":"# small things\nmips = true\n"}"##]
+        );
+        b.select(Some("README.md"));
+        // A file no importer takes: a notice, no sections.
+        b.select(Some("README.md"));
+        let model = b.inspect_model();
+        assert!(model.sections.is_empty() && model.notice.is_some());
+        // Before the schema: waiting.
+        assert!(ContentBrowser::new().inspect_model().notice.unwrap().busy);
     }
 
     #[test]
@@ -1906,7 +1753,7 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode(&png);
         b.receive(&serde_json::json!({ "type": "bytes", "path": "ui/icons/play.png", "mtime": 0.0, "data": data }).to_string());
         frame(&mut b);
-        assert!(matches!(b.state.previews["ui/icons/play.png"].1, Preview::Image { size: [4, 2], .. }));
+        assert!(matches!(*b.state.previews.get("ui/icons/play.png").unwrap(), Preview::Image { size: [4, 2], .. }));
 
         // Broken input is shown, not fatal: bad image, bad font, bad base64.
         b.receive(&serde_json::json!({ "type": "bytes", "path": "ui/logo.png", "mtime": 0.0, "data": "AAAA" }).to_string());
@@ -1915,8 +1762,8 @@ mod tests {
         for _ in 0..3 {
             frame(&mut b);
         }
-        assert!(matches!(b.state.previews["ui/logo.png"].1, Preview::Failed(_)));
-        assert!(matches!(b.state.previews["x.png"].1, Preview::Failed(_)));
+        assert!(matches!(*b.state.previews.get("ui/logo.png").unwrap(), Preview::Failed(_)));
+        assert!(matches!(*b.state.previews.get("x.png").unwrap(), Preview::Failed(_)));
         b.receive("{");
         assert!(b.state.error.is_some());
     }
@@ -1949,6 +1796,6 @@ mod tests {
         assert!(!b.drop_zones().is_empty(), "the pane and folder tiles are drop zones");
         b.open_folder("ui");
         frame(&mut b);
-        assert_eq!(b.dock().iter_all_tabs().count(), 2);
+        assert!(b.take_outgoing().iter().any(|m| m.starts_with(r#"{"type":"inspect""#)));
     }
 }

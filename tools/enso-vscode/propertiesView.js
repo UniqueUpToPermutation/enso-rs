@@ -1,0 +1,139 @@
+// @ts-check
+// The Properties tab (a webview panel in the editor area, opened beside
+// what you're working on): enso-webview's PropertiesApp
+// (crates/enso-webview/src/properties.rs). It follows whichever enso tab
+// was active last, its *source*:
+// - a content browser (contentPanel.js) sends `inspect { model }`: the
+//   selected file's or folder's settings; changes made here go back to it
+//   (which writes them, as steps in the shared undo history: undoHub.js);
+// - a compute graph (extension.js) gives `block { engine, block }`: the
+//   selected block's details.
+// Message formats: the doc comment at the top of properties.rs.
+"use strict";
+
+const vscode = require("vscode");
+const { webviewHtml } = require("./webviewHtml");
+const undoHub = require("./undoHub");
+
+/**
+ * Something the Properties view can show: its latest message for the view
+ * (or null: nothing yet) and what to do with the view's messages. A
+ * content browser also has a `key`, which its inspector carries, so a
+ * change goes to the browser it was made for.
+ * @typedef {{ key?: string, state: any, handle: (message: any) => void }} Source
+ */
+
+/** The Properties tab, while open. @type {vscode.WebviewPanel | null} */
+let view = null;
+let ready = false;
+/** @type {Source | null} */
+let active = null;
+/** @type {Map<string, Source>} sources with a key, by key */
+const byKey = new Map();
+/** @type {vscode.Uri} */
+let media;
+/** @type {vscode.OutputChannel} */
+let log;
+
+/** @param {any} message */
+function post(message) {
+  if (view && ready) view.webview.postMessage(message);
+}
+
+/**
+ * Register the `enso.showProperties` command (the tab itself is made when
+ * first needed: `reveal`).
+ * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} output
+ */
+function register(context, output) {
+  media = vscode.Uri.joinPath(context.extensionUri, "media");
+  log = output;
+  context.subscriptions.push(vscode.commands.registerCommand("enso.showProperties", () => reveal()));
+}
+
+/** Make the Properties tab, beside the active editor, without focus. */
+function create() {
+  const panel = vscode.window.createWebviewPanel(
+    "enso.properties",
+    "Properties",
+    { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+    // Keep the WebAssembly app alive while the tab is hidden.
+    { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
+  );
+  panel.iconPath = vscode.Uri.joinPath(media, "icon.svg");
+  view = panel;
+  ready = false;
+  panel.webview.onDidReceiveMessage((message) => {
+    if (message.type === "ready") {
+      ready = true;
+      post(active && active.state ? active.state : { type: "clear" });
+      post({ type: "history", ...undoHub.labels() });
+    } else if (message.type === "undo") {
+      undoHub.undo();
+    } else if (message.type === "redo") {
+      undoHub.redo();
+    } else if (message.type === "error") {
+      log.appendLine(`properties: ${message.message}`);
+    } else if (message.type === "inspect_change" && message.source !== undefined) {
+      // To the browser it names (it may not be the one followed now).
+      const target = byKey.get(message.source);
+      if (target) target.handle(message);
+      else post({ type: "error", message: "That content browser is closed, so its change can't be made." });
+    } else if (active) {
+      active.handle(message);
+    }
+  });
+  // The shared undo history's labels, for the tab's buttons.
+  const unsubscribe = undoHub.subscribe((labels) => post({ type: "history", ...labels }));
+  panel.onDidDispose(() => {
+    unsubscribe();
+    view = null;
+    ready = false;
+  });
+  panel.webview.html = webviewHtml(panel.webview, media, "properties");
+}
+
+/** Make a keyed source reachable by key (until `forget`). @param {Source} source */
+function track(source) {
+  if (source.key !== undefined) byKey.set(source.key, source);
+}
+
+/** Follow `source` (its tab became active). @param {Source} source */
+function follow(source) {
+  if (active === source) return;
+  active = source;
+  post(source.state || { type: "clear" });
+}
+
+/** `source` has something new to show (shown if it's the one followed). @param {Source} source @param {any} state */
+function update(source, state) {
+  source.state = state;
+  if (active === source) post(state);
+}
+
+/** `source` is gone (its tab closed). @param {Source} source */
+function forget(source) {
+  if (source.key !== undefined && byKey.get(source.key) === source) byKey.delete(source.key);
+  if (active !== source) return;
+  active = null;
+  post({ type: "clear" });
+}
+
+/**
+ * Show the Properties tab (made beside the active editor the first time),
+ * without taking focus. Returns false: focus never moves (callers used to
+ * take it back).
+ * @returns {Promise<boolean>}
+ */
+async function reveal() {
+  if (!view) create();
+  else if (!view.visible) view.reveal(view.viewColumn, true);
+  return false;
+}
+
+/** Send the view a message (e.g. preview bytes it asked its source for). @param {any} message */
+function send(message) {
+  post(message);
+}
+
+module.exports = { register, track, follow, update, forget, send, reveal };

@@ -1,0 +1,333 @@
+//! The VS Code **Properties** view: one view for whichever enso tab was
+//! active last. For a content browser, its inspector ([`crate::inspect`]):
+//! the selected file's or folder's settings, edited here and applied there.
+//! For a compute graph, the selected block's details
+//! ([`enso_ui::GraphView::show_details`], on a copy of the graph).
+//!
+//! ```text
+//! extension → view   inspect { model, source }       (a content browser's inspector; `source`
+//!                                                     names that browser)
+//!                    block { engine, block? }        (a graph and its selected block)
+//!                    clear                           (nothing to show)
+//!                    bytes { path, mtime, data?, error? }   (answers `read`, for the preview)
+//!                    error { message }               (e.g. the browser was closed)
+//!                    history { undo?, redo? }        (the shared undo history's labels)
+//! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
+//!                    undo  ·  redo
+//! ```
+//!
+//! **Undo/Redo** (toolbar, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y) is the
+//! history shared by all of enso's panels ([`crate::history`]): a settings
+//! change made here is recorded by the content browser that writes it.
+
+use egui::{FontId, RichText, Ui, vec2};
+use enso_protocol::EngineGraph;
+use enso_ui::{GraphView, PropertyInspector, icons};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    history::{self, HistoryLabels, HistoryRequest},
+    inspect::{InspectChange, InspectModel, Section},
+    preview::{Preview, Previews},
+};
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PropertiesMessage {
+    Inspect {
+        model: InspectModel,
+        /// The content browser it's from (the extension's name for it).
+        #[serde(default)]
+        source: String,
+    },
+    Block {
+        engine: EngineGraph,
+        #[serde(default)]
+        block: Option<String>,
+    },
+    Clear,
+    Error {
+        message: String,
+    },
+    History {
+        #[serde(flatten)]
+        labels: HistoryLabels,
+    },
+    Bytes {
+        path: String,
+        mtime: f64,
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PropertiesRequest {
+    /// For the content browser `source`.
+    InspectChange { change: InspectChange, source: String },
+    Read { path: String },
+    /// Ask for the importers' settings again (after an error).
+    Describe,
+}
+
+enum Shown {
+    Nothing,
+    /// A content browser's inspector, and that browser's name.
+    Content(InspectModel, String),
+    /// A details-only copy of the graph, its selection following the graph tab's.
+    Block(Box<GraphView>),
+}
+
+/// The Properties view's app: see the [module docs](self).
+pub struct PropertiesApp {
+    shown: Shown,
+    history: HistoryLabels,
+    previews: Previews,
+    outgoing: Vec<String>,
+    error: Option<String>,
+}
+
+impl Default for PropertiesApp {
+    fn default() -> Self {
+        Self {
+            shown: Shown::Nothing,
+            history: HistoryLabels::default(),
+            previews: Previews::default(),
+            outgoing: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+impl PropertiesApp {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Handle one message from the extension. Bad input is shown, never
+    /// fatal.
+    pub fn receive(&mut self, json: &str) {
+        match serde_json::from_str::<PropertiesMessage>(json) {
+            Ok(PropertiesMessage::Inspect { model, source }) => self.shown = Shown::Content(model, source),
+            Ok(PropertiesMessage::Block { engine, block }) => {
+                // Keep the view (and its layout) when it's the same graph's
+                // new snapshot or selection.
+                if !matches!(self.shown, Shown::Block(_)) {
+                    self.shown = Shown::Block(Box::default());
+                }
+                if let Shown::Block(view) = &mut self.shown {
+                    view.set_graph(engine);
+                    view.set_selected(block.as_deref());
+                }
+            }
+            Ok(PropertiesMessage::Clear) => self.shown = Shown::Nothing,
+            Ok(PropertiesMessage::Error { message }) => self.error = Some(message),
+            Ok(PropertiesMessage::History { labels }) => self.history = labels,
+            Ok(PropertiesMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
+            Ok(PropertiesMessage::Unknown) => {}
+            Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
+        }
+    }
+
+    pub fn take_outgoing(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.outgoing)
+    }
+
+    fn post(&mut self, request: &PropertiesRequest) {
+        match serde_json::to_string(request) {
+            Ok(json) => self.outgoing.push(json),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    fn post_history(&mut self, request: HistoryRequest) {
+        if let Ok(json) = serde_json::to_string(&request) {
+            self.outgoing.push(json);
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        icons::install(ui.ctx());
+        self.previews.decode_one(ui.ctx());
+        match history::shortcuts(ui.ctx()) {
+            (true, _) => self.post_history(HistoryRequest::Undo),
+            (_, true) => self.post_history(HistoryRequest::Redo),
+            _ => {}
+        }
+        if self.history.undo.is_some() || self.history.redo.is_some() {
+            egui::Panel::top("history").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (undo, redo) = history::buttons(ui, &self.history.clone());
+                        if undo {
+                            self.post_history(HistoryRequest::Undo);
+                        }
+                        if redo {
+                            self.post_history(HistoryRequest::Redo);
+                        }
+                    });
+                });
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(err) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
+                Shown::Nothing => {
+                    ui.weak("Select a file or folder in an enso content browser, or a block in a compute graph.");
+                }
+                Shown::Block(view) => view.show_details(ui),
+                Shown::Content(..) => self.content(ui),
+            });
+        });
+    }
+
+    fn content(&mut self, ui: &mut Ui) {
+        let Shown::Content(model, source) = &self.shown else { return };
+        let (model, source) = (model.clone(), source.clone());
+        if !model.sections.is_empty() {
+            ui.weak(format!("Click {} to modify a value.", icons::EDIT));
+            ui.add_space(4.0);
+        }
+        if let Some(preview) = &model.preview {
+            if self.previews.request(&preview.path, preview.mtime) {
+                self.post(&PropertiesRequest::Read { path: preview.path.clone() });
+            }
+            match self.previews.get(&preview.path) {
+                Some(Preview::Image { texture, size }) => {
+                    let fit = vec2(size[0] as f32, size[1] as f32);
+                    let scale = (ui.available_width() / fit.x).min(200.0 / fit.y).min(1.0);
+                    let id = texture.id();
+                    ui.vertical_centered(|ui| ui.image((id, fit * scale)));
+                }
+                Some(Preview::Font { family }) => {
+                    let family = family.clone();
+                    ui.label(RichText::new("Aa Bb Cc 123").font(FontId::new(32.0, family.clone())));
+                    ui.label(RichText::new("The quick brown fox jumps over the lazy dog ♯♭").font(FontId::new(15.0, family)));
+                }
+                Some(Preview::Failed(err)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("{} No preview: {err}", icons::WARNING));
+                }
+                _ => {}
+            }
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new(&model.title).heading());
+        if !model.facts.is_empty() {
+            ui.weak(model.facts.join(" · "));
+        }
+        ui.separator();
+        if let Some(notice) = &model.notice {
+            if notice.busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak(&notice.text);
+                });
+            } else if notice.error {
+                ui.colored_label(ui.visuals().error_fg_color, &notice.text);
+                if ui.button(format!("{} Try again", icons::REFRESH)).clicked() {
+                    self.post(&PropertiesRequest::Describe);
+                }
+            } else {
+                ui.weak(&notice.text);
+            }
+        }
+        for section in &model.sections {
+            match &section.heading {
+                Some(heading) => {
+                    egui::CollapsingHeader::new(RichText::new(heading).strong())
+                        .id_salt(("section", &section.kind))
+                        .default_open(true)
+                        .show(ui, |ui| self.section(ui, section, &source));
+                }
+                None => self.section(ui, section, &source),
+            }
+        }
+    }
+
+    fn section(&mut self, ui: &mut Ui, section: &Section, source: &str) {
+        for warning in &section.warnings {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("{} {warning}", icons::WARNING));
+        }
+        if let Some(err) = &section.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+            return;
+        }
+        let rows: Vec<_> = section.rows.iter().map(|r| r.property()).collect();
+        for change in PropertyInspector::new((&section.kind, &section.file)).show(ui, &rows) {
+            let change = InspectChange::new(section, &change);
+            self.post(&PropertiesRequest::InspectChange { change, source: source.to_owned() });
+        }
+        if !section.unknown.is_empty() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{} Unknown settings in the file (the build will fail): {}", icons::WARNING, section.unknown.join(", ")),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &str = r#"{"type":"inspect","source":"b1","model":{"title":"logo.png","facts":["texture"],
+        "preview":{"path":"ui/logo.png","mtime":1.0},
+        "sections":[{"kind":"texture","target":"ui/logo.png","file":"ui/logo.png.toml",
+          "rows":[{"schema":{"name":"mips","default":true,"editor":"bool"},"inherited":false,"inherited_from":"ui/textures.toml"}]}]}}"#;
+
+    fn frame(ctx: &egui::Context, app: &mut PropertiesApp) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn shows_content_and_asks_for_the_preview_once() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        frame(&ctx, &mut app);
+        app.receive(MODEL);
+        frame(&ctx, &mut app);
+        frame(&ctx, &mut app);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"read","path":"ui/logo.png"}"#]);
+        app.receive(r#"{"type":"clear"}"#);
+        frame(&ctx, &mut app);
+        assert!(matches!(app.shown, Shown::Nothing));
+    }
+
+    /// Undo/Redo show the shared history's labels and ask the extension.
+    #[test]
+    fn undo_asks_the_extension() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        app.receive(MODEL);
+        app.receive(r#"{"type":"history","undo":"renaming logo.png"}"#);
+        assert_eq!(app.history.undo.as_deref(), Some("renaming logo.png"));
+        app.post_history(HistoryRequest::Undo);
+        let out = app.take_outgoing();
+        assert_eq!(out, [r#"{"type":"undo"}"#]);
+        frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn shows_a_blocks_details() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        let snapshot = r#"{"type":"block","block":"g","engine":{"revision":3,"mail_links":[],"workstreams":[
+            {"id":0,"label":"audio","realtime":true,"root":"r","links":[],"mail_links":[],"blocks":[
+              {"id":"r","label":"","path":"","type_name":"x::Root","parent":null,"children":["g"],"order":0,"interfaces":[]},
+              {"id":"g","label":"gain","path":"gain","type_name":"x::Gain","parent":"r","children":[],"order":1,"interfaces":[]}]}]}}"#;
+        app.receive(snapshot);
+        frame(&ctx, &mut app);
+        let Shown::Block(view) = &app.shown else { panic!("not showing a block") };
+        assert_eq!(view.selected(), Some("g"));
+        app.receive("{");
+        assert!(app.error.is_some());
+    }
+}

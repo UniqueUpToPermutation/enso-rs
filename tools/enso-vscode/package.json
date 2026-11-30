@@ -68,6 +68,24 @@
         "icon": "$(package)"
       },
       {
+        "command": "enso.undo",
+        "title": "Undo",
+        "category": "enso",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "enso.redo",
+        "title": "Redo",
+        "category": "enso",
+        "icon": "$(redo)"
+      },
+      {
+        "command": "enso.showProperties",
+        "title": "Show Properties",
+        "category": "enso",
+        "icon": "$(symbol-property)"
+      },
+      {
         "command": "enso.openContent",
         "title": "Browse Content",
         "category": "enso",
@@ -126,6 +144,13 @@
           "title": "enso",
           "icon": "media/icon.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "enso-content",
+          "title": "Content",
+          "icon": "media/icon.svg"
+        }
       ]
     },
     "views": {
@@ -137,6 +162,13 @@
         {
           "id": "enso.sessions",
           "name": "Workstreams"
+        }
+      ],
+      "enso-content": [
+        {
+          "type": "webview",
+          "id": "enso.content",
+          "name": "Content"
         }
       ]
     },
@@ -290,8 +322,32 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "When an enso project is in the workspace, also add the enso source folder it's linked to (its `.enso` link), so enso's code and tasks are at hand."
+        },
+        "enso.properties.revealOnSelect": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the **Properties** tab (beside the active editor, without taking focus) when you select something in the Content view or a compute graph."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "enso.undo",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "focusedView == enso.projects"
+      },
+      {
+        "command": "enso.redo",
+        "key": "ctrl+shift+z",
+        "mac": "cmd+shift+z",
+        "when": "focusedView == enso.projects"
+      },
+      {
+        "command": "enso.redo",
+        "key": "ctrl+y",
+        "when": "focusedView == enso.projects"
+      }
+    ]
   }
 }

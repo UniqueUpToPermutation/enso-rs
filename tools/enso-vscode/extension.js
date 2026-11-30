@@ -11,6 +11,7 @@
 const vscode = require("vscode");
 const { SessionServer } = require("./sessions");
 const { webviewHtml } = require("./webviewHtml");
+const properties = require("./propertiesView");
 
 /** @type {SessionServer} */
 let server;
@@ -26,6 +27,8 @@ let log;
 let status;
 /** @type {SessionTree} */
 let tree;
+/** The Workstreams view (for revealing the block selected in a graph). @type {vscode.TreeView<any> | undefined} */
+let sessionsView;
 
 /** @param {vscode.ExtensionContext} context */
 async function activate(context) {
@@ -33,11 +36,14 @@ async function activate(context) {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "enso.showGraph";
   tree = new SessionTree();
+  require("./undoHub").init(context, log);
   require("./projectsPage").register(context, log);
+  properties.register(context, log);
+  require("./contentPanel").register(context, log);
   context.subscriptions.push(
     log,
     status,
-    vscode.window.registerTreeDataProvider("enso.sessions", tree),
+    (sessionsView = vscode.window.createTreeView("enso.sessions", { treeDataProvider: tree })),
     vscode.commands.registerCommand("enso.showGraph", (item) => showGraph(context, item && item.session)),
     vscode.commands.registerCommand("enso.selectBlock", (session, blockId) => selectBlock(context, session, blockId)),
     vscode.commands.registerCommand("enso.clearDisconnected", () => server.clearDisconnected()),
@@ -58,6 +64,7 @@ async function activate(context) {
     if (message.type === "hello" || message.type === "snapshot") {
       post(session.id, message);
     }
+    if (message.type === "snapshot") showBlock(session.id);
   });
   await listen();
 }
@@ -123,6 +130,25 @@ function updateStatus() {
   status.show();
 }
 
+/**
+ * Each graph panel as the Properties view's source.
+ * @type {Map<number, import("./propertiesView").Source & { block: string | null }>}
+ */
+const sources = new Map();
+
+/** Open the Properties tab for a block just picked (unless `enso.properties.revealOnSelect` is off); it doesn't take focus. */
+function revealProperties() {
+  if (vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
+}
+
+/** Give the Properties view a session's selected block, on its latest graph. @param {number} id */
+function showBlock(id) {
+  const source = sources.get(id);
+  const session = server.sessions.get(id);
+  if (!source || !session || !session.graph) return;
+  properties.update(source, { type: "block", engine: session.graph, block: source.block });
+}
+
 /** Send a message to a session's webview, if it's open and loaded. */
 function post(sessionId, message) {
   const panel = panels.get(sessionId);
@@ -178,7 +204,18 @@ async function showGraph(context, session, background = false) {
   panel.iconPath = vscode.Uri.joinPath(media, "icon.svg");
   panels.set(session.id, panel);
   const id = session.id;
+  // The Properties view follows this graph while it's the active tab: the
+  // selected block's details (on the latest snapshot).
+  /** @type {import("./propertiesView").Source & { block: string | null }} */
+  const source = { state: null, handle: () => {}, block: null };
+  sources.set(id, source);
+  properties.follow(source);
+  panel.onDidChangeViewState((e) => {
+    if (e.webviewPanel.active) properties.follow(source);
+  });
   panel.onDidDispose(() => {
+    properties.forget(source);
+    sources.delete(id);
     panels.delete(id);
     ready.delete(id);
   });
@@ -191,8 +228,16 @@ async function showGraph(context, session, background = false) {
       if (current && current.graph) post(id, { type: "snapshot", engine: current.graph });
       if (current && !current.connected) post(id, { type: "disconnected" });
       if (panel.pendingSelect) post(id, { type: "select", block: panel.pendingSelect });
+      showBlock(id);
     } else if (message.type === "error") {
       log.appendLine(`graph view: ${message.message}`);
+    } else if (message.type === "selected") {
+      // Ours, not enso's: the Properties view shows the block, and the
+      // Workstreams view highlights it.
+      source.block = message.block || null;
+      showBlock(id);
+      revealInTree(id, source.block);
+      if (message.picked) revealProperties();
     } else if (current) {
       // Protocol messages for enso (request_snapshot, ...).
       current.send(message);
@@ -233,50 +278,94 @@ class SessionTree {
   /** @param {any} [parent] */
   getChildren(parent) {
     if (!parent) {
-      return [...server.sessions.values()].map((session) => {
-        const item = new vscode.TreeItem(session.title, vscode.TreeItemCollapsibleState.Expanded);
-        item.description = session.connected ? "connected" : "disconnected";
-        item.iconPath = new vscode.ThemeIcon(session.connected ? "vm-running" : "debug-disconnect");
-        item.tooltip = session.details;
-        item.contextValue = "session";
-        item.command = { command: "enso.showGraph", title: "Show graph", arguments: [{ session }] };
-        return Object.assign(item, { session, kind: "session" });
-      });
+      return [...server.sessions.values()].map(sessionItem);
     }
     const graph = parent.session.graph;
     if (!graph) {
       return [];
     }
     if (parent.kind === "session") {
-      return graph.workstreams.map((ws) => {
-        // A workstream is shown as its root block, which carries its name.
-        const root = ws.blocks.find((b) => b.id === ws.root);
-        const item = new vscode.TreeItem(ws.label, vscode.TreeItemCollapsibleState.Collapsed);
-        const type = root ? `${shortType(root.type_name)} · ` : "";
-        item.description = `${type}${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
-        item.iconPath = new vscode.ThemeIcon(ws.realtime ? "pulse" : "server-process");
-        item.id = `${parent.session.id}/${ws.id}/${graph.revision}`;
-        if (root) {
-          item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [parent.session, root.id] };
-        }
-        return Object.assign(item, { session: parent.session, ws, block: root, kind: "workstream" });
-      });
+      return graph.workstreams.map((ws) => workstreamItem(parent.session, ws));
     }
     const blocks = new Map(parent.ws.blocks.map((b) => [b.id, b]));
     return (parent.block ? parent.block.children : [])
       .map((id) => blocks.get(id))
       .filter(Boolean)
-      .map((block) => {
-        const collapsible = block.children.length
-          ? vscode.TreeItemCollapsibleState.Collapsed
-          : vscode.TreeItemCollapsibleState.None;
-        const item = new vscode.TreeItem(block.label || "(root)", collapsible);
-        item.description = shortType(block.type_name);
-        item.tooltip = `${block.path}\n${block.type_name}\nruns #${block.order}\n${block.id}`;
-        item.iconPath = new vscode.ThemeIcon(block.children.length ? "symbol-namespace" : "symbol-class");
-        item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [parent.session, block.id] };
-        return Object.assign(item, { session: parent.session, ws: parent.ws, block, kind: "block" });
-      });
+      .map((block) => blockItem(parent.session, parent.ws, block));
+  }
+
+  /** For `reveal`: a block's parent block (or its workstream, shown as the root), a workstream's session. @param {any} item */
+  getParent(item) {
+    if (item.kind === "session") return undefined;
+    if (item.kind === "workstream") return sessionItem(item.session);
+    const parentId = item.block.parent;
+    if (!parentId || parentId === item.ws.root) return workstreamItem(item.session, item.ws);
+    const parent = item.ws.blocks.find((/** @type {any} */ b) => b.id === parentId);
+    return parent ? blockItem(item.session, item.ws, parent) : workstreamItem(item.session, item.ws);
+  }
+}
+
+// Tree items, made the same way every time with stable ids, so `reveal`
+// can find one it didn't hand out (a block selected in the graph).
+
+/** @param {import("./sessions").Session} session */
+function sessionItem(session) {
+  const item = new vscode.TreeItem(session.title, vscode.TreeItemCollapsibleState.Expanded);
+  item.id = `session/${session.id}`;
+  item.description = session.connected ? "connected" : "disconnected";
+  item.iconPath = new vscode.ThemeIcon(session.connected ? "vm-running" : "debug-disconnect");
+  item.tooltip = session.details;
+  item.contextValue = "session";
+  item.command = { command: "enso.showGraph", title: "Show graph", arguments: [{ session }] };
+  return Object.assign(item, { session, kind: "session" });
+}
+
+/** A workstream is shown as its root block, which carries its name. @param {any} session @param {any} ws */
+function workstreamItem(session, ws) {
+  const graph = session.graph;
+  const root = ws.blocks.find((/** @type {any} */ b) => b.id === ws.root);
+  const item = new vscode.TreeItem(ws.label, vscode.TreeItemCollapsibleState.Collapsed);
+  const type = root ? `${shortType(root.type_name)} · ` : "";
+  item.description = `${type}${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
+  item.iconPath = new vscode.ThemeIcon(ws.realtime ? "pulse" : "server-process");
+  item.id = `${session.id}/${ws.id}/${graph.revision}`;
+  if (root) {
+    item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [session, root.id] };
+  }
+  return Object.assign(item, { session, ws, block: root, kind: "workstream" });
+}
+
+/** @param {any} session @param {any} ws @param {any} block */
+function blockItem(session, ws, block) {
+  const collapsible = block.children.length
+    ? vscode.TreeItemCollapsibleState.Collapsed
+    : vscode.TreeItemCollapsibleState.None;
+  const item = new vscode.TreeItem(block.label || "(root)", collapsible);
+  item.id = `${session.id}/${ws.id}/${session.graph.revision}/${block.id}`;
+  item.description = shortType(block.type_name);
+  item.tooltip = `${block.path}\n${block.type_name}\nruns #${block.order}\n${block.id}`;
+  item.iconPath = new vscode.ThemeIcon(block.children.length ? "symbol-namespace" : "symbol-class");
+  item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [session, block.id] };
+  return Object.assign(item, { session, ws, block, kind: "block" });
+}
+
+/**
+ * Select a block's row in the Workstreams view (selected in the graph),
+ * expanding its parents, without taking focus. Only while the view is
+ * showing: it shouldn't switch the side bar.
+ * @param {number} id the session @param {string | null} blockId
+ */
+function revealInTree(id, blockId) {
+  const session = server.sessions.get(id);
+  if (!sessionsView || !sessionsView.visible || !session || !session.graph || !blockId) return;
+  for (const ws of session.graph.workstreams) {
+    const block = ws.blocks.find((/** @type {any} */ b) => b.id === blockId);
+    if (!block) continue;
+    const item = block.id === ws.root ? workstreamItem(session, ws) : blockItem(session, ws, block);
+    sessionsView.reveal(item, { select: true, focus: false, expand: false }).then(undefined, (err) => {
+      log.appendLine(`workstreams: couldn't show ${blockId}: ${err.message || err}`);
+    });
+    return;
   }
 }
 

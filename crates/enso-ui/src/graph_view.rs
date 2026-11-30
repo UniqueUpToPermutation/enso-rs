@@ -7,7 +7,8 @@
 //!
 //! Layout: one horizontal **lane per workstream**, stacked. In a lane,
 //! blocks that do work (leaves, or blocks with interfaces of their own) are
-//! boxes; composites only appear in the tree ([`GraphView::show_tree`]).
+//! boxes; pure composites aren't drawn (VS Code's Workstreams view shows
+//! the block tree).
 //! A block's **column** is its depth along port links (a block sits right
 //! of everything it reads), and within a column blocks follow execution
 //! order. Port links are solid curves; mailbox links are dashed, and those
@@ -39,7 +40,6 @@ const PIN: f32 = 4.5;
 ///
 /// ```ignore
 /// view.set_graph(graph);                 // whenever a new snapshot arrives
-/// egui::Panel::left("tree").show(ui, |ui| view.show_tree(ui));
 /// egui::Panel::right("details").show(ui, |ui| view.show_details(ui));
 /// egui::CentralPanel::default().show(ui, |ui| view.show(ui));
 /// ```
@@ -51,12 +51,21 @@ pub struct GraphView {
     selected: Option<String>,
     /// Fit the whole graph on the next frame.
     fit: bool,
+    /// A block was clicked in the last `show` (even the selected one).
+    clicked: bool,
 }
 
 impl Default for GraphView {
     fn default() -> Self {
         // `Rect::ZERO` is invalid as a scene rect: the first frame resets it.
-        Self { graph: None, layout: GraphLayout::default(), scene_rect: Rect::ZERO, selected: None, fit: false }
+        Self {
+            graph: None,
+            layout: GraphLayout::default(),
+            scene_rect: Rect::ZERO,
+            selected: None,
+            fit: false,
+            clicked: false,
+        }
     }
 }
 
@@ -100,6 +109,12 @@ impl GraphView {
             let size = if self.scene_rect.is_positive() { self.scene_rect.size() } else { node.rect.size() * 3.0 };
             self.scene_rect = Rect::from_center_size(node.rect.center(), size);
         }
+    }
+
+    /// Set the selection without moving the view (e.g. a details-only
+    /// view following another view's selection). `None`: nothing selected.
+    pub fn set_selected(&mut self, block: Option<&str>) {
+        self.selected = block.map(str::to_owned);
     }
 
     /// Fit the whole graph on the next frame.
@@ -195,28 +210,17 @@ impl GraphView {
                 }
             }
         });
+        self.clicked = clicked.is_some();
         if let Some(block) = clicked {
             self.selected = Some(block);
         }
     }
 
-    /// Every workstream's block tree, each shown as its root (which carries
-    /// the workstream's name). Clicking a block selects it.
-    pub fn show_tree(&mut self, ui: &mut Ui) {
-        crate::icons::install(ui.ctx());
-        let Some(graph) = &self.graph else { return };
-        let mut select = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for ws in &graph.workstreams {
-                let blocks: HashMap<&str, &BlockNode> = ws.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
-                if let Some(root) = blocks.get(ws.root.as_str()) {
-                    tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select, ws.realtime);
-                }
-            }
-        });
-        if let Some(id) = select {
-            self.select(&id);
-        }
+    /// Whether a block was clicked in the last [`show`](Self::show) (also
+    /// when it was already selected): the user picked it, e.g. to see its
+    /// details.
+    pub fn clicked(&self) -> bool {
+        self.clicked
     }
 
     /// The selected block: identity, interfaces, links.
@@ -523,36 +527,6 @@ fn arrow(ui: &mut Ui, color: Color32, dashed: bool) -> egui::Response {
     }
     painter.add(Shape::convex_polygon(vec![tip, tip + vec2(-9.0, -5.0), tip + vec2(-9.0, 5.0)], color, Stroke::NONE));
     response
-}
-
-fn tree_node(
-    ui: &mut Ui,
-    block: &BlockNode,
-    blocks: &HashMap<&str, &BlockNode>,
-    selected: Option<&str>,
-    select: &mut Option<String>,
-    realtime: bool,
-) {
-    let suffix = if realtime { " · real-time" } else { "" };
-    let icon = block_icon(block, realtime);
-    let label = format!("{icon} {}  {}{suffix}", title(block), short_type(&block.type_name));
-    let is_selected = selected == Some(block.id.as_str());
-    if block.children.is_empty() {
-        if ui.selectable_label(is_selected, label).clicked() {
-            *select = Some(block.id.clone());
-        }
-        return;
-    }
-    let header = egui::CollapsingHeader::new(label).id_salt(&block.id).default_open(true).show(ui, |ui| {
-        for child in &block.children {
-            if let Some(child) = blocks.get(child.as_str()) {
-                tree_node(ui, child, blocks, selected, select, false);
-            }
-        }
-    });
-    if header.header_response.double_clicked() {
-        *select = Some(block.id.clone());
-    }
 }
 
 fn draw_pin(painter: &egui::Painter, pin: &PinBox, interface: &InterfaceNode, text: Color32, weak: Color32) {
