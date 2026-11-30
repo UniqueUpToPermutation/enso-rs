@@ -70,9 +70,19 @@ library and the `enso-content-builder` executable (`src/bin/`).
   can downcast them), the `content` module (`out`, `build`, `rate`:
   builds in `configure`, logs failures, adds the workstream on its own
   thread) and `register`.
+- **VS Code:** `BuildOptions::vscode: Some(Inspect { address, app })`
+  makes `build` connect (from the start, in the background; connect
+  timeout 300 ms, since on Windows a refused loopback connection takes
+  the whole timeout), put the build workstream in a block `Engine`
+  (label `BUILD_WORKSTREAM` = `build`), publish its snapshot before
+  stepping (an empty engine if nothing changed), and `flush` (2 s max)
+  before returning. The `content` module builds without it (its app
+  connects later, on its own).
 - `bin/enso-content-builder.rs`: no folders → the project around the
-  current directory (`enso.toml` above): `content/` → `target/content/`.
-  `--force`. Exit 1 if a file failed.
+  current directory (`Project::find`): `content/` → `target/content/`.
+  `--force`. Exit 1 if a file failed. Shows itself in VS Code as
+  `<project> · content` at `Project::vscode_address()` (outside a
+  project: `ENSO_VSCODE`, else the default, as `enso content`).
 
 ## Fonts
 

@@ -36,6 +36,7 @@ function register(ctx, output) {
     vscode.commands.registerCommand("enso.openProjectInNewWindow", (item) => openProject(item && item.project.path, true)),
     vscode.commands.registerCommand("enso.removeProjectFromWorkspace", (item) => item && removeFromWorkspace(item.project.path)),
     vscode.commands.registerCommand("enso.runProject", (item) => runProject(item && item.project.path)),
+    vscode.commands.registerCommand("enso.buildContent", (item) => buildContent(item && item.project.path)),
     vscode.commands.registerCommand("enso.linkProject", async (item) => {
       const dir = (item && item.project.path) || (await pickProject("Link which enso project to enso on this machine?"));
       if (!dir) return;
@@ -316,19 +317,48 @@ async function removeFromWorkspace(dir) {
   if (folder) vscode.workspace.updateWorkspaceFolders(folder.index, 1);
 }
 
-async function runProject(dir) {
-  if (!dir) {
-    const here = workspaceProjects();
-    if (here.length === 0) {
-      vscode.window.showInformationMessage("Add an enso project to the workspace (or pick one on the projects page) to run it.");
-      return;
-    }
-    dir = await pickProject("Run which enso project?", here.map((p) => projects.describe(p)));
-    if (!dir) return;
+/** `dir`, or a project of the workspace the user picks (`verb`: "Run"). */
+async function projectOrPick(dir, verb) {
+  if (dir) return dir;
+  const here = workspaceProjects();
+  if (here.length === 0) {
+    vscode.window.showInformationMessage(
+      `Add an enso project to the workspace (or pick one on the projects page) to ${verb.toLowerCase()} it.`,
+    );
+    return undefined;
   }
-  const terminal = vscode.window.createTerminal({ name: `enso: ${projects.describe(dir).name}`, cwd: dir });
+  return pickProject(`${verb} which enso project?`, here.map((p) => projects.describe(p)));
+}
+
+/** Run `command` in a terminal named after the project, in its folder. */
+function inTerminal(dir, what, command) {
+  const terminal = vscode.window.createTerminal({ name: `enso: ${projects.describe(dir).name}${what}`, cwd: dir });
   terminal.show();
-  terminal.sendText("cargo run -p app");
+  terminal.sendText(command);
+}
+
+async function runProject(dir) {
+  dir = await projectOrPick(dir, "Run");
+  if (dir) inTerminal(dir, "", "cargo run -p app");
+}
+
+/**
+ * Compile the project's content/ into target/content/ (only what changed).
+ * Needs the `.enso` link; offers to make it if it's missing.
+ */
+async function buildContent(dir) {
+  dir = await projectOrPick(dir, "Build content of");
+  if (!dir) return;
+  if (!projects.ensoSourceOf(dir)) {
+    const link = "Link to enso…";
+    const pick = await vscode.window.showWarningMessage(
+      `${projects.describe(dir).name} isn't linked to enso on this machine, so its content can't be built yet.`,
+      link,
+    );
+    if (pick === link) await vscode.commands.executeCommand("enso.linkProject", { project: { path: dir } });
+    return;
+  }
+  inTerminal(dir, " (content)", projects.buildContentCommand());
 }
 
 // ---- the page -----------------------------------------------------------------------
@@ -404,6 +434,8 @@ function showPage() {
         return openProject(m.path, true);
       case "run":
         return runProject(m.path);
+      case "buildContent":
+        return buildContent(m.path);
       case "reveal":
         return vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.join(m.path, projects.MANIFEST)));
       case "forget":

@@ -163,7 +163,7 @@ impl Runtime {
             started.push(instance);
         }
 
-        let vscode = vscode_address(&project).map(|address| {
+        let vscode = project.vscode_address().map(|address| {
             RemoteClient::with_options(address, ClientOptions { app: project.name().to_owned(), ..Default::default() })
         });
         let runtime = Self {
@@ -316,14 +316,6 @@ impl Drop for Runtime {
             instance.module.stop();
         }
         lock(&self.engine).collect_garbage();
-    }
-}
-
-/// `ENSO_VSCODE` if set, else the project's `[vscode] address`.
-fn vscode_address(project: &Project) -> Option<String> {
-    match std::env::var_os(enso_vscode::ADDRESS_VAR) {
-        Some(_) => enso_vscode::address_from_env(),
-        None => project.engine().vscode.clone(),
     }
 }
 

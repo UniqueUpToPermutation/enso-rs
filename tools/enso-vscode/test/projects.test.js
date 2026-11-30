@@ -75,6 +75,12 @@ test("a recent that differs from the folder's listing only in drive case is list
   fs.rmSync(root, { recursive: true });
 });
 
+test("content is built through the .enso link, by a relative path", () => {
+  const command = projects.buildContentCommand();
+  assert.match(command, /--manifest-path \.enso\/Cargo\.toml/);
+  assert.match(command, /-p enso-content --bin enso-content-builder$/);
+});
+
 test("names and folders", () => {
   assert.strictEqual(projects.slug("My Show!"), "my-show");
   assert.strictEqual(projects.slug("  "), "enso-project");

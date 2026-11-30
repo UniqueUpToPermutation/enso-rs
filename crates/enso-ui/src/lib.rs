@@ -13,6 +13,7 @@
 //!   so it also runs in WebAssembly (the VS Code extension's webview).
 
 mod graph_view;
+pub mod icons;
 #[cfg(feature = "patch-editor")]
 mod patch_editor;
 #[cfg(feature = "winit")]

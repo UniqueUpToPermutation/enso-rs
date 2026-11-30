@@ -28,7 +28,7 @@ fn write(path: &Path, text: &str) {
 }
 
 fn run(content: &Path, out: &Path) -> BuildReport {
-    let mut report = build(content, out, &Importers::builtin(), BuildOptions::default()).unwrap();
+    let mut report = build(content, out, &Importers::builtin(), &BuildOptions::default()).unwrap();
     report.compiled.sort();
     report
 }
@@ -121,7 +121,7 @@ fn only_what_changed_is_rebuilt() {
     assert!(!out.join("top.png.ktx2").exists());
 
     // --force: everything.
-    let report = build(&content, &out, &Importers::builtin(), BuildOptions { force: true }).unwrap();
+    let report = build(&content, &out, &Importers::builtin(), &BuildOptions { force: true, ..Default::default() }).unwrap();
     assert_eq!(report.compiled.len(), 3);
 }
 
@@ -199,4 +199,40 @@ fn the_content_workstream_loads_on_request() {
     assert_eq!(replies[0].result.as_ref().unwrap().width, 8);
     assert!(replies[1].result.is_err());
     assert!(replies[2].result.as_ref().unwrap_err().contains("isn't a path in the content folder"));
+}
+
+#[test]
+fn the_build_shows_up_in_vscode_like_an_engine() {
+    use std::io::BufRead;
+
+    use enso_content::Inspect;
+    use enso_vscode::protocol::ClientMessage;
+
+    let (content, out) = project("vscode");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let inspect = Inspect { address: listener.local_addr().unwrap().to_string(), app: "Show · content".into() };
+    let host = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let mut lines = std::io::BufReader::new(stream).lines();
+        let mut next = || serde_json::from_str::<ClientMessage>(&lines.next().unwrap().unwrap()).unwrap();
+        (next(), next())
+    });
+    let options = BuildOptions { vscode: Some(inspect), ..Default::default() };
+    let report = build(&content, &out, &Importers::builtin(), &options).unwrap();
+    assert_eq!(report.compiled.len(), 4);
+
+    // Sent before build() returned (it waits for that).
+    let (hello, snapshot) = host.join().unwrap();
+    let ClientMessage::Hello { app, .. } = hello else { panic!("{hello:?}") };
+    assert_eq!(app, "Show · content");
+    let ClientMessage::Snapshot { engine } = snapshot else { panic!("{snapshot:?}") };
+    let ws = &engine.workstreams[0];
+    assert_eq!(ws.label, enso_content::BUILD_WORKSTREAM);
+    let labels: Vec<&str> = ws.blocks.iter().map(|b| b.label.as_str()).collect();
+    for block in ["@defaults/texture", "textures.toml", "art/b.png.toml", "art/deep/c.jpg"] {
+        assert!(labels.contains(&block), "{block} missing from {labels:?}");
+    }
+    // The links are the parameter chain: one per block with an upstream.
+    assert_eq!(ws.links.len(), ws.blocks.len() - 2, "all but the root and the defaults have a parent");
 }

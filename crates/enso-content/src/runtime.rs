@@ -117,7 +117,7 @@ impl Module for ContentModule {
         let out = cx.project().root().join(&self.settings.out);
         if self.settings.build {
             // A broken file is reported, not fatal: the rest still loads.
-            match build(&cx.content_dir(), &out, &self.importers, BuildOptions::default()) {
+            match build(&cx.content_dir(), &out, &self.importers, &BuildOptions::default()) {
                 Ok(report) => {
                     for warning in &report.warnings {
                         log::warn!("content: {warning}");

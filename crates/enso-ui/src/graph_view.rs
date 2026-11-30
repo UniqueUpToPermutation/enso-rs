@@ -109,6 +109,7 @@ impl GraphView {
 
     /// The graph itself: fills the available space.
     pub fn show(&mut self, ui: &mut Ui) {
+        crate::icons::install(ui.ctx());
         let Some(graph) = &self.graph else {
             ui.centered_and_justified(|ui| ui.weak("Waiting for enso…"));
             return;
@@ -174,7 +175,7 @@ impl GraphView {
                 painter.text(
                     node.rect.left_top() + vec2(PAD, 5.0),
                     Align2::LEFT_TOP,
-                    title(block),
+                    format!("{} {}", block_icon(block, false), title(block)),
                     FontId::proportional(14.0),
                     text,
                 );
@@ -202,14 +203,14 @@ impl GraphView {
     /// Every workstream's block tree, each shown as its root (which carries
     /// the workstream's name). Clicking a block selects it.
     pub fn show_tree(&mut self, ui: &mut Ui) {
+        crate::icons::install(ui.ctx());
         let Some(graph) = &self.graph else { return };
         let mut select = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for ws in &graph.workstreams {
                 let blocks: HashMap<&str, &BlockNode> = ws.blocks.iter().map(|b| (b.id.as_str(), b)).collect();
                 if let Some(root) = blocks.get(ws.root.as_str()) {
-                    let suffix = if ws.realtime { " · real-time" } else { "" };
-                    tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select, suffix);
+                    tree_node(ui, root, &blocks, self.selected.as_deref(), &mut select, ws.realtime);
                 }
             }
         });
@@ -220,6 +221,7 @@ impl GraphView {
 
     /// The selected block: identity, interfaces, links.
     pub fn show_details(&mut self, ui: &mut Ui) {
+        crate::icons::install(ui.ctx());
         let Some(graph) = &self.graph else { return };
         let Some(id) = self.selected.as_deref() else {
             ui.weak("Click a block to see its details.");
@@ -229,7 +231,7 @@ impl GraphView {
         else {
             return;
         };
-        ui.heading(title(block));
+        ui.heading(format!("{} {}", block_icon(block, ws.realtime), title(block)));
         egui::Grid::new("block").num_columns(2).striped(true).show(ui, |ui| {
             let mut row = |name: &str, value: String| {
                 ui.weak(name);
@@ -258,7 +260,7 @@ impl GraphView {
             .map(|(w, i)| (i.id.as_str(), (w.label.as_str(), i.path.as_str(), i.type_name.as_str())))
             .collect();
         let own = |id: &str| block.interfaces.iter().any(|i| i.id == id);
-        let links: Vec<(EdgeKind, &str, Option<&str>)> = ws
+        let links: Vec<LinkRow<'_>> = ws
             .links
             .iter()
             .map(|l| (EdgeKind::Port, l.from.as_str(), Some(l.to.as_str())))
@@ -266,39 +268,55 @@ impl GraphView {
             .chain(graph.mail_links.iter().map(|l| (EdgeKind::Engine, l.from.as_str(), l.to.as_deref())))
             .filter(|(_, from, to)| own(from) || to.is_some_and(own))
             .collect();
-        if !links.is_empty() {
-            ui.add_space(8.0);
-            ui.strong("Links");
-            for (kind, from, to) in links {
-                let from = names.get(from).copied();
-                // The output on one line, the input it feeds on the next.
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    path_chips(ui, from);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    let color = match kind {
-                        EdgeKind::Port => type_color(from.map_or("", |(_, _, t)| t)),
-                        EdgeKind::Mail => ui.visuals().weak_text_color(),
-                        EdgeKind::Engine => ui.visuals().selection.stroke.color,
-                    };
-                    let tip = match kind {
-                        EdgeKind::Port => "port link: same step, sets the order",
-                        EdgeKind::Mail => "mailbox link: delivered next step",
-                        EdgeKind::Engine => "mailbox link between workstreams",
-                    };
-                    arrow(ui, color, kind != EdgeKind::Port).on_hover_text(tip);
-                    match to {
-                        Some(to) => path_chips(ui, names.get(to).copied()),
-                        None => {
-                            ui.label(egui::RichText::new("host listener").italics().weak());
-                        }
-                    }
-                });
-                ui.add_space(6.0);
+        // Into this block (ending at one of its inputs or inboxes), then out
+        // of it. A link from the block to itself is an output link.
+        let (outgoing, incoming): (Vec<_>, Vec<_>) = links.into_iter().partition(|(_, from, _)| own(from));
+        link_list(ui, "Input Links", &incoming, &names, &own);
+        link_list(ui, "Output Links", &outgoing, &names, &own);
+    }
+}
+
+/// (kind, from, to): `to` is `None` for a listener outside any block.
+type LinkRow<'a> = (EdgeKind, &'a str, Option<&'a str>);
+
+/// Links of one direction (nothing if none), one line each:
+/// `<from> ──▶ <to>`, where the selected block's own end is just its pin's
+/// name and the other end its full place.
+fn link_list(
+    ui: &mut Ui,
+    heading: &str,
+    links: &[LinkRow<'_>],
+    names: &HashMap<&str, (&str, &str, &str)>,
+    own: &dyn Fn(&str) -> bool,
+) {
+    if links.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.strong(heading);
+    for &(kind, from_id, to) in links {
+        let from = names.get(from_id).copied();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            end_chips(ui, from, own(from_id));
+            let color = match kind {
+                EdgeKind::Port => type_color(from.map_or("", |(_, _, t)| t)),
+                EdgeKind::Mail => ui.visuals().weak_text_color(),
+                EdgeKind::Engine => ui.visuals().selection.stroke.color,
+            };
+            let tip = match kind {
+                EdgeKind::Port => "port link: same step, sets the order",
+                EdgeKind::Mail => "mailbox link: delivered next step",
+                EdgeKind::Engine => "mailbox link between workstreams",
+            };
+            arrow(ui, color, kind != EdgeKind::Port).on_hover_text(tip);
+            match to {
+                Some(to) => end_chips(ui, names.get(to).copied(), own(to)),
+                None => {
+                    ui.label(egui::RichText::new("host listener").italics().weak());
+                }
             }
-        }
+        });
     }
 }
 
@@ -460,36 +478,48 @@ fn path_chips(ui: &mut Ui, interface: Option<(&str, &str, &str)>) {
         if n > 0 {
             ui.weak("›");
         }
-        let visuals = ui.visuals();
-        let (fill, text) = if n == last {
-            (visuals.widgets.inactive.weak_bg_fill, egui::RichText::new(segment).strong())
-        } else {
-            (visuals.faint_bg_color, egui::RichText::new(segment))
-        };
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(visuals.widgets.noninteractive.bg_stroke)
-            .corner_radius(3.0)
-            .inner_margin(egui::Margin::symmetric(5, 1))
-            .show(ui, |ui| ui.label(text));
+        let text = egui::RichText::new(segment);
+        chip(ui, if n == last { text.strong() } else { text }, n == last);
     }
 }
 
-/// A drawn elbow arrow from the output on the line above down into the
-/// input after it: solid for ports, dashed for mail.
+/// A boxed word: the interface (`pin`) stands out, the places around it don't.
+fn chip(ui: &mut Ui, text: egui::RichText, pin: bool) {
+    let visuals = ui.visuals();
+    let fill = if pin { visuals.widgets.inactive.weak_bg_fill } else { visuals.faint_bg_color };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(text));
+}
+
+/// One end of a link: the selected block's own pin by name alone (it's
+/// the block in question), anything else by its full place.
+fn end_chips(ui: &mut Ui, interface: Option<(&str, &str, &str)>, own: bool) {
+    match interface {
+        Some((_, path, _)) if own => {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            chip(ui, egui::RichText::new(name).strong(), true);
+        }
+        other => path_chips(ui, other),
+    }
+}
+
+/// A drawn arrow from one end of a link to the other: solid for ports,
+/// dashed for mail.
 fn arrow(ui: &mut Ui, color: Color32, dashed: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(34.0, ui.spacing().interact_size.y), Sense::hover());
     let y = rect.center().y;
-    // Starts just under the line above (across the gap between lines).
-    let top = pos2(rect.left() + 10.0, rect.top() - ui.spacing().item_spacing.y);
-    let (corner, tip) = (pos2(top.x, y), pos2(rect.right() - 3.0, y));
-    let shaft = [top, corner, tip - vec2(7.0, 0.0)];
+    let (start, tip) = (pos2(rect.left() + 3.0, y), pos2(rect.right() - 3.0, y));
+    let shaft_end = tip - vec2(7.0, 0.0);
     let stroke = Stroke::new(2.0, color);
     let painter = ui.painter();
     if dashed {
-        painter.extend(Shape::dashed_line(&shaft, stroke, 4.0, 3.0));
+        painter.extend(Shape::dashed_line(&[start, shaft_end], stroke, 4.0, 3.0));
     } else {
-        painter.add(Shape::line(shaft.to_vec(), stroke));
+        painter.line_segment([start, shaft_end], stroke);
     }
     painter.add(Shape::convex_polygon(vec![tip, tip + vec2(-9.0, -5.0), tip + vec2(-9.0, 5.0)], color, Stroke::NONE));
     response
@@ -501,9 +531,11 @@ fn tree_node(
     blocks: &HashMap<&str, &BlockNode>,
     selected: Option<&str>,
     select: &mut Option<String>,
-    suffix: &str,
+    realtime: bool,
 ) {
-    let label = format!("{}  {}{suffix}", title(block), short_type(&block.type_name));
+    let suffix = if realtime { " · real-time" } else { "" };
+    let icon = block_icon(block, realtime);
+    let label = format!("{icon} {}  {}{suffix}", title(block), short_type(&block.type_name));
     let is_selected = selected == Some(block.id.as_str());
     if block.children.is_empty() {
         if ui.selectable_label(is_selected, label).clicked() {
@@ -514,7 +546,7 @@ fn tree_node(
     let header = egui::CollapsingHeader::new(label).id_salt(&block.id).default_open(true).show(ui, |ui| {
         for child in &block.children {
             if let Some(child) = blocks.get(child.as_str()) {
-                tree_node(ui, child, blocks, selected, select, "");
+                tree_node(ui, child, blocks, selected, select, false);
             }
         }
     });
@@ -574,13 +606,28 @@ fn interface_tooltip(i: &InterfaceNode) -> String {
     tip
 }
 
-fn kind_symbol(kind: &str) -> &'static str {
+/// An interface kind's icon (VS Code's: see [`crate::icons`]).
+fn kind_symbol(kind: &str) -> char {
+    use crate::icons::*;
     match kind {
-        "in" => "▶",
-        "out" => "◀",
-        "inbox" => "✉▶",
-        "outbox" => "✉◀",
-        _ => "?",
+        "in" => SIGN_IN,
+        "out" => SIGN_OUT,
+        "inbox" => MAIL,
+        "outbox" => SEND,
+        _ => '?',
+    }
+}
+
+/// A block's icon, as VS Code's sidebar shows it: a workstream (its root),
+/// a composite, or a leaf.
+fn block_icon(block: &BlockNode, realtime: bool) -> char {
+    use crate::icons::*;
+    if block.parent.is_none() {
+        if realtime { PULSE } else { SERVER_PROCESS }
+    } else if !block.children.is_empty() {
+        SYMBOL_NAMESPACE
+    } else {
+        SYMBOL_CLASS
     }
 }
 
@@ -717,7 +764,7 @@ impl GraphLayout {
                 let longest_in = b.interfaces.iter().filter(|i| is_input(&i.kind)).map(|i| i.label.len()).max();
                 let longest_out = b.interfaces.iter().filter(|i| !is_input(&i.kind)).map(|i| i.label.len()).max();
                 let pins = (longest_in.unwrap_or(0) + longest_out.unwrap_or(0)) as f32 * CHAR + 50.0;
-                let header = title(b).len().max(short_type(&b.type_name).len() + 5) as f32 * CHAR + 2.0 * PAD;
+                let header = (title(b).len() + 2).max(short_type(&b.type_name).len() + 5) as f32 * CHAR + 2.0 * PAD;
                 pins.max(header).max(MIN_WIDTH)
             };
             let mut column_width = vec![0.0f32; columns];
@@ -758,7 +805,7 @@ impl GraphLayout {
             let lane_bottom = column_y.iter().copied().fold(lane_top + LANE_TITLE + 40.0, f32::max);
             let realtime = if ws.realtime { " · real-time" } else { "" };
             layout.lanes.push(LaneBox {
-                title: format!("{}{realtime}", ws.label),
+                title: format!("{} {}{realtime}", if ws.realtime { crate::icons::PULSE } else { crate::icons::SERVER_PROCESS }, ws.label),
                 rect: Rect::from_min_max(
                     pos2(0.0, lane_top),
                     pos2(x.max(MIN_WIDTH + 4.0 * PAD) - COLUMN_GAP + 2.0 * PAD, lane_bottom),

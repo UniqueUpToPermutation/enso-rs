@@ -13,6 +13,8 @@ license.workspace = true
 enso-block.workspace = true
 enso-core.workspace = true
 enso-engine.workspace = true
+# Shows the build graph in VS Code, like a running engine's.
+enso-vscode.workspace = true
 # Fonts: TrueType/OpenType outlines (ttf-parser) → MSDF atlases (fdsm).
 fdsm.workspace = true
 image.workspace = true
@@ -26,5 +28,7 @@ ttf-parser.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+# Reading what the build sends to a fake VS Code.
+serde_json.workspace = true
 # Tests make their source images with the same crate the importer reads them with.
 image.workspace = true

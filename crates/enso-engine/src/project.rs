@@ -187,6 +187,16 @@ impl Project {
         self.root.join("content")
     }
 
+    /// Where this project's programs (its app, the content builder) find
+    /// the VS Code extension: `ENSO_VSCODE` if set, else `[vscode] address`
+    /// in `config/engine.toml`. `None`: don't connect.
+    pub fn vscode_address(&self) -> Option<String> {
+        match std::env::var_os(enso_vscode::ADDRESS_VAR) {
+            Some(_) => enso_vscode::address_from_env(),
+            None => self.engine().vscode.clone(),
+        }
+    }
+
     pub fn config_dir(&self) -> PathBuf {
         self.root.join("config")
     }

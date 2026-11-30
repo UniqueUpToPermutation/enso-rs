@@ -1,8 +1,9 @@
 //! [`build`]: compile a content folder, rebuilding only what changed.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use enso_block::{Block, BlockId, InterfaceId, Key, LinkError, Linker, Ports, Registrar, Workstream};
+use enso_block::{Block, BlockId, Engine, InterfaceId, Key, LinkError, Linker, Ports, Registrar, Workstream};
+use enso_vscode::{ClientOptions, RemoteClient};
 
 use crate::{
     ContentError, Importers, Outcome,
@@ -11,11 +12,27 @@ use crate::{
     plan::{NodeKind, Plan, plan},
 };
 
+/// The label of the build graph's workstream (as VS Code shows it).
+pub const BUILD_WORKSTREAM: &str = "build";
+
 /// How to build.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     /// Rebuild everything, whatever the manifest says.
     pub force: bool,
+    /// Show the build graph in VS Code, as a running engine shows its own.
+    pub vscode: Option<Inspect>,
+}
+
+/// Where and as what the build shows up in VS Code.
+#[derive(Debug, Clone)]
+pub struct Inspect {
+    /// The extension's address (`host:port`), e.g.
+    /// `Project::vscode_address()`.
+    pub address: String,
+    /// The session's name there. A later build with the same name replaces
+    /// it.
+    pub app: String,
 }
 
 /// What a build did. Paths are as named in the content folder.
@@ -39,8 +56,20 @@ pub fn build(
     content: &Path,
     out: &Path,
     importers: &Importers,
-    options: BuildOptions,
+    options: &BuildOptions,
 ) -> Result<BuildReport, ContentError> {
+    // Connecting starts now, in the background, while the folder is read.
+    let vscode = options.vscode.as_ref().map(|inspect| {
+        // A short connect timeout: a build shouldn't wait long for a VS Code
+        // that isn't there (on Windows a refused loopback connection takes
+        // the whole timeout).
+        let options = ClientOptions {
+            app: inspect.app.clone(),
+            connect_timeout: Duration::from_millis(300),
+            ..Default::default()
+        };
+        RemoteClient::with_options(&inspect.address, options)
+    });
     let plan = plan(content, out, importers)?;
     let old = if options.force { Manifest::default() } else { Manifest::load(out) };
     let mut report = BuildReport { warnings: plan.warnings.clone(), ..Default::default() };
@@ -66,7 +95,15 @@ pub fn build(
         }
     }
 
-    let outcomes = if keep.iter().any(|&k| k) { run(&plan, &keep)? } else { Vec::new() };
+    let outcomes = if keep.iter().any(|&k| k) {
+        run(&plan, &keep, vscode.as_ref())?
+    } else {
+        // Nothing to do: an empty graph says so.
+        if let Some(vscode) = &vscode {
+            vscode.publish(&Engine::new().snapshot());
+        }
+        Vec::new()
+    };
 
     let mut manifest = Manifest::default();
     for (i, node) in plan.nodes.iter().enumerate() {
@@ -107,13 +144,19 @@ pub fn build(
     }
     std::fs::create_dir_all(out).map_err(ContentError::io(out))?;
     manifest.save(out)?;
+    // A short-lived program: let the snapshot reach VS Code before exiting
+    // (returns at once if VS Code isn't listening).
+    if let Some(vscode) = &vscode {
+        vscode.flush(Duration::from_secs(2));
+    }
     Ok(report)
 }
 
-/// Build the kept part of the plan as a workstream, step it once (every
+/// Build the kept part of the plan as a workstream in a block engine (the
+/// same kind an app runs, so VS Code can show it), step it once (every
 /// block after the ones it takes parameters from), and read each compile
 /// block's outcome.
-fn run(plan: &Plan, keep: &[bool]) -> Result<Vec<(usize, Outcome)>, ContentError> {
+fn run(plan: &Plan, keep: &[bool], vscode: Option<&RemoteClient>) -> Result<Vec<(usize, Outcome)>, ContentError> {
     let root = BlockId::random();
     let id = |node: usize| root.child(Key::named(&plan.nodes[node].key));
     let graph = ContentBuild {
@@ -138,9 +181,15 @@ fn run(plan: &Plan, keep: &[bool]) -> Result<Vec<(usize, Outcome)>, ContentError
             .collect(),
     };
     let options = enso_block::BuildOptions { id: Some(root), ..Default::default() };
-    let mut workstream = Workstream::build_with(graph, options)
+    let workstream = Workstream::build_with(graph, options)
         .map_err(|err| ContentError::Invalid(format!("couldn't build the content graph: {err}")))?;
-    workstream.step();
+    let mut engine = Engine::new();
+    let ws = engine.add(BUILD_WORKSTREAM, workstream);
+    if let Some(vscode) = vscode {
+        vscode.publish(&engine.snapshot()); // shown while it compiles
+    }
+    engine.step_all();
+    let workstream = engine.workstream(ws).expect("the engine holds it");
 
     let outcomes = plan
         .nodes

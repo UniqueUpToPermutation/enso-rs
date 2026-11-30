@@ -201,8 +201,20 @@ function linkEnso(dir, source) {
 /** The workspace file a project opens with in a window of its own. */
 const WORKSPACE_FILE = "enso.code-workspace";
 
+/**
+ * The command that compiles a project's content/ into target/content/
+ * (enso-content-builder), run in the project folder. Through the `.enso`
+ * link: inside a project, enso-content is a dependency, not a workspace
+ * member, so `cargo run -p` can't reach it; enso's own manifest can, and
+ * the builder finds the project from the current folder.
+ */
+function buildContentCommand() {
+  return `cargo run --manifest-path ${ENSO_LINK}/Cargo.toml -p enso-content --bin enso-content-builder`;
+}
+
 module.exports = {
   WORKSPACE_FILE,
+  buildContentCommand,
   ENSO_LINK,
   ensoSourceOf,
   linkEnso,

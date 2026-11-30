@@ -67,6 +67,7 @@ function render() {
       }
       button("Open in New Window", "openNew", "Open this project in a window of its own");
       button("Run", "run", "cargo run -p app in a terminal");
+      button("Build Content", "buildContent", "Compile what changed in content/ into target/content/, in a terminal");
       button("Reveal", "reveal", "Show the folder in the file manager");
     }
     if (p.exists && !p.linked) button("Link to enso…", "link", "Make its .enso link point at this machine's enso source folder");

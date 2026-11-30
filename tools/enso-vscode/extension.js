@@ -275,6 +275,7 @@ class SessionTree {
         const item = new vscode.TreeItem(session.title, vscode.TreeItemCollapsibleState.Expanded);
         item.description = session.connected ? "connected" : "disconnected";
         item.iconPath = new vscode.ThemeIcon(session.connected ? "vm-running" : "debug-disconnect");
+        item.tooltip = session.details;
         item.contextValue = "session";
         item.command = { command: "enso.showGraph", title: "Show graph", arguments: [{ session }] };
         return Object.assign(item, { session, kind: "session" });

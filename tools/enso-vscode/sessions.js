@@ -27,8 +27,14 @@ class Session {
     this.remote = `${socket.remoteAddress}:${socket.remotePort}`;
   }
 
+  /** The app's name (its process ID is in `details`, to keep lists calm). */
   get title() {
-    return this.hello ? `${this.hello.app} · pid ${this.hello.pid}` : `enso (${this.remote})`;
+    return this.hello ? this.hello.app : `enso (${this.remote})`;
+  }
+
+  /** For tooltips: the process and where it connected from. */
+  get details() {
+    return this.hello ? `${this.hello.app}\nprocess ${this.hello.pid} · ${this.remote}` : this.remote;
   }
 
   /** Send a message to enso (e.g. `{type: "request_snapshot"}`). */

@@ -62,6 +62,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "enso.buildContent",
+        "title": "Build Content",
+        "category": "enso",
+        "icon": "$(package)"
+      },
+      {
         "command": "enso.linkProject",
         "title": "Link Project to enso on This Machine\u2026",
         "category": "enso",
@@ -143,6 +149,11 @@
         {
           "command": "enso.showGraph",
           "when": "view == enso.sessions && viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "enso.buildContent",
+          "when": "view == enso.projects && viewItem =~ /^project/",
           "group": "inline"
         },
         {

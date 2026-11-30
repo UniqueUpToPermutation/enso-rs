@@ -330,6 +330,22 @@ texture, the glyph metrics in its key/value data. The builder moved
 unchanged; the `text` example's golden image matched without
 re-accepting.
 
+**2026-11-30: The content builder shows its graph in VS Code.** (Owner:
+connect through the same interface as the engine.) The build graph runs
+in a block `Engine` and is published with the same `RemoteClient` and
+protocol, as session `<project> · content`; the address comes from the
+same place as the app's (`Project::vscode_address`, shared). A
+short-lived program needed `RemoteClient::flush` (wait until sent, at
+once if no host). What's shown is the graph that ran (culled to what
+changed), not the whole folder: building the rest would compile it.
+
+**2026-11-30: VS Code's icons in the graph view.** (Owner asked for
+VS Code-like icons.) Codicons, the font VS Code draws its icons with, is
+vendored (`third_party/codicons`, CC BY 4.0, 150 KB) and installed as a
+fallback font, so the graph view uses the same icons as the sidebar's
+tree. Session titles show the app name only; the process ID moved to
+the tooltip (owner: too busy).
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

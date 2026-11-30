@@ -49,7 +49,7 @@ mod plan;
 pub mod runtime;
 pub mod texture;
 
-pub use build::{BuildOptions, BuildReport, build};
+pub use build::{BuildOptions, BuildReport, BUILD_WORKSTREAM, Inspect, build};
 pub use font::{FontImporter, FontParams};
 pub use importer::{ContentError, Importer, Importers};
 pub use load::{Load, LoadRequest, Loaded, compiled_path, load};

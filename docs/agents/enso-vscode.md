@@ -4,7 +4,10 @@ The VS Code extension (`tools/enso-vscode`) does two things:
 
 - **Projects:** the projects page (*enso: Show Projects*: new-project form
   plus the projects in `enso.projectsFolder` and recently opened ones),
-  the Projects view, *enso: New/Open/Run Project*. `projects.js` (no
+  the Projects view, *enso: New/Open/Run Project*, *enso: Build Content*
+  (a terminal in the project running `projects.buildContentCommand()`:
+  `cargo run --manifest-path .enso/Cargo.toml -p enso-content --bin
+  enso-content-builder`; unlinked → offers *Link*). `projects.js` (no
   `vscode` import, tested) finds and describes projects (reading
   `enso.toml`/`engine.toml` loosely, display only) and creates them by
   running `enso-project new` in the enso source folder (`enso.sourceFolder`,
@@ -121,6 +124,17 @@ The webview speaks the same messages (the extension forwards `hello` and
   anything. Mutex poisoning is tolerated (`into_inner`). Connections are
   numbered so a late reader of an old one can't close the new one.
 - Logs only on connect/disconnect (`info`), failures at `debug`.
+- `flush(timeout)`: for short-lived programs (the content builder): waits
+  on the condvar until `sent` (set by the writer after each snapshot)
+  catches up with `generation`, or the last connect attempt failed
+  (`Connecting(Some(_))`: no host, return at once), or the timeout.
+  `set_status` notifies, so a failed attempt wakes it.
+- **Who connects:** a project's app (the `Runtime`, session = project
+  name) and `enso-content-builder` (session = `<project> · content`; its
+  graph is the `build` workstream it ran, or nothing if nothing changed).
+  Both find the address with `Project::vscode_address()` (`ENSO_VSCODE`,
+  else `[vscode] address`). A finished build stays in the sidebar
+  (disconnected) until the next build with the same name replaces it.
 
 ## The snapshot (`enso-block/src/snapshot.rs`)
 
@@ -145,12 +159,22 @@ drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
 execution order); rows by execution order. Drawing in an `egui::Scene`
 (pan/zoom). Edge colours hash the type name, so equal types look alike.
+**Icons** are VS Code's own (Codicons, `enso_ui::icons`, font vendored in
+`third_party/codicons`, CC BY 4.0): workstream `server-process` / `pulse`
+(real-time), composite `symbol-namespace`, leaf `symbol-class` (as the
+sidebar), ports `sign-in` / `sign-out`, mailboxes `mail` / `send`. The
+font is a lowest-priority fallback of the normal families (its glyphs are
+in the private use area), installed by every `show*` call (egui skips a
+font it has), so icons are just characters in strings.
 `show_details`: identity grid, then **Input Interfaces** and **Output
-Interfaces** (split by `is_input`), then **Links**, two lines each: the
-output's path as boxes (workstream › blocks › **interface**), then a
-drawn elbow arrow (solid = port, dashed = mailbox; colour as on the
-canvas: type for ports, weak for mail, accent between workstreams) into
-the input's path. An interface with a `schema` that has parts is a
+Interfaces** (split by `is_input`), then **Input Links** (ending at this
+block) and **Output Links** (leaving it; a self-link counts as output),
+one line each:
+`<from> ──▶ <to>`, where the selected block's own end is just its pin's
+name and the other end its full place as boxes (workstream › blocks ›
+**interface**); a drawn arrow (solid = port, dashed = mailbox; colour as
+on the canvas: type for ports, weak for mail, accent between
+workstreams). An interface with a `schema` that has parts is a
 collapsible row (closed by default): struct fields as `name Type`, list
 items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
 type; all-unit enums, like `Key`, are one wrapped line), each opening

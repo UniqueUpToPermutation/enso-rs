@@ -41,7 +41,8 @@ test("hello and snapshots, split across packets, build a session", async () => {
   socket.write(lines.slice(10) + "not json\n" + JSON.stringify({ type: "future_thing" }) + "\n");
   const session = () => [...server.sessions.values()][0];
   await until(server, () => session() && session().graph);
-  assert.strictEqual(session().title, "enso · pid 123");
+  assert.strictEqual(session().title, "enso");
+  assert.match(session().details, /process 123/);
   assert.strictEqual(session().graph.revision, 1);
 
   // Messages to enso are JSON lines.

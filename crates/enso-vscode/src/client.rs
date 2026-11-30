@@ -60,6 +60,8 @@ struct State {
     snapshot: Option<Arc<EngineGraph>>,
     /// Bumped by every publish.
     generation: u64,
+    /// The generation last written to a host.
+    sent: u64,
     /// The host asked for the snapshot again.
     resend: bool,
     /// Counts connections, so a late reader of an old one can't close the
@@ -89,6 +91,8 @@ impl Shared {
 
     fn set_status(&self, status: Status) {
         self.lock().status = Some(status);
+        // `flush` waits on status changes too.
+        self.wake.notify_all();
     }
 }
 
@@ -141,6 +145,23 @@ impl RemoteClient {
 
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone().unwrap_or(Status::Connecting(None))
+    }
+
+    /// Wait (at most `timeout`) until the latest snapshot has reached the
+    /// host, for a program that's about to exit (a build tool); an app never
+    /// needs this. Returns at once, false, if the host isn't there (the last
+    /// attempt to connect failed), so a missing VS Code costs nothing.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let state = self.shared.lock();
+        let (state, _) = self
+            .shared
+            .wake
+            .wait_timeout_while(state, timeout, |s| {
+                let unreachable = matches!(s.status, Some(Status::Connecting(Some(_))));
+                s.sent < s.generation && !unreachable && !s.shutdown
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.sent >= state.generation
     }
 
     pub fn is_connected(&self) -> bool {
@@ -273,6 +294,8 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream) -> String {
             if let Some(snapshot) = snapshot {
                 send(&mut out, &ClientMessage::Snapshot { engine: (*snapshot).clone() })?;
                 sent = Some(generation);
+                shared.lock().sent = generation;
+                shared.wake.notify_all();
             }
         }
     })()

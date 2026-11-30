@@ -52,6 +52,11 @@ Run a project with **Run** on the page, the inline ▶ in the Projects view,
 or `cargo run -p app` in the project. It connects here, and its graph
 opens.
 
+**Build Content** (on the page, or the inline 📦 in the Projects view)
+compiles what changed in the project's `content/` into `target/content/`
+in a terminal (`enso-content-builder`, run through the project's `.enso`
+link). Running the project does this too, when it starts.
+
 ```
 enso app ──TCP, JSON lines──▶ this extension (listens on 127.0.0.1:7878)
                                  ├─ sidebar: sessions → workstreams → blocks

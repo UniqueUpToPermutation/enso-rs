@@ -148,3 +148,32 @@ fn no_host_is_harmless() {
     wait_for("a failed attempt", || matches!(client.status(), Status::Connecting(Some(_))));
     drop(client); // returns promptly
 }
+
+#[test]
+fn flush_waits_until_the_host_has_the_snapshot() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let client = RemoteClient::with_options(address, options());
+    client.publish(&engine().snapshot());
+    let host = std::thread::spawn(move || {
+        let mut host = Host::accept(&listener);
+        assert!(matches!(host.next(), ClientMessage::Hello { .. }));
+        assert!(matches!(host.next(), ClientMessage::Snapshot { .. }));
+        host // keep the connection open until joined
+    });
+    assert!(client.flush(Duration::from_secs(5)), "sent");
+    host.join().unwrap();
+}
+
+#[test]
+fn flush_without_a_host_returns_at_once() {
+    let address = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let client = RemoteClient::with_options(address, ClientOptions { retry: Duration::from_secs(60), ..options() });
+    client.publish(&engine().snapshot());
+    let start = Instant::now();
+    assert!(!client.flush(Duration::from_secs(30)));
+    assert!(start.elapsed() < Duration::from_secs(5), "waited {:?} for a host that isn't there", start.elapsed());
+}
