@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 egui.workspace = true
+egui_dock.workspace = true
 # Without default features: just the graph view, no audio engine.
 enso-ui = { workspace = true, default-features = false }
 enso-protocol.workspace = true

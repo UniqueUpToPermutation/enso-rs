@@ -186,6 +186,20 @@ look at it without VS Code, a throwaway eframe example that calls
 works (in eframe 0.37 it's `run_ui_native`, which paints no panel:
 wrap it in `Frame::central_panel` or the colours mislead).
 
+**Docking.** `enso-webview`'s `Inspector` puts the three views in
+dockable tabs (`egui_dock` 0.22, which targets egui 0.37 so it isn't
+vendored): `Pane::{Workstreams, Graph, Details}`, a `TabViewer` (`Panes`)
+that borrows the `GraphView` per frame, default layout tree | graph |
+details (`default_layout`; a split's `fraction` is the share the *old*
+node keeps). Panes can't be closed (nothing would bring them back), only
+moved, stacked or floated (floating windows stay inside the webview's
+canvas); the toolbar's "Reset layout" restores the default. The layout is
+not saved between sessions yet (`egui_dock`'s `serde` feature would allow
+it). The graph pane has no scroll bars (it pans itself). The panel
+behind the dock needs a fill (`panel_fill`), not `Frame::NONE`: on the
+web the canvas clears to black, which shows through the tabs' rounded
+corners.
+
 `enso-ui` has a default feature `patch-editor` (egui-snarl + audio);
 `enso-webview` turns it off, which is what keeps cpal and midir out of
 the WebAssembly build.

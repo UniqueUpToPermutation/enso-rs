@@ -39,6 +39,8 @@ wgpu = "30.0"
 # eframe's default features use the wgpu backend.
 egui = "0.37"
 eframe = "0.37"
+# Dockable tabs/splits for egui (targets egui 0.37; no need to vendor).
+egui_dock = "0.22"
 winit = "0.30"
 glam = { version = "0.34", features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["derive"] }

@@ -346,11 +346,17 @@ fallback font, so the graph view uses the same icons as the sidebar's
 tree. Session titles show the app name only; the process ID moved to
 the tooltip (owner: too busy).
 
+**2026-11-30: dockable panes in the graph view.** (Owner asked.) The
+webview's tree, graph and details are `egui_dock` tabs instead of fixed
+side panels. `egui_dock` over `egui_tiles`: IDE-style tabs with a small
+`TabViewer` API, and both already target egui 0.37 so either could be a
+plain dependency. Docking stays inside one window (no native tear-off).
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
   values, steps, disabled blocks), editing from VS Code, a `GraphView`
-  panel in the app itself, eframe without default features in the wasm
+  panel in the app itself (and docking there too), saving the dock layout, eframe without default features in the wasm
   build (smaller bundle).
 - Winit-free `WindowSurface` helper in enso-visual for surface boilerplate.
 - `snap` flag on `MeshDraw` to skip interpolation for intentional jumps.
