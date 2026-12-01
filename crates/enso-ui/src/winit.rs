@@ -32,13 +32,20 @@
 //!   the shared clock when it arrives.
 //! - **Finding the outboxes:** a module listed *after* `winit` calls
 //!   [`find`] in its `configure` and connects to the outboxes it wants.
-//! - **The window itself** is offered to other modules as an
-//!   [`enso_engine::window::NativeWindowProvider`] service
-//!   ([`Configure::provide`]): the `render` module (enso-visual) draws into
-//!   it through its native handles, without either crate depending on
-//!   the other.
-//! - No window system (a server, a test thread): `configure` fails, the
-//!   module is left out and the rest of the engine runs as before.
+//! - **The window itself** reaches other modules through the **startup
+//!   workstream**: this module's startup block outputs it, tagged
+//!   [`enso_engine::window::WINDOW`]; the `render` module (enso-visual)
+//!   requests that tag and draws into it through its native handles,
+//!   without either crate depending on the other.
+//! - **Startup happens inside the event loop:** winit opens windows only
+//!   once its loop runs, so the loop opens the window in `resumed` and then
+//!   starts the engine ([`Host::startup`]): the startup workstream runs
+//!   right there, on the main thread (where macOS wants GPU surfaces made
+//!   too). If anything fails, the loop ends and the engine shuts down.
+//! - **Shutdown also happens inside it** (`exiting`), so the window still
+//!   exists while the shutdown workstream runs.
+//! - No window system (a server, a test thread): `configure` fails, and
+//!   the engine doesn't run.
 //! - The window is empty until a visual module draws into it.
 
 use std::{
@@ -58,7 +65,7 @@ use ::winit::{
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
-use enso_block::{Block, Child, Engine, Inbox, Io, MailSender, Outbox, Ports, Workstream, WorkstreamId};
+use enso_block::{Block, Child, Engine, Inbox, Io, MailSender, Out, Outbox, Ports, Workstream, WorkstreamId};
 use enso_core::{
     Clock, InputEvent, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerEventKind, ScrollDelta, TextEvent,
     Timestamp, WindowEvent, WindowEventKind,
@@ -68,7 +75,7 @@ use serde::Deserialize;
 use enso_engine::{
     Configure, Context, Host, HostLoop, Module, ModuleError, Tick,
     window::{
-        NativeWindow, NativeWindowProvider,
+        NativeWindow, WINDOW, WindowPort,
         raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle},
     },
 };
@@ -213,15 +220,27 @@ impl NativeWindow for SharedWindow {
     }
 }
 
-/// The [`NativeWindowProvider`] service: empty until the event loop opens
-/// the window.
-#[derive(Default)]
-struct WindowSlot(OnceLock<Arc<SharedWindow>>);
+/// Where the event loop puts the window once it's open, for the startup
+/// block to hand on. A `OnceLock`: set once, then read from anywhere.
+type WindowSlot = OnceLock<Arc<SharedWindow>>;
 
-impl NativeWindowProvider for WindowSlot {
-    fn window(&self) -> Option<Arc<dyn NativeWindow>> {
-        // `Arc<SharedWindow>` → `Arc<dyn NativeWindow>`: an unsizing coercion.
-        self.0.get().map(|w| w.clone() as Arc<dyn NativeWindow>)
+/// This module's startup block: outputs the window the event loop opened
+/// (it runs right after), tagged [`WINDOW`] for other modules' startup
+/// blocks. No window: the module fails, and the engine doesn't run.
+#[derive(Ports)]
+struct OpenWindow {
+    slot: Arc<WindowSlot>,
+    #[output(provides = WINDOW)]
+    window: Out<WindowPort>,
+}
+
+impl Block for OpenWindow {
+    fn process(&mut self, io: &Io) {
+        match self.slot.get() {
+            // `Arc<SharedWindow>` → `Arc<dyn NativeWindow>`: an unsizing coercion.
+            Some(window) => *io.write(self.window) = Some(window.clone() as Arc<dyn NativeWindow>),
+            None => io.fail("the window couldn't be opened"),
+        }
     }
 }
 
@@ -277,11 +296,7 @@ impl Module for WinitModule {
         self.attributes = Some(attributes);
         self.clock = cx.clock();
         drop(engine);
-        // A second window module still opens its window; it just isn't the
-        // one renderers find.
-        if let Err(err) = cx.provide::<dyn NativeWindowProvider>(self.slot.clone()) {
-            log::warn!("winit: {err}; this window isn't offered to other modules");
-        }
+        cx.add_startup(OpenWindow { slot: self.slot.clone(), window: Out::default() });
         Ok(())
     }
 
@@ -298,6 +313,7 @@ impl Module for WinitModule {
         let app = App {
             attributes: self.attributes.take()?,
             window: None,
+            started: false,
             slot: self.slot.clone(),
             runner: self.runner.take()?,
             sender: self.sender.take()?,
@@ -344,6 +360,8 @@ impl HostLoop for WinitLoop {
 struct App {
     attributes: WindowAttributes,
     window: Option<Arc<SharedWindow>>,
+    /// The engine was started (resumed can come again, e.g. on mobile).
+    started: bool,
     slot: Arc<WindowSlot>,
     runner: Workstream,
     sender: MailSender<InputEvent>,
@@ -380,7 +398,7 @@ struct Handler<'a, 'h> {
 
 impl ApplicationHandler for Handler<'_, '_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.app.window.is_some() {
+        if self.app.started {
             return;
         }
         match event_loop.create_window(self.app.attributes.clone()) {
@@ -399,11 +417,25 @@ impl ApplicationHandler for Handler<'_, '_> {
                 let shared = Arc::new(SharedWindow { window, size: AtomicU64::new(0) });
                 shared.set_size(size.width, size.height);
                 // Only the first window is ever set (resumed returns early above).
-                let _ = self.app.slot.0.set(shared.clone());
+                let _ = self.app.slot.set(shared.clone());
                 self.app.window = Some(shared);
             }
-            Err(err) => log::error!("winit: no window ({err}); input isn't forwarded"),
+            Err(err) => log::error!("winit: no window ({err})"),
         }
+        // Window or not, start the engine now: the startup workstream runs
+        // here (its window block fails if there's none).
+        if !self.app.started {
+            self.app.started = true;
+            if !self.host.startup() {
+                self.host.stop();
+                event_loop.exit();
+            }
+        }
+    }
+
+    /// Shut down while the window still exists (the loop is ending).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.host.shut_down();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window: WindowId, event: WinitEvent) {

@@ -483,6 +483,22 @@ cross workstreams. Why: blocks deep in a tree get per-step values (`dt`)
 and mailboxes (MIDI in) without plumbing them through every composite.
 See blocks.md decisions 30–31 and §5a.
 
+**2026-12-01: startup and shutdown workstreams replace services.**
+(Owner.) Modules add blocks to a startup and a shutdown workstream; the
+runtime puts each module's under one root, so they link by tag and run in
+dependency order (winit provides `WINDOW`; render requests it and opens
+the GPU). Startup runs once on the program's entry thread (inside the
+host loop once it's ready: winit opens windows only there, macOS wants
+surfaces on the main thread); results reach running workstreams by mail,
+by tag; workstream threads start only after startup. Shutdown runs after
+every thread has stopped, before modules' `stop`. **Any module failure
+(create, configure, start, tags, a failing startup block) skips the main
+loop and goes straight to shutdown**, replacing "failures are contained".
+`Configure::provide`/`Context::query` and `NativeWindowProvider` are
+removed. Why: dependencies between modules become data the scheduler
+orders, not polling in `update`; a half-started show is worse than one
+that says why it didn't start. See engine.md §3.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

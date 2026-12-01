@@ -1,14 +1,15 @@
-//! The native window, as an interface between modules: the module that
-//! opens a window (enso-ui's `winit`) [provides](crate::Configure::provide)
-//! a [`NativeWindowProvider`]; a module that draws into it (enso-visual's
-//! `render`) [queries](crate::Context::query) it. Neither depends on the
-//! other, and the renderer never sees winit.
+//! The native window, as something modules hand each other: the module
+//! that opens a window (enso-ui's `winit`) adds a startup block whose
+//! output provides [`WINDOW`]; a module that draws into it (enso-visual's
+//! `render`) adds a startup block whose input requests it. Neither depends
+//! on the other, and the renderer never sees winit.
 //!
 //! The handles are [`raw_window_handle`]'s, the crate winit, wgpu and
 //! every other Rust window or graphics library share for exactly this.
 
 use std::sync::Arc;
 
+use enso_block::Tag;
 pub use raw_window_handle;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -20,10 +21,9 @@ pub trait NativeWindow: HasWindowHandle + HasDisplayHandle + Send + Sync {
     fn size(&self) -> (u32, u32);
 }
 
-/// Hands out the window once it exists: window systems create windows
-/// only after their event loop starts, which is after modules are
-/// configured.
-pub trait NativeWindowProvider: Send + Sync {
-    /// `None` until the window is open.
-    fn window(&self) -> Option<Arc<dyn NativeWindow>>;
-}
+/// What the [`WINDOW`] port carries: the open window, or `None` if it
+/// couldn't be opened.
+pub type WindowPort = Option<Arc<dyn NativeWindow>>;
+
+/// The tag of the startup output holding the window.
+pub const WINDOW: Tag<WindowPort> = Tag::named("enso_engine::window");

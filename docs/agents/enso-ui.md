@@ -42,10 +42,14 @@ enso-protocol and builds for WebAssembly.
   arrived or `rate` is due, runs `host.update()` at the engine's rate,
   sleeps with `WaitUntil`. Close → step, one last update, stop.
   `find(&engine)` returns the outboxes (by root type) for modules
-  configured later. The window is also provided as a
-  `dyn NativeWindowProvider` service (`WindowSlot`, a `OnceLock` set in
-  `resumed`; `SharedWindow` keeps the size in one `AtomicU64`, updated
-  on `Resized`, so the render thread never asks winit). Example: `cargo run -p enso-ui --example
+  configured later. The window reaches other modules through the
+  startup workstream: `resumed` opens it into a `OnceLock` slot and then
+  calls `host.startup()`, which runs the startup block `OpenWindow` (it
+  outputs the window, tag `enso_engine::window::WINDOW`, or fails if
+  there's none); `false` → stop and exit the loop. `exiting` calls
+  `host.shut_down()`, so the window exists during shutdown.
+  `SharedWindow` keeps the size in one `AtomicU64`, updated on
+  `Resized`, so the render thread never asks winit. Example: `cargo run -p enso-ui --example
   input_monitor`. `KeyEvent` can't be built outside winit, so the
   keyboard path is tested by hand only.
 - `graph_view.rs`: `GraphView`, a read-only view of the block engine's

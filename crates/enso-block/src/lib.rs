@@ -82,4 +82,4 @@ pub use merge::{Events, Merge, MergeMode, Stamped};
 pub use snapshot::{
     BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, TagSnapshot, WorkstreamSnapshot,
 };
-pub use workstream::{AccessError, BuildOptions, Io, Receive, ValuePort, Workstream};
+pub use workstream::{AccessError, BlockFailure, BuildOptions, Io, Receive, ValuePort, Workstream};

@@ -52,6 +52,8 @@ pub struct Workstream {
     control: Option<Control>,
     steps: u64,
     disabled: Vec<u32>,
+    /// Why each switched-off block stopped: (block, message).
+    failures: Vec<(u32, String)>,
 }
 
 impl Workstream {
@@ -76,7 +78,15 @@ impl Workstream {
         let id = options.id.unwrap_or_else(BlockId::random);
         let root_type = std::any::type_name::<R>();
         let (control, graph, targets, queues) = Control::new(Box::new(root), root_type, id, options.realtime)?;
-        Ok(Self { graph, targets, queues, control: Some(control), steps: 0, disabled: Vec::new() })
+        Ok(Self {
+            graph,
+            targets,
+            queues,
+            control: Some(control),
+            steps: 0,
+            disabled: Vec::new(),
+            failures: Vec::new(),
+        })
     }
 
     /// Replace the tree with one built from `root`, keeping what can be
@@ -126,6 +136,7 @@ impl Workstream {
             }
 
             let Some(routine) = graph.blocks[block].as_mut() else { continue };
+            let failure = RefCell::new(None);
             let io = Io {
                 block: block as u32,
                 slots: &graph.slots,
@@ -136,10 +147,16 @@ impl Workstream {
                 budget: &graph.budget,
                 step: self.steps,
                 context,
+                failure: &failure,
             };
-            if catch_unwind(AssertUnwindSafe(|| routine.process(&io))).is_err() {
+            let failed = match catch_unwind(AssertUnwindSafe(|| routine.process(&io))) {
+                Ok(()) => failure.into_inner(),
+                Err(payload) => Some(panic_message(&*payload)),
+            };
+            if let Some(message) = failed {
                 graph.blocks[block] = None;
                 self.disabled.push(block as u32);
+                self.failures.push((block as u32, message));
             }
         }
         self.steps += 1;
@@ -178,6 +195,7 @@ impl Workstream {
                     std::mem::swap(&mut self.graph, &mut swap.graph);
                     std::mem::swap(&mut self.targets, &mut swap.targets);
                     self.disabled.clear();
+                    self.failures.clear();
                     Garbage::Swap(swap)
                 }
                 Command::Targets(mut targets) => {
@@ -310,6 +328,19 @@ impl Workstream {
         self.disabled.iter().filter_map(|&b| Some(layout.blocks.get(b as usize)?.as_ref()?.path.as_str()))
     }
 
+    /// Blocks switched off since the last rebuild, and why: what they
+    /// passed to [`Io::fail`], or their panic's message.
+    pub fn failures(&self) -> Vec<BlockFailure> {
+        let layout = &self.graph.layout;
+        self.failures
+            .iter()
+            .map(|(block, message)| BlockFailure {
+                path: layout.blocks.get(*block as usize).and_then(Option::as_ref).map_or_else(String::new, |b| b.path.clone()),
+                message: message.clone(),
+            })
+            .collect()
+    }
+
     fn value<T: 'static>(&self, port: usize) -> Ref<'_, T> {
         let slot = &self.graph.slots[self.graph.port_slot[port] as usize];
         Ref::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("type checked"))
@@ -337,6 +368,29 @@ pub(crate) fn unresolved(layout: &crate::graph::Layout, port: usize, prefix: &st
         path: crate::build::join(prefix, &info.path),
         tag: info.requests.map_or("", |t| t.name),
     }
+}
+
+/// A block that failed while stepping: see [`Workstream::failures`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockFailure {
+    /// The block's labels from the root (`""` for the root).
+    pub path: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for BlockFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.path, self.message)
+    }
+}
+
+/// A panic's message, if it carried one (`panic!("...")` does).
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .map_or_else(|| "panicked".to_owned(), |m| format!("panicked: {m}"))
 }
 
 /// Handles whose value can be read from outside: [`In`] and [`Out`].
@@ -380,6 +434,7 @@ pub struct Io<'a> {
     budget: &'a [Cell<usize>],
     step: u64,
     context: &'a dyn Any,
+    failure: &'a RefCell<Option<String>>,
 }
 
 impl Io<'_> {
@@ -432,6 +487,15 @@ impl Io<'_> {
     /// it's a `C`. Audio blocks read an `AudioContext` here.
     pub fn context<C: 'static>(&self) -> Option<&C> {
         self.context.downcast_ref::<C>()
+    }
+
+    /// Report that this block can't do its job (no window to draw into, no
+    /// GPU): once `process` returns, the block is switched off like one
+    /// that panicked, and `message` is listed by
+    /// [`Workstream::failures`]. For blocks that run once at startup more
+    /// than for running ones. Allocates: not on real-time workstreams.
+    pub fn fail(&self, message: impl Into<String>) {
+        *self.failure.borrow_mut() = Some(message.into());
     }
 
     /// Panics (and so switches the block off) on another block's

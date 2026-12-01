@@ -1,26 +1,31 @@
-//! The `render` engine module, without a real window: it needs a window
-//! service, and idles until a window opens. (Drawing into a window is
-//! checked by running a project; see docs/agents/enso-visual.md.)
+//! The `render` engine module, without a real window: its startup block
+//! needs one, so without it startup fails and the engine never runs.
+//! (Drawing into a window is checked by running a project; see
+//! docs/agents/enso-visual.md.)
 
-use std::{sync::Arc, time::Duration};
-
+use enso_block::{Block, Io, Out, Ports};
 use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Settings,
-    window::{NativeWindow, NativeWindowProvider},
+    window::{WINDOW, WindowPort},
 };
 
-/// A window module whose window never opens.
-struct NoWindowYet;
+/// A window module whose window couldn't be opened: its startup block
+/// provides `WINDOW` but leaves it `None` (without failing itself).
+struct NoWindow;
 
-impl NativeWindowProvider for NoWindowYet {
-    fn window(&self) -> Option<Arc<dyn NativeWindow>> {
-        None
-    }
+#[derive(Ports, Default)]
+struct EmptyWindow {
+    #[output(provides = WINDOW)]
+    window: Out<WindowPort>,
 }
 
-impl Module for NoWindowYet {
+impl Block for EmptyWindow {
+    fn process(&mut self, _io: &Io) {}
+}
+
+impl Module for NoWindow {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        cx.provide::<dyn NativeWindowProvider>(Arc::new(NoWindowYet))?;
+        cx.add_startup(EmptyWindow::default());
         Ok(())
     }
 }
@@ -41,7 +46,7 @@ fn project(modules: &[(&str, &str)]) -> Project {
 fn registry() -> Registry {
     let mut registry = Registry::new();
     enso_visual::register(&mut registry);
-    registry.add("window", |_| Ok(Box::new(NoWindowYet)));
+    registry.add("window", |_| Ok(Box::new(NoWindow)));
     registry
 }
 
@@ -52,27 +57,27 @@ fn registered_as_render() {
     assert_eq!(registry.kinds().collect::<Vec<_>>(), ["render"]);
 }
 
-#[test]
-fn without_a_window_module_render_is_left_out() {
-    // Listed before the window: in configure it can't see it yet.
-    let runtime = Runtime::start(project(&[("render", ""), ("window", "")]), &registry());
+fn assert_no_window(runtime: &mut Runtime) {
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(!runtime.startup(), "startup should fail without a window");
     assert_eq!(runtime.failed().len(), 1, "{:?}", runtime.failed());
     assert_eq!(runtime.failed()[0].module, "render");
     assert!(runtime.failed()[0].error.contains("no window to draw into"), "{:?}", runtime.failed());
-    assert_eq!(runtime.modules().collect::<Vec<_>>(), ["window"]);
+    // The render thread never started.
+    assert_eq!(runtime.threads().count(), 0);
 }
 
 #[test]
-fn idles_until_the_window_opens() {
-    let mut runtime = Runtime::start(project(&[("window", ""), ("render", "rate = 200.0")]), &registry());
-    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
-    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["render"]);
-    // Host updates ask for the window; steps run with nothing to draw into.
-    for _ in 0..5 {
-        runtime.update();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    drop(runtime); // joins the render thread: it didn't panic
+fn without_a_window_module_startup_fails() {
+    // Order doesn't matter any more: the tag links whatever is listed.
+    let mut runtime = Runtime::start(project(&[("render", "")]), &registry());
+    assert_no_window(&mut runtime);
+}
+
+#[test]
+fn without_an_open_window_startup_fails() {
+    let mut runtime = Runtime::start(project(&[("render", ""), ("window", "")]), &registry());
+    assert_no_window(&mut runtime);
 }
 
 #[test]

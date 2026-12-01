@@ -115,8 +115,9 @@ fn the_template_module_runs() {
 
     let mut registry = Registry::builtin();
     pulse::register(&mut registry);
-    let runtime = Runtime::start(Project::load(&dir).unwrap(), &registry);
+    let mut runtime = Runtime::start(Project::load(&dir).unwrap(), &registry);
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(runtime.startup());
     assert_eq!(runtime.threads().collect::<Vec<_>>(), ["pulse"]);
 
     // Listen to its level outbox by ID, as a tool would (the runner is on

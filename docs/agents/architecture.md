@@ -68,10 +68,11 @@ reload is via `notify`. Feature flags gate formats (`image` with
 
 ## Windowing
 
-In an engine, the `winit` module (enso-ui) owns the window and offers it
-as an `enso_engine::window::NativeWindowProvider` service; the `render`
-module (enso-visual) creates the `wgpu::Surface` from its raw handles and
-renders on the `render` workstream's thread. Neither crate depends on the
+In an engine, the `winit` module (enso-ui) owns the window; its startup
+block outputs it, tagged `enso_engine::window::WINDOW`. The `render`
+module's (enso-visual) startup block requests that tag, creates the
+`wgpu::Surface` and the GPU on the entry thread, and mails them to the
+`render` workstream, which renders on its own thread. Neither crate depends on the
 other. The standalone `enso` app and the examples still own winit and
 the surface themselves. Expected later: an output window (projector) plus
 a control window (egui), sharing one GPU.

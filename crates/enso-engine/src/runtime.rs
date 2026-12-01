@@ -1,10 +1,19 @@
 //! [`Runtime`]: creates a project's modules, lets them configure the
-//! shared block engine, runs each scheduled workstream on its own thread,
-//! and keeps the host side going (module updates, freeing swapped-out
-//! graphs, publishing the graph to VS Code).
+//! shared block engine, runs the startup workstream on the entry thread,
+//! then each scheduled workstream on its own thread, keeps the host side
+//! going (module updates, freeing swapped-out graphs, publishing the graph
+//! to VS Code), and at the end stops the threads and runs the shutdown
+//! workstream.
+//!
+//! ```text
+//!  start:  create → configure → start modules → build startup/shutdown workstreams
+//!  run:    startup (entry thread) ──ok──▶ threads ─▶ main loop ─┐
+//!            │ any failure                                     │
+//!            └──────────────────────────────▶ halt + join threads ─▶ shutdown ─▶ stop modules
+//! ```
 
 use std::{
-    cell::RefCell,
+    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -13,14 +22,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enso_block::{Engine, Workstream};
+use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, Workstream};
 use enso_core::{Clock, Timestamp};
 use enso_vscode::{ClientOptions, RemoteClient};
 
 use crate::{
-    Configure, Context, HostLoop, Module, Project, Registry, Schedule, Services,
-    module::{Scheduled, lock},
+    Configure, Context, HostLoop, Module, Project, Registry, Schedule,
+    module::{PhaseBlock, Scheduled, lock},
 };
+
+/// The labels of the two phase workstreams, in the engine (and VS Code).
+pub const STARTUP: &str = "startup";
+pub const SHUTDOWN: &str = "shutdown";
 
 /// What every step of a thread-scheduled workstream gets as its context
 /// (`io.context::<Tick>()`).
@@ -34,12 +47,18 @@ pub struct Tick {
     pub time: Timestamp,
 }
 
-/// A module that couldn't be created, configured or started (and was left
-/// out).
+/// A module that couldn't be created, configured, started or start up
+/// (or a problem of the engine's own, reported as module `"engine"`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleFailure {
     pub module: String,
     pub error: String,
+}
+
+impl std::fmt::Display for ModuleFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "module {:?}: {}", self.module, self.error)
+    }
 }
 
 struct Instance {
@@ -67,17 +86,53 @@ impl StopHandle {
     }
 }
 
-/// A running engine. Dropping it stops the threads.
+/// The root of a phase workstream (startup or shutdown): one child per
+/// block a module added, labelled with the module's name. Children find
+/// each other by tag; the root links nothing itself.
+#[derive(Ports)]
+struct PhaseRoot {
+    blocks: Vec<PhaseBlock>,
+}
+
+impl Block for PhaseRoot {
+    fn register(&mut self, r: &mut Registrar) {
+        // The key is the module's name, numbered if it added several, so
+        // block IDs are the same on every run.
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for PhaseBlock { module, block, type_name } in std::mem::take(&mut self.blocks) {
+            let n = count.entry(module.clone()).or_default();
+            let key = if *n == 0 { Key::named(&module) } else { Key::named(&format!("{module}#{n}")) };
+            *n += 1;
+            r.child_boxed(Spec::new(key, module), block, type_name);
+        }
+    }
+}
+
+/// Where a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Modules started; startup hasn't run.
+    Ready,
+    /// Startup ran and the threads are going.
+    Running,
+    /// Startup failed (or something before it did): no main loop.
+    Failed,
+    /// Threads stopped, shutdown ran, modules stopped.
+    Down,
+}
+
+/// A running engine. Dropping it shuts it down (see [`shut_down`](Self::shut_down)).
 pub struct Runtime {
     project: Project,
     clock: Clock,
     engine: Arc<Mutex<Engine>>,
-    /// What modules provide each other. Dropped with the runtime, on the
-    /// host thread, after `Drop` joined the workstream threads: a service
-    /// (the window) outlives the workstreams using it.
-    services: RefCell<Services>,
     modules: Vec<Instance>,
     failed: Vec<ModuleFailure>,
+    /// Workstreams waiting for their threads (until startup succeeded).
+    scheduled: Vec<Scheduled>,
+    startup: Option<Workstream>,
+    shutdown: Option<Workstream>,
+    stage: Stage,
     workers: Vec<Worker>,
     /// Tells the workstream threads to finish (set at shutdown).
     halt: Arc<AtomicBool>,
@@ -91,137 +146,190 @@ pub struct Runtime {
 
 impl Runtime {
     /// Create the project's modules (from `registry`), configure them in
-    /// order, start the workstream threads, then start the modules. Module
-    /// failures are logged and listed in [`failed`](Self::failed); the
-    /// rest runs.
+    /// order, start them, and build the startup and shutdown workstreams
+    /// from the blocks they added. Nothing steps yet: [`run`](Self::run)
+    /// (or [`startup`](Self::startup)) does. Failures are logged and listed
+    /// in [`failed`](Self::failed); with any, the engine won't run, only
+    /// shut down.
     pub fn start(project: Project, registry: &Registry) -> Self {
-        let clock = Clock::new();
-        let engine = Arc::new(Mutex::new(Engine::new()));
-        let services = RefCell::new(Services::new());
-        let mut failed = Vec::new();
-        let mut fail = |module: &str, phase: &str, error: String| {
-            log::error!("module {module:?} failed to {phase}: {error}");
-            failed.push(ModuleFailure { module: module.to_owned(), error: format!("{phase}: {error}") });
+        let mut runtime = Self {
+            vscode: project.vscode_address().map(|address| {
+                RemoteClient::with_options(address, ClientOptions { app: project.name().to_owned(), ..Default::default() })
+            }),
+            project,
+            clock: Clock::new(),
+            engine: Arc::new(Mutex::new(Engine::new())),
+            modules: Vec::new(),
+            failed: Vec::new(),
+            scheduled: Vec::new(),
+            startup: None,
+            shutdown: None,
+            stage: Stage::Ready,
+            workers: Vec::new(),
+            halt: Arc::new(AtomicBool::new(false)),
+            stop: StopHandle::default(),
+            published: None,
+            host_loop: None,
         };
 
-        let mut modules = Vec::new();
-        let mut scheduled: Vec<Scheduled> = Vec::new();
-        for config in &project.engine().modules {
+        let (mut startup, mut shutdown) = (Vec::new(), Vec::new());
+        let configs = runtime.project.engine().modules.clone();
+        for config in &configs {
             let mut module = match registry.create(&config.kind, &config.settings) {
                 Ok(module) => module,
                 Err(err) => {
-                    fail(&config.name, "be created", err.to_string());
+                    runtime.fail(&config.name, "be created", err.to_string());
                     continue;
                 }
             };
             let mut cx = Configure {
-                context: Context { name: &config.name, project: &project, clock, engine: &engine, services: &services },
+                context: runtime.context(&config.name),
                 scheduled: Vec::new(),
+                startup: Vec::new(),
+                shutdown: Vec::new(),
             };
-            match module.configure(&mut cx) {
+            let result = module.configure(&mut cx);
+            let Configure { scheduled, startup: mut ups, shutdown: mut downs, .. } = cx;
+            match result {
                 Ok(()) => {
-                    scheduled.append(&mut cx.scheduled);
-                    modules.push(Instance { name: config.name.clone(), module });
+                    runtime.scheduled.extend(scheduled);
+                    startup.append(&mut ups);
+                    shutdown.append(&mut downs);
+                    runtime.modules.push(Instance { name: config.name.clone(), module });
                 }
                 // Its workstreams stay in the engine (visible when
                 // inspecting) but nothing steps them.
-                Err(err) => fail(&config.name, "configure", err.to_string()),
+                Err(err) => runtime.fail(&config.name, "configure", err.to_string()),
             }
         }
 
-        // Every workstream is in: report how linking by tag across them went
-        // (blocks.md §5a). Errors are logged like a module's; the rest runs.
-        {
-            let engine = lock(&engine);
-            if let Err(err) = engine.check_tags() {
-                fail("engine", "link by tag", err.to_string());
-            }
-            for warning in engine.unresolved_tags() {
-                log::warn!("{warning}");
-            }
-        }
-
-        let halt = Arc::new(AtomicBool::new(false));
-        let mut workers = Vec::new();
-        for s in scheduled {
-            let Some(workstream) = lock(&engine).take(s.id) else {
-                fail(
-                    &s.module,
-                    "start",
-                    format!("workstream {:?} was taken out of the engine before it could start", s.label),
-                );
-                continue;
-            };
-            let Schedule::Thread { rate } = s.schedule;
-            let name = format!("enso:{}/{}", s.module, s.label);
-            let halt = halt.clone();
-            match thread::Builder::new().name(name).spawn(move || step_at(workstream, rate, clock, &halt)) {
-                Ok(handle) => workers.push(Worker { label: s.label, handle }),
-                Err(err) => fail(&s.module, "start", format!("no thread for {:?}: {err}", s.label)),
-            }
-        }
-
-        let mut started = Vec::new();
+        let mut modules = std::mem::take(&mut runtime.modules);
         let mut host_loop: Option<(String, Box<dyn HostLoop>)> = None;
-        for mut instance in modules {
-            let mut cx = Context { name: &instance.name, project: &project, clock, engine: &engine, services: &services };
+        modules.retain_mut(|instance| {
+            let mut cx = runtime.context(&instance.name);
             if let Err(err) = instance.module.start(&mut cx) {
-                fail(&instance.name, "start", err.to_string());
-                continue;
+                runtime.fail(&instance.name, "start", err.to_string());
+                return false;
             }
             if let Some(main) = instance.module.host_loop() {
                 if let Some((owner, _)) = &host_loop {
                     let error = format!("it needs the host thread's loop, which {owner:?} already runs");
-                    fail(&instance.name, "start", error);
+                    runtime.fail(&instance.name, "start", error);
                     instance.module.stop();
-                    continue;
+                    return false;
                 }
                 host_loop = Some((instance.name.clone(), main));
             }
-            started.push(instance);
+            true
+        });
+        runtime.modules = modules;
+        runtime.host_loop = host_loop.map(|(_, main)| main);
+
+        // The phase workstreams go into the engine (so their mail links by
+        // tag, and VS Code shows them), then back out: the entry thread
+        // steps them.
+        runtime.startup = runtime.phase(STARTUP, startup);
+        runtime.shutdown = runtime.phase(SHUTDOWN, shutdown);
+
+        // Every workstream is in: report how linking by tag across them
+        // went (blocks.md §5a).
+        let (check, unresolved) = {
+            let engine = lock(&runtime.engine);
+            (engine.check_tags(), engine.unresolved_tags())
+        };
+        if let Err(err) = check {
+            runtime.fail("engine", "link by tag", err.to_string());
+        }
+        for warning in unresolved {
+            log::warn!("{warning}");
+        }
+        if !runtime.failed.is_empty() {
+            runtime.stage = Stage::Failed;
+        }
+        runtime
+    }
+
+    /// Build a phase workstream from `blocks` (none: no workstream).
+    fn phase(&mut self, label: &str, blocks: Vec<PhaseBlock>) -> Option<Workstream> {
+        if blocks.is_empty() {
+            return None;
+        }
+        let workstream = match Workstream::build(PhaseRoot { blocks }) {
+            Ok(workstream) => workstream,
+            Err(err) => {
+                self.fail("engine", &format!("build the {label} workstream"), err.to_string());
+                return None;
+            }
+        };
+        let mut engine = lock(&self.engine);
+        let id = engine.add(label, workstream);
+        engine.take(id)
+    }
+
+    /// Run the startup workstream, once, on this thread (the program's
+    /// entry thread), then start the workstream threads. Returns whether
+    /// the engine is running: `false` if anything failed, now or before
+    /// (see [`failed`](Self::failed)); the main loop mustn't run then.
+    /// [`run`](Self::run) calls it, or a [`HostLoop`] through
+    /// [`Host::startup`] once it's ready. Later calls just answer.
+    pub fn startup(&mut self) -> bool {
+        if self.stage != Stage::Ready {
+            return self.stage == Stage::Running;
+        }
+        if let Some(startup) = &mut self.startup {
+            startup.step();
+            let failures = startup.failures();
+            for failure in failures {
+                // The root's children are labelled with their modules' names.
+                let module = failure.path.split('/').next().unwrap_or_default().to_owned();
+                let module = if module.is_empty() { "engine".to_owned() } else { module };
+                self.fail(&module, "start up", format!("{}: {}", failure.path, failure.message));
+            }
+        }
+        lock(&self.engine).collect_garbage();
+        if !self.failed.is_empty() {
+            self.stage = Stage::Failed;
+            return false;
         }
 
-        let vscode = project.vscode_address().map(|address| {
-            RemoteClient::with_options(address, ClientOptions { app: project.name().to_owned(), ..Default::default() })
-        });
-        let runtime = Self {
-            project,
-            clock,
-            engine,
-            services,
-            modules: started,
-            failed,
-            workers,
-            halt,
-            stop: StopHandle::default(),
-            vscode,
-            published: None,
-            host_loop: host_loop.map(|(_, main)| main),
-        };
+        for s in std::mem::take(&mut self.scheduled) {
+            let Some(workstream) = lock(&self.engine).take(s.id) else {
+                let error = format!("workstream {:?} was taken out of the engine before it could start", s.label);
+                self.fail(&s.module, "start", error);
+                continue;
+            };
+            let Schedule::Thread { rate } = s.schedule;
+            let name = format!("enso:{}/{}", s.module, s.label);
+            let (halt, clock) = (self.halt.clone(), self.clock);
+            match thread::Builder::new().name(name).spawn(move || step_at(workstream, rate, clock, &halt)) {
+                Ok(handle) => self.workers.push(Worker { label: s.label, handle }),
+                Err(err) => self.fail(&s.module, "start", format!("no thread for {:?}: {err}", s.label)),
+            }
+        }
+        if !self.failed.is_empty() {
+            self.stage = Stage::Failed;
+            return false;
+        }
+        self.stage = Stage::Running;
         log::info!(
             "{}: {} module(s) running, {} workstream thread(s): {}",
-            runtime.project.name(),
-            runtime.modules.len(),
-            runtime.workers.len(),
-            runtime.workers.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", ")
+            self.project.name(),
+            self.modules.len(),
+            self.workers.len(),
+            self.workers.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", ")
         );
-        runtime
+        true
     }
 
     /// One round of host work: module updates, freeing what workstreams
     /// swapped out, and sending the graph to VS Code if it changed.
     pub fn update(&mut self) {
-        for instance in &mut self.modules {
-            let mut cx =
-                Context {
-                name: &instance.name,
-                project: &self.project,
-                clock: self.clock,
-                engine: &self.engine,
-                services: &self.services,
-            };
+        let mut modules = std::mem::take(&mut self.modules);
+        for instance in &mut modules {
+            let mut cx = self.context(&instance.name);
             instance.module.update(&mut cx);
         }
+        self.modules = modules;
         let mut engine = lock(&self.engine);
         engine.collect_garbage();
         if let Some(vscode) = &self.vscode
@@ -232,24 +340,58 @@ impl Runtime {
         }
     }
 
-    /// Call [`update`](Self::update) at the configured rate until
-    /// [`stop_handle`](Self::stop_handle) is used, then shut down.
+    /// Run the engine on this thread (the program's entry thread) until
+    /// it's stopped, then shut down. Returns every failure (empty: a clean
+    /// run).
     ///
     /// If a module took over the host thread's loop
-    /// ([`Module::host_loop`]), that loop runs instead and calls `update`
-    /// itself; when it returns (the window was closed), the engine shuts
-    /// down.
-    pub fn run(mut self) {
-        if let Some(main) = self.host_loop.take() {
-            main.run(&mut Host { runtime: &mut self });
+    /// ([`Module::host_loop`]), that loop runs and starts the engine
+    /// itself ([`Host::startup`]); when it returns (the window was closed),
+    /// the engine shuts down. Otherwise: [`startup`](Self::startup), then
+    /// [`update`](Self::update) at the configured rate until
+    /// [`stop_handle`](Self::stop_handle) is used. With any failure the
+    /// main loop doesn't run at all: straight to shutdown.
+    pub fn run(mut self) -> Vec<ModuleFailure> {
+        if self.stage == Stage::Ready {
+            if let Some(main) = self.host_loop.take() {
+                main.run(&mut Host { runtime: &mut self });
+            } else if self.startup() {
+                let period = self.update_period();
+                while !self.stop.is_stopped() {
+                    let began = Instant::now();
+                    self.update();
+                    thread::sleep(period.saturating_sub(began.elapsed()));
+                }
+            }
+        }
+        self.shut_down();
+        std::mem::take(&mut self.failed)
+    }
+
+    /// Stop the workstream threads (each finishes its current step), run
+    /// the shutdown workstream on this thread, then stop the modules in
+    /// reverse order. Once; dropping the runtime does it too.
+    pub fn shut_down(&mut self) {
+        if self.stage == Stage::Down {
             return;
         }
-        let period = self.update_period();
-        while !self.stop.is_stopped() {
-            let began = Instant::now();
-            self.update();
-            thread::sleep(period.saturating_sub(began.elapsed()));
+        self.stage = Stage::Down;
+        self.halt.store(true, Ordering::Relaxed);
+        for worker in self.workers.drain(..) {
+            if worker.handle.join().is_err() {
+                log::error!("workstream thread {:?} panicked", worker.label);
+            }
         }
+        if let Some(shutdown) = &mut self.shutdown {
+            shutdown.step();
+            for failure in shutdown.failures() {
+                log::error!("shutdown: {failure}");
+            }
+        }
+        for instance in self.modules.iter_mut().rev() {
+            instance.module.stop();
+        }
+        lock(&self.engine).collect_garbage();
     }
 
     /// How often [`update`](Self::update) should run (`engine.update_rate`).
@@ -279,19 +421,29 @@ impl Runtime {
         &self.engine
     }
 
-    /// Modules left out, and why.
+    /// What failed, and why. Any entry means the engine doesn't run.
     pub fn failed(&self) -> &[ModuleFailure] {
         &self.failed
     }
 
-    /// Names of the running modules, in order.
+    /// Names of the modules that were configured and started, in order.
     pub fn modules(&self) -> impl Iterator<Item = &str> {
         self.modules.iter().map(|m| m.name.as_str())
     }
 
-    /// Labels of the workstreams that have threads.
+    /// Labels of the workstreams that have threads (after
+    /// [`startup`](Self::startup)).
     pub fn threads(&self) -> impl Iterator<Item = &str> {
         self.workers.iter().map(|w| w.label.as_str())
+    }
+
+    fn context<'a>(&'a self, name: &'a str) -> Context<'a> {
+        Context { name, project: &self.project, clock: self.clock, engine: &self.engine }
+    }
+
+    fn fail(&mut self, module: &str, phase: &str, error: String) {
+        log::error!("module {module:?} failed to {phase}: {error}");
+        self.failed.push(ModuleFailure { module: module.to_owned(), error: format!("{phase}: {error}") });
     }
 }
 
@@ -302,6 +454,14 @@ pub struct Host<'a> {
 }
 
 impl Host<'_> {
+    /// Start the engine: run the startup workstream here, then start the
+    /// workstream threads (see [`Runtime::startup`]). Call it once the
+    /// loop is ready (a window loop: once the window is open, or failed to
+    /// open). `false`: something failed; return from the loop.
+    pub fn startup(&mut self) -> bool {
+        self.runtime.startup()
+    }
+
     /// One round of host work: see [`Runtime::update`].
     pub fn update(&mut self) {
         self.runtime.update();
@@ -322,25 +482,21 @@ impl Host<'_> {
         self.runtime.stop.stop();
     }
 
+    /// Shut down now, from inside the loop (see [`Runtime::shut_down`]),
+    /// while the loop's own things (the window) still exist. Otherwise it
+    /// happens after the loop returns.
+    pub fn shut_down(&mut self) {
+        self.runtime.shut_down();
+    }
+
     pub fn clock(&self) -> Clock {
         self.runtime.clock
     }
 }
 
 impl Drop for Runtime {
-    /// Stop the threads (each finishes its current step), then the modules
-    /// (in reverse order).
     fn drop(&mut self) {
-        self.halt.store(true, Ordering::Relaxed);
-        for worker in self.workers.drain(..) {
-            if worker.handle.join().is_err() {
-                log::error!("workstream thread {:?} panicked", worker.label);
-            }
-        }
-        for instance in self.modules.iter_mut().rev() {
-            instance.module.stop();
-        }
-        lock(&self.engine).collect_garbage();
+        self.shut_down();
     }
 }
 

@@ -20,9 +20,11 @@
 //!   a thread. (Later, a thread pool runs the graphs and these threads
 //!   only control them; the audio workstream stays on the device's
 //!   thread.)
-//! - [`Services`]: what modules offer each other by interface (a trait),
-//!   e.g. the window ([`window::NativeWindowProvider`]):
-//!   [`Configure::provide`], [`Context::query`].
+//! - **Startup and shutdown workstreams**: modules add blocks with
+//!   [`Configure::add_startup`] / [`Configure::add_shutdown`]; they find
+//!   each other by tag (e.g. the window: [`window::WINDOW`]) and run once
+//!   on the entry thread, startup before the threads start, shutdown after
+//!   they stop. Any failure skips the main loop.
 //! - [`Registry`]: module kinds by name; [`Registry::builtin`] has
 //!   `audio`. A project's app registers its own and calls [`main`].
 //! - [`Runtime`]: does all of the above and connects to the VS Code
@@ -32,7 +34,6 @@ mod module;
 pub mod modules;
 mod project;
 mod runtime;
-mod services;
 mod template;
 pub mod window;
 
@@ -40,8 +41,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 pub use module::{Configure, Context, HostLoop, Module, ModuleError, Registry, Schedule};
 pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, ProjectError, Settings};
-pub use runtime::{Host, ModuleFailure, Runtime, StopHandle, Tick};
-pub use services::{AlreadyProvided, Services};
+pub use runtime::{Host, ModuleFailure, Runtime, SHUTDOWN, STARTUP, StopHandle, Tick};
 pub use template::{
     CreateError, ENSO_LINK, SOURCE_VAR, create_project, find_enso_source, is_enso_source, link_enso, linked_enso,
 };
@@ -71,10 +71,13 @@ pub fn main(registry: Registry) -> ExitCode {
         }
     };
     log::info!("{}: starting ({})", project.name(), project.root().display());
-    let runtime = Runtime::start(project, &registry);
-    for failure in runtime.failed() {
-        eprintln!("warning: module {:?} isn't running: {}", failure.module, failure.error);
+    let failures = Runtime::start(project, &registry).run();
+    if failures.is_empty() {
+        return ExitCode::SUCCESS;
     }
-    runtime.run();
-    ExitCode::SUCCESS
+    eprintln!("error: the engine didn't run (shut down instead):");
+    for failure in &failures {
+        eprintln!("  {failure}");
+    }
+    ExitCode::FAILURE
 }

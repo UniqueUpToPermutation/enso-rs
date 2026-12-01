@@ -83,12 +83,53 @@ address = "127.0.0.1:7878"     # "off" to not connect; ENSO_VSCODE overrides
 
 ```rust
 pub trait Module {
-    fn configure(&mut self, cx: &mut Configure) -> Result<(), ModuleError>; // add workstreams, link mail
+    fn configure(&mut self, cx: &mut Configure) -> Result<(), ModuleError>; // add workstreams, startup/shutdown blocks
     fn start(&mut self, cx: &mut Context) -> Result<(), ModuleError>;        // devices
     fn update(&mut self, cx: &mut Context);                                  // housekeeping, ~30 Hz
     fn stop(&mut self);
 }
 ```
+
+### Startup and shutdown workstreams (owner, 2026-12-01)
+
+Modules that need something from each other before running (the
+renderer needs the window's native handle to open the GPU) say so with
+**tags**, in two workstreams the runtime builds from what modules add:
+
+```
+ startup workstream (runs once, on the program's entry thread)
+ ├── winit      provides WINDOW: Option<Arc<dyn NativeWindow>>
+ └── render     requests WINDOW → surface, GPU → mails them (by tag) to the render workstream
+```
+
+- `cx.add_startup(block)` / `cx.add_shutdown(block)` in `configure`. The
+  runtime makes one root per phase with a child per module (labelled with
+  the module's name), so modules' blocks link to each other **by tag**
+  (blocks.md §5a) and the block order is the dependency order. This
+  **replaces services** (`provide`/`query`), which are removed.
+- **Startup runs on the program's entry thread** (the host thread),
+  once, after every module is configured and started. If a module owns
+  the host loop (`winit`), the loop steps it (`Host::startup`) once it's
+  ready: winit only opens windows inside its running event loop, and
+  macOS wants surfaces made on the main thread. Otherwise `Runtime::run`
+  steps it first thing.
+- **Results reach running workstreams by mail, by tag** (decision 31):
+  a startup block's outbox requests a tag that a running workstream's
+  inbox provides. Running workstreams are still built in `configure`;
+  **their threads start only after startup succeeded.**
+- **Any failure means no main loop** (owner): a module that can't be
+  created, configured or started, a tag error, or a startup block that
+  fails (`Io::fail`, or a panic) → the main loop isn't launched, threads
+  aren't started, and the runtime goes **straight to shutdown**. (This
+  replaces "failures are contained": a show that starts half-broken is
+  worse than one that says why it didn't start.)
+- **Shutdown runs after every workstream thread has stopped**, on the
+  entry thread, before the modules' `stop` (in reverse order). Shutdown
+  blocks order themselves by tags (e.g. save, then close devices). It
+  runs whether or not startup ran, so its blocks must cope with what
+  doesn't exist (`None` inputs).
+- Each phase's port values are `Option<T>` (ports need a value before
+  they're written): `None` = not available.
 
 - **One shared block `Engine`** (`Arc<Mutex<Engine>>`) for all modules, so
   mailboxes connect across modules and inspection sees everything. Only
@@ -109,17 +150,15 @@ pub trait Module {
   outboxes of the **`ui` workstream**, which it steps as soon as input
   arrives. Listed first in the template so later modules can connect
   (`enso_ui::winit::find`). Closing the window stops the engine.
-- **Failures are contained:** a module that can't be created, configured
-  or started is logged, listed by `Runtime::failed()`, and left out; the
-  others run. A show shouldn't fail to start because the second screen is
-  unplugged.
-- **Services** (owner, 2026-11-30: "a registry of interfaces and a
-  QueryInterface"): a module offers an `Arc<dyn Trait>` with
-  `cx.provide::<dyn Trait>(..)` in configure; later modules find it with
-  `cx.query::<dyn Trait>()`. The trait lives in a crate both depend on.
+- **Failures stop the start** (owner, 2026-12-01; was "contained"): any
+  module failure is logged and listed by `Runtime::failed()`, and the
+  engine goes straight to shutdown (see above).
+- ~~Services~~ (2026-11-30) were replaced by startup blocks and tags
+  (2026-12-01).
 - **Visual: `render`** (enso-visual, 2026-11-30). A `render`
-  workstream on its own thread draws into the window, found as the
-  `winit` module's `NativeWindowProvider` service. For now an empty
+  workstream on its own thread draws into the window. Its startup block
+  requests the `winit` module's `WINDOW` tag, opens the GPU and the
+  surface on the entry thread, and mails them to the render workstream. For now an empty
   scene; next, the sim workstream mails it a `RenderWorld` at the end
   of each step and runs its next step while that one renders, without
   interpolation (blocks.md decision 27, owner 2026-11-30).
@@ -148,9 +187,13 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
   only *control*: decide when a step happens, hand work to the pool, wait.
   The audio workstream keeps its own real-time thread. Blocks don't
   change; `Schedule` grows (e.g. `Pool { rate }`, `MainThread`).
-- **Shutdown:** dropping the `Runtime` halts and joins the threads (each
-  finishes its step), then stops modules in reverse order. Ctrl-C ends
-  the process without that for now (no signal handling yet).
+- **Order of a run:** create and configure modules → start them →
+  startup workstream (entry thread) → workstream threads → main loop →
+  halt and join the threads → shutdown workstream (entry thread) → stop
+  modules in reverse order. A failure anywhere before the main loop skips
+  to the halt. Dropping the `Runtime` without `run` does the same from
+  the halt. Ctrl-C ends the process without that for now (no signal
+  handling yet).
 
 ## 5. The VS Code extension (`tools/enso-vscode`)
 

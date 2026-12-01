@@ -60,7 +60,14 @@ onto blocks.
   part to replace with something `Sync`.
 - `Io` refuses ports of other blocks (panic → block disabled).
 - A panicking `process` is caught: the block is set to `None` and listed by
-  `Workstream::disabled()`; the rest keep running. (Its `Box` is dropped
+  `Workstream::disabled()`; the rest keep running. `Io::fail(message)`
+  does the same without a panic, once `process` returns;
+  `Workstream::failures()` gives each switched-off block's path and
+  message (the panic's message, if any). Used by the engine's startup
+  workstream to fail a module.
+- `Registrar::child_boxed(spec, Box<dyn Block>, type_name)`: a child of
+  a type unknown at compile time (no typed handle; link it by tag). The
+  engine's startup/shutdown roots use it. (Its `Box` is dropped
   on the workstream's thread. Revisit for real-time workstreams.)
 - Composites without a routine are still visited (a no-op call). That's
   cheap; skip them if profiles ever say otherwise.

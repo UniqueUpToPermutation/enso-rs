@@ -19,7 +19,7 @@ behind Rust/Cargo choices briefly when you make them.
 | `crates/enso-block` (+ `enso-block-derive`) | Block platform steps 1–3 and 5a: blocks, ports, interfaces, linking, `Workstream`, `#[derive(Ports)]`, mailboxes, `Engine`, rebuilding while running, linking by tag. Audio runs on it; Begin/Work/End phases, ECS and sim next |
 | `crates/enso-ui` | Working: `winit` engine module (feature `winit`: the window, input forwarded on the `ui` workstream); `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph and block details, builds for WebAssembly); `PropertyInspector` (schema-driven editor for layered settings) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
-| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`, a module may own the host loop), `Services` (modules find each other by interface, e.g. the window), `audio` module, project template + `enso-project` tool |
+| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (startup workstream on the entry thread, then one thread per workstream, shutdown workstream after they stop; any failure skips the main loop; shared block `Engine`; a module may own the host loop), modules hand each other things by tag in startup/shutdown blocks (e.g. the window), `audio` module, project template + `enso-project` tool |
 | `crates/enso-content` | Working (first slice): importers (textures: png/jpg → KTX2 with mips; fonts: ttf/otf → MSDF atlas in KTX2), a block graph per build (defaults → TOML overrides → compile), MD5 manifest so only what changed rebuilds, `enso-content-builder`; at run time the `content` workstream (`Load` blocks) and `content` module |
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
 | `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webviews (WebAssembly) running `GraphView`, the content browser (asset tiles with previews) and a Properties view (the selected block's details, or the content TOML settings in a property inspector) |
@@ -59,8 +59,8 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   `[workspace.dependencies]`.** Member crates use `dep.workspace = true`.
 - **`enso-visual` must not depend on winit** (dev-dependency for examples
   only). Windows and event loops belong to the application; in an
-  engine, the `render` module gets the window as an
-  `enso_engine::window` service.
+  engine, the `render` module gets the window from the startup
+  workstream, by the `enso_engine::window::WINDOW` tag.
 - **`Renderer` is a trait** (`lib.rs`) implemented by `WgpuRenderer`. New
   renderer methods go on the trait first (with docs), then the impl, then
   the fake in `tests/renderer_trait.rs`.

@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use enso_block::{Block, Delivery, InterfaceKind, Io, MailReceiver, Outbox, Ports, Workstream};
+use std::sync::{Arc, Mutex};
+
+use enso_block::{Block, Delivery, In, Inbox, InterfaceKind, Io, MailReceiver, Out, Outbox, Ports, Tag, Workstream};
 use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Schedule, Settings, Tick,
 };
@@ -75,8 +77,11 @@ fn registry(listener: &Listener) -> Registry {
 #[test]
 fn scheduled_workstreams_step_on_their_own_threads() {
     let listener = Listener::default();
-    let runtime = Runtime::start(project(&[("clock", "ticker", "rate = 200.0")]), &registry(&listener));
+    let mut runtime = Runtime::start(project(&[("clock", "ticker", "rate = 200.0")]), &registry(&listener));
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    // Threads start only once startup ran.
+    assert_eq!(runtime.threads().count(), 0);
+    assert!(runtime.startup());
     assert_eq!(runtime.threads().collect::<Vec<_>>(), ["clock"]);
 
     let receiver = listener.lock().unwrap().take().unwrap();
@@ -99,9 +104,9 @@ fn scheduled_workstreams_step_on_their_own_threads() {
 }
 
 #[test]
-fn broken_modules_are_left_out_and_the_rest_runs() {
+fn any_failure_skips_the_main_loop() {
     let listener = Listener::default();
-    let runtime = Runtime::start(
+    let mut runtime = Runtime::start(
         project(&[
             ("nope", "no-such-kind", ""),
             ("bad", "failing", ""),
@@ -115,7 +120,11 @@ fn broken_modules_are_left_out_and_the_rest_runs() {
     assert!(runtime.failed()[0].error.contains("no module kind \"no-such-kind\""));
     assert!(runtime.failed()[2].error.contains("rate must be a positive number"));
     assert_eq!(runtime.modules().collect::<Vec<_>>(), ["ok"]);
-    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["ok"]);
+    // The engine doesn't start: no threads, straight to shutdown.
+    assert!(!runtime.startup());
+    assert_eq!(runtime.threads().count(), 0);
+    let failures = runtime.run();
+    assert_eq!(failures.len(), 3);
 }
 
 #[test]
@@ -126,6 +135,7 @@ fn audio_module_joins_the_shared_engine() {
         &registry(&listener),
     );
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(runtime.startup());
     runtime.update();
     let snapshot = runtime.engine().lock().unwrap().snapshot();
     let labels: Vec<(&str, bool)> = snapshot.workstreams.iter().map(|w| (w.label.as_str(), w.realtime)).collect();
@@ -154,6 +164,10 @@ struct CountingLoop {
 
 impl enso_engine::HostLoop for CountingLoop {
     fn run(self: Box<Self>, host: &mut enso_engine::Host<'_>) {
+        // The loop starts the engine once it's ready.
+        if !host.startup() {
+            return;
+        }
         for _ in 0..self.updates {
             assert!(!host.is_stopped());
             host.update();
@@ -175,92 +189,210 @@ impl Module for LoopModule {
     }
 }
 
-#[test]
-fn a_module_can_run_the_host_loop_but_only_one() {
-    let counted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+fn looper_registry(counted: &Arc<std::sync::atomic::AtomicUsize>) -> Registry {
     let mut registry = Registry::new();
     let c = counted.clone();
     registry.add("looper", move |_| Ok(Box::new(LoopModule { updates: 3, counted: c.clone() })));
-    let runtime = Runtime::start(project(&[("first", "looper", ""), ("second", "looper", "")]), &registry);
+    registry
+}
 
-    // The second can't have the loop too: left out, like any failure.
-    assert_eq!(runtime.modules().collect::<Vec<_>>(), ["first"]);
-    assert_eq!(runtime.failed().len(), 1);
-    assert!(runtime.failed()[0].error.contains("already runs"), "{:?}", runtime.failed());
+#[test]
+fn a_module_can_run_the_host_loop() {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runtime = Runtime::start(project(&[("first", "looper", "")]), &looper_registry(&counted));
     assert!(runtime.has_host_loop());
-
     // `run` hands the thread to the module's loop, whose updates reach the
     // modules, and returns when the loop does.
-    runtime.run();
+    assert!(runtime.run().is_empty());
     assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
 
-
-/// An interface one module provides and another finds (see `Services`).
-trait Answer: Send + Sync {
-    fn answer(&self) -> u32;
+#[test]
+fn only_one_module_can_run_the_host_loop() {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runtime =
+        Runtime::start(project(&[("first", "looper", ""), ("second", "looper", "")]), &looper_registry(&counted));
+    assert_eq!(runtime.modules().collect::<Vec<_>>(), ["first"]);
+    assert_eq!(runtime.failed().len(), 1);
+    assert!(runtime.failed()[0].error.contains("already runs"), "{:?}", runtime.failed());
+    // A failure: the loop never runs.
+    assert_eq!(runtime.run().len(), 1);
+    assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
-struct Provider(u32);
+// ---- startup and shutdown ------------------------------------------------------------
 
-impl Answer for Provider {
-    fn answer(&self) -> u32 {
-        self.0
+const ANSWER: Tag<Option<u32>> = Tag::named("answer");
+const ASKED: Tag<u32> = Tag::named("asked");
+const SAVED: Tag<bool> = Tag::named("saved");
+
+/// What happened, in order, across modules and phases.
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// Startup: provides `ANSWER` (or fails, if `answer` is `None`).
+/// Shutdown: requests `SAVED`, so it runs after whoever saves.
+#[derive(Ports)]
+struct Answering {
+    answer: Option<u32>,
+    log: Log,
+    #[output(provides = ANSWER)]
+    out: Out<Option<u32>>,
+}
+
+impl Block for Answering {
+    fn process(&mut self, io: &Io) {
+        self.log.lock().unwrap().push("answer".into());
+        match self.answer {
+            Some(answer) => *io.write(self.out) = Some(answer),
+            None => io.fail("no answer today"),
+        }
     }
 }
 
-impl Module for Provider {
+#[derive(Ports)]
+struct CloseAfterSave {
+    log: Log,
+    #[input(requests = SAVED)]
+    saved: In<bool>,
+}
+
+impl Block for CloseAfterSave {
+    fn process(&mut self, io: &Io) {
+        self.log.lock().unwrap().push(format!("close (saved: {})", io.read(self.saved)));
+    }
+}
+
+struct Answerer {
+    answer: Option<u32>,
+    log: Log,
+}
+
+impl Module for Answerer {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        cx.provide::<dyn Answer>(std::sync::Arc::new(Provider(self.0)))?;
+        cx.add_startup(Answering { answer: self.answer, log: self.log.clone(), out: Out::default() });
+        cx.add_shutdown(CloseAfterSave { log: self.log.clone(), saved: In::default() });
         Ok(())
     }
 }
 
-/// What an `Asker` found: the answer and who provided it.
-type Found = std::sync::Arc<std::sync::Mutex<Vec<Option<(u32, String)>>>>;
+/// Startup: requests `ANSWER` and mails it (tag `ASKED`) to its running
+/// workstream. Shutdown: provides `SAVED`.
+#[derive(Ports)]
+struct Asking {
+    log: Log,
+    #[input(requests = ANSWER)]
+    answer: In<Option<u32>>,
+    #[outbox(requests = ASKED)]
+    to_running: Outbox<u32>,
+}
 
-/// Records what it found in configure and in start.
-struct Asker(Found);
+impl Block for Asking {
+    fn process(&mut self, io: &Io) {
+        let answer = *io.read(self.answer);
+        self.log.lock().unwrap().push(format!("ask: {answer:?}"));
+        if let Some(answer) = answer {
+            io.send(self.to_running, answer);
+        }
+    }
+}
+
+#[derive(Ports)]
+struct Save {
+    log: Log,
+    #[output(provides = SAVED)]
+    saved: Out<bool>,
+}
+
+impl Block for Save {
+    fn process(&mut self, io: &Io) {
+        self.log.lock().unwrap().push("save".into());
+        *io.write(self.saved) = true;
+    }
+}
+
+/// The running workstream: receives the answer (tag `ASKED`) and logs it.
+#[derive(Ports)]
+struct Running {
+    log: Log,
+    #[inbox(provides = ASKED)]
+    asked: Inbox<u32>,
+}
+
+impl Block for Running {
+    fn process(&mut self, io: &Io) {
+        for answer in io.receive(self.asked) {
+            self.log.lock().unwrap().push(format!("running got {answer}"));
+        }
+    }
+}
+
+struct Asker {
+    log: Log,
+}
 
 impl Module for Asker {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let found = cx.query::<dyn Answer>().map(|a| (a.answer(), cx.provider::<dyn Answer>().unwrap()));
-        self.0.lock().unwrap().push(found);
+        let log = self.log.clone();
+        let workstream = Workstream::build(Running { log: log.clone(), asked: Inbox::default() })?;
+        cx.add_workstream("running", workstream, Schedule::Thread { rate: 500.0 })?;
+        cx.add_startup(Asking { log: log.clone(), answer: In::default(), to_running: Outbox::default() });
+        cx.add_shutdown(Save { log, saved: Out::default() });
         Ok(())
     }
+}
 
-    fn start(&mut self, cx: &mut enso_engine::Context<'_>) -> Result<(), ModuleError> {
-        let found = cx.query::<dyn Answer>().map(|a| (a.answer(), cx.provider::<dyn Answer>().unwrap()));
-        self.0.lock().unwrap().push(found);
-        Ok(())
+fn phase_registry(log: &Log) -> Registry {
+    let mut registry = Registry::new();
+    let l = log.clone();
+    registry.add("answerer", move |settings| {
+        let answer = settings.table().get("answer").and_then(|v| v.as_integer()).map(|n| n as u32);
+        Ok(Box::new(Answerer { answer, log: l.clone() }))
+    });
+    let l = log.clone();
+    registry.add("asker", move |_| Ok(Box::new(Asker { log: l.clone() })));
+    registry
+}
+
+fn wait_for(log: &Log, entry: &str) {
+    let start = Instant::now();
+    while !log.lock().unwrap().iter().any(|e| e == entry) {
+        assert!(start.elapsed() < Duration::from_secs(5), "no {entry:?} in {:?}", log.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
 #[test]
-fn modules_find_services_of_earlier_modules_by_interface() {
-    let seen = Found::default();
-    let mut registry = Registry::new();
-    registry.add("provider", |settings| {
-        Ok(Box::new(Provider(settings.table().get("n").and_then(|v| v.as_integer()).unwrap_or(0) as u32)))
-    });
-    let asker = seen.clone();
-    registry.add("asker", move |_| Ok(Box::new(Asker(asker.clone()))));
+fn startup_and_shutdown_blocks_run_in_tag_order_and_mail_running_workstreams() {
+    let log = Log::default();
+    // The asker is listed first: tags, not the list, decide the order.
+    let mut runtime =
+        Runtime::start(project(&[("asker", "asker", ""), ("answers", "answerer", "answer = 42")]), &phase_registry(&log));
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    let labels: Vec<String> = runtime.engine().lock().unwrap().workstreams().map(|(_, l)| l.to_owned()).collect();
+    assert_eq!(labels, ["running", "startup", "shutdown"]);
+    assert!(log.lock().unwrap().is_empty(), "nothing steps before startup");
 
-    let runtime = Runtime::start(
-        project(&[
-            ("early", "asker", ""),
-            ("answers", "provider", "n = 42"),
-            ("late", "asker", ""),
-            ("again", "provider", "n = 7"),
-        ]),
-        &registry,
-    );
-    // The second provider of the same interface fails; the first keeps it.
-    let failed: Vec<&str> = runtime.failed().iter().map(|f| f.module.as_str()).collect();
-    assert_eq!(failed, ["again"]);
-    assert!(runtime.failed()[0].error.contains("already provided by \"answers\""), "{:?}", runtime.failed());
+    assert!(runtime.startup());
+    assert_eq!(*log.lock().unwrap(), ["answer", "ask: Some(42)"]);
+    wait_for(&log, "running got 42");
 
-    let answer = Some((42, "answers".to_owned()));
-    // configure: `early` comes before the provider, `late` after; start: both see it.
-    assert_eq!(*seen.lock().unwrap(), [None, answer.clone(), answer.clone(), answer]);
+    runtime.shut_down();
+    let log = log.lock().unwrap();
+    // Shutdown after the running thread stopped, saving before closing.
+    assert_eq!(log[log.len() - 2..], ["save".to_owned(), "close (saved: true)".to_owned()]);
+}
+
+#[test]
+fn a_failing_startup_block_fails_its_module_and_skips_to_shutdown() {
+    let log = Log::default();
+    let runtime = Runtime::start(project(&[("answers", "answerer", ""), ("asker", "asker", "")]), &phase_registry(&log));
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    let failures = runtime.run();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].module, "answers");
+    assert!(failures[0].error.contains("no answer today"), "{failures:?}");
+    let log = log.lock().unwrap();
+    // Startup ran to the end (the asker saw nothing), the running
+    // workstream never did, shutdown still ran.
+    assert_eq!(*log, ["answer", "ask: None", "save", "close (saved: true)"]);
 }

@@ -3,40 +3,45 @@
 //! [`Registry`] that creates modules by name from the project's config.
 
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use enso_block::{Engine, Workstream, WorkstreamId};
+use enso_block::{Block, Engine, Workstream, WorkstreamId};
 use enso_core::Clock;
 
-use crate::{Project, Services, Settings};
+use crate::{Project, Settings};
 
 /// Anything a module can fail with (boxed, so `?` works on any error).
 pub type ModuleError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A part of the engine.
 ///
-/// Lifecycle, all on the host thread (the one that called
-/// [`Runtime::start`](crate::Runtime::start)):
+/// Lifecycle, all on the host thread (the program's entry thread, which
+/// called [`Runtime::start`](crate::Runtime::start)):
 /// 1. created by its [`Registry`] factory from its settings;
 /// 2. [`configure`](Self::configure), in `engine.modules` order: add
 ///    workstreams to the shared block engine (each on its own thread,
-///    see [`Schedule`]), connect mailboxes to earlier modules';
-/// 3. the runtime starts a thread per scheduled workstream;
-/// 4. [`start`](Self::start): open devices and the like;
+///    see [`Schedule`]), and blocks to the **startup** and **shutdown**
+///    workstreams ([`Configure::add_startup`]), which find other modules'
+///    blocks by tag;
+/// 3. [`start`](Self::start): open devices and the like;
+/// 4. the startup workstream runs once (inside the host loop, if a module
+///    owns it), then the runtime starts a thread per scheduled workstream;
 /// 5. [`update`](Self::update), regularly (`engine.update_rate`, default
 ///    30 Hz): housekeeping, e.g. MIDI hot-plugging;
-/// 6. [`stop`](Self::stop) at shutdown, after the threads have stopped.
+/// 6. at shutdown: the threads stop, the shutdown workstream runs once,
+///    then [`stop`](Self::stop), in reverse order.
 ///
 /// A module that must own the host thread's loop (a window's event loop)
 /// hands it over with [`host_loop`](Self::host_loop) after starting.
 ///
-/// A module whose `configure` or `start` fails is reported and left out;
-/// the rest of the engine runs on (a show shouldn't stop because one part
-/// can't start).
+/// **Any failure stops the start** (a module that can't be created,
+/// configured or started, or a startup block that fails): it's reported,
+/// the main loop never runs, and the engine goes straight to shutdown. A
+/// show that starts half-broken is worse than one that says why it
+/// didn't start.
 pub trait Module {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError>;
 
@@ -89,6 +94,13 @@ pub enum Schedule {
     Thread { rate: f64 },
 }
 
+/// A block a module added to the startup or shutdown workstream.
+pub(crate) struct PhaseBlock {
+    pub module: String,
+    pub block: Box<dyn Block>,
+    pub type_name: &'static str,
+}
+
 /// A scheduled workstream, waiting for its thread.
 pub(crate) struct Scheduled {
     pub module: String,
@@ -101,6 +113,8 @@ pub(crate) struct Scheduled {
 pub struct Configure<'a> {
     pub(crate) context: Context<'a>,
     pub(crate) scheduled: Vec<Scheduled>,
+    pub(crate) startup: Vec<PhaseBlock>,
+    pub(crate) shutdown: Vec<PhaseBlock>,
 }
 
 impl<'a> Configure<'a> {
@@ -126,15 +140,31 @@ impl<'a> Configure<'a> {
         Ok(id)
     }
 
-    /// Offer `service` to the modules configured after this one, as
-    /// interface `T` (usually `dyn SomeTrait`; see [`Services`]). They find
-    /// it with [`Context::query`]. The first provider of an interface keeps
-    /// it.
-    pub fn provide<T>(&self, service: Arc<T>) -> Result<(), crate::AlreadyProvided>
-    where
-        T: ?Sized + Send + Sync + 'static,
-    {
-        self.context.services.borrow_mut().provide(self.context.name, service)
+    /// Add `block` to the **startup** workstream: it runs once, on the
+    /// program's entry thread, after every module is configured and
+    /// started and before any workstream thread starts. Every module's
+    /// startup blocks are children of one root (labelled with the module's
+    /// name), so they find each other **by tag** (`provides`/`requests`),
+    /// and run in the order those links give. Outputs are usually
+    /// `Option<T>` (`None`: not available). Results reach running
+    /// workstreams by mail: an outbox requesting a tag an inbox there
+    /// provides.
+    ///
+    /// A block that calls [`Io::fail`](enso_block::Io::fail) (or panics)
+    /// fails its module, and the engine goes straight to shutdown.
+    pub fn add_startup<B: Block>(&mut self, block: B) {
+        let module = self.context.name.to_owned();
+        self.startup.push(PhaseBlock { module, block: Box::new(block), type_name: std::any::type_name::<B>() });
+    }
+
+    /// Add `block` to the **shutdown** workstream: it runs once, on the
+    /// program's entry thread, after every workstream thread has stopped
+    /// and before the modules' [`stop`](Module::stop). Like startup blocks,
+    /// they link by tag and run in that order. It runs even if startup
+    /// didn't (a failure), so expect inputs to be `None`.
+    pub fn add_shutdown<B: Block>(&mut self, block: B) {
+        let module = self.context.name.to_owned();
+        self.shutdown.push(PhaseBlock { module, block: Box::new(block), type_name: std::any::type_name::<B>() });
     }
 }
 
@@ -152,10 +182,6 @@ pub struct Context<'a> {
     pub(crate) project: &'a Project,
     pub(crate) clock: Clock,
     pub(crate) engine: &'a Arc<Mutex<Engine>>,
-    /// A `RefCell` (a borrow checked at run time) because `Configure`
-    /// provides through the same shared `Context` it derefs to. Modules
-    /// live on one thread, so no lock is needed.
-    pub(crate) services: &'a RefCell<Services>,
 }
 
 impl<'a> Context<'a> {
@@ -191,24 +217,6 @@ impl<'a> Context<'a> {
     /// workstreams while running (the audio module's patch).
     pub fn shared_engine(&self) -> Arc<Mutex<Engine>> {
         self.engine.clone()
-    }
-
-    /// The service another module offers as interface `T` (see
-    /// [`Configure::provide`]). In `configure`, only modules listed earlier
-    /// have provided theirs.
-    pub fn query<T>(&self) -> Option<Arc<T>>
-    where
-        T: ?Sized + Send + Sync + 'static,
-    {
-        self.services.borrow().query::<T>()
-    }
-
-    /// Which module provides interface `T`.
-    pub fn provider<T>(&self) -> Option<String>
-    where
-        T: ?Sized + 'static,
-    {
-        self.services.borrow().provider::<T>().map(str::to_owned)
     }
 }
 

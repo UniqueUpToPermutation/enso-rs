@@ -10,22 +10,23 @@
 //! ```
 //!
 //! ```text
-//!  host (main) thread                         render thread
-//!  ──────────────────                         ─────────────
-//!  configure: query the window service ──┐
-//!  update:    window open? create the    │    Render (root block)
-//!             wgpu surface (main thread) ─┴─▶  surface inbox: opens the GPU, configures the surface
-//!                                             every step: resize if needed, render, present
+//!  startup workstream (entry thread, once)          render thread
+//!  ───────────────────────────────────────          ─────────────
+//!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
+//!                                  surface, GPU ── mail, tag SURFACE ──▶ Render (root block)
+//!                                                                        every step: resize if needed,
+//!                                                                        render, present
 //! ```
 //!
-//! - **The window comes from another module** (enso-ui's `winit`), found
-//!   as an [`enso_engine::window::NativeWindowProvider`] service. List
-//!   `winit` before `render` in `engine.modules`. No window module: this
-//!   module fails to configure (and is left out; the rest runs).
-//! - **The surface is created on the host thread**, which runs the
-//!   window's event loop (on macOS, surfaces must be made on the main
-//!   thread). It reaches the render thread through the root block's
-//!   `surface` inbox; the GPU is opened there.
+//! - **The window comes from another module** (enso-ui's `winit`): this
+//!   module's startup block ([`OpenGpu`]) requests the
+//!   [`enso_engine::window::WINDOW`] tag. No window (no window module, or
+//!   it couldn't open one): the block fails, and the engine doesn't run.
+//! - **The surface and the GPU are made in the startup workstream**, on
+//!   the program's entry thread, which runs the window's event loop (on
+//!   macOS, surfaces must be made on the main thread). No usable GPU is a
+//!   startup failure too. They reach the render thread by mail, tagged
+//!   [`SURFACE`]; the render thread starts only after startup.
 //! - **For now it draws an empty scene** (the clear colour). Next, the sim
 //!   workstream mails a `RenderWorld` at the end of each step and runs its
 //!   next step while this draws it; drawn worlds are mailed back for
@@ -34,10 +35,10 @@
 
 use std::sync::Arc;
 
-use enso_block::{Block, Inbox, Io, MailSender, Ports, Workstream};
+use enso_block::{Block, In, Inbox, Io, Outbox, Ports, Tag, Workstream};
 use enso_engine::{
-    Configure, Context, Module, ModuleError, Registry, Schedule,
-    window::{NativeWindow, NativeWindowProvider},
+    Configure, Module, ModuleError, Registry, Schedule,
+    window::{NativeWindow, WINDOW, WindowPort},
 };
 use glam::Vec4;
 use serde::Deserialize;
@@ -71,23 +72,83 @@ impl Default for RenderSettings {
     }
 }
 
-/// A window's surface, handed from the host thread to the render thread.
-/// `Clone` (a mailbox message must be): everything in it is shared.
+/// The tag of the render workstream's inbox for [`WindowSurface`]s.
+pub const SURFACE: Tag<WindowSurface> = Tag::named("enso_visual::render::surface");
+
+/// A window's surface and the GPU that presents to it, made at startup
+/// and mailed to the render thread. `Clone` (a mailbox message must be):
+/// everything in it is shared.
 #[derive(Clone)]
 pub struct WindowSurface {
-    /// The instance the surface was made with; the GPU is opened from it.
-    pub instance: wgpu::Instance,
+    pub gpu: Gpu,
     pub surface: Arc<wgpu::Surface<'static>>,
+    /// Already applied to the surface.
+    pub config: wgpu::SurfaceConfiguration,
     pub window: Arc<dyn NativeWindow>,
 }
 
-/// The `render` workstream's root: owns the GPU and renders every step.
+/// The `render` module's startup block: takes the window (tag
+/// [`WINDOW`]), makes its surface, opens a GPU that can present to it and
+/// configures the surface, then mails it all to the render workstream (tag
+/// [`SURFACE`]). Fails without a window or a usable GPU.
+#[derive(Ports)]
+pub struct OpenGpu {
+    vsync: bool,
+    #[input(requests = WINDOW)]
+    pub window: In<WindowPort>,
+    #[outbox(requests = SURFACE)]
+    pub surface: Outbox<WindowSurface>,
+}
+
+impl OpenGpu {
+    pub fn new(settings: &RenderSettings) -> Self {
+        Self { vsync: settings.vsync, window: In::default(), surface: Outbox::default() }
+    }
+}
+
+impl Block for OpenGpu {
+    fn process(&mut self, io: &Io) {
+        let Some(window) = io.read(self.window).clone() else {
+            io.fail("no window to draw into: add a window module (winit) to engine.modules");
+            return;
+        };
+        match open_surface(window, self.vsync) {
+            Ok(surface) => io.send(self.surface, surface),
+            Err(err) => io.fail(err),
+        }
+    }
+}
+
+/// Make `window`'s surface, open a GPU that can present to it (blocks
+/// once, at startup) and configure the surface.
+fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurface, String> {
+    let instance = Gpu::create_instance();
+    let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't make a surface for the window: {e}"))?;
+    let gpu = Gpu::new_blocking(instance, Some(&surface)).map_err(|e| e.to_string())?;
+    gpu.device.on_uncaptured_error(Arc::new(|err| log::error!("render: GPU error: {err}")));
+
+    let (width, height) = window.size();
+    let mut config = surface
+        .get_default_config(&gpu.adapter, width.max(1), height.max(1))
+        .ok_or("the GPU can't present to this window")?;
+    // Prefer an sRGB format so colours are gamma-correct.
+    let caps = surface.get_capabilities(&gpu.adapter);
+    if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
+        config.format = srgb;
+    }
+    config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+    surface.configure(&gpu.device, &config);
+    log::info!("render: drawing into the window ({width}x{height} px, {:?})", config.format);
+    Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
+}
+
+/// The `render` workstream's root: owns the renderer and renders every
+/// step.
 #[derive(Ports)]
 pub struct Render {
-    /// A window to draw into (the module sends one when it opens).
-    #[inbox(capacity = 2)]
+    /// A window to draw into, from the startup workstream.
+    #[inbox(capacity = 2, provides = SURFACE)]
     pub surface: Inbox<WindowSurface>,
-    vsync: bool,
     world: RenderWorld,
     output: Option<WindowOutput>,
 }
@@ -97,17 +158,14 @@ impl Render {
         let mut world = RenderWorld::default();
         let [r, g, b] = settings.clear_color;
         world.clear_color = Vec4::new(r, g, b, 1.0);
-        Self { surface: Inbox::default(), vsync: settings.vsync, world, output: None }
+        Self { surface: Inbox::default(), world, output: None }
     }
 }
 
 impl Block for Render {
     fn process(&mut self, io: &Io) {
         for target in io.receive(self.surface) {
-            match WindowOutput::open(target, self.vsync) {
-                Ok(output) => self.output = Some(output),
-                Err(err) => log::error!("render: can't draw into the window: {err}"),
-            }
+            self.output = Some(WindowOutput::new(target));
         }
         if let Some(output) = &mut self.output {
             // An empty scene for now.
@@ -126,28 +184,12 @@ struct WindowOutput {
 }
 
 impl WindowOutput {
-    /// Open the GPU (an adapter that can present to this surface) and
-    /// configure the surface. Blocks the render thread once, at startup.
-    fn open(target: WindowSurface, vsync: bool) -> Result<Self, String> {
-        let WindowSurface { instance, surface, window } = target;
-        let gpu = Gpu::new_blocking(instance, Some(&surface)).map_err(|e| e.to_string())?;
-        gpu.device.on_uncaptured_error(Arc::new(|err| log::error!("render: GPU error: {err}")));
-
-        let (width, height) = window.size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, width.max(1), height.max(1))
-            .ok_or("the GPU can't present to this window")?;
-        // Prefer an sRGB format so colours are gamma-correct.
-        let caps = surface.get_capabilities(&gpu.adapter);
-        if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
-            config.format = srgb;
-        }
-        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        surface.configure(&gpu.device, &config);
-        log::info!("render: drawing into the window ({width}x{height} px, {:?})", config.format);
-
+    /// Take over what startup made (the renderer's pipelines are built
+    /// here, on the render thread).
+    fn new(target: WindowSurface) -> Self {
+        let WindowSurface { gpu, surface, config, window } = target;
         let renderer = WgpuRenderer::new(gpu, config.format);
-        Ok(Self { renderer, surface, config, window })
+        Self { renderer, surface, config, window }
     }
 
     fn frame(&mut self, world: &RenderWorld) {
@@ -187,42 +229,19 @@ impl WindowOutput {
 /// The `render` module: see the [module docs](self).
 pub struct RenderModule {
     settings: RenderSettings,
-    windows: Option<Arc<dyn NativeWindowProvider>>,
-    instance: Option<wgpu::Instance>,
-    sender: Option<MailSender<WindowSurface>>,
 }
 
 impl RenderModule {
     pub fn new(settings: RenderSettings) -> Self {
-        Self { settings, windows: None, instance: None, sender: None }
+        Self { settings }
     }
 }
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let windows = cx.query::<dyn NativeWindowProvider>().ok_or(
-            "no window to draw into: list a window module (winit) before render in engine.modules",
-        )?;
         let workstream = Workstream::build(Render::new(&self.settings))?;
-        let id = cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread { rate: self.settings.rate })?;
-        let engine = cx.engine();
-        let inbox = engine.root::<Render>(id)?.surface;
-        self.sender = Some(engine.sender(inbox)?);
-        self.windows = Some(windows);
-        self.instance = Some(Gpu::create_instance());
+        cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread { rate: self.settings.rate })?;
+        cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
-    }
-
-    /// On the host thread: once the window is open, make its surface here
-    /// (the main thread, where macOS wants it) and send it to the render
-    /// thread. Done once.
-    fn update(&mut self, _cx: &mut Context<'_>) {
-        let Some(window) = self.windows.as_ref().and_then(|w| w.window()) else { return };
-        let (Some(instance), Some(sender)) = (self.instance.take(), self.sender.take()) else { return };
-        self.windows = None;
-        match instance.create_surface(window.clone()) {
-            Ok(surface) => sender.send(WindowSurface { instance, surface: Arc::new(surface), window }),
-            Err(err) => log::error!("render: can't make a surface for the window: {err}"),
-        }
     }
 }

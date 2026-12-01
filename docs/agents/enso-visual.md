@@ -85,8 +85,8 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/sprite/prelude.wgsl` | Sprite contract: `SpriteIn` (loc 0-9), `sprite_corner()` (billboard maths), `camera_right/up/back()`, group 2 `instances` |
 | `src/sprite/renderer.rs` | Private `SpriteRenderer`: one instance per sprite, batch key mesh slot `()`, `draw(0..6, ..)` |
 | `src/offscreen.rs` | `OffscreenTarget`: render into a texture, `read_pixels` back to the CPU |
-| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), the `render` workstream's root block `Render` (`surface` inbox), private `WindowOutput` (GPU + surface + present) |
-| `tests/render_module.rs` | The module without a real window: needs a window service, idles until one opens, settings checked |
+| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream's root block `Render` (`surface` inbox, tag `SURFACE`), private `WindowOutput` (renderer + surface + present) |
+| `tests/render_module.rs` | The module without a real window: startup fails without a window module or an open window, settings checked |
 | `examples/common/mod.rs` | Example harness: `Example` trait, `Setup`, `Simulation`, shader hot reload, helpers |
 | `examples/common/window.rs` | Interactive winit window + real-time loop (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
@@ -106,23 +106,25 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 Settings: `rate` (frames per second, its own thread), `vsync`
 (`AutoVsync` / `AutoNoVsync`), `clear_color` (linear RGB).
 
-- **configure:** `cx.query::<dyn NativeWindowProvider>()` (the `winit`
-  module's window, see enso-engine's `window.rs`); none → error, the
-  module is left out. Builds the workstream (root `Render`), keeps a
-  `MailSender` to its `surface` inbox and a `wgpu::Instance`.
-- **update (host thread):** once `provider.window()` is `Some`, creates
+- **configure:** builds the workstream (root `Render`, whose `surface`
+  inbox provides the `SURFACE` tag) and adds the startup block `OpenGpu`.
+- **`OpenGpu` (startup workstream, entry thread, once):** requests the
+  `WINDOW` tag (enso-engine's `window.rs`; the `winit` module provides
+  it). `None` → `io.fail("no window to draw into ...")`. Otherwise makes
   the surface from the window's raw handles (on the main thread, which
-  macOS requires) and mails a `WindowSurface { instance, surface: Arc,
-  window }`. Once only.
-- **`Render::process` (render thread):** on a `WindowSurface`, opens the
-  GPU (`Gpu::new_blocking`, compatible with the surface; blocks once),
-  sets `on_uncaptured_error` to log (wgpu's default panics), configures
-  the surface (sRGB format preferred). Every step: reconfigure if
+  macOS requires), opens the GPU (`Gpu::new_blocking`, compatible with
+  the surface; blocks once; no GPU → `io.fail`), sets
+  `on_uncaptured_error` to log (wgpu's default panics), configures the
+  surface (sRGB format preferred), and mails a `WindowSurface { gpu,
+  surface: Arc, config, window }` through an outbox requesting
+  `SURFACE`.
+- **`Render::process` (render thread, started after startup):** on a
+  `WindowSurface`, builds the `WgpuRenderer`. Every step: reconfigure if
   `window.size()` changed, skip if 0×0 (minimised), acquire, `render`
   the (empty) `RenderWorld`, present.
 - `WindowOutput` fields drop surface before window. The window outlives
-  the render thread anyway: the service registry holds it and is dropped
-  after the threads are joined.
+  the render thread anyway: the startup workstream's `WINDOW` port holds
+  it until the runtime is dropped, after the threads are joined.
 - Tested headless (`tests/render_module.rs`); drawing into a real window
   is checked by running a project (the template lists `render`) and
   looking at it: the clear colour fills the window.

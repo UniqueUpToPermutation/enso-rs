@@ -10,30 +10,41 @@ runtime and its threads, the project template.
   `engine.toml`; `deny_unknown_fields` on enso's own sections), `Settings`
   (a module's table minus `kind`; `parse::<T>()` via serde).
 - `module.rs`: `Module`, `Configure` (derefs to `Context`;
-  `add_workstream`), `Context` (`name`, `project`, `content_dir`, `clock`,
-  `engine()` lock guard, `shared_engine()`), `Schedule`, `Registry`.
-- `services.rs`: `Services`, what modules offer each other by interface
-  (`provide::<dyn T>(name, Arc)` / `query::<dyn T>()`, keyed by
-  `TypeId::of::<dyn T>()`, stored as `Box<Arc<T>>` in a `dyn Any`). On
-  the context: `Configure::provide`, `Context::query`/`provider`. A
-  `RefCell` in the `Runtime` (modules are single-threaded); dropped
-  after the workstream threads are joined, so services outlive them.
-  First provider of an interface wins (`AlreadyProvided`).
-- `window.rs`: the window interface between modules: `NativeWindow`
-  (raw-window-handle traits + `size()`), `NativeWindowProvider`
-  (`window()`: `None` until open). Provided by enso-ui's `winit`, used
-  by enso-visual's `render`. Re-exports `raw_window_handle`.
-- `runtime.rs`: `Runtime::start` (create → configure → threads → start →
-  VS Code client), `update` (module updates, `collect_garbage`, publish on
-  revision change), `run` (update at `engine.update_rate` until the
-  `StopHandle`), `Drop` (halt + join threads, stop modules in reverse).
-  `Tick` is every thread-stepped workstream's step context.
+  `add_workstream`, `add_startup`, `add_shutdown`), `Context` (`name`,
+  `project`, `content_dir`, `clock`, `engine()` lock guard,
+  `shared_engine()`), `Schedule`, `Registry`.
+- `window.rs`: the window between modules: `NativeWindow`
+  (raw-window-handle traits + `size()`), `WindowPort =
+  Option<Arc<dyn NativeWindow>>` and the `WINDOW` tag. enso-ui's `winit`
+  startup block provides it, enso-visual's `render` startup block
+  requests it. Re-exports `raw_window_handle`.
+- `runtime.rs` (design: engine.md §3 "Startup and shutdown"):
+  - `Runtime::start`: create → configure (collecting each module's
+    startup/shutdown blocks; a failed module's are dropped) → `start` →
+    build the `startup` and `shutdown` workstreams (`PhaseRoot`: one
+    child per block via `Registrar::child_boxed`, keyed and labelled by
+    the module's name, `#n` for a module's extra blocks), add them to the
+    engine (so their mail links by tag; VS Code shows them) and take the
+    runners back → `check_tags` / log `unresolved_tags`. Nothing steps.
+  - `startup()` (also `Host::startup`): steps the startup workstream once
+    on the calling thread; `Workstream::failures()` (from `Io::fail` or
+    panics) become `ModuleFailure`s, the module being the first label of
+    the block's path. Then spawns the scheduled threads. Returns `false`
+    (and won't run) if anything failed, now or before. Idempotent.
+  - `run() -> Vec<ModuleFailure>`: with no failures, the host loop (which
+    must call `host.startup()`) or startup + the sleep loop; then
+    `shut_down()`. `main` exits with failure if the list isn't empty.
+  - `shut_down()` (also `Host::shut_down`, `Drop`): halt + join threads,
+    step the shutdown workstream, `stop` modules in reverse. Once.
+  - `Stage`: `Ready` → `Running` | `Failed` → `Down`.
+  - `Tick` is every thread-stepped workstream's step context.
 - **Host loop:** `Module::host_loop()` (asked once after `start`) may
   return a `HostLoop`; `Runtime::run` then runs it instead of its sleep
-  loop, handing it a `Host` (`update`, `update_period`, `is_stopped`,
-  `stop`). One per runtime: a second module asking is a failure (stopped,
-  left out). enso-ui's `winit` module uses it (winit's event loop must
-  own the main thread on some platforms).
+  loop, handing it a `Host` (`startup`, `update`, `update_period`,
+  `is_stopped`, `stop`, `shut_down`). It must call `startup()` once it's
+  ready, and return if that says `false`. One per runtime: a second module
+  asking is a failure. enso-ui's `winit` module uses it (winit's event
+  loop must own the main thread on some platforms).
 - `modules/audio.rs`: `AudioModule` (`device`, `midi`, `patch`,
   `gain_db`): `BlockAudioEngine::in_engine` with the shared engine; opens
   the device in `configure` (for its sample rate) and plays in `start`;
@@ -86,16 +97,21 @@ runtime and its threads, the project template.
   public API (decision 2026-11-28).
 - A module whose `configure` fails may leave workstreams in the engine
   (there's no remove yet); they're never stepped.
+- **Any failure means no run** (owner, 2026-12-01): `failed()` non-empty
+  → `startup()` refuses, `run()` goes straight to `shut_down()`. Tests
+  that expect threads call `runtime.startup()` first.
 - The template's `pulse` source is compiled by `tests/template.rs`
   (`#[path]`). Its manifests aren't: check a generated project builds
   standalone after changing them (below).
 
 ## Testing
 
-- `cargo test -p enso-engine`: config parsing, runtime (threads tick at
-  their rate, ticks in order, shutdown joins, failures isolated, audio
-  joins the shared engine with `device = "none"`, services found by
-  interface in list order, a second provider fails), template (creates,
+- `cargo test -p enso-engine`: config parsing, runtime (threads start at
+  startup and tick at their rate, ticks in order, shutdown joins, any
+  failure skips the main loop, audio joins the shared engine with
+  `device = "none"`, startup/shutdown blocks link by tag across modules
+  in any list order and mail a running workstream, a failing startup
+  block fails its module and shutdown still runs), template (creates,
   loads, finds from a subfolder, runs `pulse` and reads its outbox by ID).
 - A generated project builds on its own (not automated; slow):
 

@@ -600,9 +600,23 @@ impl Registrar<'_> {
         &mut self,
         id: BlockId,
         label: impl Into<std::borrow::Cow<'static, str>>,
-        mut block: B,
+        block: B,
     ) -> Child<B> {
-        let label = label.into().into_owned();
+        let index = self.add_child(id, label.into().into_owned(), Box::new(block), std::any::type_name::<B>());
+        Child::new(index, self.build.tree)
+    }
+
+    /// Add a child whose type isn't known here (e.g. blocks collected from
+    /// several modules). `type_name` is for display. There's no typed
+    /// handle: link it by tag, or by ID.
+    pub fn child_boxed(&mut self, spec: impl Into<Spec>, block: Box<dyn Block>, type_name: &'static str) -> BlockId {
+        let spec = spec.into();
+        let id = self.id().child(spec.key);
+        self.add_child(id, spec.label.into_owned(), block, type_name);
+        id
+    }
+
+    fn add_child(&mut self, id: BlockId, label: String, mut block: Box<dyn Block>, type_name: &'static str) -> u32 {
         let taken = self.build.blocks.iter().flatten().any(|b| b.id == id);
         if taken {
             self.error(format!("two blocks have the same ID {id} (the second is labelled {label:?})"));
@@ -620,11 +634,12 @@ impl Registrar<'_> {
         let mut r = Registrar { build: self.build, block: index };
         block.register_ports(&mut r);
         block.register(&mut r);
+        let type_id = (*block).type_id();
         let entry = self.build.block_mut(index);
-        entry.type_id = TypeId::of::<B>();
-        entry.type_name = std::any::type_name::<B>();
-        entry.block = Some(Box::new(block));
-        Child::new(index, self.build.tree)
+        entry.type_id = type_id;
+        entry.type_name = type_name;
+        entry.block = Some(block);
+        index
     }
 
     /// A child registered earlier, as its own type, to read its handles

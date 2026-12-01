@@ -7,7 +7,9 @@
 # [modules.<name>] sections below; the kind is the name unless `kind = ...`.
 # `winit` and `content` come first, so later modules can connect to the
 # window's input (enso_ui::winit::find) and to content loaders
-# (enso_content::runtime::find), and `render` finds the window to draw into.
+# (enso_content::runtime::find). `render` finds the window by tag at
+# startup, whatever the order. If any module fails, the engine doesn't
+# run: it says why and shuts down.
 modules = ["winit", "content", "render", "audio", "pulse"]
 
 [modules.winit]
