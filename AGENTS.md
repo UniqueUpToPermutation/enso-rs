@@ -12,7 +12,7 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, interpolated `RenderWorld` API, examples with golden tests; `render` engine module (a `render` workstream drawing into the window; an empty scene for now) |
+| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, a plain-data `RenderWorld` per frame, examples with golden tests; `render` engine module (a `render` workstream drawing into the window; an empty scene for now) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
@@ -33,7 +33,7 @@ cargo check                                         # fast type-check, use const
 cargo clippy --all-targets                          # keep it warning-free
 cargo test --workspace                              # unit tests + headless golden-image test per example
 cargo xtask golden                                  # review golden-image failures, accept new images
-cargo run -p enso-visual --example static_mesh      # windowed demo; Space toggles interpolation
+cargo run -p enso-visual --example static_mesh      # windowed demo; Esc quits
 cargo run -p enso-visual --example notes            # plays from any MIDI input
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI

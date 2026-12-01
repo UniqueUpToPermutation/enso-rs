@@ -110,8 +110,8 @@ impl Block for Render {
             }
         }
         if let Some(output) = &mut self.output {
-            // An empty scene for now: the same world twice, no interpolation.
-            output.frame(&self.world, &self.world, 1.0);
+            // An empty scene for now.
+            output.frame(&self.world);
         }
     }
 }
@@ -150,7 +150,7 @@ impl WindowOutput {
         Ok(Self { renderer, surface, config, window })
     }
 
-    fn frame(&mut self, prev: &RenderWorld, curr: &RenderWorld, alpha: f32) {
+    fn frame(&mut self, world: &RenderWorld) {
         let (width, height) = self.window.size();
         if width == 0 || height == 0 {
             return; // minimised
@@ -175,7 +175,7 @@ impl WindowOutput {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.render(RenderTarget { view: &view, width, height }, prev, curr, alpha);
+        self.renderer.render(RenderTarget { view: &view, width, height }, world);
         self.renderer.gpu().queue.present(texture);
     }
 

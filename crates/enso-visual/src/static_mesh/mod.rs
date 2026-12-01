@@ -29,11 +29,6 @@ pub const PRELUDE: &str = include_str!("prelude.wgsl");
 /// [`RenderWorld::draw_mesh`](crate::RenderWorld::draw_mesh)`(..).with(..)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshDraw {
-    /// Stable identity across ticks (e.g. an ECS entity id). Draws with the
-    /// same key in the previous and current world are interpolated; draws
-    /// without a key (or new this tick) render exactly as given.
-    /// Keys should be unique within one world.
-    pub key: Option<u64>,
     pub mesh: MeshId,
     /// Must use a mesh shader ([`MeshShaderId`](crate::MeshShaderId)).
     pub material: MaterialId,
@@ -46,7 +41,6 @@ pub struct MeshDraw {
 impl MeshDraw {
     pub fn new(mesh: MeshId, material: MaterialId, transform: impl Into<Transform>) -> Self {
         Self {
-            key: None,
             mesh,
             material,
             transform: transform.into(),
@@ -54,23 +48,8 @@ impl MeshDraw {
             params: Span::default(),
         }
     }
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
     pub fn with_color(mut self, color: Vec4) -> Self {
         self.color = color;
         self
-    }
-
-    /// Blend the continuous properties of `prev` towards `curr`. Discrete
-    /// ones (mesh, material) come from `curr`; parameter values are
-    /// interpolated separately, by name.
-    pub(crate) fn interpolate(prev: &Self, curr: &Self, t: f32) -> Self {
-        Self {
-            transform: prev.transform.lerp(&curr.transform, t),
-            color: prev.color.lerp(curr.color, t),
-            ..*curr
-        }
     }
 }

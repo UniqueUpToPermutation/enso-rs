@@ -43,14 +43,14 @@ renderer.instance_param::<f32>(material, "velocity") -> Result<Param<f32>>
 // Per simulation tick: plain data
 world.camera / world.time / world.clear_color
 world.sky = Some(sky_material)          // a material of a sky shader; kept by clear()
-world.draw_mesh(MeshDraw::new(mesh, material, transform).with_key(k)).with(velocity, 0.8).with(age, 0.1)
-world.draw_skinned(SkinnedDraw::new(mesh, skeleton, material, transform).with_key(k), &pose).with(..)
+world.draw_mesh(MeshDraw::new(mesh, material, transform)).with(velocity, 0.8).with(age, 0.1)
+world.draw_skinned(SkinnedDraw::new(mesh, skeleton, material, transform), &pose).with(..)
 world.draw_text(TextDraw::new(font, material, transform).with_size(0.5).with_align(TextAlign::Center), "C#").with(..)
 world.draw_sprite(SpriteDraw::new(material, position).with_billboard(Billboard::Upright).with_anchor(Vec2::new(0.5, 0.0))).with(..)
 world.set_param(material, decay, 2.5)
 
 // Per display frame
-renderer.render(RenderTarget, &prev, &curr, alpha)
+renderer.render(RenderTarget, &world)          // one world per frame, drawn as is
 ```
 
 Crate-root types shared by subrenderers: `ShaderDesc`, `BlendMode`,
@@ -75,7 +75,7 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/skinned_mesh/mod.rs` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`) |
 | `src/skinned_mesh/skeleton.rs` | `SkeletonDesc` (public, `chain()`), `Skeleton` (validation, inverse binds, skinning matrices) + tests |
 | `src/skinned_mesh/geometry.rs` | `SkinnedVertex`, `SkinnedMeshData::tube` + tests |
-| `src/skinned_mesh/renderer.rs` | Private `SkinnedMeshRenderer`: pose interpolation, joint storage buffer, batching |
+| `src/skinned_mesh/renderer.rs` | Private `SkinnedMeshRenderer`: skinning matrices from poses, joint storage buffer, batching |
 | `src/sky/` | `SkyShaderDesc`, `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); private `SkyRenderer` (draws `world.sky`'s material) |
 | `src/text/mod.rs` | `FontDesc { label, atlas }`, `TextDraw`, `TextAlign`, `PRELUDE`; re-exports `enso_core::{FontAtlas, Glyph}` |
 | `src/text/font.rs` | `FontLayout` (glyph metrics + line height, from a `FontAtlas`): `layout()` (lines, alignment, `?` fallback) + tests on a made-up font |
@@ -119,7 +119,7 @@ Settings: `rate` (frames per second, its own thread), `vsync`
   sets `on_uncaptured_error` to log (wgpu's default panics), configures
   the surface (sRGB format preferred). Every step: reconfigure if
   `window.size()` changed, skip if 0×0 (minimised), acquire, `render`
-  the same empty `RenderWorld` twice at `alpha = 1`, present.
+  the (empty) `RenderWorld`, present.
 - `WindowOutput` fields drop surface before window. The window outlives
   the render thread anyway: the service registry holds it and is dropped
   after the threads are joined.
@@ -132,13 +132,14 @@ Settings: `rate` (frames per second, its own thread), `vsync`
 `examples/common/` is included by each example with `mod common;`.
 Cargo doesn't build it as an example because it is neither `examples/*.rs`
 nor `examples/*/main.rs`. It owns logging, the winit window/surface, the
-fixed-timestep loop (`Simulation`: `prev.clone_from(&curr); curr.clear();
-simulate`), interpolation toggle (Space), quit (Esc), and shader hot reload.
+per-frame loop (`Simulation::step(time)`: `world.clear(); simulate`, then
+render that world; time = wall clock, a stall counts as at most 0.25 s),
+quit (Esc), and shader hot reload.
 
 ## Adding an example
 
 1. `examples/<name>.rs`: implement `common::Example` (`TITLE`, optional
-   `TICK_HZ` and `GOLDEN_TIME`, `init(&mut Setup)`, `simulate(time, &mut
+   `GOLDEN_TIME`, `init(&mut Setup)`, `simulate(time, &mut
    RenderWorld)`), and call `common::run::<MyExample>()` from `main`. Load
    shaders from `examples/shaders/` with `setup.mesh_shader(file, blend)`,
    `setup.skinned_shader(file, blend)` or `setup.sky_shader(file)` to get
@@ -165,8 +166,8 @@ window, build it with `cargo build -p enso-visual --example <name>` first.
 ## Golden-image tests
 
 * `assert_golden` initialises the example exactly as the window does,
-  steps the simulation `round(GOLDEN_TIME * TICK_HZ)` ticks (time =
-  `ticks / TICK_HZ`, exact), renders 640x360 at `alpha = 0.5` into an
+  simulates frames at `GOLDEN_FPS` (60) from 0 up to `GOLDEN_TIME` (time =
+  `frame / GOLDEN_FPS`, exact), renders that last world at 640x360 into an
   `Rgba8UnormSrgb` `OffscreenTarget`, and compares with
   `examples/golden/<name>.png`.
 * Tolerance: a pixel differs if any channel is off by more than 3; the
@@ -227,25 +228,23 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 ## Frame flow (`WgpuRenderer::render`)
 
-1. Interpolate camera, time, clear colour; compute `delta_time` from the
-   last rendered time; write the globals uniform.
+1. Camera, time and clear colour from the world; `delta_time` = this
+   world's time minus the last rendered one's; write the globals uniform.
 2. `MaterialStore::update_params`: per material, start from its default
-   bytes, write each `curr` value (lerped with `prev`'s same field) at its
-   reflected offset, upload if the bytes changed.
+   bytes, write each value the world set at its reflected offset, upload
+   if the bytes changed.
 3. `prepare()` on each subrenderer, in draw order:
-   - **sky**: pick `curr.sky`'s material if its shader is a sky shader
-     (its knobs were already interpolated and uploaded in step 2).
-   - **static mesh**: match draws by `key` between prev/curr; interpolate;
-     skip draws whose material is missing or not a `Mesh` shader; pack the
-     draw's `struct Instance` block (`ParamLayout::pack`, lerping by name
-     with the matched prev draw's values); push into `InstanceBatches`.
+   - **sky**: pick `world.sky`'s material if its shader is a sky shader
+     (its knobs were already uploaded in step 2).
+   - **static mesh**: skip draws whose material is missing or not a
+     `Mesh` shader; pack the draw's `struct Instance` block
+     (`ParamLayout::pack`, by name); push into `InstanceBatches`.
      `upload` sorts by `(blended, shader, material, mesh)`, merges batches,
      assigns each instance a `param_slot` within its shader's segment,
      lays segments out at `min_storage_buffer_offset_alignment`, uploads
      both buffers and creates one bind group per segment.
-   - **skinned mesh**: as static, plus for each draw: interpolate the pose
-     joint by joint (if prev has the same skeleton and pose length), run
-     `Skeleton::skinning_matrices` (walk parents → model space → times
+   - **skinned mesh**: as static, plus for each draw: run
+     `Skeleton::skinning_matrices` on its pose (walk parents → model space → times
      inverse bind), append to one frame-wide `Vec<Mat4>`, and store its
      start index as the instance's `joint_offset`. Upload to the storage
      buffer (grows to the next power of two; bind group rebuilt).
@@ -260,30 +259,25 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    meshes (they don't write depth).
 5. Submit. The caller presents.
 
-## Interpolation semantics
+## Frame semantics
 
-- Draws match by `key` (unique per world, per draw type). Matched draws lerp
-  translation and scale, slerp rotation, lerp colour. Mesh, material (and
-  skeleton) come from `curr`.
-- Instance parameters: per field *name*, lerp with the matched prev draw's
-  value of the same kind; otherwise `curr`'s; unset fields are 0.
-- Skinned poses: per-joint `Transform::lerp` of *local* transforms when
-  both ticks used the same skeleton with the same pose length; otherwise
-  `curr`'s pose. Missing trailing joints use the rest pose.
-- Unkeyed draws, or draws new this tick, render as given. Draws missing
-  from `curr` vanish.
-- Material parameters: per field, both ticks set → lerp; only curr →
-  curr; else the default from `MaterialDesc::with_param` (or 0). Values are
-  per tick, not persistent: set them every tick you want them.
-- The sky is a material, so its knobs interpolate like any material's.
-  `world.sky` persists across `RenderWorld::clear()`; switching to another
+- **No interpolation** (blocks.md decision 27): the sim steps once per
+  frame and each frame draws one `RenderWorld` exactly as given. Removed
+  2026-11-30 with the old `render(target, prev, curr, alpha)`, draw
+  `key`s, and the lerping of draws, poses, parameters and the camera.
+- Instance parameters: per field *name*; unset fields are 0.
+- Skinned poses: *local* transforms per joint; missing trailing joints use
+  the rest pose.
+- Material parameters: set this frame → that value; else the default from
+  `MaterialDesc::with_param` (or 0). Values are per frame, not
+  persistent: set them every frame you want them.
+- `world.sky` persists across `RenderWorld::clear()`; switching to another
   sky material is a cut (no crossfade).
 - Sky view direction: computed per vertex (far-plane point via
-  `inv_view_proj` minus the eye), *unnormalised*, and interpolated. This is
-  exact for perspective cameras because the far-plane point is affine in
-  screen position. Shaders must `normalize(in.view_dir)`.
-- `alpha` is clamped to 0..1. Passing the same world twice = no interpolation.
-- No "snap/teleport" flag yet (proposed).
+  `inv_view_proj` minus the eye), *unnormalised*, and interpolated across
+  the triangle by the GPU (exact for perspective cameras because the
+  far-plane point is affine in screen position). Shaders must
+  `normalize(in.view_dir)`.
 
 ## Named parameters
 
@@ -313,8 +307,8 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 - `SpriteDraw`: transform, `size` (world units, times the transform's
   scale), `anchor` (0..1 pivot; (0.5, 0) for things standing on the
-  ground), `spin` (in-plane radians), `uv_rect` (sprite-sheet frame, not
-  interpolated), colour, `billboard`.
+  ground), `spin` (in-plane radians), `uv_rect` (sprite-sheet frame), colour,
+  `billboard`.
 - `sprite_corner()` in the prelude builds the quad from `vertex_index`:
   - `Fixed` (0): `model * (offset, 0, 1)`: the transform's XY plane.
   - `Camera` (1): `center + camera_right * x + camera_up * y`, from the

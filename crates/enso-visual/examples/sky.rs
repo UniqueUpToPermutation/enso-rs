@@ -77,7 +77,6 @@ impl Example for SkyExample {
                 .with_rotation(Quat::from_rotation_y(t * 0.5 + f * 2.0));
             world.draw_mesh(
                 MeshDraw::new(self.cube, self.material, transform)
-                    .with_key(i)
                     .with_color(hue(f) * 0.8 + Vec4::splat(0.2)),
             );
         }

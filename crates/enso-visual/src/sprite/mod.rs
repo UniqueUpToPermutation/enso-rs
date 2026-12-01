@@ -49,9 +49,6 @@ impl Billboard {
 /// shader as `SpriteIn` (see [`PRELUDE`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpriteDraw {
-    /// Stable identity across ticks; matched draws interpolate transform,
-    /// size, spin, colour and parameters.
-    pub key: Option<u64>,
     /// Must use a sprite shader ([`SpriteShaderId`](crate::SpriteShaderId)).
     pub material: MaterialId,
     /// Position and scale (and, for [`Billboard::Fixed`], rotation).
@@ -65,7 +62,7 @@ pub struct SpriteDraw {
     /// Rotation within the sprite's own plane, in radians (counter-clockwise).
     pub spin: f32,
     /// The part of the texture to show: `[u0, v0, u1, v1]`, (u0, v0) =
-    /// top-left. Not interpolated, so sprite-sheet frames switch cleanly.
+    /// top-left.
     pub uv_rect: [f32; 4],
     pub color: Vec4,
     pub billboard: Billboard,
@@ -75,7 +72,6 @@ pub struct SpriteDraw {
 impl SpriteDraw {
     pub fn new(material: MaterialId, transform: impl Into<Transform>) -> Self {
         Self {
-            key: None,
             material,
             transform: transform.into(),
             size: Vec2::ONE,
@@ -86,10 +82,6 @@ impl SpriteDraw {
             billboard: Billboard::Fixed,
             params: Span::default(),
         }
-    }
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
     }
     pub fn with_size(mut self, size: Vec2) -> Self {
         self.size = size;
@@ -114,17 +106,5 @@ impl SpriteDraw {
     pub fn with_billboard(mut self, billboard: Billboard) -> Self {
         self.billboard = billboard;
         self
-    }
-
-    /// Blend continuous properties from `prev` towards `curr`; discrete
-    /// ones (material, uv_rect, anchor, billboard) come from `curr`.
-    pub(crate) fn interpolate(prev: &Self, curr: &Self, t: f32) -> Self {
-        Self {
-            transform: prev.transform.lerp(&curr.transform, t),
-            size: prev.size.lerp(curr.size, t),
-            spin: prev.spin + (curr.spin - prev.spin) * t,
-            color: prev.color.lerp(curr.color, t),
-            ..*curr
-        }
     }
 }

@@ -2,9 +2,7 @@
 //!
 //! Run with:   cargo run -p enso-visual --example static_mesh
 //!
-//! The simulation runs at a deliberately low 20 Hz; press **Space** to turn
-//! interpolation off and see the stutter it hides. Shaders in
-//! `examples/shaders/` reload when saved.
+//! Shaders in `examples/shaders/` reload when saved.
 
 mod common;
 
@@ -30,11 +28,9 @@ struct StaticMesh {
 }
 
 const CUBE_COUNT: u64 = 12;
-const SPHERE_KEY: u64 = 1_000;
 
 impl Example for StaticMesh {
     const TITLE: &'static str = "static mesh";
-    const TICK_HZ: f64 = 20.0;
 
     /// Create all GPU resources once, up front.
     fn init(setup: &mut Setup<'_>) -> Self {
@@ -82,16 +78,14 @@ impl Example for StaticMesh {
             .with_rotation(Quat::from_euler(EulerRot::YXZ, t * 1.5 + f * 3.0, t, 0.0));
 
             world.draw_mesh(
-                MeshDraw::new(self.cube, self.cube_material, transform)
-                    .with_key(i) // stable identity -> interpolated
-                    .with_color(hue(f)),
+                MeshDraw::new(self.cube, self.cube_material, transform).with_color(hue(f)),
             );
         }
 
         // Material knobs, by name: where MIDI CCs will plug in later.
         world.set_param(self.blob_material, self.glow_color, hue(t * 0.05).truncate());
         world.set_param(self.blob_material, self.wobble, 0.08 + 0.06 * (t * 0.5).sin());
-        world.draw_mesh(MeshDraw::new(self.sphere, self.blob_material, Transform::IDENTITY).with_key(SPHERE_KEY));
+        world.draw_mesh(MeshDraw::new(self.sphere, self.blob_material, Transform::IDENTITY));
     }
 }
 

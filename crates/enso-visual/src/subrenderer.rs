@@ -9,8 +9,7 @@
 //!   material layout at group 1);
 //! * a **WGSL prelude** declaring all of the above, which is prepended to
 //!   every user shader written for it;
-//! * how to read its section of the two [`RenderWorld`]s, interpolate it,
-//!   and draw it.
+//! * how to read its section of the [`RenderWorld`] and draw it.
 //!
 //! Subrenderers are private to this crate. Users only see the
 //! [`Renderer`](crate::Renderer) trait (implemented by
@@ -33,12 +32,9 @@ pub(crate) struct RenderContext {
     pub material_layout: wgpu::BindGroupLayout,
 }
 
-/// The two simulation ticks being rendered between.
+/// The frame being rendered.
 pub(crate) struct FrameData<'a> {
-    pub prev: &'a RenderWorld,
-    pub curr: &'a RenderWorld,
-    /// 0 = `prev`, 1 = `curr`.
-    pub alpha: f32,
+    pub world: &'a RenderWorld,
     /// Material params for this frame are already uploaded.
     pub materials: &'a MaterialStore,
 }
@@ -53,8 +49,8 @@ pub(crate) struct DrawData<'a> {
 /// Frame lifecycle, called by the renderer for every subrenderer in order:
 /// first `prepare` for all, then `draw` for all inside one render pass.
 pub(crate) trait SubRenderer {
-    /// Read this subrenderer's part of the frame, interpolate it, and upload
-    /// the result (instance buffers, uniforms). Runs before the render pass.
+    /// Read this subrenderer's part of the frame and upload it (instance
+    /// buffers, uniforms). Runs before the render pass.
     fn prepare(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder);
 
     /// Record draw calls. Each subrenderer binds globals at group 0 itself.

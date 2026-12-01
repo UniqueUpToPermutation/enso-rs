@@ -28,7 +28,7 @@ struct Globals {
     view: mat4x4<f32>,           // world space -> view space; its rows are the camera's right/up/back
     camera_position: vec4<f32>,  // xyz = eye position
     resolution: vec2<f32>,       // render target size in pixels
-    time: f32,                   // interpolated simulation time, seconds
+    time: f32,                   // simulation time, seconds
     delta_time: f32,             // time since the previous rendered frame
 };
 @group(0) @binding(0) var<uniform> globals: Globals;

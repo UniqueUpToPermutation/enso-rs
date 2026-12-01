@@ -1,5 +1,4 @@
-//! [`RenderWorld`]: a description of everything to draw for one simulation
-//! tick.
+//! [`RenderWorld`]: a description of everything to draw in one frame.
 
 use std::collections::HashMap;
 
@@ -28,29 +27,23 @@ impl Span {
     }
 }
 
-/// Everything the renderer should draw for one simulation tick.
+/// Everything the renderer should draw in one frame: the result of one
+/// sim step.
 ///
 /// Pure data: only IDs, numbers and glam types, no GPU handles. It is
-/// `Send`, so the simulation can build it on its own thread.
-///
-/// The renderer is given *two* of these, the previous and current tick, plus
-/// an `alpha` to blend between them (see [`Renderer::render`]). A typical
-/// loop keeps two worlds and advances them each tick:
+/// `Send`, so the simulation can build it on its own thread and mail it to
+/// the renderer. Each frame:
 ///
 /// ```ignore
-/// prev.clone_from(&curr);  // copy, reusing prev's allocations
-/// curr.clear();            // draws/values gone; camera, time, clear colour, sky carry over
-/// simulate(&mut curr);     // fill in this tick
+/// world.clear();          // draws/values gone; camera, time, clear colour, sky carry over
+/// simulate(&mut world);   // fill in this frame
+/// renderer.render(target, &world);
 /// ```
 ///
-/// (Swapping instead of copying would leave `curr` holding the world from
-/// *two* ticks ago, so anything not re-set every tick would jump back.)
-///
-/// [`Renderer::render`]: crate::Renderer::render
+/// Nothing is interpolated: what's in the world is what's drawn.
 #[derive(Debug, Clone)]
 pub struct RenderWorld {
-    /// Simulation time in seconds. Interpolated, then given to shaders as
-    /// `globals.time`.
+    /// Simulation time in seconds, given to shaders as `globals.time`.
     pub time: f64,
     pub camera: Camera,
     /// Linear RGBA, visible wherever nothing is drawn. Unused while a sky
@@ -71,7 +64,7 @@ pub struct RenderWorld {
     /// Text. Add with [`draw_text`](Self::draw_text).
     pub texts: Vec<TextDraw>,
 
-    /// Material parameter values set this tick ([`set_param`](Self::set_param)).
+    /// Material parameter values set this frame ([`set_param`](Self::set_param)).
     pub(crate) material_values: HashMap<(MaterialId, ParamName), ParamValue>,
     /// Per-instance parameter values of every draw, packed.
     instance_values: Vec<(ParamName, ParamValue)>,
@@ -118,9 +111,8 @@ impl RenderWorld {
         self.strings.clear();
     }
 
-    /// Set a field of a material's `struct Material` for this tick.
-    /// Values are interpolated with the previous tick's; fields not set
-    /// this tick use the material's defaults.
+    /// Set a field of a material's `struct Material` for this frame.
+    /// Fields not set use the material's defaults.
     pub fn set_param<T: ParamType>(&mut self, material: MaterialId, param: Param<T>, value: T) {
         let (name, value) = param.value(value);
         self.material_values.insert((material, name), value);
@@ -195,7 +187,6 @@ pub struct InstanceParams<'w> {
 
 impl InstanceParams<'_> {
     /// Set one field of the shader's `struct Instance` for this instance.
-    /// Interpolated with the same keyed draw's value from the previous tick.
     pub fn with<T: ParamType>(self, param: Param<T>, value: T) -> Self {
         self.values.push(param.value(value));
         self.span.len += 1;

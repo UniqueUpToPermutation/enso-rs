@@ -12,7 +12,7 @@
 //! * `note_spark.wgsl` declares a *different* `struct Instance { tint, energy }`
 //!   for the sparks rising from struck keys.
 //!
-//! Every value is set by name each tick and interpolated between ticks.
+//! Every value is set by name each frame.
 //! Try adding a field to a shader's struct while the example runs.
 
 mod common;
@@ -49,8 +49,6 @@ const MELODY: [usize; 16] = [0, 4, 7, 11, 9, 7, 4, 2, 0, 5, 9, 7, 3, 7, 10, 7];
 /// A key being struck, by the melody or a player.
 #[derive(Clone, Copy)]
 struct Strike {
-    /// Unique and increasing: used as the spark's draw key.
-    index: u64,
     /// 0..KEYS: the pitch class (0 = C).
     key: usize,
     /// Simulation time of the strike, in seconds.
@@ -78,7 +76,6 @@ struct Notes {
     midi: Option<LiveMidi>,
     /// The next melody step to play; the melody stops once someone plays.
     melody_step: u64,
-    strikes: u64,
     /// The last strike of each key.
     last_strike: [Option<Strike>; KEYS],
     /// Strikes younger than `SPARK_LIFE`, oldest first.
@@ -124,7 +121,6 @@ impl Example for Notes {
             // The golden test must not depend on what's plugged in.
             midi: if cfg!(test) { None } else { Some(LiveMidi::connect()) },
             melody_step: 0,
-            strikes: 0,
             last_strike: [None; KEYS],
             sparks: VecDeque::new(),
         }
@@ -155,7 +151,7 @@ impl Example for Notes {
             let placement = Transform::from_translation(Vec3::new(key_x(key), 0.0, 0.0))
                 .with_scale(Vec3::new(0.7, 0.3, 2.4));
             world
-                .draw_mesh(MeshDraw::new(self.key_mesh, self.key_material, placement).with_key(key as u64))
+                .draw_mesh(MeshDraw::new(self.key_mesh, self.key_material, placement))
                 .with(self.velocity, velocity)
                 .with(self.age, age);
         }
@@ -170,7 +166,7 @@ impl Example for Notes {
             world
                 .draw_mesh(
                     // Keys from a separate range so they never collide with the keys' keys.
-                    MeshDraw::new(self.spark_mesh, self.spark_material, placement).with_key(1_000 + strike.index),
+                    MeshDraw::new(self.spark_mesh, self.spark_material, placement),
                 )
                 .with(self.tint, hue(strike.key as f32 / KEYS as f32).truncate())
                 .with(self.energy, strike.velocity * life);
@@ -206,8 +202,7 @@ impl Notes {
     }
 
     fn strike(&mut self, key: usize, time: f64, velocity: f32) {
-        let strike = Strike { index: self.strikes, key, time, velocity };
-        self.strikes += 1;
+        let strike = Strike { key, time, velocity };
         self.last_strike[key] = Some(strike);
         self.sparks.push_back(strike);
     }

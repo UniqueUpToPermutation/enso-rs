@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 
 use super::{PRELUDE, SkeletonDesc, SkinnedMeshData, SkinnedVertex, skeleton::Skeleton};
 use crate::{
-    BlendMode, RenderError, ShaderDesc, SkeletonId, SkinnedMeshId, SkinnedShaderId, Transform,
+    BlendMode, RenderError, ShaderDesc, SkeletonId, SkinnedMeshId, SkinnedShaderId,
     instancing::{BatchKey, InstanceBatches, InstanceData},
     material::{MATERIAL_WGSL, MaterialShader},
     params::ParamLayout,
@@ -148,9 +148,7 @@ pub(crate) struct SkinnedMeshRenderer {
     joints: JointBuffer,
 
     // Per-frame scratch space, kept to reuse allocations.
-    prev_by_key: HashMap<u64, usize>,
     joint_matrices: Vec<Mat4>,
-    pose: Vec<Transform>,
     model_space: Vec<Mat4>,
 }
 
@@ -177,9 +175,7 @@ impl SkinnedMeshRenderer {
             skeletons: HashMap::new(),
             instances,
             joints,
-            prev_by_key: HashMap::new(),
             joint_matrices: Vec::new(),
-            pose: Vec::new(),
             model_space: Vec::new(),
         }
     }
@@ -272,74 +268,40 @@ impl SkinnedMeshRenderer {
 
 impl SubRenderer for SkinnedMeshRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
-        self.prev_by_key.clear();
-        for (index, draw) in frame.prev.skinned.iter().enumerate() {
-            if let Some(key) = draw.key {
-                self.prev_by_key.insert(key, index);
-            }
-        }
-
         self.instances.clear();
         self.joint_matrices.clear();
 
-        for curr in &frame.curr.skinned {
+        for draw in &frame.world.skinned {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
-            let Some(material) = frame.materials.get(curr.material) else { continue };
+            let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Skinned(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
-            let Some(skeleton) = self.skeletons.get(&curr.skeleton) else { continue };
-            if !self.meshes.contains_key(&curr.mesh) {
+            let Some(skeleton) = self.skeletons.get(&draw.skeleton) else { continue };
+            if !self.meshes.contains_key(&draw.mesh) {
                 continue;
             }
 
-            let prev = curr
-                .key
-                .and_then(|k| self.prev_by_key.get(&k))
-                .map(|&i| &frame.prev.skinned[i]);
-
-            // Interpolate the pose joint by joint when both ticks posed the
-            // same skeleton the same way; otherwise use this tick's pose.
-            let curr_pose = frame.curr.pose_of(curr);
-            let pose: &[Transform] = match prev {
-                Some(prev) if prev.skeleton == curr.skeleton && prev.pose.len == curr.pose.len => {
-                    let prev_pose = frame.prev.pose_of(prev);
-                    self.pose.clear();
-                    self.pose
-                        .extend(prev_pose.iter().zip(curr_pose).map(|(p, c)| p.lerp(c, frame.alpha)));
-                    &self.pose
-                }
-                _ => curr_pose,
-            };
-
             let joint_offset = self.joint_matrices.len() as u32;
+            let pose = frame.world.pose_of(draw);
             skeleton.skinning_matrices(pose, &mut self.model_space, &mut self.joint_matrices);
             debug_assert_eq!(self.joint_matrices.len(), joint_offset as usize + skeleton.joint_count());
-
-            let (transform, color) = match prev {
-                Some(prev) => (
-                    prev.transform.lerp(&curr.transform, frame.alpha),
-                    prev.color.lerp(curr.color, frame.alpha),
-                ),
-                None => (curr.transform, curr.color),
-            };
-            let prev_values = prev.map_or(&[][..], |prev| frame.prev.instance_values(prev.params));
-            let curr_values = frame.curr.instance_values(curr.params);
+            let values = frame.world.instance_values(draw.params);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
                 shader: shader_id,
-                material: curr.material,
-                mesh: curr.mesh,
+                material: draw.material,
+                mesh: draw.mesh,
             };
             let instance = InstanceRaw {
-                model: transform.to_matrix().to_cols_array_2d(),
-                color: color.to_array(),
+                model: draw.transform.to_matrix().to_cols_array_2d(),
+                color: draw.color.to_array(),
                 joint_offset,
                 param_slot: 0, // assigned in upload
             };
             self.instances.push(key, instance, |out| {
-                shader.instance_layout.pack(prev_values, curr_values, frame.alpha, out);
+                shader.instance_layout.pack(values, out);
             });
         }
 

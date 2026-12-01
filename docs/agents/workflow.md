@@ -28,7 +28,7 @@ available.
    runs. Expect an `ERROR … failed to compile` line, then `reloaded …` after
    restoring it.
 4. You can't see the window. Say so, and ask the owner to check visuals
-   (e.g. smoothness with Space toggling interpolation).
+   (e.g. smooth motion).
 
 ## Shell quirks
 

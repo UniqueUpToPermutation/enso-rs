@@ -3,20 +3,18 @@
 //! The GPU renderer.
 //!
 //! ```text
-//!   simulation (fixed tick)                 display (every frame)
-//!   ───────────────────────                 ─────────────────────
-//!   tick N-1 ──▶ RenderWorld (prev) ─┐
-//!   tick N   ──▶ RenderWorld (curr) ─┼──▶ Renderer::render(target, prev, curr, alpha)
-//!                          alpha ────┘        │
-//!                                             ├─ interpolates camera, time, transforms, poses, knobs
+//!   simulation (one step per frame)        render (the same frame)
+//!   ───────────────────────────────        ───────────────────────
+//!   step N ──▶ RenderWorld ──────────────▶ Renderer::render(target, world)
 //!                                             └─ subrenderers (private), drawn in order:
 //!                                                  sky, static meshes, skinned meshes, sprites, text
 //! ```
 //!
 //! * [`Renderer`] is the interface: resource creation (returning IDs) and
 //!   `render`. [`WgpuRenderer`] is the implementation.
-//! * **Per tick**, the application describes what to draw in a
-//!   [`RenderWorld`]: plain data, no GPU handles.
+//! * **Each frame**, the application describes what to draw in a
+//!   [`RenderWorld`]: plain data, no GPU handles. It is drawn as given (no
+//!   interpolation between frames: the sim steps once per frame).
 //! * **Shaders** are written against a subrenderer's contract, a WGSL
 //!   prelude prepended to your code (see [`static_mesh::PRELUDE`],
 //!   [`skinned_mesh::PRELUDE`], [`sky::PRELUDE`]).
@@ -24,7 +22,7 @@
 //!   textures; they are shared by both mesh subrenderers.
 //! * **Named parameters**: a shader declares `struct Material { .. }` and/or
 //!   `struct Instance { .. }`; the renderer reflects their layouts, and you
-//!   set fields by name ([`Param`]) per tick, interpolated like everything else.
+//!   set fields by name ([`Param`]) each frame.
 //! * **In an engine**, the `render` module ([`runtime`], [`register`]) adds
 //!   a `render` workstream that draws into the window module's window.
 
@@ -87,8 +85,7 @@ use text::FontDesc;
 /// * **Resources** (textures, meshes, skeletons, shaders, materials) are
 ///   created up front and referred to by `Copy` IDs. IDs are never reused:
 ///   draws referring to a destroyed resource are skipped.
-/// * **Each frame**, [`render`](Self::render) is given the previous and
-///   current [`RenderWorld`] and an interpolation factor.
+/// * **Each frame**, [`render`](Self::render) draws one [`RenderWorld`].
 ///
 /// Code that only describes scenes (an ECS, tests) can be written against
 /// this trait (`fn setup(r: &mut impl Renderer)`) instead of a concrete
@@ -223,13 +220,10 @@ pub trait Renderer {
 
     // ---- the frame ----
 
-    /// Render the moment `alpha` of the way from `prev` to `curr`.
-    ///
-    /// `alpha = 0` renders `prev`, `alpha = 1` renders `curr`. With a
-    /// fixed-rate simulation, `alpha` is how far the wall clock has moved
-    /// into the next (not yet simulated) tick. To render a single world
-    /// without interpolation, pass it as both `prev` and `curr`.
-    fn render(&mut self, target: Self::Target<'_>, prev: &RenderWorld, curr: &RenderWorld, alpha: f32);
+    /// Draw `world` into `target`, exactly as described (one sim step
+    /// per frame; nothing is interpolated). `globals.delta_time` is the
+    /// difference between this world's `time` and the last rendered one's.
+    fn render(&mut self, target: Self::Target<'_>, world: &RenderWorld);
 }
 
 fn checked_param<T: ParamType>(fields: &[ParamInfo], name: &str) -> Result<Param<T>, RenderError> {

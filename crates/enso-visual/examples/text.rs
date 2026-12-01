@@ -84,7 +84,6 @@ impl Example for TextExample {
 
         world.draw_text(
             TextDraw::new(self.font, self.title, Vec3::new(0.0, 1.0, 0.0))
-                .with_key(0)
                 .with_size(1.6)
                 .with_align(TextAlign::Center)
                 .with_color(Vec4::new(1.0, 0.85, 0.6, 1.0)),
@@ -92,7 +91,6 @@ impl Example for TextExample {
         );
         world.draw_text(
             TextDraw::new(self.font, self.small, Vec3::new(0.0, 0.5, 0.0))
-                .with_key(1)
                 .with_size(0.32)
                 .with_align(TextAlign::Center)
                 .with_color(Vec4::new(0.85, 0.85, 1.0, 1.0)),
@@ -108,7 +106,6 @@ impl Example for TextExample {
             world
                 .draw_text(
                     TextDraw::new(self.font, self.small, Transform::from_translation(position).with_rotation(Quat::from_rotation_y(angle)))
-                        .with_key(10 + k as u64)
                         .with_size(0.5)
                         .with_align(TextAlign::Center)
                         .with_color(hue(f) * 0.6 + Vec4::splat(0.4)),

@@ -1,4 +1,5 @@
-//! The interactive window: winit + surface + real-time loop.
+//! The interactive window: winit + surface + one sim step and one render
+//! per frame.
 
 use std::{sync::Arc, time::Instant};
 
@@ -35,9 +36,9 @@ struct State<E> {
     renderer: WgpuRenderer,
     shaders: ShaderWatcher,
     sim: Simulation<E>,
-    accumulator: f64,
+    /// Simulation time, seconds: the wall clock, minus stalls.
+    time: f64,
     last_frame: Instant,
-    interpolate: bool,
 }
 
 impl<E: Example> ApplicationHandler for App<E> {
@@ -53,15 +54,10 @@ impl<E: Example> ApplicationHandler for App<E> {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => state.resize(size.width, size.height),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
-                match event.logical_key {
-                    Key::Named(NamedKey::Escape) => event_loop.exit(),
-                    Key::Named(NamedKey::Space) => {
-                        state.interpolate = !state.interpolate;
-                        state.update_title();
-                    }
-                    _ => {}
-                }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) =>
+            {
+                event_loop.exit()
             }
             WindowEvent::RedrawRequested => {
                 state.frame();
@@ -106,21 +102,11 @@ impl<E: Example> State<E> {
             renderer,
             shaders,
             sim: Simulation::new(example),
-            accumulator: 0.0,
+            time: 0.0,
             last_frame: Instant::now(),
-            interpolate: true,
         };
-        state.update_title();
+        state.window.set_title(&format!("enso · {}", E::TITLE));
         state
-    }
-
-    fn update_title(&self) {
-        let mode = if self.interpolate { "ON" } else { "OFF" };
-        self.window.set_title(&format!(
-            "enso · {} · {} Hz sim · interpolation {mode} (Space)",
-            E::TITLE,
-            E::TICK_HZ
-        ));
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -132,28 +118,18 @@ impl<E: Example> State<E> {
     }
 
     fn frame(&mut self) {
-        let tick = Simulation::<E>::tick_seconds();
-
-        // 1. Advance the simulation in fixed steps ("fix your timestep"):
-        //    wall-clock time accumulates and is consumed one tick at a time.
-        //    Clamped so a stall (e.g. dragging the window) can't trigger a
-        //    huge burst of catch-up ticks.
+        // 1. One sim step per frame, by the time since the last frame.
+        //    Clamped so a stall (e.g. dragging the window) can't make one
+        //    huge step.
         let now = Instant::now();
-        self.accumulator += (now - self.last_frame).as_secs_f64().min(0.25);
+        self.time += (now - self.last_frame).as_secs_f64().min(0.25);
         self.last_frame = now;
+        self.sim.step(self.time);
 
-        while self.accumulator >= tick {
-            self.sim.step();
-            self.accumulator -= tick;
-        }
-
-        // 2. How far into the next tick are we? That's the blend factor.
-        let alpha = if self.interpolate { (self.accumulator / tick) as f32 } else { 1.0 };
-
-        // 3. Live coding: pick up edited shaders.
+        // 2. Live coding: pick up edited shaders.
         self.shaders.reload_changed(&mut self.renderer);
 
-        // 4. Render between the two most recent ticks.
+        // 3. Render what this step produced.
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
@@ -172,9 +148,7 @@ impl<E: Example> State<E> {
 
         self.renderer.render(
             RenderTarget { view: &view, width: self.config.width, height: self.config.height },
-            &self.sim.prev,
-            &self.sim.curr,
-            alpha,
+            &self.sim.world,
         );
 
         self.window.pre_present_notify();

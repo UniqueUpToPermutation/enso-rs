@@ -1,13 +1,13 @@
 //! Skinned meshes: geometry deformed by a skeleton of joints, posed every
-//! tick.
+//! frame.
 //!
 //! * Geometry ([`SkinnedMeshData`]) stores, per vertex, up to four joints
 //!   and weights.
 //! * A skeleton ([`SkeletonDesc`]) is a joint hierarchy plus its rest pose.
-//! * Each tick, a [`SkinnedDraw`] supplies the *local* transform of every
+//! * Each frame, a [`SkinnedDraw`] supplies the *local* transform of every
 //!   joint ([`RenderWorld::draw_skinned`](crate::RenderWorld::draw_skinned)).
-//!   The renderer interpolates those per joint between ticks, walks the
-//!   hierarchy, and uploads one skinning matrix per joint.
+//!   The renderer walks the hierarchy and uploads one skinning matrix per
+//!   joint.
 //!
 //! Materials and shaders are shared with static meshes; a skinned draw
 //! needs a material whose shader is a [`SkinnedShaderId`](crate::SkinnedShaderId).
@@ -35,10 +35,6 @@ pub const PRELUDE: &str = include_str!("prelude.wgsl");
 /// also takes the pose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkinnedDraw {
-    /// Stable identity across ticks; see [`MeshDraw::key`](crate::static_mesh::MeshDraw::key).
-    /// Matched draws interpolate their transform, colour, parameters and,
-    /// if they use the same skeleton, every joint of the pose.
-    pub key: Option<u64>,
     pub mesh: SkinnedMeshId,
     pub skeleton: SkeletonId,
     /// Must use a skinned shader ([`SkinnedShaderId`](crate::SkinnedShaderId)).
@@ -59,7 +55,6 @@ impl SkinnedDraw {
         transform: impl Into<Transform>,
     ) -> Self {
         Self {
-            key: None,
             mesh,
             skeleton,
             material,
@@ -68,10 +63,6 @@ impl SkinnedDraw {
             pose: Span::default(),
             params: Span::default(),
         }
-    }
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
     }
     pub fn with_color(mut self, color: Vec4) -> Self {
         self.color = color;

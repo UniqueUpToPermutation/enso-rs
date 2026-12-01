@@ -73,7 +73,7 @@ pub struct MaterialDesc<'a> {
     pub shader: MaterialShader,
     /// Bound to `texture0`.. in order; missing slots are 1x1 white.
     pub textures: &'a [TextureId],
-    /// Values for `struct Material` fields when a tick doesn't set them.
+    /// Values for `struct Material` fields when a frame doesn't set them.
     pub(crate) defaults: Vec<(String, ParamValue)>,
 }
 
@@ -292,19 +292,15 @@ impl MaterialStore {
     }
 
     /// Pack each material's `struct Material` for this frame: defaults,
-    /// overwritten by values set in `curr` (interpolated with `prev` where
-    /// both set the same field). Upload the ones that changed.
-    pub(crate) fn update_params(&mut self, prev: &RenderWorld, curr: &RenderWorld, alpha: f32) {
+    /// overwritten by the values set in `world`. Upload the ones that
+    /// changed.
+    pub(crate) fn update_params(&mut self, world: &RenderWorld) {
         for entry in self.entries.values_mut() {
             entry.bytes.clone_from(&entry.default_bytes);
         }
-        for (&(material, name), value) in &curr.material_values {
+        for (&(material, name), value) in &world.material_values {
             let Some(entry) = self.entries.get_mut(&material) else { continue };
-            let value = match prev.material_values.get(&(material, name)) {
-                Some(prev) if prev.kind == value.kind => prev.lerp(value, alpha),
-                _ => *value,
-            };
-            entry.layout.write(&mut entry.bytes, name, &value);
+            entry.layout.write(&mut entry.bytes, name, value);
         }
         for entry in self.entries.values_mut() {
             if entry.bytes != entry.uploaded {

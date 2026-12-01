@@ -54,9 +54,8 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
   [blocks.md](../design/blocks.md)): the sim mails each step's
   `RenderWorld` to the render workstream and starts the next step while
   that frame renders; the renderer mails the world back when done (two
-  worlds circulate, so the sim is at most a frame ahead). No
-  interpolation. Interpolating between two fixed ticks (`prev`, `curr`,
-  `alpha`) is the opt-in for a sim too heavy to keep up with the display.
+  worlds circulate, so the sim is at most a frame ahead). The renderer
+  has no interpolation: each frame draws one world as is.
 
 ## Asset loading (planned, enso-io)
 

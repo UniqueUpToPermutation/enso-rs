@@ -3,7 +3,8 @@ use glam::{Mat4, Quat, Vec3};
 /// Position, rotation and scale of an object.
 ///
 /// Kept as separate parts (rather than a matrix) so that two transforms can
-/// be interpolated correctly: translation and scale lerp, rotation slerps.
+/// be blended correctly ([`lerp`](Self::lerp): translation and scale lerp,
+/// rotation slerps), e.g. for animation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,

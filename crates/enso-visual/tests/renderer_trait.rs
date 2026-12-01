@@ -111,8 +111,8 @@ impl Renderer for Recording {
     }
     fn destroy_text_shader(&mut self, _: TextShaderId) {}
 
-    fn render(&mut self, _: (), _prev: &RenderWorld, curr: &RenderWorld, _alpha: f32) {
-        self.frames.push(curr.meshes.len());
+    fn render(&mut self, _: (), world: &RenderWorld) {
+        self.frames.push(world.meshes.len());
     }
 }
 
@@ -131,10 +131,10 @@ fn scene_code_runs_against_a_fake_renderer() {
     let (mesh, material) = build_scene(&mut renderer).unwrap();
 
     let mut world = RenderWorld::new();
-    for i in 0..3 {
-        world.draw_mesh(MeshDraw::new(mesh, material, Transform::IDENTITY).with_key(i));
+    for _ in 0..3 {
+        world.draw_mesh(MeshDraw::new(mesh, material, Transform::IDENTITY));
     }
-    renderer.render((), &world, &world, 1.0);
+    renderer.render((), &world);
 
     assert_eq!(renderer.meshes, vec![mesh]);
     assert_eq!(renderer.materials, vec![material]);

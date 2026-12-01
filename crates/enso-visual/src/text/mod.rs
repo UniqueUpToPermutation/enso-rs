@@ -12,7 +12,7 @@
 //!   uploads it.
 //! * Text shaders are written against [`PRELUDE`]; materials and named
 //!   parameters work as for meshes.
-//! * Each tick, [`RenderWorld::draw_text`](crate::RenderWorld::draw_text)
+//! * Each frame, [`RenderWorld::draw_text`](crate::RenderWorld::draw_text)
 //!   draws a [`TextDraw`] with its string.
 //!
 //! Layout is simple: lines split on `\n`, aligned per [`TextAlign`], no
@@ -59,9 +59,6 @@ pub enum TextAlign {
 /// shader as `GlyphIn` (see [`PRELUDE`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextDraw {
-    /// Stable identity across ticks; matched draws interpolate transform,
-    /// colour, size and parameters.
-    pub key: Option<u64>,
     pub font: FontId,
     /// Must use a text shader ([`TextShaderId`](crate::TextShaderId)).
     pub material: MaterialId,
@@ -79,7 +76,6 @@ pub struct TextDraw {
 impl TextDraw {
     pub fn new(font: FontId, material: MaterialId, transform: impl Into<Transform>) -> Self {
         Self {
-            key: None,
             font,
             material,
             transform: transform.into(),
@@ -89,10 +85,6 @@ impl TextDraw {
             text: Span::default(),
             params: Span::default(),
         }
-    }
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
     }
     pub fn with_color(mut self, color: Vec4) -> Self {
         self.color = color;

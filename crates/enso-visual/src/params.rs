@@ -4,8 +4,7 @@
 //! for per-material values, `struct Instance { .. }` for per-instance
 //! values). When the shader is compiled, the renderer asks naga for that
 //! struct's layout: each field's name, type and byte offset. Values set by
-//! name from Rust are interpolated between ticks and packed into those
-//! bytes before they are uploaded.
+//! name from Rust are packed into those bytes before they are uploaded.
 //!
 //! Supported field types: `f32`, `vec2<f32>`, `vec3<f32>`, `vec4<f32>`.
 //! Fields whose name starts with `_` are padding: allowed, never exposed.
@@ -66,15 +65,6 @@ impl ParamKind {
 pub(crate) struct ParamValue {
     pub kind: ParamKind,
     pub data: [f32; 4],
-}
-
-impl ParamValue {
-    pub(crate) fn lerp(&self, other: &Self, t: f32) -> Self {
-        Self {
-            kind: other.kind,
-            data: std::array::from_fn(|i| self.data[i] + (other.data[i] - self.data[i]) * t),
-        }
-    }
 }
 
 mod sealed {
@@ -197,24 +187,14 @@ impl ParamLayout {
         block[start..start + bytes.len()].copy_from_slice(bytes);
     }
 
-    /// Append one block to `out`: zeros, then `curr`'s values, each
-    /// interpolated with the same-named value in `prev` when there is one.
-    pub(crate) fn pack(
-        &self,
-        prev: &[(ParamName, ParamValue)],
-        curr: &[(ParamName, ParamValue)],
-        alpha: f32,
-        out: &mut Vec<u8>,
-    ) {
+    /// Append one block to `out`: zeros, then `values` by name (unknown
+    /// names and mismatched kinds are skipped).
+    pub(crate) fn pack(&self, values: &[(ParamName, ParamValue)], out: &mut Vec<u8>) {
         let start = out.len();
         out.resize(start + self.size as usize, 0);
         let block = &mut out[start..];
-        for (name, value) in curr {
-            let value = match prev.iter().find(|(n, v)| n == name && v.kind == value.kind) {
-                Some((_, prev)) => prev.lerp(value, alpha),
-                None => *value,
-            };
-            self.write(block, *name, &value);
+        for (name, value) in values {
+            self.write(block, *name, value);
         }
     }
 
@@ -322,18 +302,19 @@ mod tests {
     }
 
     #[test]
-    fn packs_and_interpolates_by_name() {
+    fn packs_by_name() {
         let layout = ParamLayout::reflect(SOURCE, 2, 0).unwrap();
         let velocity = Param::<f32>::new("velocity");
         let age = Param::<f32>::new("age");
-        let prev = [velocity.value(0.0), age.value(1.0)];
-        let curr = [velocity.value(1.0), age.value(3.0)];
+        let unknown = Param::<f32>::new("nope");
+        let values = [age.value(3.0), velocity.value(0.5), unknown.value(9.0)];
 
         let mut out = Vec::new();
-        layout.pack(&prev, &curr, 0.5, &mut out);
+        layout.pack(&values, &mut out);
         let floats: &[f32] = bytemuck::cast_slice(&out);
+        assert_eq!(floats.len() * 4, layout.size as usize);
         assert_eq!(floats[0], 0.5); // velocity @0
-        assert_eq!(floats[2], 2.0); // age @8 (after the 4-byte padding field)
+        assert_eq!(floats[2], 3.0); // age @8 (after the 4-byte padding field)
     }
 
     #[test]

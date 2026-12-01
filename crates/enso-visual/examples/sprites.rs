@@ -76,7 +76,6 @@ impl Example for Sprites {
         // Fixed: a ring lying flat (the quad's XY plane rotated onto XZ).
         world.draw_sprite(
             SpriteDraw::new(self.decal, Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)))
-                .with_key(0)
                 .with_size(Vec2::splat(6.5))
                 .with_spin(t * 0.3)
                 .with_color(Vec4::new(0.4, 0.8, 1.0, 0.8)),
@@ -88,7 +87,6 @@ impl Example for Sprites {
             let height = 1.6 + 0.5 * ((i * 7 % 5) as f32 / 4.0);
             world.draw_sprite(
                 SpriteDraw::new(self.tree, Vec3::new(angle.cos() * 2.6, 0.0, angle.sin() * 2.6))
-                    .with_key(100 + i)
                     .with_billboard(Billboard::Upright)
                     .with_anchor(Vec2::new(0.5, 0.0))
                     .with_size(Vec2::new(height * 0.5, height)),
@@ -103,7 +101,6 @@ impl Example for Sprites {
             let position = Vec3::new(angle.cos() * radius, 1.2 + (t * 1.5 + f * 9.0).sin() * 0.5, angle.sin() * radius);
             world.draw_sprite(
                 SpriteDraw::new(self.orb, position)
-                    .with_key(200 + i)
                     .with_billboard(Billboard::Camera)
                     .with_size(Vec2::splat(0.45 + 0.15 * (t * 3.0 + f * 5.0).sin()))
                     .with_color(hue(f)),

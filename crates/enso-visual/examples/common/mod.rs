@@ -5,8 +5,8 @@
 //! includes it with `mod common;`.
 //!
 //! An example implements [`Example`] and gets, for free:
-//! * a window with a fixed-timestep, interpolated render loop ([`run`]);
-//!   keys: **Space** toggles interpolation, **Esc** quits;
+//! * a window that simulates and renders once per frame ([`run`]);
+//!   **Esc** quits;
 //! * shader hot reload via [`Setup::mesh_shader`];
 //! * a headless golden-image test ([`assert_golden`], test builds only).
 
@@ -39,20 +39,16 @@ pub trait Example: 'static {
     /// Shown in the window title.
     const TITLE: &'static str;
 
-    /// Simulation ticks per second. Rendering interpolates between ticks.
-    const TICK_HZ: f64 = 60.0;
-
-    /// Simulation time (seconds) captured by the golden-image test. It
-    /// renders halfway between the tick at this time and the one before, so
-    /// interpolation is covered too.
+    /// Simulation time (seconds) captured by the golden-image test, which
+    /// simulates frames at a steady [`GOLDEN_FPS`] up to it.
     const GOLDEN_TIME: f64 = 1.0;
 
     /// Create GPU resources. Called once, after the GPU exists.
     fn init(setup: &mut Setup<'_>) -> Self;
 
-    /// Describe the world at `time` (seconds). Called `TICK_HZ` times per
-    /// second. `world` arrives with draws and material params cleared;
-    /// camera, time, clear colour and sky still hold the previous tick's values.
+    /// Describe the world at `time` (seconds). Called once per frame.
+    /// `world` arrives with draws and material params cleared; camera,
+    /// time, clear colour and sky still hold the previous frame's values.
     fn simulate(&mut self, time: f64, world: &mut RenderWorld);
 }
 
@@ -125,36 +121,26 @@ impl Setup<'_> {
     }
 }
 
-// ---- fixed-timestep simulation (shared by window and golden test) ----------
+// ---- one sim step per frame (shared by window and golden test) ------------
 
-/// The last two simulation ticks of an example.
+/// Frames per second the golden-image test simulates at.
+pub const GOLDEN_FPS: f64 = 60.0;
+
+/// An example and the world it describes, one step per frame.
 struct Simulation<E> {
     example: E,
-    prev: RenderWorld,
-    curr: RenderWorld,
-    ticks: u64,
+    world: RenderWorld,
 }
 
 impl<E: Example> Simulation<E> {
-    fn tick_seconds() -> f64 {
-        1.0 / E::TICK_HZ
+    fn new(example: E) -> Self {
+        Self { example, world: RenderWorld::new() }
     }
 
-    /// Simulate t = 0 into both worlds, so there is something to render.
-    fn new(mut example: E) -> Self {
-        let mut curr = RenderWorld::new();
-        example.simulate(0.0, &mut curr);
-        Self { example, prev: curr.clone(), curr, ticks: 0 }
-    }
-
-    fn step(&mut self) {
-        self.prev.clone_from(&self.curr); // reuses prev's allocations
-        self.curr.clear();
-        self.ticks += 1;
-        // Multiplying (rather than summing tick lengths) keeps time exact
-        // and identical between runs.
-        let time = self.ticks as f64 * Self::tick_seconds();
-        self.example.simulate(time, &mut self.curr);
+    /// Describe the frame at `time` (seconds), reusing the world's memory.
+    fn step(&mut self, time: f64) {
+        self.world.clear();
+        self.example.simulate(time, &mut self.world);
     }
 }
 

@@ -341,17 +341,16 @@ impl Renderer for WgpuRenderer {
 
     // ---- the frame ----
 
-    fn render(&mut self, target: RenderTarget<'_>, prev: &RenderWorld, curr: &RenderWorld, alpha: f32) {
-        let alpha = alpha.clamp(0.0, 1.0);
+    fn render(&mut self, target: RenderTarget<'_>, world: &RenderWorld) {
         // Needs `&mut self`, so do it before borrowing fields below.
         let depth_view = self.depth_view(target.width, target.height).clone();
 
-        // Frame-wide values, interpolated.
-        let camera = prev.camera.lerp(&curr.camera, alpha);
-        let time = prev.time + (curr.time - prev.time) * f64::from(alpha);
+        // Frame-wide values.
+        let camera = &world.camera;
+        let time = world.time;
         let delta_time = self.last_time.map_or(0.0, |last| (time - last).max(0.0));
         self.last_time = Some(time);
-        let clear = prev.clear_color.lerp(curr.clear_color, alpha).as_dvec4();
+        let clear = world.clear_color.as_dvec4();
         let aspect = target.width as f32 / target.height.max(1) as f32;
 
         let view = camera.view();
@@ -368,9 +367,9 @@ impl Renderer for WgpuRenderer {
         let gpu = &self.ctx.gpu;
         gpu.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        self.materials.update_params(prev, curr, alpha);
+        self.materials.update_params(world);
 
-        let frame = FrameData { prev, curr, alpha, materials: &self.materials };
+        let frame = FrameData { world, materials: &self.materials };
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enso frame") });

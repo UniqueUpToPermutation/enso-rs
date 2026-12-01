@@ -84,14 +84,14 @@ composites. An execution engine runs the computation.
     (owner, 2026-11-30). The sim workstream ends each step by mailing its
     `RenderWorld` to the render workstream, and starts its next step at
     once: sim step N+1 runs while frame N renders. Each frame draws the
-    newest world as is (`prev == curr`, `alpha = 1`: no interpolation).
+    newest world as is (no interpolation).
     Why: no interpolation lag (which shows a state up to a tick old), and
     sim and render each get a whole frame's time instead of sharing one.
     Accepted costs: input shows up one frame later than if sim and render
     ran back to back (the price of overlapping them), the sim's rate
     follows the display's, a slow frame slows the sim, and replays aren't
-    bit-exact (variable time steps). Interpolation stays in `enso-visual`
-    as an opt-in for a heavy sim on a fixed tick slower than the display.
+    bit-exact (variable time steps). The renderer's interpolation was
+    removed (owner, 2026-11-30): `render(target, &world)`.
 
 ## 0. Identity
 
@@ -353,10 +353,6 @@ Decision 11: blocks encode the simulation side of the ECS.
     (clamped, so a stall doesn't make one huge step), in its `Tick`.
   - Without a sim, the renderer draws at its own `rate` (the empty scene
     today).
-- **Opt-in, for a heavy sim:** the sim on its own fixed tick
-  (`Schedule::Thread`), publishing each `RenderWorld` through a `Latest`
-  mailbox; the renderer keeps the last two and interpolates
-  (`enso-visual`'s `prev`/`curr`/`alpha`), at up to a tick of latency.
 
 - **Conflicts are last-wins** (decision 16): if two blocks stage the same
   component in one step, the change from the block that ran later wins.

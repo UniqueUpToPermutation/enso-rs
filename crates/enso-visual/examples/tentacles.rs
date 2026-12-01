@@ -1,10 +1,9 @@
-//! Swaying tentacles: skinned tubes on chains of joints, posed every tick.
+//! Swaying tentacles: skinned tubes on chains of joints, posed every frame.
 //!
 //! Run with:   cargo run -p enso-visual --example tentacles
 //!
-//! Each tentacle is one skinned mesh instance. Every tick the simulation
-//! writes a local rotation for each joint (a wave travelling up the chain);
-//! the renderer interpolates the poses joint by joint between ticks.
+//! Each tentacle is one skinned mesh instance. Every frame the simulation
+//! writes a local rotation for each joint (a wave travelling up the chain).
 //! `examples/shaders/skinned_lit.wgsl` reloads when saved.
 
 mod common;
@@ -100,7 +99,6 @@ impl Example for Tentacles {
                 .with_rotation(Quat::from_rotation_y(-angle));
             world.draw_skinned(
                 SkinnedDraw::new(self.mesh, self.skeleton, self.material, placement)
-                    .with_key(k)
                     .with_color(hue(f) * 0.85 + Vec4::splat(0.15)),
                 &self.pose,
             );

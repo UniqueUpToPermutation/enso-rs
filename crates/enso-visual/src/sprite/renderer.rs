@@ -78,7 +78,6 @@ pub(crate) struct SpriteRenderer {
     shaders: HashMap<SpriteShaderId, ShaderEntry>,
     /// Sprites have no mesh: the batch key's mesh slot is `()`.
     instances: InstanceBatches<SpriteShaderId, (), SpriteRaw>,
-    prev_by_key: HashMap<u64, usize>,
 }
 
 impl SpriteRenderer {
@@ -93,7 +92,7 @@ impl SpriteRenderer {
             ],
             immediate_size: 0,
         });
-        Self { ctx: ctx.clone(), pipeline_layout, shaders: HashMap::new(), instances, prev_by_key: HashMap::new() }
+        Self { ctx: ctx.clone(), pipeline_layout, shaders: HashMap::new(), instances }
     }
 
     pub(crate) fn material_layout(&self, id: SpriteShaderId) -> Option<Arc<ParamLayout>> {
@@ -145,34 +144,23 @@ impl SpriteRenderer {
 
 impl SubRenderer for SpriteRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
-        self.prev_by_key.clear();
-        for (index, draw) in frame.prev.sprites.iter().enumerate() {
-            if let Some(key) = draw.key {
-                self.prev_by_key.insert(key, index);
-            }
-        }
-
         self.instances.clear();
-        for curr in &frame.curr.sprites {
+        for draw in &frame.world.sprites {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
-            let Some(material) = frame.materials.get(curr.material) else { continue };
+            let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Sprite(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
-
-            let prev = curr.key.and_then(|k| self.prev_by_key.get(&k)).map(|&i| &frame.prev.sprites[i]);
-            let draw = prev.map_or(*curr, |prev| SpriteDraw::interpolate(prev, curr, frame.alpha));
-            let prev_values = prev.map_or(&[][..], |prev| frame.prev.instance_values(prev.params));
-            let curr_values = frame.curr.instance_values(curr.params);
+            let values = frame.world.instance_values(draw.params);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
                 shader: shader_id,
-                material: curr.material,
+                material: draw.material,
                 mesh: (),
             };
-            self.instances.push(key, SpriteRaw::from(&draw), |out| {
-                shader.instance_layout.pack(prev_values, curr_values, frame.alpha, out);
+            self.instances.push(key, SpriteRaw::from(draw), |out| {
+                shader.instance_layout.pack(values, out);
             });
         }
         self.instances.upload(&self.ctx.gpu);

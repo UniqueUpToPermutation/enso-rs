@@ -448,9 +448,19 @@ a frame ahead, vsync paces both, and nothing allocates per frame. Why:
 no interpolation lag, and sim and render each get a whole frame. Costs
 accepted: input shows one frame later than sim-then-render on one
 thread, sim rate follows the display, no bit-exact replay. Needs a
-schedule that steps a workstream when mail arrives (open). `enso-visual`
-keeps interpolation as an opt-in for a heavy fixed-tick sim. See
+schedule that steps a workstream when mail arrives (open). See
 blocks.md decision 27 and section 8.
+
+**2026-11-30: the renderer's interpolation is removed.** (Owner asked,
+after the decision above.) `Renderer::render(target, &world)` draws one
+world as given; gone with it: `prev`/`curr`/`alpha`, draw `key`s and
+`with_key`, the lerping of draws, poses, instance and material
+parameters, and `Camera::lerp` (`Transform::lerp` stays, as a maths
+helper). Supersedes the 2026-11-07 "render between two simulation ticks"
+entry. The example harness simulates once per frame (no `TICK_HZ`, no
+Space toggle); golden images simulate at 60 fps up to `GOLDEN_TIME` and
+were re-rendered (each moved slightly: they used to be half a tick
+earlier).
 
 ## Open proposals (not decided)
 
@@ -460,7 +470,6 @@ blocks.md decision 27 and section 8.
   content browser: thumbnails of compiled output (mips, sRGB off), a
   project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).
-- `snap` flag on `MeshDraw` to skip interpolation for intentional jumps.
 - Map shader error line numbers back to the user's file.
 - Move `RenderWorld` + ID types into `enso-core`.
 - Render-to-texture / full-screen effect subrenderer (feedback trails).

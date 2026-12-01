@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use wgpu::util::DeviceExt;
 
-use super::{MeshData, MeshDraw, PRELUDE, Vertex};
+use super::{MeshData, PRELUDE, Vertex};
 use crate::{
     BlendMode, MeshId, MeshShaderId, RenderError, ShaderDesc,
     instancing::{BatchKey, InstanceBatches, InstanceData},
@@ -77,8 +77,6 @@ pub(crate) struct StaticMeshRenderer {
     shaders: HashMap<MeshShaderId, ShaderEntry>,
     meshes: HashMap<MeshId, MeshEntry>,
     instances: InstanceBatches<MeshShaderId, MeshId, InstanceRaw>,
-    /// Scratch: key -> index into the previous world's draws.
-    prev_by_key: HashMap<u64, usize>,
 }
 
 impl StaticMeshRenderer {
@@ -99,7 +97,6 @@ impl StaticMeshRenderer {
             shaders: HashMap::new(),
             meshes: HashMap::new(),
             instances,
-            prev_by_key: HashMap::new(),
         }
     }
 
@@ -180,34 +177,23 @@ impl StaticMeshRenderer {
 
 impl SubRenderer for StaticMeshRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
-        self.prev_by_key.clear();
-        for (index, draw) in frame.prev.meshes.iter().enumerate() {
-            if let Some(key) = draw.key {
-                self.prev_by_key.insert(key, index);
-            }
-        }
-
         self.instances.clear();
-        for curr in &frame.curr.meshes {
+        for draw in &frame.world.meshes {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
-            let Some(material) = frame.materials.get(curr.material) else { continue };
+            let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Mesh(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
-            if !self.meshes.contains_key(&curr.mesh) {
+            if !self.meshes.contains_key(&draw.mesh) {
                 continue;
             }
-
-            let prev = curr.key.and_then(|k| self.prev_by_key.get(&k)).map(|&i| &frame.prev.meshes[i]);
-            let draw = prev.map_or(*curr, |prev| MeshDraw::interpolate(prev, curr, frame.alpha));
-            let prev_values = prev.map_or(&[][..], |prev| frame.prev.instance_values(prev.params));
-            let curr_values = frame.curr.instance_values(curr.params);
+            let values = frame.world.instance_values(draw.params);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
                 shader: shader_id,
-                material: curr.material,
-                mesh: curr.mesh,
+                material: draw.material,
+                mesh: draw.mesh,
             };
             let instance = InstanceRaw {
                 model: draw.transform.to_matrix().to_cols_array_2d(),
@@ -215,7 +201,7 @@ impl SubRenderer for StaticMeshRenderer {
                 param_slot: 0, // assigned in upload
             };
             self.instances.push(key, instance, |out| {
-                shader.instance_layout.pack(prev_values, curr_values, frame.alpha, out);
+                shader.instance_layout.pack(values, out);
             });
         }
         self.instances.upload(&self.ctx.gpu);

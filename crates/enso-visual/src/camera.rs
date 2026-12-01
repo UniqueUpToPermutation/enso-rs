@@ -41,16 +41,4 @@ impl Camera {
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         self.projection(aspect) * self.view()
     }
-
-    /// `t = 0` gives `self`, `t = 1` gives `other`. Clip planes snap to `other`.
-    pub fn lerp(&self, other: &Self, t: f32) -> Self {
-        Self {
-            eye: self.eye.lerp(other.eye, t),
-            target: self.target.lerp(other.target, t),
-            up: self.up.lerp(other.up, t).normalize_or(other.up),
-            fov_y: self.fov_y + (other.fov_y - self.fov_y) * t,
-            near: other.near,
-            far: other.far,
-        }
-    }
 }

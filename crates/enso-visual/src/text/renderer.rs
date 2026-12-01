@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use wgpu::util::DeviceExt;
 
-use super::{FontDesc, FontLayout, PRELUDE, TextDraw, font::PlacedGlyph};
+use super::{FontDesc, FontLayout, PRELUDE, font::PlacedGlyph};
 use crate::{
     BlendMode, FontId, RenderError, ShaderDesc, TextShaderId,
     instancing::{BatchKey, InstanceBatches, InstanceData},
@@ -77,7 +77,6 @@ pub(crate) struct TextRenderer {
     instances: InstanceBatches<TextShaderId, FontId, GlyphRaw>,
 
     // Per-frame scratch space.
-    prev_by_key: HashMap<u64, usize>,
     glyphs: Vec<PlacedGlyph>,
 }
 
@@ -140,7 +139,6 @@ impl TextRenderer {
             shaders: HashMap::new(),
             fonts: HashMap::new(),
             instances,
-            prev_by_key: HashMap::new(),
             glyphs: Vec::new(),
         }
     }
@@ -237,56 +235,38 @@ impl TextRenderer {
 
 impl SubRenderer for TextRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
-        self.prev_by_key.clear();
-        for (index, draw) in frame.prev.texts.iter().enumerate() {
-            if let Some(key) = draw.key {
-                self.prev_by_key.insert(key, index);
-            }
-        }
-
         self.instances.clear();
-        for curr in &frame.curr.texts {
+        for draw in &frame.world.texts {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
-            let Some(material) = frame.materials.get(curr.material) else { continue };
+            let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Text(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
-            let Some(font) = self.fonts.get(&curr.font) else { continue };
-
-            let prev: Option<&TextDraw> = curr.key.and_then(|k| self.prev_by_key.get(&k)).map(|&i| &frame.prev.texts[i]);
-            let (transform, color, size) = match prev {
-                Some(prev) => (
-                    prev.transform.lerp(&curr.transform, frame.alpha),
-                    prev.color.lerp(curr.color, frame.alpha),
-                    prev.size + (curr.size - prev.size) * frame.alpha,
-                ),
-                None => (curr.transform, curr.color, curr.size),
-            };
-            let prev_values = prev.map_or(&[][..], |prev| frame.prev.instance_values(prev.params));
-            let curr_values = frame.curr.instance_values(curr.params);
+            let Some(font) = self.fonts.get(&draw.font) else { continue };
+            let values = frame.world.instance_values(draw.params);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
                 shader: shader_id,
-                material: curr.material,
-                mesh: curr.font,
+                material: draw.material,
+                mesh: draw.font,
             };
-            let model = transform.to_matrix().to_cols_array_2d();
+            let model = draw.transform.to_matrix().to_cols_array_2d();
 
             // The string is laid out fresh each frame (cheap for short text).
-            font.layout.layout(frame.curr.text_of(curr), curr.align, &mut self.glyphs);
+            font.layout.layout(frame.world.text_of(draw), draw.align, &mut self.glyphs);
             for glyph in &self.glyphs {
                 let instance = GlyphRaw {
                     model,
-                    color: color.to_array(),
-                    rect: glyph.rect.map(|v| v * size),
+                    color: draw.color.to_array(),
+                    rect: glyph.rect.map(|v| v * draw.size),
                     uv: glyph.uv,
                     index: glyph.index,
                     param_slot: 0, // assigned in upload
                 };
                 // Every glyph of this draw gets the same Instance values.
                 self.instances.push(key, instance, |out| {
-                    shader.instance_layout.pack(prev_values, curr_values, frame.alpha, out);
+                    shader.instance_layout.pack(values, out);
                 });
             }
         }
