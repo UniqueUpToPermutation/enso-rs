@@ -7,15 +7,21 @@ license.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+# The `render` engine module (src/runtime.rs): a workstream of blocks, and
+# the window as an engine service (never winit itself).
+enso-block.workspace = true
 # Plain data shared with the rest of enso (font atlases).
 enso-core.workspace = true
+enso-engine.workspace = true
 glam.workspace = true
 log.workspace = true
 pollster.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+toml.workspace = true
 # Examples only (the `notes` example plays from MIDI; the `text` example
 # builds its font atlas with enso-content). The library itself depends only
 # on enso-core's plain data.

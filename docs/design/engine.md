@@ -100,7 +100,7 @@ pub trait Module {
   configured. A module that steps a workstream itself (audio, from the
   sound card's callback) takes the runner out of the engine instead.
 - **Registry:** kinds by name; `Registry::builtin()` has `audio`;
-  `enso_ui::register` adds `winit`; a project's `app` adds its own
+  `enso_ui::register` adds `winit`; `enso_visual::register` adds `render`; a project's `app` adds its own
   (`pulse::register(&mut registry)`).
 - **The window: `winit`** (enso-ui; owner, 2026-11-29). Runs winit's
   event loop on the host thread (`Module::host_loop`: on some platforms
@@ -113,12 +113,15 @@ pub trait Module {
   or started is logged, listed by `Runtime::failed()`, and left out; the
   others run. A show shouldn't fail to start because the second screen is
   unplugged.
-- **Visual:** not a module yet. Rendering doesn't run on blocks yet (the
-  app's main thread owns the window and calls the renderer). It becomes a
-  module once a render workstream exists (blocks.md §8: the sim publishes
-  `RenderWorld` through a `Latest` mailbox); the window must stay on the
-  main thread on some platforms: the `winit` module already owns the
-  window and the main thread, so the renderer will draw into its window.
+- **Services** (owner, 2026-11-30: "a registry of interfaces and a
+  QueryInterface"): a module offers an `Arc<dyn Trait>` with
+  `cx.provide::<dyn Trait>(..)` in configure; later modules find it with
+  `cx.query::<dyn Trait>()`. The trait lives in a crate both depend on.
+- **Visual: `render`** (enso-visual, 2026-11-30). A `render`
+  workstream on its own thread draws into the window, found as the
+  `winit` module's `NativeWindowProvider` service. For now an empty
+  scene; next, the sim publishes `RenderWorld`s through a `Latest`
+  mailbox (blocks.md §8) and it renders between the last two.
 
 ## 4. Threads
 

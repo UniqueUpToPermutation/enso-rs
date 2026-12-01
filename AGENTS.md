@@ -12,18 +12,18 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, interpolated `RenderWorld` API, examples with golden tests |
+| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, interpolated `RenderWorld` API, examples with golden tests; `render` engine module (a `render` workstream drawing into the window; an empty scene for now) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
 | `crates/enso-block` (+ `enso-block-derive`) | Block platform steps 1–3: blocks, ports, interfaces, linking, `Workstream`, `#[derive(Ports)]`, mailboxes, `Engine`, rebuilding while running. Audio runs on it; ECS and sim next |
 | `crates/enso-ui` | Working: `winit` engine module (feature `winit`: the window, input forwarded on the `ui` workstream); `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph and block details, builds for WebAssembly); `PropertyInspector` (schema-driven editor for layered settings) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
-| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`, a module may own the host loop), `audio` module, project template + `enso-project` tool |
+| `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (one thread per workstream, shared block `Engine`, a module may own the host loop), `Services` (modules find each other by interface, e.g. the window), `audio` module, project template + `enso-project` tool |
 | `crates/enso-content` | Working (first slice): importers (textures: png/jpg → KTX2 with mips; fonts: ttf/otf → MSDF atlas in KTX2), a block graph per build (defaults → TOML overrides → compile), MD5 manifest so only what changed rebuilds, `enso-content-builder`; at run time the `content` workstream (`Load` blocks) and `content` module |
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
 | `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webviews (WebAssembly) running `GraphView`, the content browser (asset tiles with previews) and a Properties view (the selected block's details, or the content TOML settings in a property inspector) |
-| ECS, `visual` module, `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
+| ECS, `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
 | `third_party/` | Vendored egui-snarl + egui-scale, ported to egui 0.37. See its README |
 
 ## Commands
@@ -58,7 +58,9 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - **Every dependency version lives in the root `Cargo.toml`
   `[workspace.dependencies]`.** Member crates use `dep.workspace = true`.
 - **`enso-visual` must not depend on winit** (dev-dependency for examples
-  only). Windows and event loops belong to the application.
+  only). Windows and event loops belong to the application; in an
+  engine, the `render` module gets the window as an
+  `enso_engine::window` service.
 - **`Renderer` is a trait** (`lib.rs`) implemented by `WgpuRenderer`. New
   renderer methods go on the trait first (with docs), then the impl, then
   the fake in `tests/renderer_trait.rs`.

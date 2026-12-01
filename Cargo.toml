@@ -40,6 +40,10 @@ wgpu = "30.0"
 egui = "0.37"
 eframe = "0.37"
 winit = "0.30"
+# Native window handles: the interface winit and wgpu share, so the window
+# (enso-ui) and the renderer (enso-visual) meet without depending on each
+# other (enso_engine::window). Same major version as winit's and wgpu's.
+raw-window-handle = { version = "0.6", features = ["std"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1.0"

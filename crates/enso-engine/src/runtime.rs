@@ -4,6 +4,7 @@
 //! graphs, publishing the graph to VS Code).
 
 use std::{
+    cell::RefCell,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +18,7 @@ use enso_core::{Clock, Timestamp};
 use enso_vscode::{ClientOptions, RemoteClient};
 
 use crate::{
-    Configure, Context, HostLoop, Module, Project, Registry, Schedule,
+    Configure, Context, HostLoop, Module, Project, Registry, Schedule, Services,
     module::{Scheduled, lock},
 };
 
@@ -71,6 +72,10 @@ pub struct Runtime {
     project: Project,
     clock: Clock,
     engine: Arc<Mutex<Engine>>,
+    /// What modules provide each other. Dropped with the runtime, on the
+    /// host thread, after `Drop` joined the workstream threads: a service
+    /// (the window) outlives the workstreams using it.
+    services: RefCell<Services>,
     modules: Vec<Instance>,
     failed: Vec<ModuleFailure>,
     workers: Vec<Worker>,
@@ -92,6 +97,7 @@ impl Runtime {
     pub fn start(project: Project, registry: &Registry) -> Self {
         let clock = Clock::new();
         let engine = Arc::new(Mutex::new(Engine::new()));
+        let services = RefCell::new(Services::new());
         let mut failed = Vec::new();
         let mut fail = |module: &str, phase: &str, error: String| {
             log::error!("module {module:?} failed to {phase}: {error}");
@@ -109,7 +115,7 @@ impl Runtime {
                 }
             };
             let mut cx = Configure {
-                context: Context { name: &config.name, project: &project, clock, engine: &engine },
+                context: Context { name: &config.name, project: &project, clock, engine: &engine, services: &services },
                 scheduled: Vec::new(),
             };
             match module.configure(&mut cx) {
@@ -146,7 +152,7 @@ impl Runtime {
         let mut started = Vec::new();
         let mut host_loop: Option<(String, Box<dyn HostLoop>)> = None;
         for mut instance in modules {
-            let mut cx = Context { name: &instance.name, project: &project, clock, engine: &engine };
+            let mut cx = Context { name: &instance.name, project: &project, clock, engine: &engine, services: &services };
             if let Err(err) = instance.module.start(&mut cx) {
                 fail(&instance.name, "start", err.to_string());
                 continue;
@@ -170,6 +176,7 @@ impl Runtime {
             project,
             clock,
             engine,
+            services,
             modules: started,
             failed,
             workers,
@@ -194,7 +201,13 @@ impl Runtime {
     pub fn update(&mut self) {
         for instance in &mut self.modules {
             let mut cx =
-                Context { name: &instance.name, project: &self.project, clock: self.clock, engine: &self.engine };
+                Context {
+                name: &instance.name,
+                project: &self.project,
+                clock: self.clock,
+                engine: &self.engine,
+                services: &self.services,
+            };
             instance.module.update(&mut cx);
         }
         let mut engine = lock(&self.engine);

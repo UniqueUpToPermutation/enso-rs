@@ -9,4 +9,5 @@ publish = false
 enso-engine.workspace = true
 enso-ui.workspace = true
 enso-content.workspace = true
+enso-visual.workspace = true
 pulse = { path = "../pulse" }

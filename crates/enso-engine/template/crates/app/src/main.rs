@@ -2,7 +2,8 @@
 //! starts the engine with the modules listed in `config/engine.toml`.
 //!
 //! The registry is what config can ask for: enso's built-in modules (the
-//! engine's `audio`, enso-ui's `winit` window, enso-content's `content`)
+//! engine's `audio`, enso-ui's `winit` window, enso-content's `content`,
+//! enso-visual's `render`)
 //! plus this project's own. Add a module crate to the workspace, depend on
 //! it here, and register it.
 
@@ -10,6 +11,7 @@ fn main() -> std::process::ExitCode {
     let mut registry = enso_engine::Registry::builtin();
     enso_ui::register(&mut registry);
     enso_content::register(&mut registry);
+    enso_visual::register(&mut registry);
     pulse::register(&mut registry);
     enso_engine::main(registry)
 }

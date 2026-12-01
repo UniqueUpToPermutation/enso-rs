@@ -416,6 +416,29 @@ pending and reloads), with a one-line, icon-only top bar; Properties
 became an editor tab opened beside the current editor without focus
 (which also removed the focus-stealing workaround a view needed).
 
+**2026-11-30: modules find each other through typed services; the
+window is one.** (Owner: "a registry of interfaces and a
+QueryInterface<T>()".) `enso_engine::Services`, keyed by
+`TypeId::of::<dyn Trait>()`, holding `Arc<dyn Trait>`:
+`Configure::provide` in configure, `Context::query` in any phase (so a
+module sees services of modules listed before it). The first provider of
+an interface keeps it; a second gets `AlreadyProvided`. Interfaces live in
+a crate both sides depend on, like a shared C++ header: the window's is
+`enso_engine::window` (`NativeWindow`: raw-window-handle traits + size;
+`NativeWindowProvider`: `None` until the window opens). enso-engine
+gains raw-window-handle 0.6 (no dependencies of its own; winit and wgpu
+use it). Rejected: putting it in enso-core (keeps no dependencies),
+enso-ui ↔ enso-visual dependencies, a headless first step.
+
+**2026-11-30: the `render` module (enso-visual).** A `render`
+workstream on its own thread; its root block opens the GPU and draws (an
+empty scene for now) into the window found as a service. The surface is
+made on the host thread (the main thread with winit; macOS needs that)
+in `Module::update` and mailed to the root's `surface` inbox. No window
+service: configure fails. enso-visual now depends on enso-engine and
+enso-block (still not winit). GPU errors are logged by
+`on_uncaptured_error`, not wgpu's default panic.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
@@ -424,7 +447,6 @@ became an editor tab opened beside the current editor without focus
   content browser: thumbnails of compiled output (mips, sRGB off), a
   project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).
-- Winit-free `WindowSurface` helper in enso-visual for surface boilerplate.
 - `snap` flag on `MeshDraw` to skip interpolation for intentional jumps.
 - Map shader error line numbers back to the user's file.
 - Move `RenderWorld` + ID types into `enso-core`.

@@ -1329,6 +1329,7 @@ dependencies = [
  "enso-vscode",
  "env_logger",
  "log",
+ "raw-window-handle",
  "serde",
  "thiserror 2.0.21",
  "toml",
@@ -1378,15 +1379,19 @@ name = "enso-visual"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "enso-block",
  "enso-content",
  "enso-core",
+ "enso-engine",
  "enso-io",
  "env_logger",
  "glam 0.34.2",
  "image",
  "log",
  "pollster",
+ "serde",
  "thiserror 2.0.21",
+ "toml",
  "wgpu",
  "winit",
 ]

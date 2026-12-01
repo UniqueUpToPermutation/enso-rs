@@ -25,6 +25,8 @@
 //! * **Named parameters**: a shader declares `struct Material { .. }` and/or
 //!   `struct Instance { .. }`; the renderer reflects their layouts, and you
 //!   set fields by name ([`Param`]) per tick, interpolated like everything else.
+//! * **In an engine**, the `render` module ([`runtime`], [`register`]) adds
+//!   a `render` workstream that draws into the window module's window.
 
 mod camera;
 mod error;
@@ -35,6 +37,7 @@ mod material;
 mod offscreen;
 mod params;
 mod renderer;
+pub mod runtime;
 mod shader;
 pub mod skinned_mesh;
 pub mod sky;
@@ -63,6 +66,12 @@ pub use shader::{BlendMode, GLOBALS_WGSL, ShaderDesc};
 pub use texture::TextureDesc;
 pub use transform::Transform;
 pub use world::{InstanceParams, RenderWorld};
+
+/// Make the `render` module available to `config/engine.toml` (see
+/// [`runtime`]).
+pub fn register(registry: &mut enso_engine::Registry) {
+    runtime::register(registry);
+}
 
 // Let downstream crates use exactly our versions of these without adding
 // their own dependency (avoids version mismatches).
