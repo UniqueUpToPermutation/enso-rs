@@ -55,6 +55,8 @@ pub(crate) struct Mailbox<M> {
     queue: ArrayQueue<M>,
     latest: bool,
     dropped: AtomicU64,
+    /// A Begin block waiting for mail here (`Io::wait`).
+    pub(crate) waiter: crate::wake::Waiter,
 }
 
 impl<M> Mailbox<M> {
@@ -63,10 +65,11 @@ impl<M> Mailbox<M> {
             Delivery::Queue(capacity) => (capacity.max(1), false),
             Delivery::Latest => (1, true),
         };
-        Self { queue: ArrayQueue::new(capacity), latest, dropped: AtomicU64::new(0) }
+        Self { queue: ArrayQueue::new(capacity), latest, dropped: AtomicU64::new(0), waiter: Default::default() }
     }
 
-    /// Never blocks; a full queue pushes its oldest message out.
+    /// Never blocks; a full queue pushes its oldest message out. Wakes a
+    /// thread waiting for mail here.
     pub(crate) fn post(&self, message: M) {
         if let Some(evicted) = self.queue.force_push(message) {
             if !self.latest {
@@ -74,6 +77,7 @@ impl<M> Mailbox<M> {
             }
             drop(evicted); // freed here, on the sender's thread
         }
+        self.waiter.notify();
     }
 
     pub(crate) fn take(&self) -> Option<M> {

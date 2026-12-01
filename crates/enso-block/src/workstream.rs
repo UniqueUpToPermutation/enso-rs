@@ -13,6 +13,7 @@ use crate::{
     control::{Command, Control, Garbage, RunnerQueues},
     graph::{Graph, TargetTable},
     mail::{AnyMailbox, Mailbox},
+    wake::{Interrupt, Interrupter, Waited},
 };
 
 /// How to build a [`Workstream`]; see [`Workstream::build_with`].
@@ -54,6 +55,8 @@ pub struct Workstream {
     disabled: Vec<u32>,
     /// Why each switched-off block stopped: (block, message).
     failures: Vec<(u32, String)>,
+    /// Wakes waits in the Begin phase for good (shutting down).
+    interrupt: Arc<Interrupt>,
 }
 
 impl Workstream {
@@ -86,6 +89,7 @@ impl Workstream {
             steps: 0,
             disabled: Vec::new(),
             failures: Vec::new(),
+            interrupt: Arc::default(),
         })
     }
 
@@ -148,6 +152,7 @@ impl Workstream {
                 step: self.steps,
                 context,
                 failure: &failure,
+                interrupt: &self.interrupt,
             };
             let failed = match catch_unwind(AssertUnwindSafe(|| routine.process(&io))) {
                 Ok(()) => failure.into_inner(),
@@ -265,6 +270,14 @@ impl Workstream {
         let Some(port) = layout.should_loop else { return false };
         let Some(slot) = self.graph.slots.get(self.graph.port_slot[port as usize] as usize) else { return false };
         slot.try_borrow().ok().and_then(|v| v.downcast_ref::<bool>().copied()).unwrap_or(false)
+    }
+
+    /// A handle that wakes this workstream if it waits in its Begin phase
+    /// ([`Io::wait`], [`Io::sleep`]) and makes later waits return at once:
+    /// for shutting it down from another thread. Get it before moving the
+    /// workstream to its thread.
+    pub fn interrupter(&self) -> Interrupter {
+        Interrupter(self.interrupt.clone())
     }
 
     /// Whether the root is [`Phased`](crate::Phased).
@@ -459,6 +472,7 @@ pub struct Io<'a> {
     step: u64,
     context: &'a dyn Any,
     failure: &'a RefCell<Option<String>>,
+    interrupt: &'a Interrupt,
 }
 
 impl Io<'_> {
@@ -511,6 +525,70 @@ impl Io<'_> {
     /// it's a `C`. Audio blocks read an `AudioContext` here.
     pub fn context<C: 'static>(&self) -> Option<&C> {
         self.context.downcast_ref::<C>()
+    }
+
+    /// Wait until `inbox` has mail to take, `timeout` passes (`None`:
+    /// no limit), or the workstream is interrupted (shutting down). Mail
+    /// that arrives while waiting can be taken in this step (unlike mail
+    /// that arrives during other blocks' turns, which waits for the next
+    /// step). Returns at once if mail is already there.
+    ///
+    /// **For the Begin phase**, which runs on the workstream's own thread
+    /// and may block (design §3a): it's how a workstream steps when mail
+    /// arrives (the renderer, when the sim's world comes). Never on a
+    /// real-time workstream, nor (later) in Work, which shares a pool.
+    pub fn wait<M: 'static>(&self, inbox: Inbox<M>, timeout: Option<std::time::Duration>) -> Waited {
+        let port = self.own(inbox.index);
+        let mailbox = self.mailbox[port].as_deref().and_then(|m| m.downcast_ref::<Mailbox<M>>());
+        let Some(mailbox) = mailbox else { return Waited::TimedOut };
+        let budget = &self.budget[port];
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        loop {
+            if budget.get() > 0 {
+                return Waited::Ready;
+            }
+            let pending = mailbox.pending();
+            if pending > 0 {
+                // Arrived since the step began: let this step take it.
+                budget.set(pending);
+                return Waited::Ready;
+            }
+            if self.interrupt.is_set() {
+                return Waited::Interrupted;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Waited::TimedOut;
+            }
+            mailbox.waiter.register();
+            self.interrupt.waiter.register();
+            // Look again after registering: a sender that came in between
+            // saw nobody waiting.
+            if mailbox.pending() == 0 && !self.interrupt.is_set() {
+                Interrupt::park(deadline);
+            }
+            mailbox.waiter.unregister();
+            self.interrupt.waiter.unregister();
+        }
+    }
+
+    /// Sleep for `duration`, unless the workstream is interrupted first
+    /// ([`Waited::Interrupted`]). For pacing in the Begin phase (see
+    /// [`wait`](Self::wait)).
+    pub fn sleep(&self, duration: std::time::Duration) -> Waited {
+        let deadline = std::time::Instant::now() + duration;
+        loop {
+            if self.interrupt.is_set() {
+                return Waited::Interrupted;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Waited::Ready;
+            }
+            self.interrupt.waiter.register();
+            if !self.interrupt.is_set() {
+                Interrupt::park(Some(deadline));
+            }
+            self.interrupt.waiter.unregister();
+        }
     }
 
     /// Report that this block can't do its job (no window to draw into, no

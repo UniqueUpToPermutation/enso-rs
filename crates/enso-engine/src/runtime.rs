@@ -57,6 +57,8 @@ struct Instance {
 struct Worker {
     label: String,
     handle: JoinHandle<()>,
+    /// Wakes the workstream if its Begin phase waits (for mail, a tick).
+    interrupter: enso_block::Interrupter,
 }
 
 /// Stops a running [`Runtime::run`] from anywhere (another thread, a
@@ -289,8 +291,9 @@ impl Runtime {
             let Schedule::Thread = s.schedule;
             let name = format!("enso:{}/{}", s.module, s.label);
             let halt = self.halt.clone();
+            let interrupter = workstream.interrupter();
             match thread::Builder::new().name(name).spawn(move || step_while_asked(workstream, &halt)) {
-                Ok(handle) => self.workers.push(Worker { label: s.label, handle }),
+                Ok(handle) => self.workers.push(Worker { label: s.label, handle, interrupter }),
                 Err(err) => self.fail(&s.module, "start", format!("no thread for {:?}: {err}", s.label)),
             }
         }
@@ -357,15 +360,22 @@ impl Runtime {
         std::mem::take(&mut self.failed)
     }
 
-    /// Stop the workstream threads (each finishes its current step), run
-    /// the shutdown workstream on this thread, then stop the modules in
-    /// reverse order. Once; dropping the runtime does it too.
+    /// Stop the workstream threads (each is interrupted, finishes its
+    /// current step and is **joined**), and only then run the shutdown
+    /// workstream on this thread, then stop the modules in reverse order.
+    /// Once; dropping the runtime does it too. (Workstreams stepped by
+    /// someone else, audio by the sound card, stop with their module.)
     pub fn shut_down(&mut self) {
         if self.stage == Stage::Down {
             return;
         }
         self.stage = Stage::Down;
         self.halt.store(true, Ordering::Relaxed);
+        // A Begin phase may be waiting (for mail, for its next tick): wake
+        // them all, so each step ends now.
+        for worker in &self.workers {
+            worker.interrupter.interrupt();
+        }
         for worker in self.workers.drain(..) {
             if worker.handle.join().is_err() {
                 log::error!("workstream thread {:?} panicked", worker.label);

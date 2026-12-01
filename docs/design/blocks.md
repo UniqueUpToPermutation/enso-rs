@@ -231,12 +231,23 @@ Decisions 28 and 29. A workstream's root is always the same shape:
   exits. A workstream that has finished still holds its inboxes until the
   engine drops it. When **no workstreams are left, the engine shuts
   down.**
-- **Pacing belongs to Begin** (proposal). Begin runs on the workstream's
-  own thread, not the pool, so it may block: the render workstream's Begin
-  waits for a `RenderWorld` to arrive, the sim's waits for an empty world
-  to come back (decision 27), a pulse's sleeps until its next tick. This
-  answers open question 6: `Schedule` shrinks to "give this workstream a
+- **Pacing belongs to Begin** (implemented). Begin runs on the
+  workstream's own thread, not the pool, so it may block: the render
+  workstream's Begin waits for a `RenderWorld` to arrive, the sim's will
+  wait for an empty world to come back (decision 27), a pulse's sleeps
+  until its next tick. `Schedule` shrank to "give this workstream a
   thread", and the loop's pace lives in the graph.
+  - `Io::wait(inbox, timeout)`: until the inbox has mail (mail arriving
+    during the wait can be taken in this step), the timeout passes, or
+    the workstream is **interrupted**. Senders wake the waiting thread
+    (`Thread::unpark`, never blocking: `try_lock`, with fences so no
+    wake-up is lost). `Io::sleep(duration)` sleeps interruptibly.
+  - `Workstream::interrupter()`: wakes every wait for good; the runtime
+    interrupts each thread's workstream at shutdown before joining it.
+  - `AwaitMail<M>` (Begin): waits for its inbox (tag in), provides the
+    newest message on `latest` (tag out; kept across steps, so a timed-out
+    step sees the previous one), and mails a replaced message back
+    (`returning(tag)`), for two worlds to circulate.
 - **Audio is the exception:** the sound card's callback paces it and its
   steps never end by choice, so `SHOULD_LOOP` doesn't apply, and its Work
   runs inline on the callback's thread (a pool can't make real-time
@@ -470,9 +481,9 @@ Decision 11: blocks encode the simulation side of the ECS.
     back. The return mail does the pacing (vsync slows the renderer,
     which slows the sim), and the reuse means nothing allocates per frame.
   - **Both are stepped by mail, not by a clock:** the sim when it has an
-    empty world, the renderer when a full one arrives. That needs a
-    Begin block that waits for mail (today's Begin, `Every`, waits for a
-    tick); see §11.
+    empty world, the renderer when a full one arrives. Their Begin phases
+    wait for that mail (`AwaitMail`, `Io::wait`; §3a). The renderer's
+    exists (tag `WORLD` in, `DRAWN` back); the sim's comes with the sim.
   - **Time step:** the measured time since the sim's previous step
     (clamped, so a stall doesn't make one huge step), provided by its
     Begin.
@@ -568,11 +579,9 @@ No blocking questions remain for a first implementation. Deferred:
 3. Asynchronous loading through a content-server workstream (§9).
 4. Thread pools inside workstreams (§3).
 5. Timestamp-ordered mailbox delivery, e.g. for deterministic replay.
-6. **Stepping a workstream when mail arrives** (decision 27): a
-   `Schedule` that sleeps until an inbox has mail (a wake-up on send, e.g.
-   thread park/unpark), with a fixed-rate fallback when nothing comes.
-   *Direction set by decision 28:* Begin does the waiting (§3a); what's
-   left is a blocking receive in `Io` for Begin only.
+6. ~~Stepping a workstream when mail arrives~~ Done (2026-12-01): Begin
+   waits with `Io::wait(inbox, timeout)` (park/unpark, woken by senders),
+   or uses `AwaitMail`; see §3a.
 
 ## 12. Suggested build order
 
@@ -603,7 +612,8 @@ No blocking questions remain for a first implementation. Deferred:
 5b. ✅ **Begin/Work/End** (§3a, decisions 28–29): `Phased` roots,
    `SHOULD_LOOP`, workstreams finishing, the engine shutting down when none
    are left, Begin pacing (`Every`, replacing `Schedule::Thread { rate }`).
-   render, content and pulse use it. Not yet: a Begin that waits for mail
-   (render ← sim), phases for the `ui` and audio workstreams.
+   render, content and pulse use it. ✅ Begin waits for mail (`Io::wait`,
+   `AwaitMail`); render's Begin waits for worlds. Not yet: phases for the
+   `ui` and audio workstreams.
 5c. Later: the thread pool for Work (open question 4).
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

@@ -517,6 +517,19 @@ longer opens when enso connects (`enso.openGraphOnConnect` defaults to
 workstream's lane open. Lanes start closed (title bar only) and open or
 close on a click; phased workstreams show Begin, Work and End as bands.
 
+**2026-12-01: Begin waits for mail.** (Owner asked.) `Io::wait(inbox,
+timeout)` parks the workstream's thread until the inbox has mail (taken
+in this step), the timeout passes, or the workstream is interrupted;
+senders unpark it without ever blocking (`try_lock`, fences: no lost
+wake-ups). `Io::sleep` is the interruptible sleep (`Every` uses it).
+`AwaitMail<M>` is the ready-made Begin: newest message by tag, replaced
+ones mailed back. The render workstream's Begin waits for a `RenderWorld`
+(tag `WORLD`), at most a frame, and hands replaced worlds back (`DRAWN`).
+At shutdown the runtime interrupts every thread's workstream, joins the
+threads, and **only then** runs the shutdown workstream (owner,
+confirmed; tested). Why: the sim → render pipeline of decision 27 needs
+the renderer to step when a world arrives, without polling.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

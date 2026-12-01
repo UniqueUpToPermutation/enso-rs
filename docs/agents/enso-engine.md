@@ -48,6 +48,9 @@ runtime and its threads, the project template.
   the workstream's End stops asking (`Workstream::should_loop`).
   `Runtime::finished()` = there were threads and all have ended; `run`
   and `Host::is_stopped` treat it as a stop (blocks.md decision 29).
+  `Worker` keeps each workstream's `Interrupter`; `shut_down` interrupts
+  them all before joining, so a Begin waiting for mail (or `Every`'s
+  sleep, which uses `Io::sleep`) wakes at once.
 - **Host loop:** `Module::host_loop()` (asked once after `start`) may
   return a `HostLoop`; `Runtime::run` then runs it instead of its sleep
   loop, handing it a `Host` (`startup`, `update`, `update_period`,

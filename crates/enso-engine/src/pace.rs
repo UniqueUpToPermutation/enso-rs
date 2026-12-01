@@ -2,12 +2,9 @@
 //! waits for the next tick and provides it as a [`Tick`], tagged [`TICK`],
 //! for any block of the workstream to request.
 
-use std::{
-    thread,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use enso_block::{Block, Io, Out, Ports, Registrar, Tag};
+use enso_block::{Block, Io, Out, Ports, Registrar, Tag, Waited};
 use enso_core::{Clock, Timestamp};
 
 /// One step of a paced workstream: what [`Every`] provides.
@@ -28,7 +25,8 @@ pub const TICK: Tag<Tick> = Tag::named("enso_engine::tick");
 /// A Begin block: waits until the next tick (`rate` a second), then
 /// outputs it ([`TICK`]). If a step overran, the next starts at once; far
 /// behind (a stall, a debugger), it skips ahead rather than racing to
-/// catch up. It sleeps on the workstream's own thread, as Begin may.
+/// catch up. It sleeps on the workstream's own thread, as Begin may, and
+/// wakes at once when the workstream is interrupted (shutting down).
 pub struct Every {
     period: Duration,
     clock: Clock,
@@ -59,8 +57,8 @@ impl Block for Every {
     fn process(&mut self, io: &Io) {
         let now = Instant::now();
         let due = self.next.unwrap_or(now);
-        if due > now {
-            thread::sleep(due - now);
+        if due > now && io.sleep(due - now) == Waited::Interrupted {
+            return;
         }
         let now = Instant::now();
         let mut next = due + self.period;

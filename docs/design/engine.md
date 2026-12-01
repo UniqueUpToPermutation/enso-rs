@@ -180,7 +180,9 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
   workstream, stepping it back to back **while its End phase asks**
   (`SHOULD_LOOP`); its **Begin phase does the pacing** (`Every` sleeps
   until the next tick; if far behind, it skips ahead rather than burst;
-  later: waiting for mail or vsync). A thread whose workstream stops
+  render's `AwaitMail` waits for a world, at most a frame). At shutdown
+  the runtime interrupts every thread's workstream, so a waiting Begin
+  wakes at once. A thread whose workstream stops
   asking ends; **when every thread has ended, the engine shuts down**
   (`Runtime::finished`; an engine with no threads, e.g. audio only, runs
   until stopped). The `ui` (host loop) and audio (device) workstreams

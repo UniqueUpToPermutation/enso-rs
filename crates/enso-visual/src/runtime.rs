@@ -13,9 +13,13 @@
 //!  startup workstream (entry thread, once)          render thread
 //!  ───────────────────────────────────────          ─────────────
 //!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
-//!                                  surface, GPU ── mail, tag SURFACE ──▶ Render (root block)
-//!                                                                        every step: resize if needed,
-//!                                                                        render, present
+//!                                  surface, GPU ── mail, tag SURFACE ──▶ Work: Render
+//!
+//!  a sim (any workstream) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (waits; at most a frame)
+//!                         ◀── the replaced world, tag DRAWN ──┘   │ newest world (LATEST_WORLD)
+//!                                                                 ▼
+//!                                                    Work: Render: resize if needed, render, present
+//!                                                    End: Repeat
 //! ```
 //!
 //! - **The window comes from another module** (enso-ui's `winit`): this
@@ -27,17 +31,22 @@
 //!   macOS, surfaces must be made on the main thread). No usable GPU is a
 //!   startup failure too. They reach the render thread by mail, tagged
 //!   [`SURFACE`]; the render thread starts only after startup.
-//! - **For now it draws an empty scene** (the clear colour). Next, the sim
-//!   workstream mails a `RenderWorld` at the end of each step and runs its
-//!   next step while this draws it; drawn worlds are mailed back for
-//!   reuse (blocks.md decision 27).
+//! - **It steps when a world arrives** (blocks.md decision 27): a sim
+//!   mails its `RenderWorld` through an outbox requesting [`WORLD`] and
+//!   runs its next step while this one draws. The Begin phase
+//!   ([`AwaitMail`]) waits for it, but at most a frame (`1 / rate`), so
+//!   without a sim (or while it's slow) it redraws the last world (at
+//!   first an empty one in `clear_color`) at `rate`. When a newer world
+//!   replaces one, the old one is mailed back to whoever provides
+//!   [`DRAWN`], for the sim to refill (two worlds circulate; nothing
+//!   allocates per frame).
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use enso_block::{Block, In, Inbox, Io, Outbox, Ports, Tag};
+use enso_block::{AwaitMail, Block, In, Inbox, Io, Outbox, Phased, Ports, Repeat, Tag, Workstream};
 use enso_engine::{
-    Configure, Module, ModuleError, Registry,
+    Configure, Module, ModuleError, Registry, Schedule,
     window::{NativeWindow, WINDOW, WindowPort},
 };
 use glam::Vec4;
@@ -48,6 +57,16 @@ use crate::{Gpu, RenderTarget, RenderWorld, Renderer, WgpuRenderer};
 /// The label of the workstream the `render` module adds.
 pub const WORKSTREAM: &str = "render";
 
+/// The tag of the render workstream's inbox for worlds to draw: a sim's
+/// outbox requests it.
+pub const WORLD: Tag<RenderWorld> = Tag::named("enso_visual::render::world");
+
+/// The newest world, inside the render workstream (Begin → Work).
+pub const LATEST_WORLD: Tag<Option<RenderWorld>> = Tag::named("enso_visual::render::latest_world");
+
+/// The tag a sim's inbox provides to get drawn worlds back, to refill.
+pub const DRAWN: Tag<RenderWorld> = Tag::named("enso_visual::render::drawn");
+
 /// Make the `render` module available to `config/engine.toml`.
 pub fn register(registry: &mut Registry) {
     registry.add("render", |settings| Ok(Box::new(RenderModule::new(settings.parse()?))));
@@ -57,7 +76,8 @@ pub fn register(registry: &mut Registry) {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RenderSettings {
-    /// Frames per second.
+    /// Frames per second while no world arrives (a world steps it at
+    /// once); also the longest it waits for one.
     pub rate: f64,
     /// Wait for the display's refresh: no tearing, but up to a frame more
     /// latency. Off: present at once.
@@ -142,23 +162,27 @@ fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurf
     Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
 }
 
-/// The `render` workstream's Work phase: owns the renderer and renders
-/// every step.
+/// The `render` workstream's Work phase: owns the renderer and draws the
+/// newest world every step.
 #[derive(Ports)]
 pub struct Render {
     /// A window to draw into, from the startup workstream.
     #[inbox(capacity = 2, provides = SURFACE)]
     pub surface: Inbox<WindowSurface>,
-    world: RenderWorld,
+    /// The newest world, from the Begin phase (`None` until one came).
+    #[input(requests = LATEST_WORLD)]
+    pub world: In<Option<RenderWorld>>,
+    /// Drawn until a world comes: empty, in the settings' clear colour.
+    empty: RenderWorld,
     output: Option<WindowOutput>,
 }
 
 impl Render {
     pub fn new(settings: &RenderSettings) -> Self {
-        let mut world = RenderWorld::default();
+        let mut empty = RenderWorld::default();
         let [r, g, b] = settings.clear_color;
-        world.clear_color = Vec4::new(r, g, b, 1.0);
-        Self { surface: Inbox::default(), world, output: None }
+        empty.clear_color = Vec4::new(r, g, b, 1.0);
+        Self { surface: Inbox::default(), world: In::default(), empty, output: None }
     }
 }
 
@@ -168,10 +192,21 @@ impl Block for Render {
             self.output = Some(WindowOutput::new(target));
         }
         if let Some(output) = &mut self.output {
-            // An empty scene for now.
-            output.frame(&self.world);
+            let world = io.read(self.world);
+            output.frame(world.as_ref().unwrap_or(&self.empty));
         }
     }
+}
+
+/// The render workstream: Begin waits for a world (at most `period`),
+/// Work draws the newest, End keeps it looping.
+pub fn workstream(settings: &RenderSettings) -> Result<Workstream, ModuleError> {
+    let rate = settings.rate;
+    if !(rate.is_finite() && rate > 0.0) {
+        return Err(format!("rate must be a positive number of frames per second, not {rate}").into());
+    }
+    let begin = AwaitMail::new(WORLD, LATEST_WORLD).timeout(Duration::from_secs_f64(1.0 / rate)).returning(DRAWN);
+    Ok(Workstream::build(Phased::new(begin, Render::new(settings), Repeat::default()))?)
 }
 
 /// The renderer and the window it presents to. Fields drop in order: the
@@ -239,9 +274,7 @@ impl RenderModule {
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        // Paced at `rate` for now (Begin: `Every`); next, a Begin that waits
-        // for the sim's world (blocks.md decision 27).
-        cx.add_paced(WORKSTREAM, Render::new(&self.settings), self.settings.rate)?;
+        cx.add_workstream(WORKSTREAM, workstream(&self.settings)?, Schedule::Thread)?;
         cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
     }

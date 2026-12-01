@@ -277,6 +277,20 @@ even with no annotated fields, because `Ports` is a supertrait.
   `work::<W>()` / `Engine::work::<W>(id)` reach the Work block as its own
   type (`root::<R>()` gives the `Phased`).
 - The snapshot has `BlockSnapshot::phase`. Tests: `tests/phases.rs`.
+- **Waiting in Begin** (`wake.rs`): `Io::wait(inbox, timeout) -> Waited
+  { Ready, TimedOut, Interrupted }` and `Io::sleep(duration)`. A
+  `Waiter` (`Mutex<Option<Thread>>` + `AtomicBool waiting`) lives in every
+  `Mailbox` and in the workstream's `Interrupt`; `Mailbox::post` calls
+  `notify` (fence, `try_lock`, `unpark`: never blocks). The waiter
+  registers, fences, re-checks, then parks, so no wake-up is lost (the
+  2000-message ping-pong in `tests/wait.rs` would hang otherwise). When
+  mail arrives during `wait`, the inbox's budget is raised to what's
+  there, so this step can take it. `Workstream::interrupter()` →
+  `Interrupter::interrupt()` (sticky: later waits return at once).
+- `AwaitMail<M>` (`phases.rs`): Begin block; inbox `mail` (provides the
+  inbox tag), output `latest: Option<M>` (provides the latest tag),
+  outbox `returned` (requests the `returning` tag, if any). Ports are
+  registered by hand (tags are fields). Tests: `tests/wait.rs`.
 
 ## Inspection
 

@@ -326,6 +326,14 @@ impl Block for Running {
     }
 }
 
+/// The running workstream is dropped when its thread ends (it moved
+/// there): this marks that the thread was joined.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push("running dropped".into());
+    }
+}
+
 struct Asker {
     log: Log,
 }
@@ -377,8 +385,12 @@ fn startup_and_shutdown_blocks_run_in_tag_order_and_mail_running_workstreams() {
 
     runtime.shut_down();
     let log = log.lock().unwrap();
-    // Shutdown after the running thread stopped, saving before closing.
-    assert_eq!(log[log.len() - 2..], ["save".to_owned(), "close (saved: true)".to_owned()]);
+    // Shutdown after the running thread was joined (its workstream
+    // dropped), saving before closing.
+    assert_eq!(
+        log[log.len() - 3..],
+        ["running dropped".to_owned(), "save".to_owned(), "close (saved: true)".to_owned()]
+    );
 }
 
 #[test]
@@ -392,8 +404,9 @@ fn a_failing_startup_block_fails_its_module_and_skips_to_shutdown() {
     assert!(failures[0].error.contains("no answer today"), "{failures:?}");
     let log = log.lock().unwrap();
     // Startup ran to the end (the asker saw nothing), the running
-    // workstream never did, shutdown still ran.
-    assert_eq!(*log, ["answer", "ask: None", "save", "close (saved: true)"]);
+    // workstream never did (no thread: it's dropped with the engine, after
+    // everything), shutdown still ran.
+    assert_eq!(*log, ["answer", "ask: None", "save", "close (saved: true)", "running dropped"]);
 }
 
 // ---- looping and finishing --------------------------------------------------------------
@@ -465,3 +478,30 @@ fn a_workstream_steps_while_its_end_asks_and_the_engine_stops_when_none_are_left
     assert_eq!(*log.lock().unwrap(), ["step 1", "step 2", "step 3"]);
 }
 
+
+/// A workstream whose Begin waits for mail that never comes (no timeout).
+struct WaitsForever;
+
+impl Module for WaitsForever {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        const NEVER: Tag<u32> = Tag::named("never");
+        const LATEST: Tag<Option<u32>> = Tag::named("never, latest");
+        let begin = enso_block::AwaitMail::new(NEVER, LATEST);
+        let workstream =
+            Workstream::build(enso_block::Phased::new(begin, enso_block::Nothing, enso_block::Repeat::default()))?;
+        cx.add_workstream(cx.name(), workstream, Schedule::Thread)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn shutting_down_wakes_a_begin_waiting_for_mail() {
+    let mut registry = Registry::new();
+    registry.add("waits", |_| Ok(Box::new(WaitsForever)));
+    let mut runtime = Runtime::start(project(&[("waits", "waits", "")]), &registry);
+    assert!(runtime.startup());
+    std::thread::sleep(Duration::from_millis(20)); // let it start waiting
+    let start = Instant::now();
+    runtime.shut_down(); // joins the thread: it must wake up
+    assert!(start.elapsed() < Duration::from_secs(2), "shutdown took {:?}", start.elapsed());
+}

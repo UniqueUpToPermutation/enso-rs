@@ -85,7 +85,7 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/sprite/prelude.wgsl` | Sprite contract: `SpriteIn` (loc 0-9), `sprite_corner()` (billboard maths), `camera_right/up/back()`, group 2 `instances` |
 | `src/sprite/renderer.rs` | Private `SpriteRenderer`: one instance per sprite, batch key mesh slot `()`, `draw(0..6, ..)` |
 | `src/offscreen.rs` | `OffscreenTarget`: render into a texture, `read_pixels` back to the CPU |
-| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream's root block `Render` (`surface` inbox, tag `SURFACE`), private `WindowOutput` (renderer + surface + present) |
+| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream (`workstream()`: Begin `AwaitMail` on tag `WORLD`, Work `Render` with the `surface` inbox, tag `SURFACE`), private `WindowOutput` (renderer + surface + present) |
 | `tests/render_module.rs` | The module without a real window: startup fails without a window module or an open window, settings checked |
 | `examples/common/mod.rs` | Example harness: `Example` trait, `Setup`, `Simulation`, shader hot reload, helpers |
 | `examples/common/window.rs` | Interactive winit window + real-time loop (`common::run`) |
@@ -118,10 +118,17 @@ Settings: `rate` (frames per second, its own thread), `vsync`
   surface (sRGB format preferred), and mails a `WindowSurface { gpu,
   surface: Arc, config, window }` through an outbox requesting
   `SURFACE`.
-- **`Render::process` (render thread, started after startup):** on a
-  `WindowSurface`, builds the `WgpuRenderer`. Every step: reconfigure if
-  `window.size()` changed, skip if 0×0 (minimised), acquire, `render`
-  the (empty) `RenderWorld`, present.
+- **The workstream** (`runtime::workstream(settings)`, render thread,
+  started after startup) is `Phased(AwaitMail, Render, Repeat)`:
+  - **Begin, `AwaitMail<RenderWorld>`:** waits for a world mailed to tag
+    `WORLD` (a sim's outbox requests it), at most a frame (`1 / rate`);
+    provides the newest as `LATEST_WORLD` (kept across steps); a
+    replaced world is mailed back to whoever provides `DRAWN`, to refill
+    (blocks.md decision 27). Interrupted at shutdown.
+  - **Work, `Render::process`:** on a `WindowSurface`, builds the
+    `WgpuRenderer`. Every step: reconfigure if `window.size()` changed,
+    skip if 0×0 (minimised), acquire, `render` the newest world (or an
+    empty one in `clear_color` until one comes), present.
 - `WindowOutput` fields drop surface before window. The window outlives
   the render thread anyway: the startup workstream's `WINDOW` port holds
   it until the runtime is dropped, after the threads are joined.

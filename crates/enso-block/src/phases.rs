@@ -98,6 +98,87 @@ impl Ports for Repeat {
 
 impl Block for Repeat {}
 
+/// A Begin block that **steps its workstream when mail arrives**: it waits
+/// for its inbox (tag `inbox`), then provides the newest message on its
+/// `latest` output (tag `latest`) for the Work phase to read.
+///
+/// - The output keeps the last message until a newer one comes, so a step
+///   that [timed out](Self::timeout) still sees the previous one (a
+///   renderer redraws the last world).
+/// - A message that's replaced goes back out through the `returned`
+///   outbox ([`returning`](Self::returning)): the sender can reuse it,
+///   e.g. two `RenderWorld`s circulating between sim and renderer
+///   (blocks.md decision 27). Without a return tag it's dropped here.
+/// - When the workstream is interrupted (shutting down) it returns at once
+///   and changes nothing.
+pub struct AwaitMail<M> {
+    inbox_tag: Tag<M>,
+    latest_tag: Tag<Option<M>>,
+    return_tag: Option<Tag<M>>,
+    timeout: Option<std::time::Duration>,
+    capacity: usize,
+    pub inbox: crate::Inbox<M>,
+    pub latest: crate::Out<Option<M>>,
+    pub returned: crate::Outbox<M>,
+}
+
+impl<M: crate::Message> AwaitMail<M> {
+    /// Wait for mail tagged `inbox` (no time limit); provide the newest as
+    /// `latest`.
+    pub fn new(inbox: Tag<M>, latest: Tag<Option<M>>) -> Self {
+        Self {
+            inbox_tag: inbox,
+            latest_tag: latest,
+            return_tag: None,
+            timeout: None,
+            capacity: 4,
+            inbox: Default::default(),
+            latest: Default::default(),
+            returned: Default::default(),
+        }
+    }
+
+    /// Step anyway if nothing came for this long (the Work phase then sees
+    /// the previous message, or `None`).
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Send replaced messages to whoever provides `tag`, for reuse.
+    pub fn returning(mut self, tag: Tag<M>) -> Self {
+        self.return_tag = Some(tag);
+        self
+    }
+}
+
+impl<M: crate::Message> Ports for AwaitMail<M> {
+    fn register_ports(&mut self, r: &mut Registrar<'_>) {
+        self.inbox = r.inbox("mail", crate::Delivery::Queue(self.capacity));
+        r.provide(self.inbox, self.inbox_tag);
+        self.latest = r.output("latest", None::<M>);
+        r.provide(self.latest, self.latest_tag);
+        self.returned = r.outbox("returned");
+        if let Some(tag) = self.return_tag {
+            r.request(self.returned, tag);
+        }
+    }
+}
+
+impl<M: crate::Message> Block for AwaitMail<M> {
+    fn process(&mut self, io: &crate::Io) {
+        if io.wait(self.inbox, self.timeout) == crate::Waited::Interrupted {
+            return;
+        }
+        for message in io.receive(self.inbox) {
+            let replaced = io.write(self.latest).replace(message);
+            if let Some(replaced) = replaced {
+                io.send(self.returned, replaced);
+            }
+        }
+    }
+}
+
 /// An empty phase (a Begin or End with nothing to do).
 #[derive(Default)]
 pub struct Nothing;

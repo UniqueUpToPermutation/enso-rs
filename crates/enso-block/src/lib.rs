@@ -61,6 +61,7 @@ mod mail;
 mod merge;
 mod phases;
 mod snapshot;
+mod wake;
 mod workstream;
 
 pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, PortValue, Ports, describe_port};
@@ -80,8 +81,9 @@ pub use enso_core::{Describe, describe};
 pub use enso_block_derive::Describe;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar, UnresolvedTag};
 pub use merge::{Events, Merge, MergeMode, Stamped};
-pub use phases::{Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
+pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
 pub use snapshot::{
     BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, TagSnapshot, WorkstreamSnapshot,
 };
+pub use wake::{Interrupter, Waited};
 pub use workstream::{AccessError, BlockFailure, BuildOptions, Io, Receive, ValuePort, Workstream};

@@ -3,7 +3,7 @@
 //! (Drawing into a window is checked by running a project; see
 //! docs/agents/enso-visual.md.)
 
-use enso_block::{Block, Io, Out, Ports};
+use enso_block::{Block, Engine, Inbox, Io, Out, Ports, Workstream};
 use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Settings,
     window::{WINDOW, WindowPort},
@@ -85,4 +85,62 @@ fn settings_are_checked() {
     let runtime = Runtime::start(project(&[("window", ""), ("render", "vsinc = false")]), &registry());
     assert_eq!(runtime.failed().len(), 1);
     assert!(runtime.failed()[0].error.contains("vsinc"), "{:?}", runtime.failed());
+}
+
+/// A stand-in sim: takes drawn worlds back (tag `DRAWN`), counting them
+/// and keeping the last one's clear colour.
+#[derive(Ports, Default)]
+struct Sim {
+    #[inbox(provides = enso_visual::runtime::DRAWN)]
+    drawn: Inbox<enso_visual::RenderWorld>,
+    #[output]
+    returned: Out<u32>,
+    #[output]
+    last: Out<f32>,
+}
+
+impl Block for Sim {
+    fn process(&mut self, io: &Io) {
+        for world in io.receive(self.drawn) {
+            *io.write(self.returned) += 1;
+            *io.write(self.last) = world.clear_color.x;
+        }
+    }
+}
+
+#[test]
+fn the_render_workstream_takes_worlds_by_tag_and_hands_them_back() {
+    use enso_visual::runtime::{Render, WORLD, workstream};
+    let settings = enso_visual::runtime::RenderSettings { rate: 1000.0, ..Default::default() };
+    let mut engine = Engine::new();
+    let render = engine.add("render", workstream(&settings).unwrap());
+    let sim = engine.add("sim", Workstream::build(Sim::default()).unwrap());
+    engine.check_tags().unwrap();
+    assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
+
+    let world = engine.work::<Render>(render).unwrap().world;
+    let sim_root = engine.root::<Sim>(sim).unwrap();
+    let (returned, last) = (sim_root.returned, sim_root.last);
+    let shade = |x: f32| {
+        let mut w = enso_visual::RenderWorld::default();
+        w.clear_color.x = x;
+        w
+    };
+    let sender = engine.sender_tag(WORLD).unwrap();
+
+    // No world yet: the step times out (one frame) and draws the empty one.
+    engine.step_all();
+    assert!(engine.workstream(render).unwrap().read(world).unwrap().is_none());
+
+    sender.send(shade(0.25));
+    engine.step_all();
+    assert_eq!(engine.workstream(render).unwrap().read(world).unwrap().as_ref().unwrap().clear_color.x, 0.25);
+    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 0);
+
+    // A newer world replaces it; the old one goes back to the sim.
+    sender.send(shade(0.5));
+    engine.step_all();
+    assert_eq!(engine.workstream(render).unwrap().read(world).unwrap().as_ref().unwrap().clear_color.x, 0.5);
+    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 1);
+    assert_eq!(*engine.workstream(sim).unwrap().read(last).unwrap(), 0.25);
 }
