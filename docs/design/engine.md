@@ -137,6 +137,12 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 - **Now:** one thread per scheduled workstream, stepping its whole graph
   at a fixed rate (sleep until the next deadline; if far behind, skip
   ahead rather than burst).
+- **Planned (owner, 2026-12-01; blocks.md §3a):** every workstream has
+  Begin, Work and End phases. Begin and End run on the workstream's
+  thread, Work goes to the pool. A workstream steps once unless End
+  provides `SHOULD_LOOP = true`; Begin does the pacing (waiting for mail,
+  a tick or vsync), so `Schedule::Thread { rate }` goes away. The engine
+  shuts down when no workstreams are left.
 - **Later (owner):** a thread pool runs the graphs (blocks.md §3: blocks
   whose inputs are ready run in parallel), and the workstream threads
   only *control*: decide when a step happens, hand work to the pool, wait.

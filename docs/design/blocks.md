@@ -1,7 +1,7 @@
 # Design: blocks
 
-**Status:** agreed. Build-order step 1 (§12) is implemented in
-`crates/enso-block` (see [enso-block.md](../agents/enso-block.md)).
+**Status:** agreed. Steps 1–4 and 6 of the build order (§12) are implemented (in
+`crates/enso-block` and `enso-audio`; see [enso-block.md](../agents/enso-block.md)).
 
 **Owner's brief (2026-11-21):** The user defines *blocks*. Blocks have
 inputs (`In<T>`) and outputs (`Out<T>`). Attaching inputs to outputs builds
@@ -92,6 +92,25 @@ composites. An execution engine runs the computation.
     follows the display's, a slow frame slows the sim, and replays aren't
     bit-exact (variable time steps). The renderer's interpolation was
     removed (owner, 2026-11-30): `render(target, &world)`.
+28. **Every workstream has three phases: Begin, Work and End** (owner,
+    2026-12-01). Its root has exactly these three children. Begin and End
+    run on the workstream's own thread; Work (and all its descendants) will
+    later be farmed out to a thread pool. See §3a.
+29. **A workstream doesn't loop by default.** It steps again only if End
+    exposes a `bool` output carrying the well-known tag `SHOULD_LOOP` and
+    that output is `true` after the step. Without one, it runs once. The
+    **engine shuts down when no workstreams are left.**
+30. **Tags are the default way to link** (owner, 2026-12-01). Any
+    interface (port or mailbox end) may *provide* a tag (a unique, typed
+    ID) and may *request* one. After explicit linking, every interface
+    that is still unlinked and requests a tag is linked to the **nearest
+    enclosing provider** of that tag. A request with no provider keeps its
+    default value (a knob) and produces a **warning**. Two providers of one
+    tag in the same scope are an **error**. See §5a.
+31. **Tags link across workstreams** (owner, 2026-12-01), for mailboxes:
+    an outbox in one workstream finds an inbox in another by tag, and
+    outside senders (MIDI threads, the host) find inboxes by tag too.
+    Ports still never link across workstreams (decision 4).
 
 ## 0. Identity
 
@@ -187,6 +206,45 @@ engine.connect_mail(meter.level, visuals.level)?;   // typed: checked by the com
   for today's `Node`. **Open (later):** blocks declare *capabilities*
   ("real-time safe", "does I/O") so a wrong tree fails when compiled.
 
+## 3a. Workstream phases: Begin, Work, End
+
+Decisions 28 and 29. A workstream's root is always the same shape:
+
+```
+ workstream root
+ ├── begin   on the workstream's thread: waits / paces, drains inputs,
+ │           provides per-step values by tag (dt, tick, the world to fill)
+ ├── work    the computation; later run by a thread pool (blocks whose
+ │           inputs are ready run in parallel; port links are the dependencies)
+ └── end     on the workstream's thread: publishes results, and may
+             provide SHOULD_LOOP: bool to ask for another step
+```
+
+- **Order within a step:** begin → work → end. Begin, Work and End are
+  ordinary blocks (usually composites), linked by ports like any others,
+  mostly through tags (§5a). Begin's outputs typically provide tags that
+  blocks deep inside Work request. Nothing in a step flows back from End to
+  Begin except through mail or block state (a cycle is still an error).
+- **Looping (decision 29):** after End, the workstream reads the output
+  tagged `SHOULD_LOOP` (searched in End's dictionary). `true` → step
+  again; `false` or absent → the workstream is finished, and its thread
+  exits. A workstream that has finished still holds its inboxes until the
+  engine drops it. When **no workstreams are left, the engine shuts
+  down.**
+- **Pacing belongs to Begin** (proposal). Begin runs on the workstream's
+  own thread, not the pool, so it may block: the render workstream's Begin
+  waits for a `RenderWorld` to arrive, the sim's waits for an empty world
+  to come back (decision 27), a pulse's sleeps until its next tick. This
+  answers open question 6: `Schedule` shrinks to "give this workstream a
+  thread", and the loop's pace lives in the graph.
+- **Audio is the exception:** the sound card's callback paces it and its
+  steps never end by choice, so `SHOULD_LOOP` doesn't apply, and its Work
+  runs inline on the callback's thread (a pool can't make real-time
+  guarantees). Begin and End still mark where input arrives and output
+  leaves.
+- **Real-time and blocking rules** (§3) apply per phase: Begin may block
+  (except in audio), Work must not (it will share a pool).
+
 ## 4. Mailboxes
 
 ```rust
@@ -279,6 +337,72 @@ something internal.
 workstream feeds it a constant that can be changed (from the UI, through a
 mailbox). Linking something to it turns it into modulation. One mechanism
 covers parameters, knobs, MIDI learn and automation.
+
+## 5a. Tags: linking by what something is
+
+Decisions 30 and 31. Explicit links (`Linker::connect`) remain, but most
+wiring is meant to happen by tag.
+
+```rust
+pub const DT: Tag<f32> = Tag::named("dt");            // typed, ID = stable hash
+pub const SHOULD_LOOP: Tag<bool> = Tag::named("should_loop");
+
+#[derive(Ports, Default)]
+struct Begin {
+    #[output(provides = DT)]
+    dt: Out<f32>,
+}
+
+#[derive(Ports, Default)]
+struct Integrate {
+    #[input(requests = DT, default = 1.0 / 60.0)]
+    dt: In<f32>,
+}
+```
+
+- **A tag is a typed ID** (decision 23): `Tag<T>` holds a 64-bit ID (by
+  default a hash of its name, like `Key::named`) and its type, so a
+  provider and a request of different types can't match and the compiler
+  catches typed misuse. The name is a label for errors and the editor.
+- **Both directions:** an output may provide a tag that inputs request
+  (fan-out), or an input may provide one that outputs request (fan-in,
+  using the input's merge mode). The same goes for inboxes and outboxes.
+- **When:** tag resolution runs after every block's `link`, before
+  compile. It only touches interfaces that are still unlinked: an explicit
+  link always wins.
+- **Nearest enclosing provider** (decision 30). Scopes follow floating up
+  (§5), the same visibility rule as explicit linking: a block *sees* a
+  provider if it's in one of its children's dictionaries. A request walks
+  up its ancestors (parent, grandparent, ... root); at each one, the
+  candidates are the providers that ancestor sees, and the **first
+  ancestor with a candidate wins**. So:
+  - two `Voice`s may each provide `env` internally; a request inside a
+    voice finds its own voice's `env` first;
+  - Begin's `DT` floats up to the root, so every block in Work finds it,
+    however deep the provider sits inside Begin;
+  - `private` stops a provider floating further, exactly as it stops
+    linking, which limits how far out it can be found.
+- **Two candidates at the winning ancestor are a build error** (they
+  can't be told apart), e.g. a request at the root's level that sees both
+  voices' `env`.
+- **No provider:** the interface keeps its default value, i.e. stays a
+  knob (§5), and the build reports a **warning**, shown in the snapshot
+  (VS Code) and logged off the stepping thread.
+- **Across workstreams** (decision 31): above the workstream roots is the
+  **engine scope**. Mailbox providers in a root's dictionary are visible
+  there (two across workstreams are an error, as within one scope); a mailbox request not resolved inside its
+  own workstream is looked up in the engine scope. Port requests never
+  leave their workstream (decision 4). The engine re-resolves engine-scope
+  requests whenever a workstream is added or rebuilt, so the order in which
+  modules add workstreams doesn't matter; still-unresolved requests are
+  warned about when the runtime starts.
+- **Senders outside the graph** find inboxes the same way:
+  `engine.sender(tag)` / `engine.listen(tag)` alongside today's by-handle
+  and by-`InterfaceId` variants. That's how a MIDI input thread finds the
+  audio workstream's MIDI inbox without knowing its path.
+- **Visible in the editor:** tag links are real links once resolved, so
+  execution order, merging and the graph view work unchanged; the snapshot
+  marks them as "by tag" so the hidden wiring can be seen.
 
 ## 6. Configuration and registration
 
@@ -446,6 +570,8 @@ No blocking questions remain for a first implementation. Deferred:
 6. **Stepping a workstream when mail arrives** (decision 27): a
    `Schedule` that sleeps until an inbox has mail (a wake-up on send, e.g.
    thread park/unpark), with a fixed-rate fallback when nothing comes.
+   *Direction set by decision 28:* Begin does the waiting (§3a); what's
+   left is a blocking receive in `Io` for Begin only.
 
 ## 12. Suggested build order
 
@@ -468,4 +594,14 @@ No blocking questions remain for a first implementation. Deferred:
 5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
    it mails each `RenderWorld` to the render workstream, which mails it
    back after drawing (decision 27). Needs workstreams stepped on mail.
+5a. **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
+   the derive and `Registrar`, resolution after `link` (nearest
+   enclosing provider, warnings, ambiguity errors), engine-scope mailbox
+   resolution, `engine.sender(tag)`/`listen(tag)`, "by tag" in the
+   snapshot. Needs nothing else first.
+5b. **Begin/Work/End** (§3a, decisions 28–29): the root shape,
+   `SHOULD_LOOP`, workstreams finishing, the engine shutting down when none
+   are left, Begin pacing (replaces `Schedule::Thread { rate }`). Move
+   render and pulse onto it; audio keeps its callback.
+5c. Later: the thread pool for Work (open question 4).
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

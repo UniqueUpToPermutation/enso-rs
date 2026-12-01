@@ -462,6 +462,27 @@ Space toggle); golden images simulate at 60 fps up to `GOLDEN_TIME` and
 were re-rendered (each moved slightly: they used to be half a tick
 earlier).
 
+**2026-12-01: workstreams have Begin, Work and End phases, and loop only
+on request.** (Owner.) A workstream's root has exactly three children:
+Begin and End run on the workstream's thread, Work (later) on a thread
+pool. It steps again only if End provides the `SHOULD_LOOP: bool` tag
+with `true`; otherwise it finishes, and the engine shuts down when no
+workstreams are left. Why: one shape for every workstream, a clear line
+between control (the workstream's thread) and computation (the pool),
+and the loop's pace moves into the graph (Begin waits for mail, ticks or
+vsync), which settles mail-driven stepping. Audio keeps its callback.
+See blocks.md decisions 28–29 and §3a.
+
+**2026-12-01: tags are the default way to link blocks.** (Owner.)
+Interfaces may provide a typed tag and request one; after explicit
+linking, unlinked requests link to the nearest enclosing provider
+(scopes follow floating up). No provider: keep the default and warn. Two
+providers at the same level: error. Mailbox tags also resolve across
+workstreams and from outside senders (`engine.sender(tag)`); ports never
+cross workstreams. Why: blocks deep in a tree get per-step values (`dt`)
+and mailboxes (MIDI in) without plumbing them through every composite.
+See blocks.md decisions 30–31 and §5a.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
