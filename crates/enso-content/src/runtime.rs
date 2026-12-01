@@ -17,8 +17,8 @@
 
 use std::{any::Any, collections::BTreeMap, path::PathBuf};
 
-use enso_block::{Block, Child, Engine, Inbox, Outbox, Ports, Registrar, Spec, Workstream};
-use enso_engine::{Configure, Module, ModuleError, Registry, Schedule};
+use enso_block::{Block, Child, Engine, Inbox, Outbox, Ports, Registrar, Spec};
+use enso_engine::{Configure, Module, ModuleError, Registry};
 use serde::Deserialize;
 
 use crate::{BuildOptions, Importer, Importers, Load, LoadRequest, Loaded, build};
@@ -74,7 +74,9 @@ pub struct Loader<A> {
 /// holds the workstream then).
 pub fn find<I: Importer>(engine: &Engine) -> Option<Loader<I::Asset>> {
     engine.workstreams().find_map(|(id, _)| {
-        let root = engine.root::<Content>(id).ok()?;
+        // The Work phase of the module's workstream, or the root of one
+        // built by hand (tests).
+        let root = engine.work::<Content>(id).or_else(|_| engine.root::<Content>(id)).ok()?;
         let child = root.loaders.get(I::KIND)?.downcast_ref::<Child<Load<I>>>()?;
         let loader = engine.get(*child).ok()?;
         Some(Loader { requests: loader.requests, loaded: loader.loaded })
@@ -135,8 +137,7 @@ impl Module for ContentModule {
                 Err(err) => log::error!("content: build failed: {err}"),
             }
         }
-        let workstream = Workstream::build(Content::new(out, self.importers.clone()))?;
-        cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread { rate: self.settings.rate })?;
+        cx.add_paced(WORKSTREAM, Content::new(out, self.importers.clone()), self.settings.rate)?;
         Ok(())
     }
 }

@@ -248,6 +248,30 @@ impl Workstream {
         self.graph.blocks.get(root as usize)?.as_deref().and_then(|b| (b as &dyn Any).downcast_ref::<R>())
     }
 
+    /// The Work phase's block, as its own type, if this workstream's root
+    /// is [`Phased`](crate::Phased) (the starting point for reaching handles
+    /// in it, as [`root`](Self::root) is without phases).
+    pub fn work<W: Block>(&self) -> Option<&W> {
+        let [_, work, _] = self.graph.layout.phases?;
+        self.graph.blocks.get(work as usize)?.as_deref().and_then(|b| (b as &dyn Any).downcast_ref::<W>())
+    }
+
+    /// Whether the last step asked for another (decision 29): the End
+    /// phase's output tagged [`SHOULD_LOOP`](crate::SHOULD_LOOP). Without
+    /// one (or without phases): `false`, the workstream has finished.
+    /// Never allocates.
+    pub fn should_loop(&self) -> bool {
+        let layout = &self.graph.layout;
+        let Some(port) = layout.should_loop else { return false };
+        let Some(slot) = self.graph.slots.get(self.graph.port_slot[port as usize] as usize) else { return false };
+        slot.try_borrow().ok().and_then(|v| v.downcast_ref::<bool>().copied()).unwrap_or(false)
+    }
+
+    /// Whether the root is [`Phased`](crate::Phased).
+    pub fn is_phased(&self) -> bool {
+        self.graph.layout.phases.is_some()
+    }
+
     /// A block of this tree, as its own type, to read its handles. `None`
     /// for a handle of another tree or a block that was switched off.
     pub fn get<B: Block>(&self, child: Child<B>) -> Option<&B> {

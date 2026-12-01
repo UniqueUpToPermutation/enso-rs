@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use enso_block::{Block, Engine, Workstream, WorkstreamId};
+use enso_block::{Block, Engine, Phased, Repeat, Workstream, WorkstreamId};
 use enso_core::Clock;
 
 use crate::{Project, Settings};
@@ -87,11 +87,15 @@ pub trait HostLoop {
 /// (`Engine::take`) and hands it to whatever steps it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Schedule {
-    /// A thread of its own, stepping `rate` times a second. Each step
-    /// gets a [`Tick`](crate::Tick) as its context. If a step overruns, the
-    /// next starts at once; a thread far behind skips ahead rather than
-    /// racing to catch up.
-    Thread { rate: f64 },
+    /// A thread of its own, stepping the workstream as long as its End
+    /// phase asks for another step (`SHOULD_LOOP`, blocks.md decision 29),
+    /// back to back: its **Begin phase sets the pace** (e.g. [`Every`]
+    /// waits for the next tick, a render Begin for the next world). A
+    /// workstream without phases, or whose End doesn't ask, steps once.
+    /// The thread ends with the workstream, or when the engine shuts down.
+    ///
+    /// [`Every`]: crate::Every
+    Thread,
 }
 
 /// A block a module added to the startup or shutdown workstream.
@@ -128,16 +132,22 @@ impl<'a> Configure<'a> {
         workstream: Workstream,
         schedule: Schedule,
     ) -> Result<WorkstreamId, ModuleError> {
-        let Schedule::Thread { rate } = schedule;
-        if !(rate.is_finite() && rate > 0.0) {
-            return Err(format!(
-                "workstream {label:?}: rate must be a positive number of steps per second, not {rate}"
-            )
-            .into());
-        }
         let id = self.context.engine().add(label, workstream);
         self.scheduled.push(Scheduled { module: self.context.name.to_owned(), label: label.to_owned(), id, schedule });
         Ok(id)
+    }
+
+    /// The common case: a workstream on its own thread, stepping `work`
+    /// `rate` times a second until the engine shuts down. Built as
+    /// `Phased(Every(rate), work, Repeat)`: [`Every`](crate::Every) paces
+    /// it and provides each step's [`Tick`](crate::Tick) (tag
+    /// [`TICK`](crate::TICK)); [`Repeat`] keeps it looping. Reach `work`'s
+    /// handles with `engine().work::<W>(id)`.
+    pub fn add_paced<W: Block>(&mut self, label: &str, work: W, rate: f64) -> Result<WorkstreamId, ModuleError> {
+        let every = crate::Every::new(rate, self.context.clock)
+            .map_err(|err| -> ModuleError { format!("workstream {label:?}: {err}").into() })?;
+        let workstream = Workstream::build(Phased::new(every, work, Repeat::default()))?;
+        self.add_workstream(label, workstream, Schedule::Thread)
     }
 
     /// Add `block` to the **startup** workstream: it runs once, on the

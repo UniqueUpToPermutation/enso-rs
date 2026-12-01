@@ -295,6 +295,13 @@ impl Engine {
         runner.root::<R>().ok_or(EngineError::Access(AccessError::ForeignHandle))
     }
 
+    /// A phased workstream's Work block, as its own type (see
+    /// [`Workstream::work`]), while the engine holds it.
+    pub fn work<W: Block>(&self, id: WorkstreamId) -> Result<&W, EngineError> {
+        let runner = self.entry(id)?.runner.as_ref().ok_or(EngineError::Taken)?;
+        runner.work::<W>().ok_or(EngineError::Access(AccessError::ForeignHandle))
+    }
+
     /// A block anywhere in the engine, as its own type (while the engine
     /// holds its workstream).
     pub fn get<B: Block>(&self, child: Child<B>) -> Result<&B, EngineError> {

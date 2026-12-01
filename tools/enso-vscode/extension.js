@@ -46,6 +46,9 @@ async function activate(context) {
     (sessionsView = vscode.window.createTreeView("enso.sessions", { treeDataProvider: tree })),
     vscode.commands.registerCommand("enso.showGraph", (item) => showGraph(context, item && item.session)),
     vscode.commands.registerCommand("enso.selectBlock", (session, blockId) => selectBlock(context, session, blockId)),
+    vscode.commands.registerCommand("enso.showWorkstream", (session, wsId, rootId) =>
+      showWorkstream(context, session, wsId, rootId),
+    ),
     vscode.commands.registerCommand("enso.clearDisconnected", () => server.clearDisconnected()),
     vscode.commands.registerCommand("enso.restartServer", () => restart()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -71,7 +74,7 @@ async function activate(context) {
 
 function config() {
   const c = vscode.workspace.getConfiguration("enso");
-  return { host: c.get("host", "127.0.0.1"), port: c.get("port", 7878), open: c.get("openGraphOnConnect", true) };
+  return { host: c.get("host", "127.0.0.1"), port: c.get("port", 7878), open: c.get("openGraphOnConnect", false) };
 }
 
 async function listen() {
@@ -227,6 +230,7 @@ async function showGraph(context, session, background = false) {
       if (current && current.hello) post(id, { type: "hello", ...current.hello });
       if (current && current.graph) post(id, { type: "snapshot", engine: current.graph });
       if (current && !current.connected) post(id, { type: "disconnected" });
+      if (panel.pendingWorkstream !== undefined) post(id, { type: "show_workstream", id: panel.pendingWorkstream });
       if (panel.pendingSelect) post(id, { type: "select", block: panel.pendingSelect });
       showBlock(id);
     } else if (message.type === "error") {
@@ -245,6 +249,22 @@ async function showGraph(context, session, background = false) {
   });
   panel.webview.html = webviewHtml(panel.webview, media, "graph");
   return panel;
+}
+
+/**
+ * Open the graph with workstream `wsId`'s lane open and in view (clicked in
+ * the tree; lanes start closed), its root selected for the Properties view.
+ */
+async function showWorkstream(context, session, wsId, rootId) {
+  const panel = /** @type {any} */ (await showGraph(context, session, true));
+  if (!panel) return;
+  if (ready.has(session.id)) {
+    post(session.id, { type: "show_workstream", id: wsId });
+    if (rootId) post(session.id, { type: "select", block: rootId });
+  } else {
+    panel.pendingWorkstream = wsId;
+    panel.pendingSelect = rootId;
+  }
 }
 
 /** Reveal a block in the graph (clicked in the tree). */
@@ -329,9 +349,11 @@ function workstreamItem(session, ws) {
   item.description = `${type}${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
   item.iconPath = new vscode.ThemeIcon(ws.realtime ? "pulse" : "server-process");
   item.id = `${session.id}/${ws.id}/${graph.revision}`;
-  if (root) {
-    item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [session, root.id] };
-  }
+  item.command = {
+    command: "enso.showWorkstream",
+    title: "Show in graph",
+    arguments: [session, ws.id, root ? root.id : null],
+  };
   return Object.assign(item, { session, ws, block: root, kind: "workstream" });
 }
 

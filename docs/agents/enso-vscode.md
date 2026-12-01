@@ -115,7 +115,15 @@ host → enso:
 
 The webview speaks the same messages (the extension forwards `hello` and
 `snapshot` unchanged), plus view-only ones: `disconnected`, `select`
-(`{"block": id}`, from the sidebar), and from the view `ready` and `error`.
+(`{"block": id}`, from the sidebar), `show_workstream` (`{"id": n}`: open
+that lane and frame it; a workstream clicked in the sidebar sends it, then
+`select`s its root), and from the view `ready` and `error`.
+
+**The graph doesn't open on connect** (owner, 2026-12-01):
+`enso.openGraphOnConnect` defaults to `false`. Clicking a workstream in
+the Workstreams view runs `enso.showWorkstream(session, wsId, rootId)`,
+which opens (or reveals) the graph tab and sends `show_workstream`
+(queued as `pendingWorkstream` until the tab is `ready`).
 
 ## The client (`enso-vscode/src/client.rs`)
 
@@ -159,7 +167,15 @@ through `build_with`/`rebuild`, which are generic over `R: Block`).
 ## The graph view (`enso-ui/src/graph_view.rs`)
 
 `GraphView::set_graph`, `show` (canvas), `show_details`, `set_selected`.
-Read-only. Layout is pure (unit-tested): one lane per workstream; blocks
+Read-only. Layout is pure (unit-tested): one lane per workstream, **closed
+by default** (just its title bar, with a chevron; clicking it opens or
+closes the lane: `set_expanded`, `is_expanded`; `show_workstream(id)` opens
+and frames one, `select(block)` opens the block's). Links with a hidden
+end are drawn to the closed lane's title bar (inputs left, outputs
+right); links inside one closed lane aren't drawn. A workstream with
+phases (`BlockNode::phase`) is laid out in three bands, **Begin**,
+**Work**, **End**, left to right (each phase starts right of the previous
+one's columns; an empty phase gets a narrow band of its own). Blocks
 drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
 execution order); rows by execution order. Drawing in an `egui::Scene`

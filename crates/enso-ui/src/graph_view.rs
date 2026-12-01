@@ -5,16 +5,21 @@
 //! WebAssembly), and usable in the app itself. It only needs the wire
 //! types, never the engine, which is what lets it run in a browser.
 //!
-//! Layout: one horizontal **lane per workstream**, stacked. In a lane,
-//! blocks that do work (leaves, or blocks with interfaces of their own) are
-//! boxes; pure composites aren't drawn (VS Code's Workstreams view shows
-//! the block tree).
+//! Layout: one horizontal **lane per workstream**, stacked. Lanes start
+//! **collapsed** to their title bar; clicking the title (or
+//! [`GraphView::show_workstream`]) opens one. In an open lane, blocks that
+//! do work (leaves, or blocks with interfaces of their own) are boxes;
+//! pure composites aren't drawn (VS Code's Workstreams view shows the
+//! block tree).
 //! A block's **column** is its depth along port links (a block sits right
 //! of everything it reads), and within a column blocks follow execution
-//! order. Port links are solid curves; mailbox links are dashed, and those
-//! the engine made between workstreams are drawn in the accent colour.
+//! order. A workstream with **phases** is drawn as three bands, Begin,
+//! Work and End, left to right, each holding its phase's blocks.
+//! Port links are solid curves; mailbox links are dashed, and those the
+//! engine made between workstreams are drawn in the accent colour (to a
+//! collapsed lane's title bar when its end is hidden).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
@@ -33,6 +38,8 @@ const COLUMN_GAP: f32 = 90.0;
 const NODE_GAP: f32 = 24.0;
 const LANE_TITLE: f32 = 30.0;
 const LANE_GAP: f32 = 50.0;
+const BAND_TITLE: f32 = 22.0;
+const COLLAPSED_WIDTH: f32 = 420.0;
 const PIN: f32 = 4.5;
 
 /// A read-only view of an engine's compute graph, with pan (drag), zoom
@@ -53,6 +60,8 @@ pub struct GraphView {
     fit: bool,
     /// A block was clicked in the last `show` (even the selected one).
     clicked: bool,
+    /// Workstreams (by ID) shown open; the rest are collapsed.
+    expanded: HashSet<u32>,
 }
 
 impl Default for GraphView {
@@ -65,6 +74,7 @@ impl Default for GraphView {
             selected: None,
             fit: false,
             clicked: false,
+            expanded: HashSet::new(),
         }
     }
 }
@@ -78,7 +88,7 @@ impl GraphView {
     /// where they still make sense; the first graph is fitted to the view.
     pub fn set_graph(&mut self, graph: EngineGraph) {
         self.fit |= self.graph.is_none();
-        self.layout = GraphLayout::new(&graph);
+        self.layout = GraphLayout::new(&graph, &self.expanded);
         if let Some(id) = &self.selected
             && !graph.workstreams.iter().any(|w| w.blocks.iter().any(|b| &b.id == id))
         {
@@ -101,8 +111,39 @@ impl GraphView {
         self.selected.as_deref()
     }
 
-    /// Select a block by ID and bring it into view.
+    /// Whether workstream `id` is shown open.
+    pub fn is_expanded(&self, id: u32) -> bool {
+        self.expanded.contains(&id)
+    }
+
+    /// Open or close workstream `id`'s lane.
+    pub fn set_expanded(&mut self, id: u32, expanded: bool) {
+        let changed = if expanded { self.expanded.insert(id) } else { self.expanded.remove(&id) };
+        if changed && let Some(graph) = &self.graph {
+            self.layout = GraphLayout::new(graph, &self.expanded);
+        }
+    }
+
+    /// Open workstream `id` and bring its lane into view (e.g. clicked in
+    /// VS Code's Workstreams view).
+    pub fn show_workstream(&mut self, id: u32) {
+        self.set_expanded(id, true);
+        if let Some(lane) = self.layout.lanes.iter().find(|l| l.workstream == id) {
+            self.scene_rect = lane.rect.expand(40.0);
+            self.fit = false;
+        }
+    }
+
+    /// Select a block by ID and bring it into view (opening its workstream).
     pub fn select(&mut self, block: &str) {
+        let workstream = self
+            .graph
+            .as_ref()
+            .and_then(|g| g.workstreams.iter().find(|w| w.blocks.iter().any(|b| b.id == block)))
+            .map(|w| w.id);
+        if let Some(id) = workstream {
+            self.set_expanded(id, true);
+        }
         self.selected = Some(block.to_owned());
         if let Some(node) = self.layout.nodes.iter().find(|n| n.block == block) {
             // Same zoom, centred on the block.
@@ -137,6 +178,7 @@ impl GraphView {
             graph.workstreams.iter().flat_map(|w| &w.blocks).map(|b| (b.id.as_str(), b)).collect();
         let layout = &self.layout;
         let mut clicked = None;
+        let mut toggled = None;
         let scene = egui::Scene::new().zoom_range(0.1..=4.0);
         scene.show(ui, &mut self.scene_rect, |ui| {
             let painter = ui.painter().clone();
@@ -145,14 +187,39 @@ impl GraphView {
             let weak = visuals.weak_text_color();
 
             for lane in &layout.lanes {
+                let header = ui
+                    .interact(lane.header, egui::Id::unique(("enso-graph-lane", lane.workstream)), Sense::click())
+                    .on_hover_text(if lane.expanded { "Click to close" } else { "Click to open" });
+                if header.clicked() {
+                    toggled = Some((lane.workstream, !lane.expanded));
+                }
+                let fill = if header.hovered() { visuals.widgets.hovered.weak_bg_fill } else { visuals.faint_bg_color };
                 painter.rect_filled(lane.rect, 6.0, visuals.faint_bg_color);
+                painter.rect_filled(lane.header, 6.0, fill);
+                let chevron = if lane.expanded { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT };
                 painter.text(
-                    lane.rect.left_top() + vec2(PAD, PAD),
-                    Align2::LEFT_TOP,
-                    &lane.title,
+                    lane.header.left_center() + vec2(PAD, 0.0),
+                    Align2::LEFT_CENTER,
+                    format!("{chevron} {}", lane.title),
                     FontId::proportional(15.0),
                     text,
                 );
+                for band in &lane.bands {
+                    painter.rect(
+                        band.rect,
+                        4.0,
+                        Color32::TRANSPARENT,
+                        Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        band.rect.left_top() + vec2(PAD, 4.0),
+                        Align2::LEFT_TOP,
+                        band.title,
+                        FontId::proportional(12.0),
+                        weak,
+                    );
+                }
             }
 
             let selected = self.selected.as_deref();
@@ -213,6 +280,9 @@ impl GraphView {
         self.clicked = clicked.is_some();
         if let Some(block) = clicked {
             self.selected = Some(block);
+        }
+        if let Some((id, expanded)) = toggled {
+            self.set_expanded(id, expanded);
         }
     }
 
@@ -663,7 +733,19 @@ impl Default for GraphLayout {
 
 #[derive(Debug)]
 struct LaneBox {
+    workstream: u32,
     title: String,
+    rect: Rect,
+    /// The title bar: click to open or close.
+    header: Rect,
+    expanded: bool,
+    /// Begin, Work and End, in an open workstream with phases.
+    bands: Vec<BandBox>,
+}
+
+#[derive(Debug)]
+struct BandBox {
+    title: &'static str,
     rect: Rect,
 }
 
@@ -711,8 +793,11 @@ fn drawn(block: &BlockNode) -> bool {
     !block.interfaces.is_empty() || (block.children.is_empty() && block.parent.is_some())
 }
 
+/// The phases, in order, as the protocol names them, and their band titles.
+const PHASES: [(&str, &str); 3] = [("begin", "Begin"), ("work", "Work"), ("end", "End")];
+
 impl GraphLayout {
-    fn new(graph: &EngineGraph) -> Self {
+    fn new(graph: &EngineGraph, expanded: &HashSet<u32>) -> Self {
         let mut layout = GraphLayout::default();
         // Interface ID → (block ID, input?, type).
         let mut owner: HashMap<&str, (&str, &InterfaceNode)> = HashMap::new();
@@ -721,25 +806,96 @@ impl GraphLayout {
                 owner.insert(&i.id, (&block.id, i));
             }
         }
+        // Where links end whose interface is in a collapsed lane: its title
+        // bar (inputs on the left, outputs on the right).
+        let mut anchors: HashMap<&str, Pos2> = HashMap::new();
 
         let mut top = 0.0;
         for ws in &graph.workstreams {
+            let open = expanded.contains(&ws.id);
+            let phased = ws.blocks.iter().any(|b| b.phase.is_some());
+            let icon = if ws.realtime { crate::icons::PULSE } else { crate::icons::SERVER_PROCESS };
+            let realtime = if ws.realtime { " · real-time" } else { "" };
+            let phases = if phased { " · begin → work → end" } else { "" };
+            let lane_title = format!("{icon} {}{realtime} · {} blocks{phases}", ws.label, ws.blocks.len());
+            let lane_top = top;
+
+            if !open {
+                let width = COLLAPSED_WIDTH.max(lane_title.chars().count() as f32 * CHAR + 6.0 * PAD);
+                let rect = Rect::from_min_size(pos2(0.0, lane_top), vec2(width, LANE_TITLE + PAD));
+                for block in &ws.blocks {
+                    for i in &block.interfaces {
+                        let pos = if is_input(&i.kind) { rect.left_center() } else { rect.right_center() };
+                        anchors.insert(&i.id, pos);
+                    }
+                }
+                layout.lanes.push(LaneBox {
+                    workstream: ws.id,
+                    title: lane_title,
+                    rect,
+                    header: rect,
+                    expanded: false,
+                    bands: Vec::new(),
+                });
+                top = rect.bottom() + LANE_GAP;
+                continue;
+            }
+
             let mut blocks: Vec<&BlockNode> = ws.blocks.iter().filter(|b| drawn(b)).collect();
             blocks.sort_by_key(|b| b.order);
-            // Column = depth along port links. Execution order puts every
-            // source before what it feeds, so one pass suffices.
+            // Column = depth along port links, and never left of the
+            // block's phase band. Execution order puts every source (and
+            // every earlier phase) first, so one pass suffices.
+            let rank = |b: &BlockNode| PHASES.iter().position(|(p, _)| b.phase.as_deref() == Some(*p));
             let mut column: HashMap<&str, usize> = HashMap::new();
+            // Per phase: the first and last column used.
+            let mut band_columns: [Option<(usize, usize)>; 3] = [None; 3];
+            let mut next_band = 0;
+            let mut current = None;
             for block in &blocks {
+                let phase = rank(block);
+                if phased && phase != current {
+                    // A new band starts right of everything so far.
+                    next_band = column.values().max().map_or(0, |c| c + 1);
+                    current = phase;
+                }
                 let depth = ws
                     .links
                     .iter()
                     .filter(|l| block.interfaces.iter().any(|i| i.id == l.to))
                     .filter_map(|l| column.get(owner.get(l.from.as_str())?.0).map(|c| c + 1))
                     .max()
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .max(if phased { next_band } else { 0 });
                 column.insert(&block.id, depth);
+                if let Some(p) = phase {
+                    let band = band_columns[p].get_or_insert((depth, depth));
+                    *band = (band.0.min(depth), band.1.max(depth));
+                }
             }
-            let columns = column.values().max().map_or(0, |c| c + 1);
+            // An empty phase still gets a (narrow) band, so Begin and End
+            // always show.
+            let mut columns = column.values().max().map_or(0, |c| c + 1);
+            if phased {
+                for p in 0..3 {
+                    if band_columns[p].is_none() {
+                        let at = band_columns[..p].iter().flatten().map(|b| b.1 + 1).max().unwrap_or(0);
+                        // Shift later columns right to make room.
+                        for c in column.values_mut() {
+                            if *c >= at {
+                                *c += 1;
+                            }
+                        }
+                        for band in band_columns.iter_mut().flatten() {
+                            if band.0 >= at {
+                                *band = (band.0 + 1, band.1 + 1);
+                            }
+                        }
+                        band_columns[p] = Some((at, at));
+                        columns += 1;
+                    }
+                }
+            }
             let width = |b: &BlockNode| {
                 let longest_in = b.interfaces.iter().filter(|i| is_input(&i.kind)).map(|i| i.label.len()).max();
                 let longest_out = b.interfaces.iter().filter(|i| !is_input(&i.kind)).map(|i| i.label.len()).max();
@@ -747,7 +903,7 @@ impl GraphLayout {
                 let header = (title(b).len() + 2).max(short_type(&b.type_name).len() + 5) as f32 * CHAR + 2.0 * PAD;
                 pins.max(header).max(MIN_WIDTH)
             };
-            let mut column_width = vec![0.0f32; columns];
+            let mut column_width = vec![if phased { 60.0f32 } else { 0.0 }; columns];
             for b in &blocks {
                 column_width[column[b.id.as_str()]] = column_width[column[b.id.as_str()]].max(width(b));
             }
@@ -758,8 +914,8 @@ impl GraphLayout {
                 x += w + COLUMN_GAP;
             }
 
-            let lane_top = top;
-            let mut column_y = vec![lane_top + LANE_TITLE + PAD; columns];
+            let blocks_top = lane_top + LANE_TITLE + PAD + if phased { BAND_TITLE } else { 0.0 };
+            let mut column_y = vec![blocks_top; columns];
             for b in &blocks {
                 let c = column[b.id.as_str()];
                 let inputs: Vec<&InterfaceNode> = b.interfaces.iter().filter(|i| is_input(&i.kind)).collect();
@@ -783,13 +939,26 @@ impl GraphLayout {
                 layout.nodes.push(NodeBox { block: b.id.clone(), column: c, rect, pins });
             }
             let lane_bottom = column_y.iter().copied().fold(lane_top + LANE_TITLE + 40.0, f32::max);
-            let realtime = if ws.realtime { " · real-time" } else { "" };
+            let right = x.max(MIN_WIDTH + 4.0 * PAD) - COLUMN_GAP + 2.0 * PAD;
+            let rect = Rect::from_min_max(pos2(0.0, lane_top), pos2(right.max(COLLAPSED_WIDTH), lane_bottom));
+            let bands = band_columns
+                .iter()
+                .zip(PHASES)
+                .filter_map(|(columns, (_, name))| {
+                    let (first, last) = (*columns)?;
+                    let left = column_x[first] - PAD * 1.5;
+                    let right = column_x[last] + column_width[last] + PAD * 1.5;
+                    let rect = Rect::from_min_max(pos2(left, lane_top + LANE_TITLE), pos2(right, lane_bottom - PAD));
+                    Some(BandBox { title: name, rect })
+                })
+                .collect();
             layout.lanes.push(LaneBox {
-                title: format!("{} {}{realtime}", if ws.realtime { crate::icons::PULSE } else { crate::icons::SERVER_PROCESS }, ws.label),
-                rect: Rect::from_min_max(
-                    pos2(0.0, lane_top),
-                    pos2(x.max(MIN_WIDTH + 4.0 * PAD) - COLUMN_GAP + 2.0 * PAD, lane_bottom),
-                ),
+                workstream: ws.id,
+                title: lane_title,
+                header: Rect::from_min_size(rect.min, vec2(rect.width(), LANE_TITLE)),
+                rect,
+                expanded: true,
+                bands,
             });
             top = lane_bottom + LANE_GAP;
         }
@@ -800,16 +969,26 @@ impl GraphLayout {
             .flat_map(|n| n.pins.iter().map(move |p| (p.interface.as_str(), (p.pos, n.block.as_str()))))
             .collect();
         let mut edge = |from: &str, to: Option<&str>, kind: EdgeKind| {
-            let Some(&(start, from_block)) = pins.get(from) else { return };
-            let end = to.and_then(|to| pins.get(to)).copied();
+            // An end in an open lane is its pin; in a closed one, the lane's
+            // title bar. A link with both ends in the same closed lane
+            // isn't drawn.
+            let start = pins.get(from).map(|&(p, b)| (p, Some(b))).or_else(|| Some((*anchors.get(from)?, None)));
+            let Some((start, from_block)) = start else { return };
+            let end = to.and_then(|to| pins.get(to).map(|&(p, b)| (p, Some(b))).or_else(|| Some((*anchors.get(to)?, None))));
+            if from_block.is_none() && end.is_some_and(|(p, b)| b.is_none() && p.y == start.y) {
+                return;
+            }
+            if from_block.is_none() && to.is_none() {
+                return; // a listener on a closed lane
+            }
             let type_name = owner.get(from).map(|(_, i)| i.type_name.clone()).unwrap_or_default();
             layout.edges.push(EdgeLine {
                 from: start,
                 to: end.map_or(start + vec2(60.0, 0.0), |(p, _)| p),
                 kind,
                 type_name,
-                from_block: Some(from_block.to_owned()),
-                to_block: end.map(|(_, b)| b.to_owned()),
+                from_block: from_block.map(str::to_owned),
+                to_block: end.and_then(|(_, b)| b.map(str::to_owned)),
                 listener: to.is_none(),
             });
         };
@@ -862,6 +1041,7 @@ mod tests {
             children: Vec::new(),
             order,
             interfaces,
+            phase: None,
         }
     }
 
@@ -895,9 +1075,14 @@ mod tests {
         }
     }
 
+    fn all_open(graph: &EngineGraph) -> HashSet<u32> {
+        graph.workstreams.iter().map(|w| w.id).collect()
+    }
+
     #[test]
     fn layout_columns_lanes_and_edges() {
-        let layout = GraphLayout::new(&graph());
+        let graph = graph();
+        let layout = GraphLayout::new(&graph, &all_open(&graph));
         let node = |id: &str| layout.nodes.iter().find(|n| n.block == id).unwrap();
         // The pure composite root isn't a box; the root of `render` is (it
         // has interfaces).
@@ -916,6 +1101,76 @@ mod tests {
         assert_eq!((port.from.x, port.to.x), (node("a").rect.right(), node("b").rect.left()));
         assert!(layout.edges[2].listener);
         assert!(layout.bounds.contains_rect(node("c").rect));
+    }
+
+    #[test]
+    fn lanes_start_closed_and_links_end_at_their_title() {
+        let layout = GraphLayout::new(&graph(), &HashSet::new());
+        // No boxes, just two title bars.
+        assert!(layout.nodes.is_empty());
+        assert_eq!(layout.lanes.len(), 2);
+        assert!(layout.lanes.iter().all(|l| !l.expanded && l.header == l.rect));
+        // The in-lane port link isn't drawn; the engine's mail link runs
+        // between the two title bars (the listener has nowhere to go).
+        assert_eq!(layout.edges.len(), 1);
+        let edge = &layout.edges[0];
+        assert_eq!(edge.kind, EdgeKind::Engine);
+        assert_eq!(edge.from, layout.lanes[0].rect.right_center());
+        assert_eq!(edge.to, layout.lanes[1].rect.left_center());
+
+        // Opening one: its blocks appear, the mail link starts at b's pin.
+        let layout = GraphLayout::new(&graph(), &HashSet::from([0]));
+        assert_eq!(layout.nodes.len(), 2);
+        assert!(layout.edges.iter().any(|e| e.kind == EdgeKind::Engine && e.from_block.as_deref() == Some("b")));
+    }
+
+    /// One workstream with phases: begin (a leaf), work (x → y), end (a leaf).
+    fn phased() -> EngineGraph {
+        let mut root = block("root", None, 0, Vec::new());
+        root.children = vec!["begin".into(), "work".into(), "end".into()];
+        let phase = |mut b: BlockNode, p: &str| {
+            b.phase = Some(p.into());
+            b
+        };
+        let begin = phase(block("begin", Some("root"), 1, vec![interface("begin.tick", "out")]), "begin");
+        let mut work = phase(block("work", Some("root"), 2, Vec::new()), "work");
+        work.children = vec!["x".into(), "y".into()];
+        let x = phase(block("x", Some("work"), 3, vec![interface("x.in", "in"), interface("x.out", "out")]), "work");
+        let y = phase(block("y", Some("work"), 4, vec![interface("y.in", "in")]), "work");
+        let end = phase(block("end", Some("root"), 5, Vec::new()), "end");
+        let link = |from: &str, to: &str| Link { from: from.into(), to: to.into(), by_tag: true };
+        EngineGraph {
+            revision: 1,
+            workstreams: vec![WorkstreamGraph {
+                id: 7,
+                label: "render".into(),
+                realtime: false,
+                root: "root".into(),
+                blocks: vec![root, begin, work, x, y, end],
+                links: vec![link("begin.tick", "x.in"), link("x.out", "y.in")],
+                mail_links: Vec::new(),
+            }],
+            mail_links: Vec::new(),
+            unresolved_tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn phases_are_bands_begin_work_end() {
+        let layout = GraphLayout::new(&phased(), &HashSet::from([7]));
+        let lane = &layout.lanes[0];
+        let titles: Vec<&str> = lane.bands.iter().map(|b| b.title).collect();
+        assert_eq!(titles, ["Begin", "Work", "End"]);
+        let node = |id: &str| layout.nodes.iter().find(|n| n.block == id).unwrap();
+        // Each phase's blocks sit inside its band, bands left to right.
+        assert!(lane.bands[0].rect.contains_rect(node("begin").rect));
+        assert!(lane.bands[1].rect.contains_rect(node("x").rect));
+        assert!(lane.bands[1].rect.contains_rect(node("y").rect));
+        assert!(lane.bands[2].rect.contains_rect(node("end").rect));
+        assert!(lane.bands[0].rect.right() < lane.bands[1].rect.left());
+        assert!(lane.bands[1].rect.right() < lane.bands[2].rect.left());
+        assert!(lane.rect.contains_rect(lane.bands[2].rect));
+        assert!(lane.title.contains("begin → work → end"));
     }
 
     #[test]

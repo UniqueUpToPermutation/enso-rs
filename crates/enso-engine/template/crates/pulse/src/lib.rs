@@ -5,14 +5,19 @@
 //! level out (`level`), where other modules' workstreams can listen. Copy
 //! it to start a module of your own.
 //!
+//! The workstream has three phases (Begin, Work, End): `add_paced` puts an
+//! `Every` block in Begin, which waits for each tick and provides it
+//! (tag `TICK`), this module's `Pulse` in Work, and a `Repeat` in End, which
+//! keeps it looping.
+//!
 //! ```toml
 //! [modules.pulse]
 //! rate = 60   # steps per second
 //! hz = 0.5    # oscillator frequency
 //! ```
 
-use enso_block::{Block, Child, In, Io, LinkError, Linker, Out, Outbox, Ports, Workstream};
-use enso_engine::{Configure, Module, ModuleError, Registry, Schedule, Tick};
+use enso_block::{Block, Child, In, Io, LinkError, Linker, Out, Outbox, Ports};
+use enso_engine::{Configure, Module, ModuleError, Registry, TICK, Tick};
 use serde::Deserialize;
 
 /// Make `pulse` available to `config/engine.toml`.
@@ -41,17 +46,17 @@ pub struct PulseModule {
 
 impl Module for PulseModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let mut workstream = Workstream::build(Pulse::default())?;
+        let id = cx.add_paced(cx.name(), Pulse::default(), self.settings.rate)?;
         // `hz` is an unconnected input (a knob): set it from the settings.
-        let root = workstream.root::<Pulse>().ok_or("pulse: unexpected root")?;
-        let hz = workstream.get(root.phase).ok_or("pulse: no phase block")?.hz;
-        workstream.set(hz, self.settings.hz)?;
-        cx.add_workstream(cx.name(), workstream, Schedule::Thread { rate: self.settings.rate })?;
+        let mut engine = cx.engine();
+        let phase = engine.work::<Pulse>(id)?.phase;
+        let hz = engine.get(phase)?.hz;
+        engine.set(hz, self.settings.hz)?;
         Ok(())
     }
 }
 
-/// The workstream's root: links its two children.
+/// The workstream's Work phase: links its two children.
 #[derive(Ports, Default)]
 pub struct Pulse {
     #[child]
@@ -71,6 +76,9 @@ impl Block for Pulse {
 pub struct Phase {
     #[input(default = 0.5)]
     pub hz: In<f32>,
+    /// This step's tick, from the Begin phase (found by its tag).
+    #[input(requests = TICK)]
+    pub tick: In<Tick>,
     #[output]
     pub out: Out<f32>,
     /// Survives rebuilds, so the pulse doesn't jump.
@@ -80,7 +88,7 @@ pub struct Phase {
 
 impl Block for Phase {
     fn process(&mut self, io: &Io) {
-        let dt = io.context::<Tick>().map_or(0.0, |tick| tick.period.as_secs_f32());
+        let dt = io.read(self.tick).period.as_secs_f32();
         self.phase = (self.phase + *io.read(self.hz) * dt).fract();
         *io.write(self.out) = (self.phase * std::f32::consts::TAU).sin();
     }

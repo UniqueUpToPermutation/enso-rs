@@ -14,7 +14,8 @@ use std::{
 };
 
 use crate::{
-    AccessError, Block, BlockId, BuildError, Interface, InterfaceId, InterfaceKind, MergeMode, PortHandle,
+    AccessError, Block, BlockId, BuildError, Interface, InterfaceId, InterfaceKind, MergeMode, Phase, PortHandle,
+    SHOULD_LOOP,
     build::Build,
     ids::TagRef,
     mail::{AnyMailbox, MailFns},
@@ -39,6 +40,9 @@ pub(crate) struct BlockInfo {
     /// Block indices (`None` for the root).
     pub parent: Option<u32>,
     pub children: Vec<u32>,
+    /// In a phased workstream: the phase of this block's subtree (`None`
+    /// for the root, and in workstreams without phases).
+    pub phase: Option<Phase>,
 }
 
 pub(crate) struct PortInfo {
@@ -93,6 +97,10 @@ pub(crate) struct Layout {
     /// Requests nothing in the tree answered (ports keep their defaults;
     /// mailbox ends may still be answered by an engine).
     pub unresolved: Vec<u32>,
+    /// The Begin, Work and End blocks, if the root is `Phased`.
+    pub phases: Option<[u32; 3]>,
+    /// The End phase's output tagged `SHOULD_LOOP`, if any.
+    pub should_loop: Option<u32>,
 }
 
 impl Layout {
@@ -302,7 +310,9 @@ pub(crate) fn compile(
         }
     }
 
-    let order = execution_order(&build)?;
+    let phase = phases_of(&build);
+    let order = execution_order(&build, &phase)?;
+    let should_loop = should_loop_port(&build)?;
     let interfaces = std::mem::take(&mut build.block_mut(root_index).dictionary);
     let mut exposed = vec![false; port_count];
     for interface in &interfaces {
@@ -329,6 +339,7 @@ pub(crate) fn compile(
                     path: b.path.clone(),
                     parent: parents.get(&(i as u32)).copied(),
                     children: b.children.clone(),
+                    phase: phase.get(&(i as u32)).copied(),
                 })
             })
             .collect(),
@@ -368,6 +379,8 @@ pub(crate) fn compile(
         mail_links: build.mail_links.clone(),
         tag_links: build.tag_links.clone(),
         unresolved: build.unresolved.clone(),
+        phases: build.phases,
+        should_loop,
     };
     debug_assert_eq!(layout.root_id, root_id);
 
@@ -386,14 +399,71 @@ pub(crate) fn compile(
     Ok((graph, targets))
 }
 
+/// Each block's phase, in a phased workstream: everything under the
+/// Begin, Work or End block. (The root has none.)
+fn phases_of(build: &Build) -> HashMap<u32, Phase> {
+    let mut result = HashMap::new();
+    let Some(phases) = build.phases else { return result };
+    for (block, phase) in phases.into_iter().zip(Phase::ALL) {
+        let mut stack = vec![block];
+        while let Some(b) = stack.pop() {
+            result.insert(b, phase);
+            stack.extend(build.block(b).children.iter().copied());
+        }
+    }
+    result
+}
+
+/// The End phase's output tagged `SHOULD_LOOP` (in End's dictionary: its
+/// own, or floated up from inside it). Several are an error.
+fn should_loop_port(build: &Build) -> Result<Option<u32>, BuildError> {
+    let Some([_, _, end]) = build.phases else { return Ok(None) };
+    let mut found: Vec<u32> = build
+        .block(end)
+        .dictionary
+        .iter()
+        .map(|i| i.port)
+        .filter(|&p| {
+            let p = build.port(p);
+            p.kind == InterfaceKind::Out
+                && p.provides.is_some_and(|t| t.id == SHOULD_LOOP.id())
+                && p.type_id == std::any::TypeId::of::<bool>()
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found.as_slice() {
+        [] => Ok(None),
+        &[port] => Ok(Some(port)),
+        many => Err(BuildError::SeveralShouldLoop(many.iter().map(|&p| build.port_path(p)).collect())),
+    }
+}
+
 /// Topological order of all blocks: a block runs after every block whose
 /// outputs it reads. Kahn's algorithm, taking blocks in registration order
 /// whenever there's a choice, so the order is deterministic. (Mail links
 /// don't order anything: messages arrive by the next step.)
-fn execution_order(build: &Build) -> Result<Vec<u32>, BuildError> {
+///
+/// With phases, the choice goes to the earliest phase first, so every
+/// Begin block runs before every Work block, and those before End's. A
+/// port link from a later phase back to an earlier one is an error.
+fn execution_order(build: &Build, phase: &HashMap<u32, Phase>) -> Result<Vec<u32>, BuildError> {
     let order = &build.order;
     let position: HashMap<u32, usize> = order.iter().enumerate().map(|(i, &b)| (b, i)).collect();
     let owner = |port: u32| position[&build.port(port).owner];
+    // The root (no phase) counts as Begin: it's a composite that does nothing.
+    let rank = |b: usize| phase.get(&order[b]).copied().unwrap_or(Phase::Begin);
+    for &(from, to) in &build.links {
+        let (f, t) = (rank(owner(from)), rank(owner(to)));
+        if f > t {
+            return Err(BuildError::PhaseOrder {
+                from: build.port_path(from),
+                to: build.port_path(to),
+                from_phase: f,
+                to_phase: t,
+            });
+        }
+    }
     let edges: Vec<(usize, usize)> = build.links.iter().map(|&(from, to)| (owner(from), owner(to))).collect();
     let mut incoming = vec![0usize; order.len()];
     for &(_, to) in &edges {
@@ -402,7 +472,7 @@ fn execution_order(build: &Build) -> Result<Vec<u32>, BuildError> {
     let mut done = vec![false; order.len()];
     let mut result = Vec::with_capacity(order.len());
     while result.len() < order.len() {
-        let Some(next) = (0..order.len()).find(|&b| !done[b] && incoming[b] == 0) else {
+        let Some(next) = (0..order.len()).filter(|&b| !done[b] && incoming[b] == 0).min_by_key(|&b| (rank(b), b)) else {
             let stuck = (0..order.len()).filter(|&b| !done[b]).map(|b| build.block(order[b]).path.clone()).collect();
             return Err(BuildError::Cycle(stuck));
         };

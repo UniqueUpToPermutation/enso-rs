@@ -128,11 +128,14 @@ releases need Node ≥ 20.19.
 
 1. Run enso: `cargo run -p enso`, or `cargo run -p enso-vscode --example demo`
    for a small made-up engine that rebuilds itself every 3 s.
-2. The graph opens when enso connects (setting `enso.openGraphOnConnect`).
-   Otherwise use the enso icon in the activity bar, the `enso` status bar
-   item, or *enso: Show Compute Graph*.
+2. Click a workstream in the **Workstreams** view (enso icon in the
+   activity bar): the graph opens with that workstream's lane open. The
+   `enso` status bar item and *enso: Show Compute Graph* open it too; set
+   `enso.openGraphOnConnect` to open it whenever enso connects.
 
-In the graph: drag to pan, scroll or pinch to zoom, click a block for its
+In the graph, workstreams start closed (a title bar each): click a title
+to open or close it. A workstream with phases shows them as three bands,
+**Begin**, **Work** and **End**. Drag to pan, scroll or pinch to zoom, click a block for its
 details (the **Properties** tab opens beside it, and the block's row is
 selected in the Workstreams view), hover a pin for its type and ID. **Fit** shows everything;
 **Refresh** asks enso for a fresh snapshot. Clicking a block in the sidebar
@@ -196,7 +199,7 @@ compiles it, which can take a minute).
 |---|---|---|
 | `enso.port` | `7878` | Where to listen. Tell enso with `ENSO_VSCODE=127.0.0.1:<port>`. |
 | `enso.host` | `127.0.0.1` | Loopback only by default. |
-| `enso.openGraphOnConnect` | `true` | Open the graph when enso connects. |
+| `enso.openGraphOnConnect` | `false` | Open the graph when enso connects (otherwise: click a workstream). |
 | `enso.projectsFolder` | `~/source/repos/enso-projects` (if `~/source/repos` exists), else `~/enso-projects` | Where new projects go, and where the page looks. |
 | `enso.sourceFolder` | (detected) | The enso repository new projects link against. |
 | `enso.properties.revealOnSelect` | `true` | Open the Properties tab when you select something in the Content view or a compute graph. |

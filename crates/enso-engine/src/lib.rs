@@ -8,7 +8,7 @@
 //!  config/engine.toml ──▶ Registry ──▶ modules ──configure──▶ shared enso_block::Engine
 //!   modules = [...]        (kinds)        │                     │ workstreams
 //!                                         │ start / update      ▼
-//!                                         │                  one thread each (Schedule::Thread),
+//!                                         │                  one thread each (Schedule::Thread, paced by Begin),
 //!                                         ▼                  or the device's (audio)
 //!                                      host thread: updates, garbage, → VS Code
 //! ```
@@ -31,6 +31,7 @@
 //!   extension (`enso-vscode`), which shows every workstream's graph.
 
 mod module;
+mod pace;
 pub mod modules;
 mod project;
 mod runtime;
@@ -41,7 +42,8 @@ use std::{path::PathBuf, process::ExitCode};
 
 pub use module::{Configure, Context, HostLoop, Module, ModuleError, Registry, Schedule};
 pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, ProjectError, Settings};
-pub use runtime::{Host, ModuleFailure, Runtime, SHUTDOWN, STARTUP, StopHandle, Tick};
+pub use pace::{Every, TICK, Tick};
+pub use runtime::{Host, ModuleFailure, Runtime, SHUTDOWN, STARTUP, StopHandle};
 pub use template::{
     CreateError, ENSO_LINK, SOURCE_VAR, create_project, find_enso_source, is_enso_source, link_enso, linked_enso,
 };

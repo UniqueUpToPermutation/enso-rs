@@ -122,6 +122,10 @@ pub enum BuildError {
     NotRealtimeSafe { path: String, type_name: &'static str },
     #[error("{path:?} requests tag {tag:?}, provided by more than one interface at the same level: {}", .candidates.join(", "))]
     AmbiguousTag { path: String, tag: &'static str, candidates: Vec<String> },
+    #[error("{from:?} → {to:?} points back: {from_phase:?} runs after {to_phase:?} (use mail, or block state, to carry a value to the next step)")]
+    PhaseOrder { from: String, to: String, from_phase: crate::Phase, to_phase: crate::Phase },
+    #[error("the End phase exposes several outputs tagged should_loop: {}", .0.join(", "))]
+    SeveralShouldLoop(Vec<String>),
     #[error("this workstream is controlled by an engine; rebuild it through the engine")]
     Controlled,
     #[error("the workstream isn't keeping up with changes (is it being stepped?)")]
@@ -194,6 +198,8 @@ pub(crate) struct Build {
     /// Requests no provider in this tree answered (mailbox ends among them
     /// may still be answered across workstreams by an engine).
     pub unresolved: Vec<u32>,
+    /// The Begin, Work and End blocks, if the root is `Phased`.
+    pub phases: Option<[u32; 3]>,
     pub errors: Vec<BuildError>,
     /// Indices from the previous build, by identity.
     previous_blocks: HashMap<BlockId, u32>,
@@ -220,6 +226,7 @@ impl Build {
             mail_links: Vec::new(),
             tag_links: Vec::new(),
             unresolved: Vec::new(),
+            phases: None,
             errors: Vec::new(),
             previous_blocks: previous.map(|p| p.block_index.clone()).unwrap_or_default(),
             previous_ports: previous.map(|p| p.port_index.clone()).unwrap_or_default(),
@@ -684,6 +691,16 @@ impl Registrar<'_> {
     pub fn request<H: PortHandle + PortValue>(&mut self, port: H, tag: Tag<H::Value>) {
         if let Some(entry) = self.own_port(port.port_index()) {
             entry.requests = Some(tag.untyped());
+        }
+    }
+
+    /// Mark `blocks` (this root's children) as the workstream's Begin, Work
+    /// and End phases. Only `Phased` does this.
+    pub(crate) fn mark_phases(&mut self, blocks: [u32; 3]) {
+        if self.build.order.first() == Some(&self.block) {
+            self.build.phases = Some(blocks);
+        } else {
+            self.error("only a workstream's root can have phases (a Phased block must be the root)".to_owned());
         }
     }
 

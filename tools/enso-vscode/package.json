@@ -135,6 +135,11 @@
         "command": "enso.selectBlock",
         "title": "Show Block in Graph",
         "category": "enso"
+      },
+      {
+        "command": "enso.showWorkstream",
+        "title": "Show Workstream in Graph",
+        "category": "enso"
       }
     ],
     "viewsContainers": {
@@ -263,6 +268,10 @@
           "when": "false"
         },
         {
+          "command": "enso.showWorkstream",
+          "when": "false"
+        },
+        {
           "command": "enso.openContent",
           "when": "false"
         },
@@ -305,8 +314,8 @@
         },
         "enso.openGraphOnConnect": {
           "type": "boolean",
-          "default": true,
-          "description": "Open the compute graph when enso connects."
+          "default": false,
+          "description": "Open the compute graph when enso connects. Off: click a workstream in the Workstreams view to open it."
         },
         "enso.projectsFolder": {
           "type": "string",

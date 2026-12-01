@@ -129,7 +129,7 @@ fn the_template_module_runs() {
             .blocks
             .iter()
             .flat_map(|b| &b.interfaces)
-            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "level/level")
+            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "work/level/level")
             .expect("the level outbox")
             .id;
         engine.listen_id::<f32>(level, Delivery::Queue(1000)).unwrap()

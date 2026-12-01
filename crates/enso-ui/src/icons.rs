@@ -82,6 +82,10 @@ pub const HOME: char = '\u{EB06}';
 pub const WARNING: char = '\u{EA6C}';
 /// Set here (`circle-filled`).
 pub const CIRCLE_FILLED: char = '\u{EA71}';
+/// Open: click to close (`chevron-down`).
+pub const CHEVRON_DOWN: char = '\u{EAB4}';
+/// Closed: click to open (`chevron-right`).
+pub const CHEVRON_RIGHT: char = '\u{EAB6}';
 
 #[cfg(test)]
 mod tests {
@@ -124,6 +128,8 @@ mod tests {
             HOME,
             WARNING,
             CIRCLE_FILLED,
+            CHEVRON_DOWN,
+            CHEVRON_RIGHT,
         ] {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);

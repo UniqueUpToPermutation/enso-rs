@@ -23,7 +23,7 @@ use std::{
 };
 
 use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, Workstream};
-use enso_core::{Clock, Timestamp};
+use enso_core::Clock;
 use enso_vscode::{ClientOptions, RemoteClient};
 
 use crate::{
@@ -34,18 +34,6 @@ use crate::{
 /// The labels of the two phase workstreams, in the engine (and VS Code).
 pub const STARTUP: &str = "startup";
 pub const SHUTDOWN: &str = "shutdown";
-
-/// What every step of a thread-scheduled workstream gets as its context
-/// (`io.context::<Tick>()`).
-#[derive(Debug, Clone, Copy)]
-pub struct Tick {
-    /// 0, 1, 2, ...
-    pub index: u64,
-    /// The nominal time between steps (1 / rate).
-    pub period: Duration,
-    /// When this step began, on the shared clock.
-    pub time: Timestamp,
-}
 
 /// A module that couldn't be created, configured, started or start up
 /// (or a problem of the engine's own, reported as module `"engine"`).
@@ -298,10 +286,10 @@ impl Runtime {
                 self.fail(&s.module, "start", error);
                 continue;
             };
-            let Schedule::Thread { rate } = s.schedule;
+            let Schedule::Thread = s.schedule;
             let name = format!("enso:{}/{}", s.module, s.label);
-            let (halt, clock) = (self.halt.clone(), self.clock);
-            match thread::Builder::new().name(name).spawn(move || step_at(workstream, rate, clock, &halt)) {
+            let halt = self.halt.clone();
+            match thread::Builder::new().name(name).spawn(move || step_while_asked(workstream, &halt)) {
                 Ok(handle) => self.workers.push(Worker { label: s.label, handle }),
                 Err(err) => self.fail(&s.module, "start", format!("no thread for {:?}: {err}", s.label)),
             }
@@ -349,15 +337,16 @@ impl Runtime {
     /// itself ([`Host::startup`]); when it returns (the window was closed),
     /// the engine shuts down. Otherwise: [`startup`](Self::startup), then
     /// [`update`](Self::update) at the configured rate until
-    /// [`stop_handle`](Self::stop_handle) is used. With any failure the
-    /// main loop doesn't run at all: straight to shutdown.
+    /// [`stop_handle`](Self::stop_handle) is used, or every workstream
+    /// thread has finished ([`finished`](Self::finished)). With any failure
+    /// the main loop doesn't run at all: straight to shutdown.
     pub fn run(mut self) -> Vec<ModuleFailure> {
         if self.stage == Stage::Ready {
             if let Some(main) = self.host_loop.take() {
                 main.run(&mut Host { runtime: &mut self });
             } else if self.startup() {
                 let period = self.update_period();
-                while !self.stop.is_stopped() {
+                while !self.stop.is_stopped() && !self.finished() {
                     let began = Instant::now();
                     self.update();
                     thread::sleep(period.saturating_sub(began.elapsed()));
@@ -392,6 +381,15 @@ impl Runtime {
             instance.module.stop();
         }
         lock(&self.engine).collect_garbage();
+    }
+
+    /// Whether every workstream thread has finished (their End phases
+    /// stopped asking for steps): the engine has nothing left to run and
+    /// shuts down (blocks.md decision 29). `false` without any threads (an
+    /// engine stepped by a device or a window, e.g. audio only, runs until
+    /// stopped).
+    pub fn finished(&self) -> bool {
+        !self.workers.is_empty() && self.workers.iter().all(|w| w.handle.is_finished())
     }
 
     /// How often [`update`](Self::update) should run (`engine.update_rate`).
@@ -472,9 +470,10 @@ impl Host<'_> {
         self.runtime.update_period()
     }
 
-    /// The [`StopHandle`] was used: return from the loop.
+    /// The [`StopHandle`] was used, or every workstream thread has
+    /// finished ([`Runtime::finished`]): return from the loop.
     pub fn is_stopped(&self) -> bool {
-        self.runtime.stop.is_stopped()
+        self.runtime.stop.is_stopped() || self.runtime.finished()
     }
 
     /// End the loop from inside (it should then return).
@@ -500,21 +499,14 @@ impl Drop for Runtime {
     }
 }
 
-/// A workstream thread: step `rate` times a second until halted.
-fn step_at(mut workstream: Workstream, rate: f64, clock: Clock, halt: &AtomicBool) {
-    let period = Duration::from_secs_f64(1.0 / rate);
-    let mut next = Instant::now();
-    let mut index = 0;
+/// A workstream thread: step back to back while the workstream's End
+/// phase asks for another step and the engine isn't shutting down. The
+/// Begin phase sets the pace (e.g. `Every` sleeps until the next tick).
+fn step_while_asked(mut workstream: Workstream, halt: &AtomicBool) {
     while !halt.load(Ordering::Relaxed) {
-        workstream.step_with(&Tick { index, period, time: clock.now() });
-        index += 1;
-        next += period;
-        let now = Instant::now();
-        if next > now {
-            thread::sleep(next - now);
-        } else if now - next > 4 * period {
-            // Far behind (a stall, a debugger): skip ahead, don't burst.
-            next = now;
+        workstream.step();
+        if !workstream.should_loop() {
+            break;
         }
     }
 }

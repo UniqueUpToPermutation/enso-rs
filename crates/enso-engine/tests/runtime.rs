@@ -6,21 +6,22 @@ use std::sync::{Arc, Mutex};
 
 use enso_block::{Block, Delivery, In, Inbox, InterfaceKind, Io, MailReceiver, Out, Outbox, Ports, Tag, Workstream};
 use enso_engine::{
-    Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Schedule, Settings, Tick,
+    Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Schedule, Settings, TICK,
+    Tick,
 };
 
-/// Mails the index of every tick it's stepped with.
+/// Mails the index of every tick (from the Begin phase, by tag).
 #[derive(Ports, Default)]
 struct Ticker {
+    #[input(requests = TICK)]
+    tick: In<Tick>,
     #[outbox]
     ticks: Outbox<u64>,
 }
 
 impl Block for Ticker {
     fn process(&mut self, io: &Io) {
-        if let Some(tick) = io.context::<Tick>() {
-            io.send(self.ticks, tick.index);
-        }
+        io.send(self.ticks, io.read(self.tick).index);
     }
 }
 
@@ -31,10 +32,9 @@ struct TickerModule {
 
 impl Module for TickerModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let workstream = Workstream::build(Ticker::default())?;
-        let id = cx.add_workstream(cx.name(), workstream, Schedule::Thread { rate: self.rate })?;
+        let id = cx.add_paced(cx.name(), Ticker::default(), self.rate)?;
         let mut engine = cx.engine();
-        let ticks = engine.root::<Ticker>(id)?.ticks;
+        let ticks = engine.work::<Ticker>(id)?.ticks;
         *self.listener.lock().unwrap() = Some(engine.listen(ticks, Delivery::Queue(10_000))?);
         Ok(())
     }
@@ -333,8 +333,7 @@ struct Asker {
 impl Module for Asker {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
         let log = self.log.clone();
-        let workstream = Workstream::build(Running { log: log.clone(), asked: Inbox::default() })?;
-        cx.add_workstream("running", workstream, Schedule::Thread { rate: 500.0 })?;
+        cx.add_paced("running", Running { log: log.clone(), asked: Inbox::default() }, 500.0)?;
         cx.add_startup(Asking { log: log.clone(), answer: In::default(), to_running: Outbox::default() });
         cx.add_shutdown(Save { log, saved: Out::default() });
         Ok(())
@@ -396,3 +395,73 @@ fn a_failing_startup_block_fails_its_module_and_skips_to_shutdown() {
     // workstream never did, shutdown still ran.
     assert_eq!(*log, ["answer", "ask: None", "save", "close (saved: true)"]);
 }
+
+// ---- looping and finishing --------------------------------------------------------------
+
+const LEFT: Tag<u32> = Tag::named("left");
+
+/// Runs `steps` times, then finishes: End (`TaggedWhileLeft`) stops
+/// asking once nothing is left (linked by tag `left`).
+#[derive(Ports, Default)]
+struct TaggedCountdown {
+    #[output(provides = LEFT)]
+    left: Out<u32>,
+    #[state]
+    seen: u32,
+    steps: u32,
+    log: Option<Log>,
+}
+
+impl Block for TaggedCountdown {
+    fn process(&mut self, io: &Io) {
+        self.seen += 1;
+        *io.write(self.left) = self.steps.saturating_sub(self.seen);
+        if let Some(log) = &self.log {
+            log.lock().unwrap().push(format!("step {}", self.seen));
+        }
+    }
+}
+
+#[derive(Ports, Default)]
+struct TaggedWhileLeft {
+    #[input(requests = LEFT)]
+    left: In<u32>,
+    #[output(provides = enso_block::SHOULD_LOOP)]
+    again: Out<bool>,
+}
+
+impl Block for TaggedWhileLeft {
+    fn process(&mut self, io: &Io) {
+        *io.write(self.again) = *io.read(self.left) > 0;
+    }
+}
+
+struct Finite {
+    steps: u32,
+    log: Log,
+}
+
+impl Module for Finite {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        let work = TaggedCountdown { steps: self.steps, log: Some(self.log.clone()), ..Default::default() };
+        let workstream =
+            Workstream::build(enso_block::Phased::new(enso_block::Nothing, work, TaggedWhileLeft::default()))?;
+        cx.add_workstream(cx.name(), workstream, Schedule::Thread)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_workstream_steps_while_its_end_asks_and_the_engine_stops_when_none_are_left() {
+    let log = Log::default();
+    let mut registry = Registry::new();
+    let l = log.clone();
+    registry.add("finite", move |_| Ok(Box::new(Finite { steps: 3, log: l.clone() })));
+    let runtime = Runtime::start(project(&[("three", "finite", "")]), &registry);
+    // `run` returns by itself: the only workstream finished after 3 steps.
+    let start = Instant::now();
+    assert!(runtime.run().is_empty());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(*log.lock().unwrap(), ["step 1", "step 2", "step 3"]);
+}
+

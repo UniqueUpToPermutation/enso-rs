@@ -123,6 +123,11 @@ pub enum ViewMessage {
     Select {
         block: String,
     },
+    /// Open a workstream's lane and bring it into view (clicked in VS
+    /// Code's sidebar tree). Lanes start closed.
+    ShowWorkstream {
+        id: u32,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -162,6 +167,7 @@ impl Inspector {
             }
             Ok(ViewMessage::Disconnected) => self.connected = false,
             Ok(ViewMessage::Select { block }) => self.view.select(&block),
+            Ok(ViewMessage::ShowWorkstream { id }) => self.view.show_workstream(id),
             Ok(ViewMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
         }
@@ -269,6 +275,8 @@ mod tests {
         assert_eq!(inspector.view().graph().unwrap().revision, 3);
         inspector.receive(r#"{"type":"select","block":"g"}"#);
         assert_eq!(inspector.view().selected(), Some("g"));
+        inspector.receive(r#"{"type":"show_workstream","id":0}"#);
+        assert!(inspector.view().is_expanded(0));
         inspector.receive(r#"{"type":"disconnected"}"#);
         assert!(!inspector.connected);
         // Unknown messages are ignored; broken ones are reported, not fatal.

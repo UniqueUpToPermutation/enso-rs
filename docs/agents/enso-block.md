@@ -257,6 +257,27 @@ even with no annotated fields, because `Ports` is a supertrait.
   `Registrar` call.
 - Tests: `tests/tags.rs`, one per rule.
 
+## Phases (design §3a, decisions 28–29)
+
+- `phases.rs`: `Phased::new(begin, work, end)` is a root with three
+  children labelled `begin`, `work`, `end`; its `register` calls the
+  crate-private `Registrar::mark_phases` (an error anywhere but the root),
+  which sets `Build::phases`. `Repeat` (End: `should_loop` output, always
+  `true`, tagged `SHOULD_LOOP`) and `Nothing` (an empty phase) are ready
+  made. `Phase { Begin, Work, End }` (`name()`: the label).
+- Compile (`graph.rs`): `phases_of` gives every block of each subtree its
+  phase (`BlockInfo::phase`; the root has none). `execution_order` first
+  refuses a port link whose source's phase is later than its target's
+  (`BuildError::PhaseOrder`), then picks the ready block with the lowest
+  (phase, registration position), so phases run in order.
+  `should_loop_port`: the `bool` output tagged `SHOULD_LOOP` in End's
+  dictionary (`Layout::should_loop`); two → `SeveralShouldLoop`.
+- `Workstream::should_loop()` reads that slot after a step (no
+  allocation; `false` without one or without phases); `is_phased()`;
+  `work::<W>()` / `Engine::work::<W>(id)` reach the Work block as its own
+  type (`root::<R>()` gives the `Phased`).
+- The snapshot has `BlockSnapshot::phase`. Tests: `tests/phases.rs`.
+
 ## Inspection
 
 `Engine::snapshot()` → `EngineSnapshot` (`snapshot.rs`): workstreams,

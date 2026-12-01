@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    BlockId, InterfaceId, InterfaceKind, MergeMode, TagId, UnresolvedTag, WorkstreamId, graph::Layout, ids::TagRef,
+    BlockId, InterfaceId, InterfaceKind, MergeMode, Phase, TagId, UnresolvedTag, WorkstreamId, graph::Layout, ids::TagRef,
     mail::AnyMailbox,
 };
 
@@ -67,6 +67,10 @@ pub struct BlockSnapshot {
     pub children: Vec<BlockId>,
     /// Position in the workstream's execution order (0 runs first).
     pub order: usize,
+    /// In a phased workstream (design §3a): the phase this block belongs
+    /// to (`None` for the root, and without phases). The Begin, Work and
+    /// End blocks are the root's children with a phase.
+    pub phase: Option<Phase>,
     /// The interfaces this block declares itself (not its children's),
     /// in registration order.
     pub interfaces: Vec<InterfaceSnapshot>,
@@ -162,6 +166,7 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
                 parent: info.parent.map(block_id),
                 children: info.children.iter().map(|&c| block_id(c)).collect(),
                 order: order[&index],
+                phase: info.phase,
                 interfaces: interfaces.remove(&index).unwrap_or_default(),
             }
         })

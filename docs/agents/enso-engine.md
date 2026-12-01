@@ -37,7 +37,17 @@ runtime and its threads, the project template.
   - `shut_down()` (also `Host::shut_down`, `Drop`): halt + join threads,
     step the shutdown workstream, `stop` modules in reverse. Once.
   - `Stage`: `Ready` → `Running` | `Failed` → `Down`.
-  - `Tick` is every thread-stepped workstream's step context.
+- `pace.rs`: `Every` (a Begin block: sleeps until the next tick, `rate`
+  a second, skipping ahead when far behind; outputs a `Tick { index,
+  period, time }` tagged `TICK`; keeps its beat across rebuilds).
+  `Configure::add_paced(label, work, rate)` builds `Phased(Every, work,
+  Repeat)` on `Schedule::Thread`; reach `work` with
+  `engine().work::<W>(id)`. Blocks wanting the tick request it:
+  `#[input(requests = TICK)] tick: In<Tick>`.
+- **Threads** (`step_while_asked`): step back to back until halted or
+  the workstream's End stops asking (`Workstream::should_loop`).
+  `Runtime::finished()` = there were threads and all have ended; `run`
+  and `Host::is_stopped` treat it as a stop (blocks.md decision 29).
 - **Host loop:** `Module::host_loop()` (asked once after `start`) may
   return a `HostLoop`; `Runtime::run` then runs it instead of its sleep
   loop, handing it a `Host` (`startup`, `update`, `update_period`,

@@ -471,10 +471,11 @@ Decision 11: blocks encode the simulation side of the ECS.
     which slows the sim), and the reuse means nothing allocates per frame.
   - **Both are stepped by mail, not by a clock:** the sim when it has an
     empty world, the renderer when a full one arrives. That needs a
-    schedule that waits for mail (`Schedule::Thread` steps at a fixed
-    rate); see §11.
+    Begin block that waits for mail (today's Begin, `Every`, waits for a
+    tick); see §11.
   - **Time step:** the measured time since the sim's previous step
-    (clamped, so a stall doesn't make one huge step), in its `Tick`.
+    (clamped, so a stall doesn't make one huge step), provided by its
+    Begin.
   - Without a sim, the renderer draws at its own `rate` (the empty scene
     today).
 
@@ -599,9 +600,10 @@ No blocking questions remain for a first implementation. Deferred:
    enclosing provider, warnings, ambiguity errors), engine-scope mailbox
    resolution, `engine.sender(tag)`/`listen(tag)`, "by tag" in the
    snapshot. Needs nothing else first.
-5b. **Begin/Work/End** (§3a, decisions 28–29): the root shape,
+5b. ✅ **Begin/Work/End** (§3a, decisions 28–29): `Phased` roots,
    `SHOULD_LOOP`, workstreams finishing, the engine shutting down when none
-   are left, Begin pacing (replaces `Schedule::Thread { rate }`). Move
-   render and pulse onto it; audio keeps its callback.
+   are left, Begin pacing (`Every`, replacing `Schedule::Thread { rate }`).
+   render, content and pulse use it. Not yet: a Begin that waits for mail
+   (render ← sim), phases for the `ui` and audio workstreams.
 5c. Later: the thread pool for Work (open question 4).
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

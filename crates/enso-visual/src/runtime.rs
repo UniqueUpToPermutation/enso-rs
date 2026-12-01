@@ -35,9 +35,9 @@
 
 use std::sync::Arc;
 
-use enso_block::{Block, In, Inbox, Io, Outbox, Ports, Tag, Workstream};
+use enso_block::{Block, In, Inbox, Io, Outbox, Ports, Tag};
 use enso_engine::{
-    Configure, Module, ModuleError, Registry, Schedule,
+    Configure, Module, ModuleError, Registry,
     window::{NativeWindow, WINDOW, WindowPort},
 };
 use glam::Vec4;
@@ -142,8 +142,8 @@ fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurf
     Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
 }
 
-/// The `render` workstream's root: owns the renderer and renders every
-/// step.
+/// The `render` workstream's Work phase: owns the renderer and renders
+/// every step.
 #[derive(Ports)]
 pub struct Render {
     /// A window to draw into, from the startup workstream.
@@ -239,8 +239,9 @@ impl RenderModule {
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let workstream = Workstream::build(Render::new(&self.settings))?;
-        cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread { rate: self.settings.rate })?;
+        // Paced at `rate` for now (Begin: `Every`); next, a Begin that waits
+        // for the sim's world (blocks.md decision 27).
+        cx.add_paced(WORKSTREAM, Render::new(&self.settings), self.settings.rate)?;
         cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
     }

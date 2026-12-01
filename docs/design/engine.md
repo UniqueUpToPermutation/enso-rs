@@ -136,10 +136,13 @@ renderer needs the window's native handle to open the GPU) say so with
   control-side work locks it (configuration, rebuilds, knob settings, host
   updates); stepping never does, since each runner owns its graph and gets
   changes through the lock-free command queues.
-- **`Configure::add_workstream(label, ws, Schedule::Thread { rate })`**:
-  the runtime gives the workstream a thread once every module is
-  configured. A module that steps a workstream itself (audio, from the
-  sound card's callback) takes the runner out of the engine instead.
+- **`Configure::add_workstream(label, ws, Schedule::Thread)`**: the
+  runtime gives the workstream a thread (after startup), which steps it
+  as long as its End phase asks (blocks.md §3a); its Begin phase sets the
+  pace. **`Configure::add_paced(label, work, rate)`** is the common case:
+  `Phased(Every(rate), work, Repeat)`. A module that steps a workstream
+  itself (audio, from the sound card's callback) takes the runner out of
+  the engine instead.
 - **Registry:** kinds by name; `Registry::builtin()` has `audio`;
   `enso_ui::register` adds `winit`; `enso_visual::register` adds `render`; a project's `app` adds its own
   (`pulse::register(&mut registry)`).
@@ -168,20 +171,20 @@ renderer needs the window's native handle to open the GPU) say so with
 ```
 host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
 │                    with `winit`: its event loop, which also steps the `ui` workstream
-├── enso:pulse/pulse   step at 60 Hz, Tick context { index, period, time }
+├── enso:pulse/pulse   Begin: Every(60 Hz) waits, provides TICK { index, period, time }; Work; End: Repeat
 ├── enso:sim/sim       ...
 └── sound card thread  steps the audio workstream (not a runtime thread)
 ```
 
-- **Now:** one thread per scheduled workstream, stepping its whole graph
-  at a fixed rate (sleep until the next deadline; if far behind, skip
-  ahead rather than burst).
-- **Planned (owner, 2026-12-01; blocks.md §3a):** every workstream has
-  Begin, Work and End phases. Begin and End run on the workstream's
-  thread, Work goes to the pool. A workstream steps once unless End
-  provides `SHOULD_LOOP = true`; Begin does the pacing (waiting for mail,
-  a tick or vsync), so `Schedule::Thread { rate }` goes away. The engine
-  shuts down when no workstreams are left.
+- **Now (owner, 2026-12-01; blocks.md §3a):** one thread per scheduled
+  workstream, stepping it back to back **while its End phase asks**
+  (`SHOULD_LOOP`); its **Begin phase does the pacing** (`Every` sleeps
+  until the next tick; if far behind, it skips ahead rather than burst;
+  later: waiting for mail or vsync). A thread whose workstream stops
+  asking ends; **when every thread has ended, the engine shuts down**
+  (`Runtime::finished`; an engine with no threads, e.g. audio only, runs
+  until stopped). The `ui` (host loop) and audio (device) workstreams
+  aren't phased yet: whoever steps them decides.
 - **Later (owner):** a thread pool runs the graphs (blocks.md §3: blocks
   whose inputs are ready run in parallel), and the workstream threads
   only *control*: decide when a step happens, hand work to the pool, wait.

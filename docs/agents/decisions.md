@@ -499,6 +499,24 @@ removed. Why: dependencies between modules become data the scheduler
 orders, not polling in `update`; a half-started show is worse than one
 that says why it didn't start. See engine.md §3.
 
+**2026-12-01: Begin/Work/End implemented (blocks.md step 5b).** `Phased`
+roots; phases run in order and a link back to an earlier phase is a build
+error; `SHOULD_LOOP` in End decides another step; `Schedule::Thread` has
+no rate any more (the Begin phase paces: `Every` in enso-engine, which
+provides `TICK` in place of the old `Tick` step context);
+`Configure::add_paced` is the common case; the engine stops when every
+thread has finished. *Agent's choices, pending owner review:* workstreams
+without phases still build (the `ui` workstream, stepped by the host loop;
+audio, by the device; the startup/shutdown workstreams; tests), and
+whoever steps them decides; "no workstreams left" counts runtime threads
+only, so an engine with none (audio only) runs until stopped.
+
+**2026-12-01: the graph view starts closed.** (Owner.) The graph tab no
+longer opens when enso connects (`enso.openGraphOnConnect` defaults to
+`false`); clicking a workstream in the Workstreams view opens it with that
+workstream's lane open. Lanes start closed (title bar only) and open or
+close on a click; phased workstreams show Begin, Work and End as bands.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
