@@ -20,6 +20,9 @@
 //!   a thread. (Later, a thread pool runs the graphs and these threads
 //!   only control them; the audio workstream stays on the device's
 //!   thread.)
+//! - [`Services`]: what modules offer each other by interface (a trait),
+//!   e.g. the window ([`window::NativeWindowProvider`]):
+//!   [`Configure::provide`], [`Context::query`].
 //! - [`Registry`]: module kinds by name; [`Registry::builtin`] has
 //!   `audio`. A project's app registers its own and calls [`main`].
 //! - [`Runtime`]: does all of the above and connects to the VS Code
@@ -29,13 +32,16 @@ mod module;
 pub mod modules;
 mod project;
 mod runtime;
+mod services;
 mod template;
+pub mod window;
 
 use std::{path::PathBuf, process::ExitCode};
 
 pub use module::{Configure, Context, HostLoop, Module, ModuleError, Registry, Schedule};
 pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, ProjectError, Settings};
 pub use runtime::{Host, ModuleFailure, Runtime, StopHandle, Tick};
+pub use services::{AlreadyProvided, Services};
 pub use template::{
     CreateError, ENSO_LINK, SOURCE_VAR, create_project, find_enso_source, is_enso_source, link_enso, linked_enso,
 };

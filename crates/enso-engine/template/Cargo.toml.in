@@ -21,6 +21,8 @@ enso-block = { path = ".enso/crates/enso-block" }
 enso-ui = { path = ".enso/crates/enso-ui", default-features = false, features = ["winit"] }
 # Content: compiling content/ and loading it (`content` module).
 enso-content = { path = ".enso/crates/enso-content" }
+# Drawing into the window (`render` module).
+enso-visual = { path = ".enso/crates/enso-visual" }
 serde = { version = "1", features = ["derive"] }
 
 # Optimise dependencies even in debug builds (audio and graphics code is

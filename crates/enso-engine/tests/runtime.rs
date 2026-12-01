@@ -195,3 +195,72 @@ fn a_module_can_run_the_host_loop_but_only_one() {
     assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
 
+
+/// An interface one module provides and another finds (see `Services`).
+trait Answer: Send + Sync {
+    fn answer(&self) -> u32;
+}
+
+struct Provider(u32);
+
+impl Answer for Provider {
+    fn answer(&self) -> u32 {
+        self.0
+    }
+}
+
+impl Module for Provider {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        cx.provide::<dyn Answer>(std::sync::Arc::new(Provider(self.0)))?;
+        Ok(())
+    }
+}
+
+/// What an `Asker` found: the answer and who provided it.
+type Found = std::sync::Arc<std::sync::Mutex<Vec<Option<(u32, String)>>>>;
+
+/// Records what it found in configure and in start.
+struct Asker(Found);
+
+impl Module for Asker {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        let found = cx.query::<dyn Answer>().map(|a| (a.answer(), cx.provider::<dyn Answer>().unwrap()));
+        self.0.lock().unwrap().push(found);
+        Ok(())
+    }
+
+    fn start(&mut self, cx: &mut enso_engine::Context<'_>) -> Result<(), ModuleError> {
+        let found = cx.query::<dyn Answer>().map(|a| (a.answer(), cx.provider::<dyn Answer>().unwrap()));
+        self.0.lock().unwrap().push(found);
+        Ok(())
+    }
+}
+
+#[test]
+fn modules_find_services_of_earlier_modules_by_interface() {
+    let seen = Found::default();
+    let mut registry = Registry::new();
+    registry.add("provider", |settings| {
+        Ok(Box::new(Provider(settings.table().get("n").and_then(|v| v.as_integer()).unwrap_or(0) as u32)))
+    });
+    let asker = seen.clone();
+    registry.add("asker", move |_| Ok(Box::new(Asker(asker.clone()))));
+
+    let runtime = Runtime::start(
+        project(&[
+            ("early", "asker", ""),
+            ("answers", "provider", "n = 42"),
+            ("late", "asker", ""),
+            ("again", "provider", "n = 7"),
+        ]),
+        &registry,
+    );
+    // The second provider of the same interface fails; the first keeps it.
+    let failed: Vec<&str> = runtime.failed().iter().map(|f| f.module.as_str()).collect();
+    assert_eq!(failed, ["again"]);
+    assert!(runtime.failed()[0].error.contains("already provided by \"answers\""), "{:?}", runtime.failed());
+
+    let answer = Some((42, "answers".to_owned()));
+    // configure: `early` comes before the provider, `late` after; start: both see it.
+    assert_eq!(*seen.lock().unwrap(), [None, answer.clone(), answer.clone(), answer]);
+}

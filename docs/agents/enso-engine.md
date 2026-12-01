@@ -12,6 +12,17 @@ runtime and its threads, the project template.
 - `module.rs`: `Module`, `Configure` (derefs to `Context`;
   `add_workstream`), `Context` (`name`, `project`, `content_dir`, `clock`,
   `engine()` lock guard, `shared_engine()`), `Schedule`, `Registry`.
+- `services.rs`: `Services`, what modules offer each other by interface
+  (`provide::<dyn T>(name, Arc)` / `query::<dyn T>()`, keyed by
+  `TypeId::of::<dyn T>()`, stored as `Box<Arc<T>>` in a `dyn Any`). On
+  the context: `Configure::provide`, `Context::query`/`provider`. A
+  `RefCell` in the `Runtime` (modules are single-threaded); dropped
+  after the workstream threads are joined, so services outlive them.
+  First provider of an interface wins (`AlreadyProvided`).
+- `window.rs`: the window interface between modules: `NativeWindow`
+  (raw-window-handle traits + `size()`), `NativeWindowProvider`
+  (`window()`: `None` until open). Provided by enso-ui's `winit`, used
+  by enso-visual's `render`. Re-exports `raw_window_handle`.
 - `runtime.rs`: `Runtime::start` (create → configure → threads → start →
   VS Code client), `update` (module updates, `collect_garbage`, publish on
   revision change), `run` (update at `engine.update_rate` until the
@@ -83,7 +94,8 @@ runtime and its threads, the project template.
 
 - `cargo test -p enso-engine`: config parsing, runtime (threads tick at
   their rate, ticks in order, shutdown joins, failures isolated, audio
-  joins the shared engine with `device = "none"`), template (creates,
+  joins the shared engine with `device = "none"`, services found by
+  interface in list order, a second provider fails), template (creates,
   loads, finds from a subfolder, runs `pulse` and reads its outbox by ID).
 - A generated project builds on its own (not automated; slow):
 

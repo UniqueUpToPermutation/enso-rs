@@ -32,12 +32,21 @@
 //!   the shared clock when it arrives.
 //! - **Finding the outboxes:** a module listed *after* `winit` calls
 //!   [`find`] in its `configure` and connects to the outboxes it wants.
+//! - **The window itself** is offered to other modules as an
+//!   [`enso_engine::window::NativeWindowProvider`] service
+//!   ([`Configure::provide`]): the `render` module (enso-visual) draws into
+//!   it through its native handles, without either crate depending on
+//!   the other.
 //! - No window system (a server, a test thread): `configure` fails, the
 //!   module is left out and the rest of the engine runs as before.
 //! - The window is empty until a visual module draws into it.
 
 use std::{
     panic,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -56,7 +65,13 @@ use enso_core::{
 };
 use serde::Deserialize;
 
-use enso_engine::{Configure, Context, Host, HostLoop, Module, ModuleError, Tick};
+use enso_engine::{
+    Configure, Context, Host, HostLoop, Module, ModuleError, Tick,
+    window::{
+        NativeWindow, NativeWindowProvider,
+        raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle},
+    },
+};
 
 /// The label of the workstream this module adds.
 pub const WORKSTREAM: &str = "ui";
@@ -163,6 +178,53 @@ pub fn find(engine: &Engine) -> Option<WindowOutboxes> {
     })
 }
 
+/// The open window as other modules see it: winit's window and its size,
+/// kept here because asking winit for it from another thread isn't cheap
+/// everywhere (macOS goes through the main thread).
+struct SharedWindow {
+    window: Window,
+    /// Width in the high 32 bits, height in the low: one atomic, so a
+    /// reader never sees half a resize.
+    size: AtomicU64,
+}
+
+impl SharedWindow {
+    fn set_size(&self, width: u32, height: u32) {
+        self.size.store((u64::from(width) << 32) | u64::from(height), Ordering::Relaxed);
+    }
+}
+
+impl HasWindowHandle for SharedWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.window.window_handle()
+    }
+}
+
+impl HasDisplayHandle for SharedWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.window.display_handle()
+    }
+}
+
+impl NativeWindow for SharedWindow {
+    fn size(&self) -> (u32, u32) {
+        let size = self.size.load(Ordering::Relaxed);
+        ((size >> 32) as u32, size as u32)
+    }
+}
+
+/// The [`NativeWindowProvider`] service: empty until the event loop opens
+/// the window.
+#[derive(Default)]
+struct WindowSlot(OnceLock<Arc<SharedWindow>>);
+
+impl NativeWindowProvider for WindowSlot {
+    fn window(&self) -> Option<Arc<dyn NativeWindow>> {
+        // `Arc<SharedWindow>` → `Arc<dyn NativeWindow>`: an unsizing coercion.
+        self.0.get().map(|w| w.clone() as Arc<dyn NativeWindow>)
+    }
+}
+
 /// The module: see the [module docs](self).
 pub struct WinitModule {
     settings: WinitSettings,
@@ -172,6 +234,7 @@ pub struct WinitModule {
     sender: Option<MailSender<InputEvent>>,
     runner: Option<Workstream>,
     clock: Clock,
+    slot: Arc<WindowSlot>,
 }
 
 impl WinitModule {
@@ -184,6 +247,7 @@ impl WinitModule {
             sender: None,
             runner: None,
             clock: Clock::new(),
+            slot: Arc::default(),
         }
     }
 }
@@ -212,6 +276,12 @@ impl Module for WinitModule {
         self.event_loop = Some(event_loop);
         self.attributes = Some(attributes);
         self.clock = cx.clock();
+        drop(engine);
+        // A second window module still opens its window; it just isn't the
+        // one renderers find.
+        if let Err(err) = cx.provide::<dyn NativeWindowProvider>(self.slot.clone()) {
+            log::warn!("winit: {err}; this window isn't offered to other modules");
+        }
         Ok(())
     }
 
@@ -228,6 +298,7 @@ impl Module for WinitModule {
         let app = App {
             attributes: self.attributes.take()?,
             window: None,
+            slot: self.slot.clone(),
             runner: self.runner.take()?,
             sender: self.sender.take()?,
             clock: self.clock,
@@ -272,7 +343,8 @@ impl HostLoop for WinitLoop {
 /// The event loop's state (outlives the handler, which borrows the host).
 struct App {
     attributes: WindowAttributes,
-    window: Option<Window>,
+    window: Option<Arc<SharedWindow>>,
+    slot: Arc<WindowSlot>,
     runner: Workstream,
     sender: MailSender<InputEvent>,
     clock: Clock,
@@ -324,7 +396,11 @@ impl ApplicationHandler for Handler<'_, '_> {
                     WindowEventKind::Resized { width: size.width, height: size.height },
                 ));
                 log::info!("winit: window open ({}x{} px, scale {scale})", size.width, size.height);
-                self.app.window = Some(window);
+                let shared = Arc::new(SharedWindow { window, size: AtomicU64::new(0) });
+                shared.set_size(size.width, size.height);
+                // Only the first window is ever set (resumed returns early above).
+                let _ = self.app.slot.0.set(shared.clone());
+                self.app.window = Some(shared);
             }
             Err(err) => log::error!("winit: no window ({err}); input isn't forwarded"),
         }
@@ -332,6 +408,9 @@ impl ApplicationHandler for Handler<'_, '_> {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window: WindowId, event: WinitEvent) {
         let time = self.app.clock.now();
+        if let (WinitEvent::Resized(size), Some(window)) = (&event, &self.app.window) {
+            window.set_size(size.width, size.height);
+        }
         let mut events = Vec::new();
         translate(&event, &mut self.app.modifiers, time, |e| events.push(e));
         for e in events {

@@ -3,6 +3,7 @@
 //! [`Registry`] that creates modules by name from the project's config.
 
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -11,7 +12,7 @@ use std::{
 use enso_block::{Engine, Workstream, WorkstreamId};
 use enso_core::Clock;
 
-use crate::{Project, Settings};
+use crate::{Project, Services, Settings};
 
 /// Anything a module can fail with (boxed, so `?` works on any error).
 pub type ModuleError = Box<dyn std::error::Error + Send + Sync>;
@@ -124,6 +125,17 @@ impl<'a> Configure<'a> {
         self.scheduled.push(Scheduled { module: self.context.name.to_owned(), label: label.to_owned(), id, schedule });
         Ok(id)
     }
+
+    /// Offer `service` to the modules configured after this one, as
+    /// interface `T` (usually `dyn SomeTrait`; see [`Services`]). They find
+    /// it with [`Context::query`]. The first provider of an interface keeps
+    /// it.
+    pub fn provide<T>(&self, service: Arc<T>) -> Result<(), crate::AlreadyProvided>
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        self.context.services.borrow_mut().provide(self.context.name, service)
+    }
 }
 
 impl<'a> std::ops::Deref for Configure<'a> {
@@ -140,6 +152,10 @@ pub struct Context<'a> {
     pub(crate) project: &'a Project,
     pub(crate) clock: Clock,
     pub(crate) engine: &'a Arc<Mutex<Engine>>,
+    /// A `RefCell` (a borrow checked at run time) because `Configure`
+    /// provides through the same shared `Context` it derefs to. Modules
+    /// live on one thread, so no lock is needed.
+    pub(crate) services: &'a RefCell<Services>,
 }
 
 impl<'a> Context<'a> {
@@ -175,6 +191,24 @@ impl<'a> Context<'a> {
     /// workstreams while running (the audio module's patch).
     pub fn shared_engine(&self) -> Arc<Mutex<Engine>> {
         self.engine.clone()
+    }
+
+    /// The service another module offers as interface `T` (see
+    /// [`Configure::provide`]). In `configure`, only modules listed earlier
+    /// have provided theirs.
+    pub fn query<T>(&self) -> Option<Arc<T>>
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        self.services.borrow().query::<T>()
+    }
+
+    /// Which module provides interface `T`.
+    pub fn provider<T>(&self) -> Option<String>
+    where
+        T: ?Sized + 'static,
+    {
+        self.services.borrow().provider::<T>().map(str::to_owned)
     }
 }
 

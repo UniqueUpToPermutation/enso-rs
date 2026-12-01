@@ -85,6 +85,8 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/sprite/prelude.wgsl` | Sprite contract: `SpriteIn` (loc 0-9), `sprite_corner()` (billboard maths), `camera_right/up/back()`, group 2 `instances` |
 | `src/sprite/renderer.rs` | Private `SpriteRenderer`: one instance per sprite, batch key mesh slot `()`, `draw(0..6, ..)` |
 | `src/offscreen.rs` | `OffscreenTarget`: render into a texture, `read_pixels` back to the CPU |
+| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), the `render` workstream's root block `Render` (`surface` inbox), private `WindowOutput` (GPU + surface + present) |
+| `tests/render_module.rs` | The module without a real window: needs a window service, idles until one opens, settings checked |
 | `examples/common/mod.rs` | Example harness: `Example` trait, `Setup`, `Simulation`, shader hot reload, helpers |
 | `examples/common/window.rs` | Interactive winit window + real-time loop (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
@@ -97,6 +99,33 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `examples/sprites.rs` | All three sprite modes from above: upright cut-out trees, camera-facing glowing orbs, a fixed ground decal (procedural textures) |
 | `examples/fonts/` | Noto Sans Regular + its OFL licence (used by the text example and font tests) |
 | `tests/examples_have_golden_tests.rs` | Guard: every example is registered as a golden test |
+
+## The `render` engine module
+
+`src/runtime.rs`; `enso_visual::register(&mut registry)` adds the kind.
+Settings: `rate` (frames per second, its own thread), `vsync`
+(`AutoVsync` / `AutoNoVsync`), `clear_color` (linear RGB).
+
+- **configure:** `cx.query::<dyn NativeWindowProvider>()` (the `winit`
+  module's window, see enso-engine's `window.rs`); none → error, the
+  module is left out. Builds the workstream (root `Render`), keeps a
+  `MailSender` to its `surface` inbox and a `wgpu::Instance`.
+- **update (host thread):** once `provider.window()` is `Some`, creates
+  the surface from the window's raw handles (on the main thread, which
+  macOS requires) and mails a `WindowSurface { instance, surface: Arc,
+  window }`. Once only.
+- **`Render::process` (render thread):** on a `WindowSurface`, opens the
+  GPU (`Gpu::new_blocking`, compatible with the surface; blocks once),
+  sets `on_uncaptured_error` to log (wgpu's default panics), configures
+  the surface (sRGB format preferred). Every step: reconfigure if
+  `window.size()` changed, skip if 0×0 (minimised), acquire, `render`
+  the same empty `RenderWorld` twice at `alpha = 1`, present.
+- `WindowOutput` fields drop surface before window. The window outlives
+  the render thread anyway: the service registry holds it and is dropped
+  after the threads are joined.
+- Tested headless (`tests/render_module.rs`); drawing into a real window
+  is checked by running a project (the template lists `render`) and
+  looking at it: the clear colour fills the window.
 
 ## Example harness
 
