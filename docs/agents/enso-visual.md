@@ -103,8 +103,8 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 ## The `render` engine module
 
 `src/runtime.rs`; `enso_visual::register(&mut registry)` adds the kind.
-Settings: `rate` (frames per second, its own thread), `vsync`
-(`AutoVsync` / `AutoNoVsync`), `clear_color` (linear RGB).
+Settings: `vsync` (`AutoVsync` / `AutoNoVsync`), `clear_color` (linear
+RGB, of the first, empty world). No `rate`: it draws when a world comes.
 
 - **configure:** builds the workstream (root `Render`, whose `surface`
   inbox provides the `SURFACE` tag) and adds the startup block `OpenGpu`.
@@ -117,12 +117,16 @@ Settings: `rate` (frames per second, its own thread), `vsync`
   `on_uncaptured_error` to log (wgpu's default panics), configures the
   surface (sRGB format preferred), and mails a `WindowSurface { gpu,
   surface: Arc, config, window }` through an outbox requesting
-  `SURFACE`.
-- **The workstream** (`runtime::workstream(settings)`, render thread,
+  `SURFACE`, then a first, empty `RenderWorld` in `clear_color` through
+  an outbox requesting `WORLD` (so the window gets one frame without a
+  sim).
+- **The workstream** (`runtime::workstream()`, render thread,
   started after startup) is `Phased(AwaitMail, Render, Repeat)`:
   - **Begin, `AwaitMail<RenderWorld>`:** waits for a world mailed to tag
-    `WORLD` (a sim's outbox requests it), at most a frame (`1 / rate`);
-    provides the newest as `LATEST_WORLD` (kept across steps); a
+    `WORLD` (a sim's outbox requests it), **with no timeout: the thread
+    parks until one comes** (owner, 2026-12-01: no redrawing unchanged
+    frames; a resize shows the last frame until the next world); provides
+    the newest as `LATEST_WORLD`; a
     replaced world is mailed back to whoever provides `DRAWN`, to refill
     (blocks.md decision 27). Interrupted at shutdown.
   - **Work, `Render::process`:** on a `WindowSurface`, builds the

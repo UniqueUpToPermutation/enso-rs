@@ -530,6 +530,15 @@ threads, and **only then** runs the shutdown workstream (owner,
 confirmed; tested). Why: the sim → render pipeline of decision 27 needs
 the renderer to step when a world arrives, without polling.
 
+**2026-12-01: the renderer draws only when a world arrives.** (Owner: no
+redrawing unchanged frames.) Its Begin (`AwaitMail`) has no timeout: the
+render thread parks until a `RenderWorld` comes (tag `WORLD`). The
+render module's `rate` setting is gone. Its startup block mails a first,
+empty world in `clear_color`, so the window gets one frame without a
+sim. Accepted: a resize or an uncovered window shows the last frame until
+the next world (a later "redraw" mail, e.g. from winit on resize, could
+wake it). Supersedes "at most a frame" in the entry above.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

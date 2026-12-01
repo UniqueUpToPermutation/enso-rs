@@ -4,7 +4,6 @@
 //!
 //! ```toml
 //! [modules.render]
-//! rate = 60                    # frames per second
 //! vsync = true                 # wait for the display (no tearing; may add up to a frame of latency)
 //! clear_color = [0.0, 0.0, 0.0] # linear RGB behind everything
 //! ```
@@ -14,8 +13,9 @@
 //!  ───────────────────────────────────────          ─────────────
 //!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
 //!                                  surface, GPU ── mail, tag SURFACE ──▶ Work: Render
-//!
-//!  a sim (any workstream) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (waits; at most a frame)
+//!                                  a first, empty world ── tag WORLD ──┐
+//!                                                                      ▼
+//!  a sim (any workstream) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (parks until one comes)
 //!                         ◀── the replaced world, tag DRAWN ──┘   │ newest world (LATEST_WORLD)
 //!                                                                 ▼
 //!                                                    Work: Render: resize if needed, render, present
@@ -31,18 +31,20 @@
 //!   macOS, surfaces must be made on the main thread). No usable GPU is a
 //!   startup failure too. They reach the render thread by mail, tagged
 //!   [`SURFACE`]; the render thread starts only after startup.
-//! - **It steps when a world arrives** (blocks.md decision 27): a sim
-//!   mails its `RenderWorld` through an outbox requesting [`WORLD`] and
-//!   runs its next step while this one draws. The Begin phase
-//!   ([`AwaitMail`]) waits for it, but at most a frame (`1 / rate`), so
-//!   without a sim (or while it's slow) it redraws the last world (at
-//!   first an empty one in `clear_color`) at `rate`. When a newer world
-//!   replaces one, the old one is mailed back to whoever provides
-//!   [`DRAWN`], for the sim to refill (two worlds circulate; nothing
-//!   allocates per frame).
+//! - **It draws only when a world arrives** (blocks.md decision 27; owner:
+//!   no redrawing unchanged frames): a sim mails its `RenderWorld` through
+//!   an outbox requesting [`WORLD`] and runs its next step while this one
+//!   draws. The Begin phase ([`AwaitMail`], no timeout) **parks the render
+//!   thread** until one comes. The startup block mails a first, empty
+//!   world in `clear_color`, so the window gets one frame even without a
+//!   sim. When a newer world replaces one, the old one is mailed back to
+//!   whoever provides [`DRAWN`], for the sim to refill (two worlds
+//!   circulate; nothing allocates per frame).
+//! - **Not redrawn on its own:** a resize (or an uncovered window) shows
+//!   the last frame until the next world comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use enso_block::{AwaitMail, Block, In, Inbox, Io, Outbox, Phased, Ports, Repeat, Tag, Workstream};
 use enso_engine::{
@@ -76,9 +78,6 @@ pub fn register(registry: &mut Registry) {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RenderSettings {
-    /// Frames per second while no world arrives (a world steps it at
-    /// once); also the longest it waits for one.
-    pub rate: f64,
     /// Wait for the display's refresh: no tearing, but up to a frame more
     /// latency. Off: present at once.
     pub vsync: bool,
@@ -88,7 +87,7 @@ pub struct RenderSettings {
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        Self { rate: 60.0, vsync: true, clear_color: [0.0; 3] }
+        Self { vsync: true, clear_color: [0.0; 3] }
     }
 }
 
@@ -110,19 +109,29 @@ pub struct WindowSurface {
 /// The `render` module's startup block: takes the window (tag
 /// [`WINDOW`]), makes its surface, opens a GPU that can present to it and
 /// configures the surface, then mails it all to the render workstream (tag
-/// [`SURFACE`]). Fails without a window or a usable GPU.
+/// [`SURFACE`]), with a first, empty world to draw (tag [`WORLD`]). Fails
+/// without a window or a usable GPU.
 #[derive(Ports)]
 pub struct OpenGpu {
     vsync: bool,
+    clear_color: [f32; 3],
     #[input(requests = WINDOW)]
     pub window: In<WindowPort>,
     #[outbox(requests = SURFACE)]
     pub surface: Outbox<WindowSurface>,
+    #[outbox(requests = WORLD)]
+    pub first_world: Outbox<RenderWorld>,
 }
 
 impl OpenGpu {
     pub fn new(settings: &RenderSettings) -> Self {
-        Self { vsync: settings.vsync, window: In::default(), surface: Outbox::default() }
+        Self {
+            vsync: settings.vsync,
+            clear_color: settings.clear_color,
+            window: In::default(),
+            surface: Outbox::default(),
+            first_world: Outbox::default(),
+        }
     }
 }
 
@@ -133,7 +142,13 @@ impl Block for OpenGpu {
             return;
         };
         match open_surface(window, self.vsync) {
-            Ok(surface) => io.send(self.surface, surface),
+            Ok(surface) => {
+                io.send(self.surface, surface);
+                let mut world = RenderWorld::default();
+                let [r, g, b] = self.clear_color;
+                world.clear_color = Vec4::new(r, g, b, 1.0);
+                io.send(self.first_world, world);
+            }
             Err(err) => io.fail(err),
         }
     }
@@ -163,27 +178,16 @@ fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurf
 }
 
 /// The `render` workstream's Work phase: owns the renderer and draws the
-/// newest world every step.
-#[derive(Ports)]
+/// world that woke it.
+#[derive(Ports, Default)]
 pub struct Render {
     /// A window to draw into, from the startup workstream.
     #[inbox(capacity = 2, provides = SURFACE)]
     pub surface: Inbox<WindowSurface>,
-    /// The newest world, from the Begin phase (`None` until one came).
+    /// The newest world, from the Begin phase.
     #[input(requests = LATEST_WORLD)]
     pub world: In<Option<RenderWorld>>,
-    /// Drawn until a world comes: empty, in the settings' clear colour.
-    empty: RenderWorld,
     output: Option<WindowOutput>,
-}
-
-impl Render {
-    pub fn new(settings: &RenderSettings) -> Self {
-        let mut empty = RenderWorld::default();
-        let [r, g, b] = settings.clear_color;
-        empty.clear_color = Vec4::new(r, g, b, 1.0);
-        Self { surface: Inbox::default(), world: In::default(), empty, output: None }
-    }
 }
 
 impl Block for Render {
@@ -191,22 +195,17 @@ impl Block for Render {
         for target in io.receive(self.surface) {
             self.output = Some(WindowOutput::new(target));
         }
-        if let Some(output) = &mut self.output {
-            let world = io.read(self.world);
-            output.frame(world.as_ref().unwrap_or(&self.empty));
+        if let (Some(output), Some(world)) = (&mut self.output, &*io.read(self.world)) {
+            output.frame(world);
         }
     }
 }
 
-/// The render workstream: Begin waits for a world (at most `period`),
-/// Work draws the newest, End keeps it looping.
-pub fn workstream(settings: &RenderSettings) -> Result<Workstream, ModuleError> {
-    let rate = settings.rate;
-    if !(rate.is_finite() && rate > 0.0) {
-        return Err(format!("rate must be a positive number of frames per second, not {rate}").into());
-    }
-    let begin = AwaitMail::new(WORLD, LATEST_WORLD).timeout(Duration::from_secs_f64(1.0 / rate)).returning(DRAWN);
-    Ok(Workstream::build(Phased::new(begin, Render::new(settings), Repeat::default()))?)
+/// The render workstream: Begin parks until a world arrives, Work draws
+/// it, End keeps it looping (until the engine shuts down, which wakes it).
+pub fn workstream() -> Result<Workstream, ModuleError> {
+    let begin = AwaitMail::new(WORLD, LATEST_WORLD).returning(DRAWN);
+    Ok(Workstream::build(Phased::new(begin, Render::default(), Repeat::default()))?)
 }
 
 /// The renderer and the window it presents to. Fields drop in order: the
@@ -274,7 +273,7 @@ impl RenderModule {
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        cx.add_workstream(WORKSTREAM, workstream(&self.settings)?, Schedule::Thread)?;
+        cx.add_workstream(WORKSTREAM, workstream()?, Schedule::Thread)?;
         cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
     }

@@ -26,7 +26,6 @@ build = true           # compile what changed in content/ when the engine starts
 rate = 60              # steps per second: how often load requests are served
 
 [modules.render]
-rate = 60            # frames per second (its own thread)
 vsync = true         # wait for the display: no tearing, up to a frame more latency
 clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 

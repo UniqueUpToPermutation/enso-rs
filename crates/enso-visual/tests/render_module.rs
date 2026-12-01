@@ -111,9 +111,8 @@ impl Block for Sim {
 #[test]
 fn the_render_workstream_takes_worlds_by_tag_and_hands_them_back() {
     use enso_visual::runtime::{Render, WORLD, workstream};
-    let settings = enso_visual::runtime::RenderSettings { rate: 1000.0, ..Default::default() };
     let mut engine = Engine::new();
-    let render = engine.add("render", workstream(&settings).unwrap());
+    let render = engine.add("render", workstream().unwrap());
     let sim = engine.add("sim", Workstream::build(Sim::default()).unwrap());
     engine.check_tags().unwrap();
     assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
@@ -128,10 +127,7 @@ fn the_render_workstream_takes_worlds_by_tag_and_hands_them_back() {
     };
     let sender = engine.sender_tag(WORLD).unwrap();
 
-    // No world yet: the step times out (one frame) and draws the empty one.
-    engine.step_all();
-    assert!(engine.workstream(render).unwrap().read(world).unwrap().is_none());
-
+    // Stepped here only once there's mail: its Begin would park otherwise.
     sender.send(shade(0.25));
     engine.step_all();
     assert_eq!(engine.workstream(render).unwrap().read(world).unwrap().as_ref().unwrap().clear_color.x, 0.25);
