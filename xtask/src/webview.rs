@@ -57,7 +57,9 @@ fn check_tools(root: &Path) -> Result<(), String> {
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).map_err(|e| format!("reading Cargo.lock: {e}"))?;
     let wanted = lock
         .split("[[package]]")
-        .find(|p| p.contains("\nname = \"wasm-bindgen\"\n"))
+        // Compare whole lines: `lines()` strips `\r` too, and git may check
+        // Cargo.lock out with CRLF endings (core.autocrlf on Windows).
+        .find(|p| p.lines().any(|l| l == "name = \"wasm-bindgen\""))
         .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')))
         .ok_or("wasm-bindgen isn't in Cargo.lock")?
         .to_owned();
