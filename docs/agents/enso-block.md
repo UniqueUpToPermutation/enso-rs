@@ -1,9 +1,9 @@
 # enso-block
 
 Implementation of [design/blocks.md](../design/blocks.md), build-order
-steps 1–3: blocks, ports, interfaces, linking, a single-threaded
-`Workstream`, `#[derive(Ports)]`, mailboxes, the `Engine`, and rebuilding
-while running. **Not yet:** delay blocks, the ECS, moving `enso-audio`
+steps 1–3 and 5a: blocks, ports, interfaces, linking, a single-threaded
+`Workstream`, `#[derive(Ports)]`, mailboxes, the `Engine`, rebuilding
+while running, and linking by tag. **Not yet:** delay blocks, the ECS, moving `enso-audio`
 onto blocks.
 
 ## Files
@@ -208,6 +208,47 @@ even with no annotated fields, because `Ports` is a supertrait.
 - Labels are free text, may repeat, and are never looked up. They only
   build display paths (`Workstream::disabled`, error messages,
   `Interface::path`).
+
+## Tags (design §5a, decisions 30–31)
+
+- `Tag<T>` (`ids.rs`): a `TagId` (u64, `Tag::named` hashes like
+  `Key::named`) plus a name for display; `T` is what the interface
+  carries, so `Registrar::provide(port, tag)` / `request(port, tag)` are
+  type-checked by the compiler (via `PortValue::Value`). The derive takes
+  `provides = expr` / `requests = expr` on `#[input]`, `#[output]`,
+  `#[inbox]`, `#[outbox]`. Stored on `PortEntry` as an untyped `TagRef`.
+- **In a tree** (`Build::resolve_tags`, after every block's `link`,
+  before compile): requests are taken in registration order; ones
+  already linked on their side are skipped (explicit links win). Walk up
+  from the request's block's parent; at each ancestor, candidates are the
+  partner-kind providers it **sees** (its children's dictionaries, the
+  same rule as `Linker`). One → linked through `Build::link` (the code
+  `Linker` also uses, so visibility, types and merge modes are checked
+  the same way) and recorded in `tag_links`; several →
+  `BuildError::AmbiguousTag`; none → go up. The walk stops where the
+  request itself isn't seen any more (`private`). Unanswered requests go
+  to `Layout::unresolved`: `Workstream::unresolved_tags()`.
+- **Across workstreams** (`engine.rs`): only mailbox requests exposed by
+  their root, matched against mailbox providers exposed by any root.
+  `Engine::add` and `rebuild` link what has exactly one candidate
+  (remembered in `Engine::tag_links` by `InterfaceId`s, so a re-run never
+  adds a link twice; the link itself lives on as an engine-made link in
+  `Control::external`). `add` stays infallible; `check_tags()` reports
+  ambiguity, type mismatches and real-time violations, and
+  `unresolved_tags()` the warnings (paths prefixed with the workstream
+  label). The runtime (`enso-engine`) calls both once every module is
+  configured: errors are logged as a failure of `"engine"`, warnings with
+  `log::warn!`.
+- `Engine::sender_tag(tag)` / `listen_tag(tag, delivery)`: the one
+  exposed inbox / outbox that *provides* the tag (none →
+  `UnknownTag`, several → `AmbiguousTag`).
+- Snapshot: `InterfaceSnapshot::{provides, requests}` (`TagSnapshot`),
+  `Link::by_tag`, `EngineMailLink::by_tag`, `EngineSnapshot::unresolved`.
+- **Not yet:** an engine tag link isn't removed when a rebuild makes it
+  stale (the request now linked in-tree, or a closer provider), the same
+  as for `connect_mail`; tags from data (patch files) need a by-ID
+  `Registrar` call.
+- Tests: `tests/tags.rs`, one per rule.
 
 ## Inspection
 

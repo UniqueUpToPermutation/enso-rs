@@ -64,7 +64,7 @@ mod workstream;
 
 pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, PortValue, Ports, describe_port};
 pub use engine::{Engine, EngineError};
-pub use ids::{BlockId, InterfaceId, Key, Spec, WorkstreamId};
+pub use ids::{BlockId, InterfaceId, Key, Spec, Tag, TagId, WorkstreamId};
 pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
 /// `#[derive(Ports)]`; see the [`Ports`](trait@Ports) trait. A derive macro
 /// and a trait may share a name: they live in different namespaces (like
@@ -77,7 +77,9 @@ pub use enso_block_derive::Ports;
 pub use enso_core::{Describe, describe};
 /// `#[derive(Describe)]`: see the [`Describe`](trait@Describe) trait.
 pub use enso_block_derive::Describe;
-pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar};
+pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar, UnresolvedTag};
 pub use merge::{Events, Merge, MergeMode, Stamped};
-pub use snapshot::{BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, WorkstreamSnapshot};
+pub use snapshot::{
+    BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, TagSnapshot, WorkstreamSnapshot,
+};
 pub use workstream::{AccessError, BuildOptions, Io, Receive, ValuePort, Workstream};

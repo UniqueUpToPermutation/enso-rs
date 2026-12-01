@@ -129,6 +129,18 @@ impl Runtime {
             }
         }
 
+        // Every workstream is in: report how linking by tag across them went
+        // (blocks.md §5a). Errors are logged like a module's; the rest runs.
+        {
+            let engine = lock(&engine);
+            if let Err(err) = engine.check_tags() {
+                fail("engine", "link by tag", err.to_string());
+            }
+            for warning in engine.unresolved_tags() {
+                log::warn!("{warning}");
+            }
+        }
+
         let halt = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();
         for s in scheduled {

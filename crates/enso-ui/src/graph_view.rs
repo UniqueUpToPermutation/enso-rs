@@ -333,15 +333,21 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode]) {
     ui.add_space(8.0);
     ui.strong(heading);
     for i in interfaces {
-        let mut flags = Vec::new();
+        let mut flags: Vec<String> = Vec::new();
         if i.knob {
-            flags.push("knob");
+            flags.push("knob".into());
         }
         if i.merge != "single" {
-            flags.push(i.merge.as_str());
+            flags.push(i.merge.clone());
         }
         if !i.exposed {
-            flags.push("private");
+            flags.push("private".into());
+        }
+        if let Some(tag) = &i.provides {
+            flags.push(format!("provides {tag}"));
+        }
+        if let Some(tag) = &i.requests {
+            flags.push(format!("requests {tag}"));
         }
         let mut text = egui::text::LayoutJob::default();
         let style = ui.style();
@@ -841,6 +847,8 @@ mod tests {
             exposed: true,
             knob: false,
             schema: None,
+            provides: None,
+            requests: None,
         }
     }
 
@@ -876,13 +884,14 @@ mod tests {
         EngineGraph {
             revision: 1,
             workstreams: vec![
-                lane(0, "audio", vec![root, a, b], vec![Link { from: "a.out".into(), to: "b.in".into() }]),
+                lane(0, "audio", vec![root, a, b], vec![Link { from: "a.out".into(), to: "b.in".into(), by_tag: false }]),
                 lane(1, "render", vec![c], Vec::new()),
             ],
             mail_links: vec![
-                EngineMailLink { from: "b.level".into(), to: Some("c.level".into()) },
-                EngineMailLink { from: "b.level".into(), to: None },
+                EngineMailLink { from: "b.level".into(), to: Some("c.level".into()), by_tag: false },
+                EngineMailLink { from: "b.level".into(), to: None, by_tag: false },
             ],
+            unresolved_tags: Vec::new(),
         }
     }
 

@@ -91,11 +91,16 @@ enso → host:
   position in execution order, `interfaces[]`), `links[]` (port links,
   `{from, to}` interface IDs) and `mail_links[]` (in-tree mailbox links);
   plus top-level `mail_links[]` made by the engine (`to: null` = a listener
-  outside any block).
+  outside any block). Any link may carry `by_tag: true` (made by a tag;
+  omitted when false), and `unresolved_tags[]` lists warning messages for
+  tag requests nothing answers (omitted when empty).
+  The extension's own JS doesn't show these yet; the WebAssembly graph
+  view shows `provides`/`requests` in a block's interface rows.
 - Interfaces: `id`, `label`, `path`, `kind` (`in`/`out`/`inbox`/`outbox`),
   `type_name`, `merge` (`single`/`append`/`sum`), `exposed`, `knob`,
-  and `schema` if the type implements `Describe` (omitted otherwise, and
-  from older engines): `{name, kind: value|struct|enum|list|unknown,
+  `provides`/`requests` (tag names, omitted when none), and `schema` if
+  the type implements `Describe` (omitted otherwise, and from older
+  engines): `{name, kind: value|struct|enum|list|unknown,
   fields?: [{name, type}], variants?: [{name, fields?}], item?}`, empty
   parts left out. Converted from `enso_core::describe::TypeDesc` by
   `enso_vscode::schema`.

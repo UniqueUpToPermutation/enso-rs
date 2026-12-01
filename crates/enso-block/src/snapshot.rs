@@ -11,7 +11,10 @@
 
 use std::collections::HashMap;
 
-use crate::{BlockId, InterfaceId, InterfaceKind, MergeMode, WorkstreamId, graph::Layout, mail::AnyMailbox};
+use crate::{
+    BlockId, InterfaceId, InterfaceKind, MergeMode, TagId, UnresolvedTag, WorkstreamId, graph::Layout, ids::TagRef,
+    mail::AnyMailbox,
+};
 
 /// Everything in an [`Engine`](crate::Engine): its workstreams and the
 /// mailbox links it made between them.
@@ -25,6 +28,9 @@ pub struct EngineSnapshot {
     /// across workstreams. Links a parent block made between its children
     /// are in [`WorkstreamSnapshot::mail_links`] instead.
     pub mail_links: Vec<EngineMailLink>,
+    /// Tag requests nothing answers (warnings; see
+    /// [`Engine::unresolved_tags`](crate::Engine::unresolved_tags)).
+    pub unresolved: Vec<UnresolvedTag>,
 }
 
 /// One workstream's block tree, as last built.
@@ -83,6 +89,22 @@ pub struct InterfaceSnapshot {
     pub exposed: bool,
     /// An unconnected input: its value is a setting, not a signal.
     pub knob: bool,
+    /// The tag it answers to, and the one it asks for (design §5a).
+    pub provides: Option<TagSnapshot>,
+    pub requests: Option<TagSnapshot>,
+}
+
+/// A tag: its identity and, for display, its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagSnapshot {
+    pub id: TagId,
+    pub name: &'static str,
+}
+
+impl From<TagRef> for TagSnapshot {
+    fn from(tag: TagRef) -> Self {
+        Self { id: tag.id, name: tag.name }
+    }
 }
 
 /// A link between two interfaces of one tree.
@@ -90,6 +112,8 @@ pub struct InterfaceSnapshot {
 pub struct Link {
     pub from: InterfaceId,
     pub to: InterfaceId,
+    /// Made by a tag (design §5a), not by a parent's `link`.
+    pub by_tag: bool,
 }
 
 /// A mailbox link the engine made.
@@ -99,6 +123,8 @@ pub struct EngineMailLink {
     /// The inbox, or `None` for a listener outside any block
     /// ([`Engine::listen`](crate::Engine::listen)).
     pub to: Option<InterfaceId>,
+    /// Made by a tag (design §5a), not by `connect_mail`.
+    pub by_tag: bool,
 }
 
 /// One workstream's snapshot, from its layout.
@@ -116,6 +142,8 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
             merge: port.merge,
             exposed: layout.exposed[i],
             knob: port.knob,
+            provides: port.provides.map(Into::into),
+            requests: port.requests.map(Into::into),
         });
     }
     let order: HashMap<u32, usize> = layout.execution.iter().enumerate().map(|(i, &b)| (b, i)).collect();
@@ -138,7 +166,11 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
             }
         })
         .collect();
-    let link = |&(from, to): &(u32, u32)| Link { from: layout.port(from as usize).id, to: layout.port(to as usize).id };
+    let link = |&(from, to): &(u32, u32)| Link {
+        from: layout.port(from as usize).id,
+        to: layout.port(to as usize).id,
+        by_tag: layout.tag_links.contains(&(from, to)),
+    };
     WorkstreamSnapshot {
         id,
         label: label.to_owned(),
@@ -156,6 +188,7 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
 pub(crate) fn engine_mail_links<'a>(
     layouts: impl Iterator<Item = &'a Layout> + Clone,
     external: impl Iterator<Item = &'a HashMap<InterfaceId, Vec<AnyMailbox>>>,
+    tag_links: &[(InterfaceId, InterfaceId)],
 ) -> Vec<EngineMailLink> {
     let address = |m: &AnyMailbox| std::sync::Arc::as_ptr(m) as *const () as usize;
     let inboxes: HashMap<usize, InterfaceId> = layouts
@@ -166,7 +199,11 @@ pub(crate) fn engine_mail_links<'a>(
     let mut links: Vec<EngineMailLink> = external
         .flat_map(|map| map.iter())
         .flat_map(|(&from, targets)| targets.iter().map(move |m| (from, m)))
-        .map(|(from, m)| EngineMailLink { from, to: inboxes.get(&address(m)).copied() })
+        .map(|(from, m)| {
+            let to = inboxes.get(&address(m)).copied();
+            let by_tag = to.is_some_and(|to| tag_links.contains(&(from, to)));
+            EngineMailLink { from, to, by_tag }
+        })
         .collect();
     // The map's order is random; keep snapshots comparable.
     links.sort();

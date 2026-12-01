@@ -19,8 +19,9 @@ use std::{
 
 use crate::{
     Block, BlockError, BlockId, Child, Delivery, In, Inbox, InterfaceId, Key, Merge, MergeMode, Message, Out,
-    Outbox, PortHandle, Spec,
+    Outbox, PortHandle, PortValue, Spec, Tag,
     graph::Layout,
+    ids::TagRef,
     mail::{MailFns, mail_fns},
     merge::{ClearFn, MergeFn, clear_erased, merge_erased},
 };
@@ -38,6 +39,35 @@ pub enum InterfaceKind {
 impl InterfaceKind {
     pub fn is_mailbox(self) -> bool {
         matches!(self, InterfaceKind::Inbox | InterfaceKind::Outbox)
+    }
+
+    /// The kind at the other end of a link: `In` ↔ `Out`, `Inbox` ↔ `Outbox`.
+    pub fn partner(self) -> Self {
+        match self {
+            InterfaceKind::In => InterfaceKind::Out,
+            InterfaceKind::Out => InterfaceKind::In,
+            InterfaceKind::Inbox => InterfaceKind::Outbox,
+            InterfaceKind::Outbox => InterfaceKind::Inbox,
+        }
+    }
+}
+
+/// An interface requests a tag that nothing provides, so it stays
+/// unlinked: an input keeps its default (a knob), a mailbox end connects
+/// to nothing. A warning, not an error (decision 30).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedTag {
+    pub interface: InterfaceId,
+    /// For display: the interface's labels (in an engine, starting with
+    /// the workstream's label).
+    pub path: String,
+    /// The requested tag's name.
+    pub tag: &'static str,
+}
+
+impl std::fmt::Display for UnresolvedTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} requests tag {:?}, but nothing in reach provides it", self.path, self.tag)
     }
 }
 
@@ -90,6 +120,8 @@ pub enum BuildError {
          (use a message type that owns no memory)"
     )]
     NotRealtimeSafe { path: String, type_name: &'static str },
+    #[error("{path:?} requests tag {tag:?}, provided by more than one interface at the same level: {}", .candidates.join(", "))]
+    AmbiguousTag { path: String, tag: &'static str, candidates: Vec<String> },
     #[error("this workstream is controlled by an engine; rebuild it through the engine")]
     Controlled,
     #[error("the workstream isn't keeping up with changes (is it being stepped?)")]
@@ -139,6 +171,9 @@ pub(crate) struct PortEntry {
     /// For mailbox ends.
     pub mail: Option<MailFns>,
     pub delivery: Delivery,
+    /// The tag this interface answers to, and the one it asks for (§5a).
+    pub provides: Option<TagRef>,
+    pub requests: Option<TagRef>,
 }
 
 pub(crate) struct Build {
@@ -154,6 +189,11 @@ pub(crate) struct Build {
     pub links: Vec<(u32, u32)>,
     /// (outbox, inbox) within this tree.
     pub mail_links: Vec<(u32, u32)>,
+    /// The links (of either list) that tags made.
+    pub tag_links: Vec<(u32, u32)>,
+    /// Requests no provider in this tree answered (mailbox ends among them
+    /// may still be answered across workstreams by an engine).
+    pub unresolved: Vec<u32>,
     pub errors: Vec<BuildError>,
     /// Indices from the previous build, by identity.
     previous_blocks: HashMap<BlockId, u32>,
@@ -178,6 +218,8 @@ impl Build {
             order: Vec::new(),
             links: Vec::new(),
             mail_links: Vec::new(),
+            tag_links: Vec::new(),
+            unresolved: Vec::new(),
             errors: Vec::new(),
             previous_blocks: previous.map(|p| p.block_index.clone()).unwrap_or_default(),
             previous_ports: previous.map(|p| p.port_index.clone()).unwrap_or_default(),
@@ -228,7 +270,136 @@ impl Build {
                 return Err(BuildError::Link { path: build.block(index).path.clone(), source });
             }
         }
+        build.resolve_tags()?;
         Ok(build)
+    }
+
+    /// Link every interface that requests a tag and is still unlinked to
+    /// the nearest enclosing provider (design §5a): walk up from its block;
+    /// at each ancestor, the candidates are the providers that ancestor
+    /// sees (in its children's dictionaries, as for explicit linking); the
+    /// first ancestor with a candidate wins, and two there are an error.
+    /// The walk stops where the request itself is no longer seen (`private`).
+    fn resolve_tags(&mut self) -> Result<(), BuildError> {
+        let parents: HashMap<u32, u32> =
+            self.order.iter().flat_map(|&p| self.block(p).children.iter().map(move |&c| (c, p))).collect();
+        // Registration order, so resolution (and any error) is deterministic.
+        let requests: Vec<u32> = self
+            .order
+            .iter()
+            .flat_map(|&b| self.block(b).ports.iter().copied())
+            .filter(|&p| self.port(p).requests.is_some())
+            .collect();
+        for request in requests {
+            if self.is_linked(request) {
+                continue;
+            }
+            let (tag, wanted) = {
+                let p = self.port(request);
+                (p.requests.expect("filtered"), p.kind.partner())
+            };
+            let mut at = parents.get(&self.port(request).owner).copied();
+            let mut resolved = false;
+            while let Some(ancestor) = at {
+                let seen = self.seen_by(ancestor);
+                if !seen.contains(&request) {
+                    break;
+                }
+                let candidates: Vec<u32> = seen
+                    .into_iter()
+                    .filter(|&c| c != request)
+                    .filter(|&c| self.port(c).kind == wanted && self.port(c).provides.is_some_and(|t| t.id == tag.id))
+                    .collect();
+                match candidates.as_slice() {
+                    [] => at = parents.get(&ancestor).copied(),
+                    &[provider] => {
+                        let (from, to) = match wanted {
+                            InterfaceKind::Out | InterfaceKind::Outbox => (provider, request),
+                            InterfaceKind::In | InterfaceKind::Inbox => (request, provider),
+                        };
+                        self.link(ancestor, from, to)
+                            .map_err(|source| BuildError::Link { path: self.block(ancestor).path.clone(), source })?;
+                        self.tag_links.push((from, to));
+                        resolved = true;
+                        break;
+                    }
+                    many => {
+                        return Err(BuildError::AmbiguousTag {
+                            path: self.port_path(request),
+                            tag: tag.name,
+                            candidates: many.iter().map(|&c| self.port_path(c)).collect(),
+                        });
+                    }
+                }
+            }
+            if !resolved {
+                self.unresolved.push(request);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `port` already takes part in a link on its own side.
+    fn is_linked(&self, port: u32) -> bool {
+        match self.port(port).kind {
+            InterfaceKind::In => self.links.iter().any(|&(_, to)| to == port),
+            InterfaceKind::Out => self.links.iter().any(|&(from, _)| from == port),
+            InterfaceKind::Inbox => self.mail_links.iter().any(|&(_, to)| to == port),
+            InterfaceKind::Outbox => self.mail_links.iter().any(|&(from, _)| from == port),
+        }
+    }
+
+    /// The interfaces `block` sees: everything in its children's
+    /// dictionaries, each once (aliases name a port twice).
+    fn seen_by(&self, block: u32) -> Vec<u32> {
+        let mut seen: Vec<u32> =
+            self.block(block).children.iter().flat_map(|&c| self.block(c).dictionary.iter().map(|i| i.port)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    }
+
+    /// Whether `block` sees `port` in one of its children's dictionaries:
+    /// what it may link.
+    fn visible(&self, block: u32, port: u32) -> bool {
+        self.block(block).children.iter().any(|&c| self.block(c).dictionary.iter().any(|i| i.port == port))
+    }
+
+    /// Link `from` → `to` on behalf of `block`, checking kinds, visibility,
+    /// types and merge modes.
+    fn link(&mut self, block: u32, from: u32, to: u32) -> Result<(), LinkError> {
+        let (f, t) = (self.port(from), self.port(to));
+        let mail = match (f.kind, t.kind) {
+            (InterfaceKind::Out, InterfaceKind::In) => false,
+            (InterfaceKind::Outbox, InterfaceKind::Inbox) => true,
+            _ => return Err(LinkError::WrongDirection(self.port_path(from), self.port_path(to))),
+        };
+        for port in [from, to] {
+            if !self.visible(block, port) {
+                return Err(LinkError::NotVisible(self.port_path(port)));
+            }
+        }
+        if f.type_id != t.type_id {
+            return Err(LinkError::TypeMismatch {
+                from: self.port_path(from),
+                from_type: f.type_name,
+                to: self.port_path(to),
+                to_type: t.type_name,
+            });
+        }
+        if mail {
+            // Mailboxes fan in and out freely; linking the same pair twice
+            // would only deliver every message twice.
+            if !self.mail_links.contains(&(from, to)) {
+                self.mail_links.push((from, to));
+            }
+            return Ok(());
+        }
+        if t.merge == MergeMode::Single && self.links.iter().any(|&(_, i)| i == to) {
+            return Err(LinkError::AlreadyLinked(self.port_path(to)));
+        }
+        self.links.push((from, to));
+        Ok(())
     }
 
     fn check(&mut self) -> Result<(), BuildError> {
@@ -463,9 +634,6 @@ impl Registrar<'_> {
         child_of(self.build, child)
     }
 
-    /// Keep `port` (this block's own, or one a child exposes) out of this
-    /// block's dictionary. This block can still link it; its parent can't
-    /// see it.
     /// Record what `port` carries, for inspection tools. `#[derive(Ports)]`
     /// calls this for every port whose type implements
     /// [`Describe`](crate::Describe).
@@ -476,9 +644,43 @@ impl Registrar<'_> {
         }
     }
 
+    /// Keep `port` (this block's own, or one a child exposes) out of this
+    /// block's dictionary. This block can still link it; its parent can't
+    /// see it.
     pub fn private(&mut self, port: impl PortHandle) {
         let port = port.port_index();
         self.build.block_mut(self.block).hidden.push(port);
+    }
+
+    /// Let `port` (this block's own) answer requests for `tag` (§5a). An
+    /// output or outbox provides to inputs or inboxes that request the
+    /// tag; an input or inbox provides to outputs or outboxes. The tag's
+    /// type must be what the port carries.
+    pub fn provide<H: PortHandle + PortValue>(&mut self, port: H, tag: Tag<H::Value>) {
+        if let Some(entry) = self.own_port(port.port_index()) {
+            entry.provides = Some(tag.untyped());
+        }
+    }
+
+    /// If `port` (this block's own) is still unlinked after every block's
+    /// `link`, link it to the nearest provider of `tag` (§5a). With no
+    /// provider it stays unlinked (an input keeps its default) and the
+    /// build reports an [`UnresolvedTag`] warning.
+    pub fn request<H: PortHandle + PortValue>(&mut self, port: H, tag: Tag<H::Value>) {
+        if let Some(entry) = self.own_port(port.port_index()) {
+            entry.requests = Some(tag.untyped());
+        }
+    }
+
+    /// This block's own port `index`, or an error recorded.
+    fn own_port(&mut self, index: u32) -> Option<&mut PortEntry> {
+        let block = self.block;
+        let own = matches!(self.build.ports.get(index as usize), Some(Some(p)) if p.owner == block);
+        if !own {
+            self.error("tags go on the block's own ports and mailboxes".to_owned());
+            return None;
+        }
+        self.build.ports[index as usize].as_mut()
     }
 
     /// Also expose `port` (own, or exposed by a child) as an interface of
@@ -546,6 +748,8 @@ impl PortEntry {
             value: None,
             mail: None,
             delivery: Delivery::default(),
+            provides: None,
+            requests: None,
         }
     }
 }
@@ -654,45 +858,8 @@ impl Linker<'_> {
             .ok_or(LinkError::UnknownInterface(id))
     }
 
-    fn visible(&self, port: u32) -> bool {
-        let entry = self.build.block(self.block);
-        entry.children.iter().any(|&c| self.build.block(c).dictionary.iter().any(|i| i.port == port))
-    }
-
     fn link(&mut self, from: u32, to: u32) -> Result<(), LinkError> {
-        let b = &*self.build;
-        let (f, t) = (b.port(from), b.port(to));
-        let mail = match (f.kind, t.kind) {
-            (InterfaceKind::Out, InterfaceKind::In) => false,
-            (InterfaceKind::Outbox, InterfaceKind::Inbox) => true,
-            _ => return Err(LinkError::WrongDirection(b.port_path(from), b.port_path(to))),
-        };
-        for port in [from, to] {
-            if !self.visible(port) {
-                return Err(LinkError::NotVisible(b.port_path(port)));
-            }
-        }
-        if f.type_id != t.type_id {
-            return Err(LinkError::TypeMismatch {
-                from: b.port_path(from),
-                from_type: f.type_name,
-                to: b.port_path(to),
-                to_type: t.type_name,
-            });
-        }
-        if mail {
-            // Mailboxes fan in and out freely; linking the same pair twice
-            // would only deliver every message twice.
-            if !b.mail_links.contains(&(from, to)) {
-                self.build.mail_links.push((from, to));
-            }
-            return Ok(());
-        }
-        if t.merge == MergeMode::Single && b.links.iter().any(|&(_, i)| i == to) {
-            return Err(LinkError::AlreadyLinked(b.port_path(to)));
-        }
-        self.build.links.push((from, to));
-        Ok(())
+        self.build.link(self.block, from, to)
     }
 }
 

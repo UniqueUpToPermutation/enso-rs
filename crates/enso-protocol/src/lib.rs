@@ -59,6 +59,10 @@ pub struct EngineGraph {
     /// Mailbox links the engine made, usually across workstreams. `to` is
     /// `null` for a listener outside any block.
     pub mail_links: Vec<EngineMailLink>,
+    /// Warnings: interfaces requesting a tag nothing provides, as
+    /// messages. Missing from older engines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,6 +108,12 @@ pub struct InterfaceNode {
     /// older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<TypeSchema>,
+    /// The name of the tag it provides, and of the one it requests
+    /// (linking by tag). Missing when none, and from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provides: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<String>,
 }
 
 /// A type's structure, for showing it as a tree.
@@ -145,12 +155,22 @@ pub struct VariantSchema {
 pub struct Link {
     pub from: String,
     pub to: String,
+    /// Made by a tag rather than by hand. Missing when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_tag: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineMailLink {
     pub from: String,
     pub to: Option<String>,
+    /// Made by a tag rather than by hand. Missing when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_tag: bool,
 }
 
 #[cfg(test)]

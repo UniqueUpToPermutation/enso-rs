@@ -38,6 +38,9 @@ struct PortField {
     id: Option<LitInt>,
     kind: Kind,
     private: bool,
+    /// `provides = TAG` / `requests = TAG` (ports and mailboxes).
+    provides: Option<Expr>,
+    requests: Option<Expr>,
     span: Span,
 }
 
@@ -125,6 +128,8 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         };
         let private = port.private.then(|| quote_spanned! {*span=> r.private(self.#ident); });
+        let provides = port.provides.as_ref().map(|tag| quote_spanned! {*span=> r.provide(self.#ident, #tag); });
+        let requests = port.requests.as_ref().map(|tag| quote_spanned! {*span=> r.request(self.#ident, #tag); });
         // What the port carries, if its type can say (see
         // `enso_core::describe`: autoref specialization picks `Describe` when
         // implemented, else nothing). Not for children.
@@ -138,7 +143,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 }
             }
         });
-        quote! { #register #private #describe }
+        quote! { #register #private #provides #requests #describe }
     });
 
     // On a rebuild, `#[state]` fields move over from the running instance.
@@ -182,6 +187,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
     let mut id = None;
     let mut kind = None;
     let mut private = false;
+    let (mut provides, mut requests) = (None, None);
 
     for attr in &field.attrs {
         if attr.path().is_ident("private") {
@@ -208,6 +214,8 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
                         value = Some(meta.value()?.parse::<Expr>()?);
                     }
                     ("inbox", "latest") => latest = true,
+                    (w, "provides") if w != "child" => provides = Some(meta.value()?.parse::<Expr>()?),
+                    (w, "requests") if w != "child" => requests = Some(meta.value()?.parse::<Expr>()?),
                     ("input", "merge") => {
                         let mode: Ident = meta.value()?.parse()?;
                         if !["Single", "Append", "Sum"].contains(&mode.to_string().as_str()) {
@@ -217,10 +225,10 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
                     }
                     _ => {
                         let allowed = match which {
-                            "input" => "name, id, default, merge",
-                            "output" => "name, id, initial",
-                            "inbox" => "name, id, capacity, latest",
-                            "outbox" => "name, id",
+                            "input" => "name, id, default, merge, provides, requests",
+                            "output" => "name, id, initial, provides, requests",
+                            "inbox" => "name, id, capacity, latest, provides, requests",
+                            "outbox" => "name, id, provides, requests",
                             _ => "name, id, init",
                         };
                         return Err(meta.error(format!("unknown argument for #[{which}]; expected {allowed}")));
@@ -259,7 +267,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
         Some(Kind::Child { .. }) if private => {
             Err(syn::Error::new(field.span(), "#[private] goes with ports and mailboxes, not children"))
         }
-        Some(kind) => Ok(Some(PortField { ident, name, id, kind, private, span: field.span() })),
+        Some(kind) => Ok(Some(PortField { ident, name, id, kind, private, provides, requests, span: field.span() })),
         None if private => Err(syn::Error::new(field.span(), "#[private] goes with a port or mailbox attribute")),
         None => Ok(None),
     }

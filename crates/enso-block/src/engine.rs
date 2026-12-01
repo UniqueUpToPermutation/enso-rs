@@ -5,7 +5,8 @@ use std::any::TypeId;
 
 use crate::{
     AccessError, Block, BuildError, Child, Delivery, EngineSnapshot, In, Inbox, InterfaceId, InterfaceKind,
-    MailReceiver, MailSender, Message, Outbox, PortHandle, Workstream, WorkstreamId,
+    MailReceiver, MailSender, Message, Outbox, PortHandle, Tag, TagId, UnresolvedTag, Workstream, WorkstreamId,
+    build::join,
     control::Control,
     snapshot,
     graph::Layout,
@@ -38,6 +39,10 @@ pub enum EngineError {
          (use a message type that owns no memory)"
     )]
     NotRealtimeSafe { path: String, type_name: &'static str },
+    #[error("no workstream exposes a mailbox providing tag {0:?}")]
+    UnknownTag(&'static str),
+    #[error("tag {tag:?} is provided by more than one workstream: {}", .candidates.join(", "))]
+    AmbiguousTag { tag: &'static str, candidates: Vec<String> },
 }
 
 struct Entry {
@@ -85,6 +90,9 @@ pub struct Engine {
     /// Bumped whenever the engine's structure changes (see
     /// [`revision`](Self::revision)).
     revision: u64,
+    /// Mailbox links the engine made by tag, (outbox, inbox), so they're
+    /// made once and shown as such.
+    tag_links: Vec<(InterfaceId, InterfaceId)>,
 }
 
 impl Engine {
@@ -100,6 +108,7 @@ impl Engine {
         let id = WorkstreamId(control.layout.tree);
         self.entries.push(Entry { label: label.to_owned(), control, runner: Some(workstream) });
         self.revision += 1;
+        self.resolve_tags();
         id
     }
 
@@ -113,6 +122,7 @@ impl Engine {
         let entry = self.entry_mut(id)?;
         entry.control.rebuild(Box::new(root), std::any::type_name::<R>())?;
         self.revision += 1;
+        self.resolve_tags();
         Ok(())
     }
 
@@ -189,6 +199,70 @@ impl Engine {
             return Err(EngineError::NotAnInbox(info.path.clone()));
         }
         self.sender_port(ws, port)
+    }
+
+    /// A sender into the inbox that provides `tag`, from outside any block
+    /// (e.g. a MIDI thread finding the synth's MIDI inbox without knowing
+    /// where it is). Exactly one exposed inbox must provide it.
+    pub fn sender_tag<M: Message>(&self, tag: Tag<M>) -> Result<MailSender<M>, EngineError> {
+        let (ws, port) = self.only_provider(tag.id(), tag.name(), InterfaceKind::Inbox)?;
+        self.sender_port(ws, port)
+    }
+
+    /// Receive what the outbox providing `tag` sends, outside any block.
+    /// Exactly one exposed outbox must provide it.
+    pub fn listen_tag<M: Message>(&mut self, tag: Tag<M>, delivery: Delivery) -> Result<MailReceiver<M>, EngineError> {
+        self.collect_garbage();
+        let (ws, port) = self.only_provider(tag.id(), tag.name(), InterfaceKind::Outbox)?;
+        if self.layout(ws).port(port).type_id != TypeId::of::<M>() {
+            return Err(wrong_type(self.layout(ws), port));
+        }
+        self.listen_port(ws, port, delivery)
+    }
+
+    /// Requests for tags that nothing answers (decision 30: warnings, not
+    /// errors): ports nothing in their tree provides, and mailbox ends no
+    /// workstream provides either. Paths start with the workstream label.
+    pub fn unresolved_tags(&self) -> Vec<UnresolvedTag> {
+        let mut result = Vec::new();
+        for (ws, entry) in self.entries.iter().enumerate() {
+            let layout = &entry.control.layout;
+            for &port in &layout.unresolved {
+                let port = port as usize;
+                if self.engine_candidates(ws, port).is_some_and(|c| c.len() == 1) {
+                    continue;
+                }
+                result.push(crate::workstream::unresolved(layout, port, &entry.label));
+            }
+        }
+        result
+    }
+
+    /// Problems with linking mailboxes by tag across workstreams: a tag
+    /// several workstreams provide, a provider of the wrong type, or a
+    /// real-time workstream that would send a message dropping memory. The
+    /// engine links what it can whenever a workstream is added or rebuilt;
+    /// call this once everything is added (the runtime does, at start).
+    pub fn check_tags(&self) -> Result<(), EngineError> {
+        for (ws, entry) in self.entries.iter().enumerate() {
+            for &port in &entry.control.layout.unresolved {
+                let port = port as usize;
+                let Some(candidates) = self.engine_candidates(ws, port) else { continue };
+                match candidates.as_slice() {
+                    [] => {}
+                    &[provider] => {
+                        let (from, to) = orient((ws, port), provider, self.layout(ws).port(port).kind);
+                        self.check_pair(from, to)?;
+                    }
+                    many => {
+                        let tag = self.layout(ws).port(port).requests.map_or("", |t| t.name);
+                        let candidates = many.iter().map(|&(w, p)| self.path(w, p)).collect();
+                        return Err(EngineError::AmbiguousTag { tag, candidates });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Receive what an outbox sends, outside any block (a test, the host's
@@ -287,7 +361,12 @@ impl Engine {
                 .iter()
                 .map(|e| snapshot::workstream(WorkstreamId(e.control.layout.tree), &e.label, &e.control.layout))
                 .collect(),
-            mail_links: snapshot::engine_mail_links(layouts, self.entries.iter().map(|e| e.control.external())),
+            mail_links: snapshot::engine_mail_links(
+                layouts,
+                self.entries.iter().map(|e| e.control.external()),
+                &self.tag_links,
+            ),
+            unresolved: self.unresolved_tags(),
         }
     }
 
@@ -328,6 +407,90 @@ impl Engine {
             .ok_or(EngineError::UnknownInterface(id))
     }
 
+    /// Link unresolved mailbox requests to their one provider in another
+    /// workstream (or an unexposed corner of their own), skipping links
+    /// already made. Problems are left for [`check_tags`](Self::check_tags).
+    fn resolve_tags(&mut self) {
+        let mut pending = Vec::new();
+        for ws in 0..self.entries.len() {
+            for &port in &self.layout(ws).unresolved {
+                let port = port as usize;
+                if let Some(&[provider]) = self.engine_candidates(ws, port).as_deref() {
+                    pending.push(orient((ws, port), provider, self.layout(ws).port(port).kind));
+                }
+            }
+        }
+        for (from, to) in pending {
+            let ids = (self.layout(from.0).port(from.1).id, self.layout(to.0).port(to.1).id);
+            if self.tag_links.contains(&ids) || self.check_pair(from, to).is_err() {
+                continue;
+            }
+            if self.connect_ports(from.0, from.1, to.0, to.1).is_ok() {
+                self.tag_links.push(ids);
+            }
+        }
+    }
+
+    /// For an unresolved request: the providers it could link to across the
+    /// engine (exposed by their roots). `None` if it can't be linked from
+    /// outside its tree: a port (never crosses workstreams), or not exposed.
+    fn engine_candidates(&self, ws: usize, port: usize) -> Option<Vec<(usize, usize)>> {
+        let layout = self.layout(ws);
+        let info = layout.port(port);
+        let tag = info.requests?;
+        if !info.kind.is_mailbox() || !layout.exposed[port] {
+            return None;
+        }
+        let candidates = self.providers(tag.id, info.kind.partner());
+        Some(candidates.into_iter().filter(|&c| c != (ws, port)).collect())
+    }
+
+    /// Exposed interfaces of `kind` providing `tag`, in every workstream.
+    fn providers(&self, tag: TagId, kind: InterfaceKind) -> Vec<(usize, usize)> {
+        let mut result = Vec::new();
+        for (ws, entry) in self.entries.iter().enumerate() {
+            let layout = &entry.control.layout;
+            for port in layout.exposed_ports() {
+                let info = layout.port(port);
+                if info.kind == kind && info.provides.is_some_and(|t| t.id == tag) {
+                    result.push((ws, port));
+                }
+            }
+        }
+        result
+    }
+
+    fn only_provider(&self, tag: TagId, name: &'static str, kind: InterfaceKind) -> Result<(usize, usize), EngineError> {
+        match self.providers(tag, kind).as_slice() {
+            [] => Err(EngineError::UnknownTag(name)),
+            &[one] => Ok(one),
+            many => Err(EngineError::AmbiguousTag {
+                tag: name,
+                candidates: many.iter().map(|&(w, p)| self.path(w, p)).collect(),
+            }),
+        }
+    }
+
+    /// Whether outbox `from` may be linked to inbox `to`: same type, and
+    /// real-time safe.
+    fn check_pair(&self, from: (usize, usize), to: (usize, usize)) -> Result<(), EngineError> {
+        let (out, inb) = (self.layout(from.0).port(from.1), self.layout(to.0).port(to.1));
+        if out.type_id != inb.type_id {
+            return Err(EngineError::TypeMismatch {
+                from: self.path(from.0, from.1),
+                from_type: out.type_name,
+                to: self.path(to.0, to.1),
+                to_type: inb.type_name,
+            });
+        }
+        self.check_realtime(from.0, from.1)
+    }
+
+    /// For display: a port's path starting with its workstream's label.
+    fn path(&self, ws: usize, port: usize) -> String {
+        join(&self.entries[ws].label, &self.layout(ws).port(port).path)
+    }
+
     fn connect_ports(&mut self, from_ws: usize, from_port: usize, to_ws: usize, to_port: usize) -> Result<(), EngineError> {
         self.check_realtime(from_ws, from_port)?;
         let mailbox = self.layout(to_ws).port(to_port).mailbox.clone().expect("inboxes have mailboxes");
@@ -359,6 +522,11 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// (outbox, inbox) for a request and its provider.
+fn orient(request: (usize, usize), provider: (usize, usize), request_kind: InterfaceKind) -> ((usize, usize), (usize, usize)) {
+    if request_kind == InterfaceKind::Outbox { (request, provider) } else { (provider, request) }
 }
 
 fn wrong_type(layout: &Layout, port: usize) -> EngineError {

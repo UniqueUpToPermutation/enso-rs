@@ -294,6 +294,15 @@ impl Workstream {
         }
     }
 
+    /// Interfaces that request a tag nothing in this tree provides (§5a):
+    /// inputs keep their defaults, mailbox ends stay unconnected. Within an
+    /// [`Engine`](crate::Engine), mailbox requests may still be answered by
+    /// other workstreams; ask `Engine::unresolved_tags` there.
+    pub fn unresolved_tags(&self) -> Vec<crate::UnresolvedTag> {
+        let layout = &self.graph.layout;
+        layout.unresolved.iter().map(|&p| unresolved(layout, p as usize, "")).collect()
+    }
+
     /// Display paths of blocks switched off because they panicked (since
     /// the last rebuild, which gives them a fresh start).
     pub fn disabled(&self) -> impl Iterator<Item = &str> {
@@ -317,6 +326,16 @@ impl Workstream {
     /// Hand the control side over (to an engine).
     pub(crate) fn take_control(&mut self) -> Option<Control> {
         self.control.take()
+    }
+}
+
+/// The warning for request `port`, its path prefixed with `prefix`.
+pub(crate) fn unresolved(layout: &crate::graph::Layout, port: usize, prefix: &str) -> crate::UnresolvedTag {
+    let info = layout.port(port);
+    crate::UnresolvedTag {
+        interface: info.id,
+        path: crate::build::join(prefix, &info.path),
+        tag: info.requests.map_or("", |t| t.name),
     }
 }
 

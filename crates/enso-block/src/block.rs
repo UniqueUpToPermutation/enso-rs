@@ -108,6 +108,10 @@ pub trait Block: Ports + Any + Send {
 /// - `#[output]` on `Out<T>`: `initial = expr`;
 /// - `#[inbox]` on `Inbox<M>`: `capacity = expr` or `latest`;
 /// - `#[outbox]` on `Outbox<M>`;
+/// - on any of those four: `provides = TAG` and `requests = TAG`, a
+///   [`Tag`](crate::Tag) of the type carried, for linking by tag (see
+///   [`Registrar::provide`](crate::Registrar::provide) and
+///   [`request`](crate::Registrar::request));
 /// - `#[child]` on `Child<B>`: `init = expr` (default: `B::default()`). The
 ///   child's [`BlockId`](crate::BlockId) derives from this block's ID and the key;
 /// - `#[private]` next to a port or mailbox attribute: keep it from

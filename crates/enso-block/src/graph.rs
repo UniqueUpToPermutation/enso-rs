@@ -16,6 +16,7 @@ use std::{
 use crate::{
     AccessError, Block, BlockId, BuildError, Interface, InterfaceId, InterfaceKind, MergeMode, PortHandle,
     build::Build,
+    ids::TagRef,
     mail::{AnyMailbox, MailFns},
     merge::{ClearFn, MergeFn},
 };
@@ -60,6 +61,8 @@ pub(crate) struct PortInfo {
     pub mail: Option<MailFns>,
     /// Inboxes: the mailbox, reused across rebuilds so senders stay valid.
     pub mailbox: Option<AnyMailbox>,
+    pub provides: Option<TagRef>,
+    pub requests: Option<TagRef>,
 }
 
 /// An immutable description of a compiled graph.
@@ -85,11 +88,24 @@ pub(crate) struct Layout {
     /// by port index. Kept for inspection ([`crate::EngineSnapshot`]).
     pub links: Vec<(u32, u32)>,
     pub mail_links: Vec<(u32, u32)>,
+    /// Which of those links tags made.
+    pub tag_links: Vec<(u32, u32)>,
+    /// Requests nothing in the tree answered (ports keep their defaults;
+    /// mailbox ends may still be answered by an engine).
+    pub unresolved: Vec<u32>,
 }
 
 impl Layout {
     pub fn port(&self, port: usize) -> &PortInfo {
         self.ports[port].as_ref().expect("live port")
+    }
+
+    /// The root's dictionary, each port once (aliases name a port twice).
+    pub fn exposed_ports(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut ports: Vec<usize> = self.interfaces.iter().map(|i| i.port as usize).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports.into_iter()
     }
 
     /// A handle's port, if it's from this tree, still exists, and is
@@ -334,6 +350,8 @@ pub(crate) fn compile(
                     knob: knob[i],
                     mail: p.mail,
                     mailbox: mailbox[i].clone(),
+                    provides: p.provides,
+                    requests: p.requests,
                 })
             })
             .collect(),
@@ -348,6 +366,8 @@ pub(crate) fn compile(
         execution: order.clone(),
         links: build.links.clone(),
         mail_links: build.mail_links.clone(),
+        tag_links: build.tag_links.clone(),
+        unresolved: build.unresolved.clone(),
     };
     debug_assert_eq!(layout.root_id, root_id);
 

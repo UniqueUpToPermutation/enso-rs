@@ -129,7 +129,7 @@ fn engine_links_resolve_to_inboxes_across_workstreams() {
     };
     let from = find(0, "double", "level");
     let mut expected =
-        vec![EngineMailLink { from, to: Some(find(1, "meter", "level")) }, EngineMailLink { from, to: None }];
+        vec![EngineMailLink { from, to: Some(find(1, "meter", "level")), by_tag: false }, EngineMailLink { from, to: None, by_tag: false }];
     expected.sort();
     assert_eq!(snapshot.mail_links, expected);
 }

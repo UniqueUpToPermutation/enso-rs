@@ -1,6 +1,6 @@
 # Design: blocks
 
-**Status:** agreed. Steps 1–4 and 6 of the build order (§12) are implemented (in
+**Status:** agreed. Steps 1–4, 5a and 6 of the build order (§12) are implemented (in
 `crates/enso-block` and `enso-audio`; see [enso-block.md](../agents/enso-block.md)).
 
 **Owner's brief (2026-11-21):** The user defines *blocks*. Blocks have
@@ -594,7 +594,7 @@ No blocking questions remain for a first implementation. Deferred:
 5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
    it mails each `RenderWorld` to the render workstream, which mails it
    back after drawing (decision 27). Needs workstreams stepped on mail.
-5a. **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
+5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
    the derive and `Registrar`, resolution after `link` (nearest
    enclosing provider, warnings, ambiguity errors), engine-scope mailbox
    resolution, `engine.sender(tag)`/`listen(tag)`, "by tag" in the

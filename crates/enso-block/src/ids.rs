@@ -132,6 +132,91 @@ impl From<String> for Spec {
     }
 }
 
+/// The identity of a [`Tag`], without its type: what interfaces store.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TagId(u64);
+
+impl TagId {
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Debug for TagId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TagId({:#x})", self.0)
+    }
+}
+
+/// A typed, unique identifier for linking by *what* something is rather
+/// than *where* it is (design §5a). An interface may provide a tag, and
+/// may request one; after explicit linking, every interface that is still
+/// unlinked and requests a tag is linked to the nearest enclosing provider.
+///
+/// ```
+/// use enso_block::Tag;
+/// pub const DT: Tag<f32> = Tag::named("dt");
+/// ```
+///
+/// `T` is what the interface carries, so the compiler refuses to tag an
+/// `Out<bool>` with a `Tag<f32>`. The name is a label for messages and
+/// tools; identity is the ID (by default a hash of the name, like
+/// [`Key::named`]).
+pub struct Tag<T> {
+    id: TagId,
+    name: &'static str,
+    // `fn() -> T`: carries the type without owning a `T`, so a tag is
+    // `Send`, `Sync` and `Copy` whatever `T` is.
+    _type: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Tag<T> {
+    /// A tag identified by a hash of `name`.
+    pub const fn named(name: &'static str) -> Self {
+        Self::new(Key::named(name).get(), name)
+    }
+
+    /// A tag with an explicit ID (so the name can change freely).
+    pub const fn new(id: u64, name: &'static str) -> Self {
+        Self { id: TagId(id), name, _type: std::marker::PhantomData }
+    }
+
+    pub const fn id(self) -> TagId {
+        self.id
+    }
+
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// The untyped form interfaces store.
+    pub(crate) fn untyped(self) -> TagRef {
+        TagRef { id: self.id, name: self.name }
+    }
+}
+
+// Written by hand: `derive` would require `T: Clone` etc.
+impl<T> Clone for Tag<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Tag<T> {}
+
+impl<T> fmt::Debug for Tag<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Tag({:?}, {:#x})", self.name, self.id.0)
+    }
+}
+
+/// A tag as an interface stores it: ID plus name, no type (the
+/// interface's own type is the tag's type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TagRef {
+    pub id: TagId,
+    pub name: &'static str,
+}
+
 /// Identifies a workstream within an [`Engine`](crate::Engine) (returned by
 /// [`Engine::add`](crate::Engine::add)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -73,7 +73,7 @@ fn merge(mode: MergeMode) -> &'static str {
 
 /// The wire form of `s`.
 pub fn graph(s: &EngineSnapshot) -> EngineGraph {
-    let link = |l: &enso_block::Link| Link { from: interface_id(l.from), to: interface_id(l.to) };
+    let link = |l: &enso_block::Link| Link { from: interface_id(l.from), to: interface_id(l.to), by_tag: l.by_tag };
     EngineGraph {
         revision: s.revision,
         workstreams: s
@@ -108,6 +108,8 @@ pub fn graph(s: &EngineSnapshot) -> EngineGraph {
                                 exposed: i.exposed,
                                 knob: i.knob,
                                 schema: i.schema.as_ref().map(schema),
+                                provides: i.provides.map(|t| t.name.to_owned()),
+                                requests: i.requests.map(|t| t.name.to_owned()),
                             })
                             .collect(),
                     })
@@ -119,7 +121,8 @@ pub fn graph(s: &EngineSnapshot) -> EngineGraph {
         mail_links: s
             .mail_links
             .iter()
-            .map(|l| EngineMailLink { from: interface_id(l.from), to: l.to.map(interface_id) })
+            .map(|l| EngineMailLink { from: interface_id(l.from), to: l.to.map(interface_id), by_tag: l.by_tag })
             .collect(),
+        unresolved_tags: s.unresolved.iter().map(ToString::to_string).collect(),
     }
 }
