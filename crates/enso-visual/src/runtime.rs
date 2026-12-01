@@ -26,9 +26,10 @@
 //!   window's event loop (on macOS, surfaces must be made on the main
 //!   thread). It reaches the render thread through the root block's
 //!   `surface` inbox; the GPU is opened there.
-//! - **For now it draws an empty scene** (the clear colour). Later the sim
-//!   publishes `RenderWorld`s through a `Latest` mailbox (blocks.md §8)
-//!   and this renders between the last two.
+//! - **For now it draws an empty scene** (the clear colour). Next, the sim
+//!   workstream mails a `RenderWorld` at the end of each step and runs its
+//!   next step while this draws it; drawn worlds are mailed back for
+//!   reuse (blocks.md decision 27).
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
 use std::sync::Arc;

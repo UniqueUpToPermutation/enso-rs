@@ -35,12 +35,12 @@ block `Engine`; each scheduled workstream gets a thread. See
 ## Threads and data flow
 
 ```
-MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation (fixed tick, 120-240 Hz intended)
+MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation (one step per frame, overlapping the render)
         │                                          │                  │
         │ (lock-free ring buffer, lowest latency)  │ commands (rtrb)  │ RenderWorld per tick
         ▼                                          ▼                  ▼
-   audio thread (cpal callback)  ◀───────────  enso-audio        main thread: winit loop
-   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     Renderer::render(prev, curr, alpha)
+   audio thread (cpal callback)  ◀───────────  enso-audio        render thread (paced by vsync)
+   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     Renderer::render(world, world, 1.0)
 ```
 
 - Notes go straight from MIDI to audio for latency, and are copied to the
@@ -50,8 +50,13 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
 - Events carry high-resolution timestamps. Don't quantise; the player
   doesn't play to a fixed grid. Rhythm, if needed, is *derived* from what
   they play.
-- Rendering is interpolated between the last two simulation ticks, so it
-  lags the sim by up to one tick. Keep the tick rate high.
+- **Sim and render are pipelined** (decision 27 in
+  [blocks.md](../design/blocks.md)): the sim mails each step's
+  `RenderWorld` to the render workstream and starts the next step while
+  that frame renders; the renderer mails the world back when done (two
+  worlds circulate, so the sim is at most a frame ahead). No
+  interpolation. Interpolating between two fixed ticks (`prev`, `curr`,
+  `alpha`) is the opt-in for a sim too heavy to keep up with the display.
 
 ## Asset loading (planned, enso-io)
 

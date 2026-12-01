@@ -80,6 +80,18 @@ composites. An execution engine runs the computation.
     links carry over automatically; handles stay valid (stable internal
     indices). Why: keeping the old instance (the first implementation)
     also kept its old configuration, so a rebuild's changes didn't apply.
+27. **The sim and the renderer are pipelined, one sim step per frame**
+    (owner, 2026-11-30). The sim workstream ends each step by mailing its
+    `RenderWorld` to the render workstream, and starts its next step at
+    once: sim step N+1 runs while frame N renders. Each frame draws the
+    newest world as is (`prev == curr`, `alpha = 1`: no interpolation).
+    Why: no interpolation lag (which shows a state up to a tick old), and
+    sim and render each get a whole frame's time instead of sharing one.
+    Accepted costs: input shows up one frame later than if sim and render
+    ran back to back (the price of overlapping them), the sim's rate
+    follows the display's, a slow frame slows the sim, and replays aren't
+    bit-exact (variable time steps). Interpolation stays in `enso-visual`
+    as an opt-in for a heavy sim on a fixed tick slower than the display.
 
 ## 0. Identity
 
@@ -193,7 +205,7 @@ Messages are `Send + 'static` and carry a `Timestamp` from the shared
 | Policy | Semantics | Use | Implementation |
 |---|---|---|---|
 | **Queue** | Every message, in arrival order; when full, **the oldest is dropped** and counted | Notes, commands, requests | Bounded lock-free queue: `crossbeam_queue::ArrayQueue::force_push` replaces the oldest without locking |
-| **Latest** | Only the newest value | Meter levels → visuals; sim state → render | Triple buffer / atomic snapshot: never full |
+| **Latest** | Only the newest value | Meter levels → visuals | Triple buffer / atomic snapshot: never full |
 | **Request / reply** | Ask now, answer later | "Load texture X" → content server (once it's a workstream) | A queue there, a reply mailbox back, matched by request ID |
 
 **Freeing memory (decision 7):** once delivered, a message belongs to the
@@ -316,9 +328,35 @@ Decision 11: blocks encode the simulation side of the ECS.
 - At the end of the step, the workstream merges the staged changes into the
   ECS. Every block sees the same consistent world, the order of blocks
   doesn't change what they read, and parallel execution later is safe.
-- After merging, the sim publishes what the renderer needs (a
-  `RenderWorld`) through a `Latest` mailbox. That's exactly the
-  `prev`/`curr` + interpolation model `enso-visual` already has.
+- After merging, the sim mails what the renderer needs (a
+  `RenderWorld`) to the render workstream, and its next step begins.
+- **Pipelined, one step per frame** (decision 27):
+
+```
+ sim thread:     │ sim N    │ sim N+1    │ sim N+2    │ ...
+                     └─ world N ─┐  └─ world N+1 ─┐
+ render thread:                  │ render N   │ render N+1 │ ...  (presents at vsync)
+                     world N back (cleared) ◀─────┘
+```
+
+  - **Two worlds circulate.** The render workstream mails each world
+    back once it has drawn it, cleared but with its memory kept. The sim
+    fills whichever world it has. With two, the sim is at most one frame
+    ahead: step N+2 can't start before frame N is drawn and its world is
+    back. The return mail does the pacing (vsync slows the renderer,
+    which slows the sim), and the reuse means nothing allocates per frame.
+  - **Both are stepped by mail, not by a clock:** the sim when it has an
+    empty world, the renderer when a full one arrives. That needs a
+    schedule that waits for mail (`Schedule::Thread` steps at a fixed
+    rate); see §11.
+  - **Time step:** the measured time since the sim's previous step
+    (clamped, so a stall doesn't make one huge step), in its `Tick`.
+  - Without a sim, the renderer draws at its own `rate` (the empty scene
+    today).
+- **Opt-in, for a heavy sim:** the sim on its own fixed tick
+  (`Schedule::Thread`), publishing each `RenderWorld` through a `Latest`
+  mailbox; the renderer keeps the last two and interpolates
+  (`enso-visual`'s `prev`/`curr`/`alpha`), at up to a tick of latency.
 
 - **Conflicts are last-wins** (decision 16): if two blocks stage the same
   component in one step, the change from the block that ran later wins.
@@ -409,6 +447,9 @@ No blocking questions remain for a first implementation. Deferred:
 3. Asynchronous loading through a content-server workstream (§9).
 4. Thread pools inside workstreams (§3).
 5. Timestamp-ordered mailbox delivery, e.g. for deterministic replay.
+6. **Stepping a workstream when mail arrives** (decision 27): a
+   `Schedule` that sleeps until an inbox has mail (a wake-up on send, e.g.
+   thread park/unpark), with a fixed-rate fallback when nothing comes.
 
 ## 12. Suggested build order
 
@@ -428,6 +469,7 @@ No blocking questions remain for a first implementation. Deferred:
    generalised (decision 26).
 4. ✅ **Retrofit `enso-audio`** onto it (§10). The offline-rendering and
    no-alloc tests must pass at every step.
-5. **The ECS and the sim workstream** (§8), feeding `RenderWorld` to the
-   renderer through a `Latest` mailbox.
+5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
+   it mails each `RenderWorld` to the render workstream, which mails it
+   back after drawing (decision 27). Needs workstreams stepped on mail.
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

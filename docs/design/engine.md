@@ -120,8 +120,9 @@ pub trait Module {
 - **Visual: `render`** (enso-visual, 2026-11-30). A `render`
   workstream on its own thread draws into the window, found as the
   `winit` module's `NativeWindowProvider` service. For now an empty
-  scene; next, the sim publishes `RenderWorld`s through a `Latest`
-  mailbox (blocks.md §8) and it renders between the last two.
+  scene; next, the sim workstream mails it a `RenderWorld` at the end
+  of each step and runs its next step while that one renders, without
+  interpolation (blocks.md decision 27, owner 2026-11-30).
 
 ## 4. Threads
 

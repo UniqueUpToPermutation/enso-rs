@@ -439,6 +439,19 @@ service: configure fails. enso-visual now depends on enso-engine and
 enso-block (still not winit). GPU errors are logged by
 `on_uncaptured_error`, not wgpu's default panic.
 
+**2026-11-30: sim and render pipelined, one sim step per frame, no
+interpolation by default.** (Owner: the sim mails a `RenderWorld` to the
+render workstream at the end of its step, and its next step runs at the
+same time as the render.) The render workstream mails each drawn world
+back (cleared, memory kept); two worlds circulate, so the sim is at most
+a frame ahead, vsync paces both, and nothing allocates per frame. Why:
+no interpolation lag, and sim and render each get a whole frame. Costs
+accepted: input shows one frame later than sim-then-render on one
+thread, sim rate follows the display, no bit-exact replay. Needs a
+schedule that steps a workstream when mail arrives (open). `enso-visual`
+keeps interpolation as an opt-in for a heavy fixed-tick sim. See
+blocks.md decision 27 and section 8.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
