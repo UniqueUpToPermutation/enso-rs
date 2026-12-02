@@ -11,14 +11,18 @@
 //!  startup workstream (entry thread, once)          render thread
 //!  ───────────────────────────────────────          ─────────────
 //!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
-//!                                  surface, GPU ── mail, tag SURFACE ──▶ Work: Render
-//!                                  a first, empty world ── tag WORLD ──┐
-//!                                                                      ▼
-//!  the sim (enso-sim) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (parks until one comes)
-//!                         ◀── the replaced world, tag DRAWN ──┘   │ newest world (LATEST_WORLD)
-//!                                                                 ▼
-//!                                                    Work: Render: resize if needed, render, present
-//!                                                    End: Repeat
+//!                                  surface, GPU ── mail, tag SURFACE ──▶ Parallel: Render
+//!
+//!  the sim (enso-sim) ── RenderDelta, FRAME_DELTA ──▶ Begin: AwaitDeltas (parks until one comes,
+//!                                                     but not on its first step):
+//!                         ◀── the previous delta, emptied, DRAWN ──  every delta that came, in order,
+//!                                                                     joined into one, for ECS load
+//!                                                     Parallel: ECS load: the delta, applied to the render
+//!                                                                     ECS; the queries, refreshed
+//!                                                           Render: resize if needed, draw the
+//!                                                                   scene from its queries, present
+//!                                                           (ECS store: nothing to store)
+//!                                                     End: Repeat
 //! ```
 //!
 //! - **The window comes from another module** (enso-ui's `winit`): this
@@ -30,43 +34,64 @@
 //!   macOS, surfaces must be made on the main thread). No usable GPU is a
 //!   startup failure too. They reach the render thread by mail, tagged
 //!   [`SURFACE`]; the render thread starts only after startup.
-//! - **It draws only when a world arrives** (blocks.md decision 27; owner:
-//!   no redrawing unchanged frames): a sim mails its `RenderWorld` through
-//!   an outbox requesting [`WORLD`] and runs its next step while this one
-//!   draws. The Begin phase ([`AwaitMail`], no timeout) **parks the render
-//!   thread** until one comes. The startup block mails a first, empty
-//!   (black) world, so the window gets one frame even without a sim. The
-//!   clear colour is the sim's to set, like everything in the world
-//!   (`[modules.sim] clear_color`). When a newer world replaces one, the
-//!   old one is mailed back to whoever provides [`DRAWN`], for the sim to
-//!   refill (the sim's worlds circulate; nothing allocates per frame).
+//! - **It draws only when a delta arrives** (blocks.md decision 27; owner:
+//!   no redrawing unchanged frames): a sim mails a [`RenderDelta`] (what
+//!   changed in its scene since its previous one, made by its ECS store)
+//!   through an outbox requesting [`FRAME_DELTA`], and runs its next step
+//!   while this one draws. The Begin phase ([`AwaitDeltas`], no timeout)
+//!   **parks the render thread** until one comes, then joins **every**
+//!   delta that came, in order, into the one it hands to ECS load: none may
+//!   be skipped, or its changes would be lost. **Its first step doesn't
+//!   wait**, so the window gets one (black) frame even without a sim. The
+//!   clear colour is the sim's to set, like everything in the
+//!   scene (`[modules.sim] clear_color`).
+//! - **The scene lives in the workstream's ECS**, a mirror of the sim's
+//!   (with entities of its own). **ECS load applies the deltas, in Parallel**
+//!   (on the pool, not on the render thread's Begin), before it refreshes
+//!   the queries, so the frame drawn includes them; the Parallel block
+//!   ([`Render`]) reads the scene through query pins. Other Parallel blocks may
+//!   query it too.
+//! - **Deltas circulate** (the sim's are reused, nothing allocates per
+//!   frame once warm, but for components owning memory): Begin keeps the
+//!   newest delta it received (emptied) and mails the one it held before
+//!   back to whoever provides [`DRAWN`]. Holding one keeps the sim's
+//!   pacing: with n deltas, it runs at most n − 1 frames ahead. At most
+//!   [`DELTA_CAPACITY`] may be on their way at once.
 //! - **Not redrawn on its own:** a resize (or an uncovered window) shows
-//!   the last frame until the next world comes.
+//!   the last frame until the next delta comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
 use std::sync::Arc;
 
-use enso_block::{AwaitMail, Block, In, Inbox, Io, Outbox, Phased, Ports, Repeat, Tag, Workstream};
+use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Repeat, Tag, Waited, Workstream};
+use enso_ecs::Ecs;
 use enso_engine::{
     Configure, Module, ModuleError, Registry, Schedule,
     window::{NativeWindow, WINDOW, WindowPort},
 };
 use serde::Deserialize;
 
-use crate::{Gpu, RenderTarget, RenderWorld, Renderer, WgpuRenderer};
+use crate::{
+    GlobalsQuery, Gpu, MeshQuery, RenderDelta, RenderTarget, Renderer, Scene, SkinnedQuery, SpriteQuery, TextQuery,
+    WgpuRenderer,
+};
 
 /// The label of the workstream the `render` module adds.
 pub const WORKSTREAM: &str = "render";
 
-/// The tag of the render workstream's inbox for worlds to draw: a sim's
+/// The tag of the render workstream's inbox for frame deltas: a sim's
 /// outbox requests it.
-pub const WORLD: Tag<RenderWorld> = Tag::named("enso_visual::render::world");
+pub const FRAME_DELTA: Tag<RenderDelta> = Tag::named("enso_visual::render::frame_delta");
 
-/// The newest world, inside the render workstream (Begin → Work).
-pub const LATEST_WORLD: Tag<Option<RenderWorld>> = Tag::named("enso_visual::render::latest_world");
+/// The tag a sim's inbox provides to get applied deltas back (emptied), to
+/// refill.
+pub const DRAWN: Tag<RenderDelta> = Tag::named("enso_visual::render::drawn");
 
-/// The tag a sim's inbox provides to get drawn worlds back, to refill.
-pub const DRAWN: Tag<RenderWorld> = Tag::named("enso_visual::render::drawn");
+/// How many deltas the render inbox holds. A full inbox drops its oldest
+/// message, and a dropped delta loses its changes, so a sender must never
+/// have more than this many on their way (the sim's `deltas` is checked
+/// against it).
+pub const DELTA_CAPACITY: usize = 64;
 
 /// Make the `render` module available to `config/engine.toml`.
 pub fn register(registry: &mut Registry) {
@@ -106,8 +131,7 @@ pub struct WindowSurface {
 /// The `render` module's startup block: takes the window (tag
 /// [`WINDOW`]), makes its surface, opens a GPU that can present to it and
 /// configures the surface, then mails it all to the render workstream (tag
-/// [`SURFACE`]), with a first, empty world to draw (tag [`WORLD`]). Fails
-/// without a window or a usable GPU.
+/// [`SURFACE`]). Fails without a window or a usable GPU.
 #[derive(Ports)]
 pub struct OpenGpu {
     vsync: bool,
@@ -115,18 +139,11 @@ pub struct OpenGpu {
     pub window: In<WindowPort>,
     #[outbox(requests = SURFACE)]
     pub surface: Outbox<WindowSurface>,
-    #[outbox(requests = WORLD)]
-    pub first_world: Outbox<RenderWorld>,
 }
 
 impl OpenGpu {
     pub fn new(settings: &RenderSettings) -> Self {
-        Self {
-            vsync: settings.vsync,
-            window: In::default(),
-            surface: Outbox::default(),
-            first_world: Outbox::default(),
-        }
+        Self { vsync: settings.vsync, window: In::default(), surface: Outbox::default() }
     }
 }
 
@@ -137,10 +154,7 @@ impl Block for OpenGpu {
             return;
         };
         match open_surface(window, self.vsync) {
-            Ok(surface) => {
-                io.send(self.surface, surface);
-                io.send(self.first_world, RenderWorld::default());
-            }
+            Ok(surface) => io.send(self.surface, surface),
             Err(err) => io.fail(err),
         }
     }
@@ -169,16 +183,70 @@ fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurf
     Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
 }
 
-/// The `render` workstream's Work phase: owns the renderer and draws the
-/// world that woke it.
+/// The `render` workstream's Begin phase: parks until a delta comes (but
+/// not on its first step, so the window gets a frame even without a sim),
+/// then joins every delta that came, in order, into its `delta` output,
+/// which ECS load applies to the scene (the workstream's ECS) in Parallel.
+/// Keeps the newest delta (emptied) and mails the one it held before back
+/// ([`DRAWN`]).
+#[derive(Ports, Default)]
+pub struct AwaitDeltas {
+    /// Deltas mailed by the sim. Shown as `delta`, like the output it
+    /// joins them into.
+    #[inbox(name = "delta", capacity = DELTA_CAPACITY, provides = FRAME_DELTA)]
+    pub deltas: Inbox<RenderDelta>,
+    #[outbox(requests = DRAWN)]
+    pub drawn: Outbox<RenderDelta>,
+    /// This step's changes. Unlinked: ECS load applies (and empties) it.
+    #[output]
+    pub delta: Out<RenderDelta>,
+    /// The newest delta received, emptied, until the next one comes. Kept
+    /// across rebuilds: a delta lost would never come back to the sim.
+    #[state]
+    held: Option<RenderDelta>,
+    /// Has stepped once (a rebuild doesn't draw an extra frame).
+    #[state]
+    started: bool,
+}
+
+impl Block for AwaitDeltas {
+    fn process(&mut self, io: &Io) {
+        // The first step draws whatever there is (nothing: the clear colour).
+        if std::mem::replace(&mut self.started, true) && io.wait(self.deltas, None) == Waited::Interrupted {
+            return; // shutting down
+        }
+        let mut delta = io.write(self.delta);
+        for mut received in io.receive(self.deltas) {
+            // Moves the changes (no copy); the delta keeps its memory.
+            delta.append(&mut received);
+            if let Some(previous) = self.held.replace(received) {
+                io.send(self.drawn, previous);
+            }
+        }
+    }
+}
+
+/// The `render` workstream's Parallel phase: owns the renderer and draws the
+/// scene, which it reads through query pins (fed by ECS load from the
+/// workstream's ECS, after it applied the deltas).
 #[derive(Ports, Default)]
 pub struct Render {
     /// A window to draw into, from the startup workstream.
     #[inbox(capacity = 2, provides = SURFACE)]
     pub surface: Inbox<WindowSurface>,
-    /// The newest world, from the Begin phase.
-    #[input(requests = LATEST_WORLD)]
-    pub world: In<Option<RenderWorld>>,
+    #[input]
+    pub globals: In<GlobalsQuery>,
+    #[input]
+    pub meshes: In<MeshQuery>,
+    #[input]
+    pub skinned: In<SkinnedQuery>,
+    #[input]
+    pub sprites: In<SpriteQuery>,
+    #[input]
+    pub texts: In<TextQuery>,
+    /// The renderer and its window. Kept across rebuilds (its GPU
+    /// resources with it).
+    #[state]
     output: Option<WindowOutput>,
 }
 
@@ -187,17 +255,25 @@ impl Block for Render {
         for target in io.receive(self.surface) {
             self.output = Some(WindowOutput::new(target));
         }
-        if let (Some(output), Some(world)) = (&mut self.output, &*io.read(self.world)) {
-            output.frame(world);
-        }
+        let Some(output) = &mut self.output else { return };
+        let (globals, meshes, skinned) = (io.read(self.globals), io.read(self.meshes), io.read(self.skinned));
+        let (sprites, texts) = (io.read(self.sprites), io.read(self.texts));
+        output.frame(&Scene { globals: &globals, meshes: &meshes, skinned: &skinned, sprites: &sprites, texts: &texts });
     }
 }
 
-/// The render workstream: Begin parks until a world arrives, Work draws
-/// it, End keeps it looping (until the engine shuts down, which wakes it).
+/// The render workstream, with a scene (an ECS) of its own: Begin parks
+/// until a delta arrives, Parallel applies it and draws, End keeps it looping
+/// (until the engine shuts down, which wakes it).
 pub fn workstream() -> Result<Workstream, ModuleError> {
-    let begin = AwaitMail::new(WORLD, LATEST_WORLD).returning(DRAWN);
-    Ok(Workstream::build(Phased::new(begin, Render::default(), Repeat::default()))?)
+    workstream_with(&Ecs::new())
+}
+
+/// The render workstream on `scene`, which becomes the workstream's ECS.
+/// Rebuilding with the same ECS keeps what the deltas so far described.
+pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
+    let root = enso_ecs::phased(scene, AwaitDeltas::default(), Render::default(), Repeat::default());
+    Ok(Workstream::build(root)?)
 }
 
 /// The renderer and the window it presents to. Fields drop in order: the
@@ -218,7 +294,7 @@ impl WindowOutput {
         Self { renderer, surface, config, window }
     }
 
-    fn frame(&mut self, world: &RenderWorld) {
+    fn frame(&mut self, scene: &Scene<'_>) {
         let (width, height) = self.window.size();
         if width == 0 || height == 0 {
             return; // minimised
@@ -243,7 +319,7 @@ impl WindowOutput {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.render(RenderTarget { view: &view, width, height }, world);
+        self.renderer.render(RenderTarget { view: &view, width, height }, scene);
         self.renderer.gpu().queue.present(texture);
     }
 

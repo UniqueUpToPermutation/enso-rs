@@ -1,6 +1,6 @@
 use glam::{Mat4, Vec3, camera};
 
-/// A perspective camera, part of every [`RenderWorld`](crate::RenderWorld).
+/// A perspective camera, part of the scene ([`RenderSceneGlobals::camera`](crate::RenderSceneGlobals::camera)).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub eye: Vec3,

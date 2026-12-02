@@ -2,7 +2,8 @@
 //! builds scenes can be written once against the trait and tested anywhere.
 
 use enso_visual::{
-    MaterialDesc, MaterialId, MeshId, MeshShaderId, ParamInfo, RenderError, RenderWorld, Renderer, ShaderDesc,
+    MaterialDesc, MaterialId, MeshId, MeshShaderId, ParamInfo, RenderDelta, RenderError, Renderer, Scene,
+    SceneQueries, ShaderDesc,
     SkeletonId,
     SkinnedMeshId, SkinnedShaderId, SkyShaderId, TextureDesc, TextureId, Transform,
     skinned_mesh::{SkeletonDesc, SkinnedMeshData},
@@ -111,8 +112,8 @@ impl Renderer for Recording {
     }
     fn destroy_text_shader(&mut self, _: TextShaderId) {}
 
-    fn render(&mut self, _: (), world: &RenderWorld) {
-        self.frames.push(world.meshes.len());
+    fn render(&mut self, _: (), scene: &Scene<'_>) {
+        self.frames.push(scene.meshes.len());
     }
 }
 
@@ -130,14 +131,30 @@ fn scene_code_runs_against_a_fake_renderer() {
     let mut renderer = Recording::default();
     let (mesh, material) = build_scene(&mut renderer).unwrap();
 
-    let mut world = RenderWorld::new();
-    for _ in 0..3 {
-        world.draw_mesh(MeshDraw::new(mesh, material, Transform::IDENTITY));
+    // Three objects, then one moves and one goes: the scene keeps the rest.
+    // The sim's world sends what changed to the render world.
+    let (mut sim, render) = (enso_ecs::World::new(), enso_ecs::Ecs::new());
+    let mut queries = SceneQueries::default();
+    let mut delta = RenderDelta::new();
+    let objects: Vec<_> = (0..3).map(|_| sim.spawn()).collect();
+    for &object in &objects {
+        sim.insert(object, MeshDraw::new(mesh, material));
     }
-    renderer.render((), &world);
+    sim.collect(&mut delta);
+    render.world_mut().apply_delta(&mut delta);
+    queries.refresh(&render);
+    renderer.render((), &queries.scene());
+
+    sim.insert(objects[0], Transform::from_translation(enso_visual::glam::Vec3::X));
+    sim.despawn(objects[2]);
+    sim.collect(&mut delta);
+    assert!(delta.changes::<MeshDraw>().unwrap().is_empty(), "only what changed");
+    render.world_mut().apply_delta(&mut delta);
+    queries.refresh(&render);
+    renderer.render((), &queries.scene());
 
     assert_eq!(renderer.meshes, vec![mesh]);
     assert_eq!(renderer.materials, vec![material]);
     assert_eq!(renderer.mesh_shaders.len(), 1);
-    assert_eq!(renderer.frames, vec![3]);
+    assert_eq!(renderer.frames, vec![3, 2]);
 }

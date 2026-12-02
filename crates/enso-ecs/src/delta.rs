@@ -1,0 +1,350 @@
+//! [`EcsDelta`]: what changed in a set of components, to bring another
+//! world up to date, and the [`ComponentSet`]s it's watched for.
+
+use std::{
+    any::{Any, TypeId},
+    sync::Arc,
+};
+
+use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
+
+use crate::{Component, Entity, World};
+
+/// Changes to one component type, in the order they were made: `Some` sets
+/// the entity's value (adding it), `None` removes it. For one entity the
+/// later change wins.
+#[derive(Debug, Clone)]
+pub struct Changes<T> {
+    changes: Vec<(Entity, Option<T>)>,
+}
+
+impl<T> Default for Changes<T> {
+    fn default() -> Self {
+        Self { changes: Vec::new() }
+    }
+}
+
+impl<T> Changes<T> {
+    pub fn set(&mut self, entity: Entity, value: T) {
+        self.changes.push((entity, Some(value)));
+    }
+
+    pub fn remove(&mut self, entity: Entity) {
+        self.changes.push((entity, None));
+    }
+
+    /// Every change, in order: `None` is a removal.
+    pub fn iter(&self) -> impl Iterator<Item = (Entity, Option<&T>)> {
+        self.changes.iter().map(|(entity, value)| (*entity, value.as_ref()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// How many changes fit before it allocates.
+    pub fn capacity(&self) -> usize {
+        self.changes.capacity()
+    }
+
+    /// Forget every change, keeping the capacity.
+    pub fn clear(&mut self) {
+        self.changes.clear();
+    }
+
+    fn append(&mut self, other: &mut Self) {
+        self.changes.append(&mut other.changes);
+    }
+}
+
+/// A set of component types to watch and send as [`EcsDelta`]s: a tuple,
+/// `(A,)` to twelve types, each a [`Component`] that is `Clone` (a delta
+/// carries copies of the values).
+///
+/// ```ignore
+/// pub type RenderSet = (Transform, MeshDraw, SpriteDraw);
+/// ```
+pub trait ComponentSet: Send + Sync + 'static {
+    /// One [`Changes<T>`] per type of the set.
+    type Columns: Default + Clone + Send + Sync + 'static;
+
+    /// The set's types, in order.
+    fn types() -> Vec<TypeId>;
+    #[doc(hidden)]
+    fn clear(columns: &mut Self::Columns);
+    #[doc(hidden)]
+    fn is_empty(columns: &Self::Columns) -> bool;
+    #[doc(hidden)]
+    fn append(columns: &mut Self::Columns, other: &mut Self::Columns);
+    #[doc(hidden)]
+    fn column<T: Component>(columns: &Self::Columns) -> Option<&Changes<T>>;
+    #[doc(hidden)]
+    fn column_mut<T: Component>(columns: &mut Self::Columns) -> Option<&mut Changes<T>>;
+    /// Fill `columns` from `world`: every value (`logs` is `None`), or the
+    /// entities each log lists (one log per type, in order).
+    #[doc(hidden)]
+    fn collect(columns: &mut Self::Columns, world: &World, logs: Option<&[Vec<Entity>]>);
+    /// Apply `columns` to `world` (emptying them), `map` turning the
+    /// sender's entities into `world`'s.
+    #[doc(hidden)]
+    fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap);
+}
+
+fn collect_column<T: Component + Clone>(out: &mut Changes<T>, world: &World, log: Option<&Vec<Entity>>) {
+    match log {
+        None => {
+            if let Some(storage) = world.storage::<T>() {
+                out.changes.extend(storage.iter().map(|(entity, value)| (entity, Some(value.clone()))));
+            }
+        }
+        Some(log) => {
+            for &entity in log {
+                // Despawned since: the delta's despawns say so.
+                if world.contains(entity) {
+                    out.changes.push((entity, world.get::<T>(entity).cloned()));
+                }
+            }
+        }
+    }
+}
+
+fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World, map: &mut crate::world::EntityMap) {
+    for (source, value) in changes.changes.drain(..) {
+        match value {
+            Some(value) => {
+                let local = map.local_or_spawn(source, world);
+                world.insert(local, value);
+            }
+            None => {
+                if let Some(local) = map.local(source) {
+                    world.remove::<T>(local);
+                }
+            }
+        }
+    }
+}
+
+fn downcast<T: 'static, C: 'static>(column: &C) -> Option<&T> {
+    (column as &dyn Any).downcast_ref()
+}
+
+fn downcast_mut<T: 'static, C: 'static>(column: &mut C) -> Option<&mut T> {
+    (column as &mut dyn Any).downcast_mut()
+}
+
+macro_rules! component_set {
+    ($($t:ident $i:tt),+) => {
+        impl<$($t: Component + Clone),+> ComponentSet for ($($t,)+) {
+            type Columns = ($(Changes<$t>,)+);
+
+            fn types() -> Vec<TypeId> {
+                vec![$(TypeId::of::<$t>()),+]
+            }
+            fn clear(columns: &mut Self::Columns) {
+                $(columns.$i.clear();)+
+            }
+            fn is_empty(columns: &Self::Columns) -> bool {
+                true $(&& columns.$i.is_empty())+
+            }
+            fn append(columns: &mut Self::Columns, other: &mut Self::Columns) {
+                $(columns.$i.append(&mut other.$i);)+
+            }
+            fn column<T: Component>(columns: &Self::Columns) -> Option<&Changes<T>> {
+                None $(.or_else(|| downcast(&columns.$i)))+
+            }
+            fn column_mut<T: Component>(columns: &mut Self::Columns) -> Option<&mut Changes<T>> {
+                $(if TypeId::of::<$t>() == TypeId::of::<T>() {
+                    return downcast_mut(&mut columns.$i);
+                })+
+                None
+            }
+            fn collect(columns: &mut Self::Columns, world: &World, logs: Option<&[Vec<Entity>]>) {
+                $(collect_column(&mut columns.$i, world, logs.and_then(|logs| logs.get($i)));)+
+            }
+            fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap) {
+                $(apply_column(&mut columns.$i, world, map);)+
+            }
+        }
+    };
+}
+component_set!(A 0);
+component_set!(A 0, B 1);
+component_set!(A 0, B 1, C 2);
+component_set!(A 0, B 1, C 2, D 3);
+component_set!(A 0, B 1, C 2, D 3, E 4);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
+
+/// What changed in one world's components of the set `S`, to bring
+/// another world up to date: per type, the values set and removed, and
+/// the entities despawned. Plain data, keyed by the **sending** world's
+/// entities; `Send`, so it can be mailed between workstreams.
+///
+/// - **Made** by the sending world, which watches `S`
+///   ([`World::collect`]). In a workstream, ECS store does it: a pin
+///   `In<EcsDelta<S>>` left unlinked gets this step's changes, made after
+///   the step's writes are applied. The first delta of a watch holds
+///   every value, so it describes the whole set.
+/// - **Applied** to the receiving world ([`World::apply_delta`]), which
+///   maps the sender's entities to its own (made the first time it sees
+///   one). In a workstream, ECS load does it: a pin `Out<EcsDelta<S>>` left
+///   unlinked (in Begin, or in Parallel) is applied **before** the queries are
+///   refreshed, so the step reads the world with the delta in it.
+/// - Applied in order, deltas rebuild the set exactly, so **none may be
+///   skipped**.
+///
+/// Within one delta, changes to one type apply in order (the later one
+/// wins), types in the set's order, and despawns last. Applying empties a
+/// delta and keeps its memory, so deltas can circulate (sent, applied,
+/// returned) without allocating, except for values that own memory.
+pub struct EcsDelta<S: ComponentSet> {
+    columns: S::Columns,
+    despawned: Vec<Entity>,
+}
+
+impl<S: ComponentSet> Default for EcsDelta<S> {
+    fn default() -> Self {
+        Self { columns: S::Columns::default(), despawned: Vec::new() }
+    }
+}
+
+impl<S: ComponentSet> Clone for EcsDelta<S> {
+    fn clone(&self) -> Self {
+        Self { columns: self.columns.clone(), despawned: self.despawned.clone() }
+    }
+}
+
+impl<S: ComponentSet> std::fmt::Debug for EcsDelta<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EcsDelta").field("empty", &self.is_empty()).field("despawned", &self.despawned.len()).finish()
+    }
+}
+
+impl<S: ComponentSet> EcsDelta<S> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The changes to `T` (`None`: `T` isn't in the set).
+    pub fn changes<T: Component>(&self) -> Option<&Changes<T>> {
+        S::column::<T>(&self.columns)
+    }
+
+    /// The changes to `T`, to add some by hand (`None`: `T` isn't in the
+    /// set). Usually a world makes deltas ([`World::collect`]).
+    pub fn changes_mut<T: Component>(&mut self) -> Option<&mut Changes<T>> {
+        S::column_mut::<T>(&mut self.columns)
+    }
+
+    /// Set `entity`'s `T`. Ignored if `T` isn't in the set (`false`).
+    pub fn set<T: Component>(&mut self, entity: Entity, value: T) -> bool {
+        self.changes_mut::<T>().map(|c| c.set(entity, value)).is_some()
+    }
+
+    /// Remove `entity`'s `T`. Ignored if `T` isn't in the set (`false`).
+    pub fn remove<T: Component>(&mut self, entity: Entity) -> bool {
+        self.changes_mut::<T>().map(|c| c.remove(entity)).is_some()
+    }
+
+    /// Remove `entity` and everything it has (applied last).
+    pub fn despawn(&mut self, entity: Entity) {
+        self.despawned.push(entity);
+    }
+
+    pub fn despawned(&self) -> &[Entity] {
+        &self.despawned
+    }
+
+    /// Nothing changed.
+    pub fn is_empty(&self) -> bool {
+        S::is_empty(&self.columns) && self.despawned.is_empty()
+    }
+
+    /// Forget every change, keeping the memory.
+    pub fn clear(&mut self) {
+        S::clear(&mut self.columns);
+        self.despawned.clear();
+    }
+
+    /// Move `later`'s changes after this one's (`later` is left empty): one
+    /// delta that applies as the two would, in order.
+    pub fn append(&mut self, later: &mut Self) {
+        S::append(&mut self.columns, &mut later.columns);
+        self.despawned.append(&mut later.despawned);
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&mut S::Columns, &mut Vec<Entity>) {
+        (&mut self.columns, &mut self.despawned)
+    }
+}
+
+// ---- in a workstream: ECS store makes deltas, ECS load applies them -----------------
+
+/// Several writers' deltas drain into ECS load's input, in the order the
+/// writers run: the later writer's apply after.
+impl<S: ComponentSet> Merge for EcsDelta<S> {
+    fn supports(mode: MergeMode) -> bool {
+        matches!(mode, MergeMode::Single | MergeMode::Drain)
+    }
+    fn clear(&mut self) {
+        EcsDelta::clear(self);
+    }
+    /// Never called: copying isn't supported (see `supports`).
+    fn merge(&mut self, _other: &Self, _mode: MergeMode) {}
+    fn drain(&mut self, other: &mut Self) {
+        self.append(other);
+    }
+}
+
+/// The kind of [`Mark`] delta pins carry.
+pub(crate) struct DeltaKind;
+
+/// What a delta pin's mark carries.
+pub(crate) struct DeltaInfo {
+    pub port: PortType,
+    pub set: TypeId,
+    /// Start watching the set (ECS store, when it's built).
+    pub watch: fn(&mut World),
+    /// Fill the (type-erased) delta with what changed since the last time.
+    pub collect: fn(&mut dyn Any, &mut World),
+    /// Apply the (type-erased) delta, emptying it.
+    pub apply: fn(&mut dyn Any, &mut World),
+}
+
+fn watch<S: ComponentSet>(world: &mut World) {
+    world.watch::<S>();
+}
+
+fn collect<S: ComponentSet>(delta: &mut dyn Any, world: &mut World) {
+    if let Some(delta) = delta.downcast_mut::<EcsDelta<S>>() {
+        world.collect(delta);
+    }
+}
+
+fn apply<S: ComponentSet>(delta: &mut dyn Any, world: &mut World) {
+    if let Some(delta) = delta.downcast_mut::<EcsDelta<S>>() {
+        world.apply_delta(delta);
+    }
+}
+
+impl<S: ComponentSet> Marked for EcsDelta<S> {
+    fn mark() -> Mark {
+        let info = DeltaInfo {
+            port: PortType::merging::<EcsDelta<S>>(),
+            set: TypeId::of::<S>(),
+            watch: watch::<S>,
+            collect: collect::<S>,
+            apply: apply::<S>,
+        };
+        Mark { kind: TypeId::of::<DeltaKind>(), info: Arc::new(info) }
+    }
+}

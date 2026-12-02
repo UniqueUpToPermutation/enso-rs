@@ -10,7 +10,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    Gpu, MaterialId, MeshShaderId, RenderError, RenderWorld, SkinnedShaderId, SkyShaderId, SpriteShaderId,
+    Gpu, MaterialId, MeshShaderId, RenderError, SkinnedShaderId, SkyShaderId, SpriteShaderId,
     TextShaderId, TextureId,
     params::{Param, ParamLayout, ParamName, ParamType, ParamValue},
     texture::{Texture, TextureDesc},
@@ -25,7 +25,7 @@ pub const MAX_TEXTURES: usize = 4;
 /// The shader a material uses. Its kind decides where the material can be
 /// used: `Mesh` for [`MeshDraw`](crate::static_mesh::MeshDraw), `Skinned`
 /// for [`SkinnedDraw`](crate::skinned_mesh::SkinnedDraw), `Sky` for
-/// [`RenderWorld::sky`](crate::RenderWorld::sky), `Text` for
+/// [`RenderSceneGlobals::sky`](crate::RenderSceneGlobals::sky), `Text` for
 /// [`TextDraw`](crate::text::TextDraw), `Sprite` for
 /// [`SpriteDraw`](crate::sprite::SpriteDraw).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -292,13 +292,13 @@ impl MaterialStore {
     }
 
     /// Pack each material's `struct Material` for this frame: defaults,
-    /// overwritten by the values set in `world`. Upload the ones that
+    /// overwritten by the values the scene set. Upload the ones that
     /// changed.
-    pub(crate) fn update_params(&mut self, world: &RenderWorld) {
+    pub(crate) fn update_params(&mut self, values: Option<&crate::scene::MaterialValues>) {
         for entry in self.entries.values_mut() {
             entry.bytes.clone_from(&entry.default_bytes);
         }
-        for (&(material, name), value) in &world.material_values {
+        for (&(material, name), value) in values.iter().flat_map(|v| &v.0) {
             let Some(entry) = self.entries.get_mut(&material) else { continue };
             entry.layout.write(&mut entry.bytes, name, value);
         }

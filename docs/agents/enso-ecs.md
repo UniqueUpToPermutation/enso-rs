@@ -1,10 +1,13 @@
 # enso-ecs
 
-Implements [design/ecs.md](../design/ecs.md) (first slice, E5): any
-workstream may have an ECS; blocks reach it through **query** and
-**store** ports that two blocks built last, **ECS load** and **ECS
-store**, connect. Rests on enso-block's late blocks, port marks and
-`MergeMode::Drain` ([enso-block.md](enso-block.md#late-blocks-marks-and-drain)).
+Implements [design/ecs.md](../design/ecs.md) (first slice, E5, and the
+deltas of E9–E11): any workstream may have an ECS; blocks reach it through
+**query** and **store** ports that two blocks built last, **ECS load** and
+**ECS store**, connect, both in the **Parallel** phase. Worlds mirror each other
+through **`EcsDelta<S>`**: what changed in a watched set of components,
+made by ECS store and applied by ECS load. Rests on enso-block's late
+blocks, port marks, order edges and `MergeMode::Drain`
+([enso-block.md](enso-block.md#late-blocks-marks-and-drain)).
 
 ## Files
 
@@ -13,49 +16,102 @@ store**, connect. Rests on enso-block's late blocks, port marks and
   `world()`, `world_mut()`).
 - `entity.rs`: `Entity` (index + generation; generation `u32::MAX` marks a
   **placeholder**, numbered from a process-wide atomic counter so parallel
-  Work blocks never collide), `Entities` (generations, alive flags, free
+  Parallel blocks never collide), `Entities` (generations, alive flags, free
   list; despawn bumps the generation, skipping `u32::MAX`).
 - `storage.rs`: `SparseSet<T>` (pages of 1024 sparse slots made on first
   use, dense `entities` and `values`, swap-remove keeps them dense),
   `AnyStorage` (the world's type-erased map).
-- `world.rs`: `World` (spawn, despawn (removes from every storage),
-  insert/remove/get, `storage::<T>()`, `entities()`, `dropped()`).
+- `world.rs`: `World` (spawn, despawn (removes from every storage), `get_mut` (direct changes),
+  insert/remove/get, `storage::<T>()`, `entities()`, `dropped()`). **Change
+  tracking**: `watch::<S>()` adds a `Watch` (per type of the set, a log of
+  entities set or removed on; despawns of entities that had one of them);
+  `insert`, `remove` (if something was removed) and `get_mut` (whether or
+  not you change it) log; `collect(&mut EcsDelta<S>)` turns the logs into
+  a delta (repeats removed, first-change order kept; values cloned as they
+  are now) and empties them; a fresh watch's first collect holds every
+  value instead. **Mirroring**: `apply_delta(&mut EcsDelta<S>)` moves the
+  values in (emptying the delta), mapping the sender's entities through an
+  `EntityMap` per set kept *in the world* (so a rebuilt workstream keeps
+  it); `mirrored::<S>(source)` looks one up.
+- `delta.rs`: `ComponentSet` (tuples of 1–12 `Component + Clone`; `Columns`
+  = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...),
+  `Changes<T>` (ordered set/remove list), `EcsDelta<S>` (`changes::<T>()`,
+  `set`/`remove`/`despawn` by hand, `append` (later after earlier),
+  `clear`, `is_empty`; `Clone`, so it can be mailed). `Merge` supports
+  `Single`/`Drain` (drain = append). `Marked` carries `DeltaInfo { port,
+  set, watch, collect, apply }`: one mark for both directions.
 - `query.rs`: `Term` (a component `T` = required `&T`; `Option<T>`;
   `With<T>`/`Without<T>` filters; possible because `Component` is ours:
   the blanket impls don't overlap), `QueryData` (tuples of 1–8 terms;
   `candidates` = the smallest required set), `Query<Q>` (the pin's value:
-  the ECS handle + matching entities, refreshed by ECS load, capacity
-  kept), `QueryView` (`query.view()` borrows the world: `iter()`, `get()`).
+  the ECS handle + matching entities, refreshed by ECS load, or by hand
+  with `refresh_from(&ecs)` outside a workstream; capacity kept), `QueryView` (`query.view()` borrows the world: `iter()`, `get()`).
   `Marked for Query<Q>` carries `QueryInfo { port: PortType, refresh }`.
 - `store.rs`: `Store<T>` (`set`, `remove`), `Spawn` (`spawn()` → a
   placeholder), `Despawn`; `Merge` supporting only `Single`/`Drain` (copy
   is a no-op: never used). `Marked` carries `StoreInfo { port, stage,
   apply }`; stages Spawn < Write < Despawn. `Resolve` maps this step's
   placeholders to real entities.
-- `blocks.rs`: `EcsLoad`, `EcsStore` (late blocks, scope Work), `EcsBegin<B>`
-  (`main` then `ecs load`), `EcsEnd<E>` (`ecs store` then `main`), `phased()`.
+- `blocks.rs`: `EcsLoad`, `EcsStore` (late blocks, scope Tree, filtering
+  pins by `Unlinked::phase`), `EcsWork<W>` (children `main`, `ecs store`,
+  `ecs load`, in that registration order; `r.order(load, store)`),
+  `phased(ecs, begin, work, end)` = `Phased<B, EcsWork<W>, E>`.
 - Tests: `tests/ecs.rs`.
 
 ## How a step goes
 
-1. **ECS load** (last block of Begin): for each output, `refresh` (erased)
-   recomputes its `Query<Q>`'s matches from the world (shared borrow).
-2. **Work** (on the pool if pooled): blocks read `io.read(query).view()`
-   (many threads may hold shared borrows of the world) and write their
-   `Store`/`Spawn`/`Despawn` outputs.
-3. **ECS store** (first block of End): its inputs (`MergeMode::Drain`)
-   take every writer's buffer, in the writers' execution order, before it
-   runs. Then, with the world borrowed mutably (nothing else holds it:
-   Work is done), it applies inputs sorted by stage: spawns (placeholder →
-   entity), writes (`insert` / `remove`; for a placeholder not spawned this
-   step, or a dead entity: dropped and counted), despawns (last, so a
-   despawned entity's writes this step vanish with it; not counted).
+1. **Begin** (the workstream's thread): may write an `Out<EcsDelta<S>>`
+   (e.g. the render workstream joins the deltas it was mailed).
+2. **ECS load** (Parallel, first of the blocks using the world): its
+   `EcsDelta` inputs (`Drain`) take every writer's delta; it applies them
+   (world borrowed mutably), then `refresh`es each `Query<Q>` output
+   (shared borrow). Every block with a query pin runs after it (a link).
+3. **Parallel** blocks (on the pool if pooled): read `io.read(query).view()`
+   (many threads may hold shared borrows) and write their
+   `Store`/`Spawn`/`Despawn` outputs. Blocks with no ECS pin run whenever
+   they like, alongside load and store.
+4. **ECS store** (Parallel, last of the blocks using the world): after every
+   writer (links), every query reader and load (**order edges**, no data).
+   Its inputs (`Drain`) take every writer's buffer, in the writers'
+   execution order. With the world borrowed mutably it applies them by
+   stage: spawns (placeholder → entity), writes (`insert` / `remove`; for
+   a placeholder not spawned this step, or a dead entity: dropped and
+   counted), despawns (last, so a despawned entity's writes vanish with
+   it; not counted). Then it `collect`s each `EcsDelta<S>` output.
+5. **End**: may take the delta (`#[input(take)] In<EcsDelta<S>>`) and mail
+   it; `Io::replace` hands ECS store an emptied one to fill next.
+
+**Which pins they pick up** (unlinked only, one port per type):
+
+| Pin | Phase | Block |
+|---|---|---|
+| `In<Query<Q>>` | Parallel | load (output); store runs after its block |
+| `Out<Store<T>>`, `Out<Spawn>`, `Out<Despawn>` | Parallel | store (input, `Drain`) |
+| `Out<EcsDelta<S>>` | Begin, Parallel | load (input, `Drain`): applied before the queries |
+| `In<EcsDelta<S>>` | Parallel, End | store (output): what changed this step; store `watch`es `S` when built, and stops watching sets no pin asks for any more |
 
 ## Gotchas
 
-- **One port per type** (E6): ECS load groups unlinked query pins by
-  `TypeId`; its port key is the full type name (stable across builds), its
-  label the short one (`Query<(Position, Velocity)>`).
+- **ECS store registers before ECS load** (children order): late blocks
+  see only *still unlinked* pins, and store must see the query pins (to
+  order itself after their blocks) before load links them.
+- **A cycle:** a Parallel block that both reads a query and takes a delta from
+  ECS store would have to run before store and after it (`Cycle` at
+  build). Consume deltas in End.
+- **Changes are logged until collected.** Nobody collecting a watched set
+  means its logs grow: collect every step (ECS store does).
+- **Components owning memory** (`Vec`, `String`, `HashMap`) are cloned
+  into a delta when they change: an allocation each time. Plain values
+  don't allocate once a delta's columns are warm.
+- **A delta's entities are the sender's.** Applying spawns a local entity
+  the first time a source entity appears; removing every watched
+  component keeps it (only a despawn removes it).
+- **One port per type** (E6): ECS load and store group unlinked pins by
+  `TypeId`; a port's key is the full type name (stable across builds), its
+  label **the names of the pins it's linked to** (owner, 2026-12-02:
+  `globals`; `meshes, sprites` when blocks name theirs differently;
+  `named_after`), so the graph reads like the blocks. Labels may repeat
+  within ECS load or store; keys don't.
 - **Hand-linked or tag-linked pins are left alone** (E8): late blocks only
   see interfaces still unlinked after links and tags.
 - **A query pin without an ECS** (no ECS load in the workstream) keeps its

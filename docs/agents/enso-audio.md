@@ -17,7 +17,7 @@ ALSA/PipeWire). Nothing in the engine is OS-specific; keep it that way.
 | `Renderer` trait / `WgpuRenderer` | `AudioEngine` trait / `BlockAudioEngine` |
 | `create_mesh`, `create_material`… → `Copy` IDs | `create_node(&NodeDesc)` / `update_node` / `destroy_node` → `NodeId` |
 | `material_params` + `material_param::<T>(id, "name")` → `Param<T>` | `node_params` + `param::<T>(node, "name")` → `Param<T>` (also `node_inputs`/`node_outputs`, `input`/`output(node, "name")` → pins) |
-| `RenderWorld` (draws, `set_param`) | `AudioWorld` (`connect(from, to)`, `set_param`) |
+| `RenderDelta` (an `EcsDelta`: changed components, by entity) | `AudioWorld` (`connect(from, to)`, `set_param`) |
 | `render(target, &world)` | `submit(&world)` |
 | subrenderers private | blocks, `AudioDriver`, `enso_block` private |
 | fake in `tests/renderer_trait.rs` | fake in `tests/audio_engine_trait.rs` |
@@ -102,14 +102,20 @@ any thread ◀──StatsHandle (atomics)─────────────
   `LowPass` (TPT SVF; `cutoff`, `resonance`), `Delay` (`time`,
   `feedback`, `mix`; lines allocated in `new`), `Gain` (`db`).
 - `AudioOut`: the sink (`input`, `merge = Sum`). Expose it from the root
-  and give its input handle to `AudioDriver::new`.
+  and give its input handle to `AudioDriver::new`. It also has a
+  `should_loop` output (tag `SHOULD_LOOP`, always `true`; owner,
+  2026-12-02): the audio workstream isn't phased, and loops like any
+  workstream while a block asks. `BlockAudioEngine::in_engine` declares
+  it a compute-heavy thread (`Engine::set_heavy_thread`), so the parallel
+  pool's default size leaves a core for the sound card's callback.
 
 ## Driver and device
 
 - `AudioDriver::render(out, channels, now)`: the buffer stands for the
   `frames / rate` seconds **before** `now` (one buffer of latency, no
   jitter). It's cut into steps of ≤ `max_block`, each with its own
-  `AudioContext` window, then reads `AudioOut`'s input with
+  `AudioContext` window (but once a step left no block asking for another,
+  `Workstream::should_loop` false, it only outputs silence), then reads `AudioOut`'s input with
   `Workstream::peek` (never allocates; silence if the output is gone),
   interleaves it (stereo → first two channels, mono → mix, extra channels
   silent), and makes it speaker-safe (NaN → 0, clip ±1). Stats are atomics

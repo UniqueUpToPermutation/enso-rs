@@ -127,6 +127,9 @@ impl BlockAudioEngine {
         let mut guard = lock(&engine);
         let id = guard.add(label, workstream);
         guard.set_icon(id, "unmute").expect("just added");
+        // The sound card's callback: a compute-heavy thread of its own, so
+        // the parallel pool leaves it a core.
+        guard.set_heavy_thread(id, true).expect("just added");
         let root = guard.root::<Audio>(id).expect("just added");
         let (patch, output) = (root.patch, root.output);
         let source = guard.get(patch).expect("built").source;

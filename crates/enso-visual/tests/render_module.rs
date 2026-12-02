@@ -8,6 +8,12 @@ use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Settings,
     window::{WINDOW, WindowPort},
 };
+use enso_ecs::{Ecs, World};
+use enso_visual::{
+    MaterialId, MeshId, RenderDelta, RenderSet, RenderSceneGlobals, Transform,
+    glam::{Vec3, Vec4},
+    static_mesh::MeshDraw,
+};
 
 /// A window module whose window couldn't be opened: its startup block
 /// provides `WINDOW` but leaves it `None` (without failing itself).
@@ -87,56 +93,93 @@ fn settings_are_checked() {
     assert!(runtime.failed()[0].error.contains("vsinc"), "{:?}", runtime.failed());
 }
 
-/// A stand-in sim: takes drawn worlds back (tag `DRAWN`), counting them
-/// and keeping the last one's clear colour.
+/// A stand-in sim: takes applied deltas back (tag `DRAWN`), counting
+/// them and checking they come back emptied.
 #[derive(Ports, Default)]
 struct Sim {
     #[inbox(provides = enso_visual::runtime::DRAWN)]
-    drawn: Inbox<enso_visual::RenderWorld>,
+    drawn: Inbox<RenderDelta>,
     #[output]
     returned: Out<u32>,
-    #[output]
-    last: Out<f32>,
+    #[output(initial = true)]
+    all_cleared: Out<bool>,
 }
 
 impl Block for Sim {
     fn process(&mut self, io: &Io) {
-        for world in io.receive(self.drawn) {
+        for delta in io.receive(self.drawn) {
             *io.write(self.returned) += 1;
-            *io.write(self.last) = world.clear_color.x;
+            *io.write(self.all_cleared) &= delta.is_empty();
         }
     }
 }
 
 #[test]
-fn the_render_workstream_takes_worlds_by_tag_and_hands_them_back() {
-    use enso_visual::runtime::{Render, WORLD, workstream};
+fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
+    use enso_visual::runtime::{FRAME_DELTA, Render, workstream_with};
+    let scene = Ecs::new();
     let mut engine = Engine::new();
-    let render = engine.add("render", workstream().unwrap());
+    let render = engine.add("render", workstream_with(&scene).unwrap());
     let sim = engine.add("sim", Workstream::build(Sim::default()).unwrap());
     engine.check_tags().unwrap();
     assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
 
-    let world = engine.work::<Render>(render).unwrap().world;
+    // The Parallel block reads the scene through query pins, fed by ECS load.
+    let meshes = engine.parallel::<Render>(render).unwrap().meshes;
+    let globals = engine.parallel::<Render>(render).unwrap().globals;
     let sim_root = engine.root::<Sim>(sim).unwrap();
-    let (returned, last) = (sim_root.returned, sim_root.last);
-    let shade = |x: f32| {
-        let mut w = enso_visual::RenderWorld::default();
-        w.clear_color.x = x;
-        w
+    let (returned, all_cleared) = (sim_root.returned, sim_root.all_cleared);
+    let sender = engine.sender_tag(FRAME_DELTA).unwrap();
+
+    // The sim's scene, in a world of its own; deltas say what changed.
+    let mut sim_world = World::new();
+    let root = sim_world.spawn();
+    sim_world.insert(root, RenderSceneGlobals { clear_color: Vec4::new(0.25, 0.0, 0.0, 1.0), ..Default::default() });
+    let (a, b) = (sim_world.spawn(), sim_world.spawn());
+    let draw = MeshDraw::new(MeshId::next(), MaterialId::next());
+    sim_world.insert(a, draw);
+    sim_world.insert(b, draw);
+    let collect = |world: &mut World| {
+        let mut delta = RenderDelta::new();
+        world.collect(&mut delta);
+        delta
     };
-    let sender = engine.sender_tag(WORLD).unwrap();
 
-    // Stepped here only once there's mail: its Begin would park otherwise.
-    sender.send(shade(0.25));
+    // The first step doesn't wait: one (empty) frame, even without a sim.
     engine.step_all();
-    assert_eq!(engine.workstream(render).unwrap().read(world).unwrap().as_ref().unwrap().clear_color.x, 0.25);
-    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 0);
+    assert_eq!(engine.workstream(render).unwrap().read(meshes).unwrap().len(), 0);
+    // After that, stepped here only once there's mail: its Begin would park.
+    sender.send(collect(&mut sim_world));
+    engine.step_all();
+    let render_globals = |engine: &Engine| {
+        let globals = engine.workstream(render).unwrap().read(globals).unwrap();
+        globals.view().iter().next().map(|(_, (g, _))| *g).unwrap()
+    };
+    assert_eq!(render_globals(&engine).clear_color.x, 0.25);
+    assert_eq!(engine.workstream(render).unwrap().read(meshes).unwrap().len(), 2);
+    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 0, "the newest delta is held");
 
-    // A newer world replaces it; the old one goes back to the sim.
-    sender.send(shade(0.5));
-    engine.step_all();
-    assert_eq!(engine.workstream(render).unwrap().read(world).unwrap().as_ref().unwrap().clear_color.x, 0.5);
-    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 1);
-    assert_eq!(*engine.workstream(sim).unwrap().read(last).unwrap(), 0.25);
+    // Two deltas before the next frame: both apply, in order (none may be
+    // skipped: each holds changes the other doesn't).
+    sim_world.insert(a, Transform::from_translation(Vec3::X));
+    sim_world.get_mut::<RenderSceneGlobals>(root).unwrap().time = 1.0;
+    let moved = collect(&mut sim_world);
+    sim_world.despawn(b);
+    sim_world.get_mut::<RenderSceneGlobals>(root).unwrap().time = 2.0;
+    let gone = collect(&mut sim_world);
+    assert!(moved.changes::<RenderSceneGlobals>().is_some_and(|c| c.len() == 1));
+    sender.send(moved);
+    sender.send(gone);
+    engine.step_all(); // render steps first, so the sim collects what came back in the same step
+    {
+        let world = scene.world();
+        let a_here = world.mirrored::<RenderSet>(a).unwrap();
+        assert_eq!(world.get::<Transform>(a_here).unwrap().translation, Vec3::X);
+        assert_eq!(world.mirrored::<RenderSet>(b), None);
+    }
+    assert_eq!(render_globals(&engine).time, 2.0);
+    assert_eq!(render_globals(&engine).clear_color.x, 0.25, "kept: no later delta changed it");
+    assert_eq!(engine.workstream(render).unwrap().read(meshes).unwrap().len(), 1);
+    assert_eq!(*engine.workstream(sim).unwrap().read(returned).unwrap(), 2);
+    assert!(*engine.workstream(sim).unwrap().read(all_cleared).unwrap());
 }

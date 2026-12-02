@@ -34,7 +34,7 @@ impl Module for TickerModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
         let id = cx.add_paced(cx.name(), Ticker::default(), self.rate)?;
         let mut engine = cx.engine();
-        let ticks = engine.work::<Ticker>(id)?.ticks;
+        let ticks = engine.parallel::<Ticker>(id)?.ticks;
         *self.listener.lock().unwrap() = Some(engine.listen(ticks, Delivery::Queue(10_000))?);
         Ok(())
     }
@@ -104,22 +104,17 @@ fn scheduled_workstreams_step_on_their_own_threads() {
 }
 
 #[test]
-fn workstream_threads_share_one_work_pool() {
+fn workers_size_the_parallel_pool_or_are_ignored_once_it_runs() {
+    // Rayon's pool is the process's: the first engine to start sizes it;
+    // another engine (here: another test) asking for a different size is
+    // only warned. Either way, startup succeeds.
     let listener = Listener::default();
     let mut config = project(&[("clock", "ticker", "rate = 200.0")]).engine().clone();
     config.workers = Some(3);
     let project = Project::in_memory(std::env::temp_dir(), "test", config);
     let mut runtime = Runtime::start(project, &registry(&listener));
-    assert!(runtime.pool().is_none(), "made at startup");
     assert!(runtime.startup());
-    assert_eq!(runtime.pool().map(|p| p.threads()), Some(3));
-}
-
-#[test]
-fn without_workstream_threads_there_is_no_pool() {
-    let mut runtime = Runtime::start(project(&[]), &registry(&Listener::default()));
-    assert!(runtime.startup());
-    assert!(runtime.pool().is_none());
+    assert!(enso_block::parallel_threads() >= 1);
 }
 
 /// Asks for an ECS in code: a paced workstream with one, and a first
@@ -146,7 +141,7 @@ fn a_module_can_ask_for_an_ecs_in_code() {
         ws.blocks.iter().map(|b| b.path.clone()).collect()
     };
     let with = paths("world");
-    assert!(with.iter().any(|p| p == "begin/ecs load") && with.iter().any(|p| p == "end/ecs store"), "{with:?}");
+    assert!(with.iter().any(|p| p == "parallel/ecs load") && with.iter().any(|p| p == "parallel/ecs store"), "{with:?}");
     let without = paths("clock");
     assert!(!without.iter().any(|p| p.contains("ecs")), "{without:?}");
 }

@@ -1,8 +1,9 @@
 //! Resource identifiers.
 //!
 //! IDs are plain `Copy` values with no GPU handles inside, so a
-//! [`RenderWorld`](crate::RenderWorld) that refers to them can be built on
-//! any thread, stored in ECS components, or (later) serialised in a preset.
+//! scene component that refers to them can live in any thread's ECS, be
+//! sent in a [`RenderDelta`](crate::RenderDelta), or (later) be serialised in
+//! a preset.
 //!
 //! IDs are never reused, so an ID whose resource was destroyed simply stops
 //! drawing; it can never accidentally point at a newer resource.

@@ -1,6 +1,6 @@
 [package]
 name = "enso-sim"
-description = "The simulation workstream for enso: steps the world and mails a RenderWorld to the renderer each frame."
+description = "The simulation workstream for enso: steps the world (an ECS) and mails what changed in its scene to the renderer each frame."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -8,8 +8,10 @@ license.workspace = true
 [dependencies]
 # The sim is a workstream of blocks (Begin, Work, End).
 enso-block.workspace = true
+# The sim's world; ECS store makes the deltas it sends.
+enso-ecs.workspace = true
 enso-engine.workspace = true
-# RenderWorld and the render workstream's tags (WORLD, DRAWN). enso-engine
+# The scene's components (RenderSet) and the render workstream's tags (FRAME_DELTA, DRAWN). enso-engine
 # can't host this module: enso-visual already depends on it.
 enso-visual.workspace = true
 glam.workspace = true

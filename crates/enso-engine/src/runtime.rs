@@ -7,15 +7,15 @@
 //!
 //! ```text
 //!  start:  create → configure → start modules → build startup/shutdown workstreams
-//!  run:    startup (entry thread) ──ok──▶ work pool + threads ─▶ main loop ─┐
+//!  run:    startup (entry thread) ──ok──▶ threads ─▶ main loop ───────────┐
 //!            │ any failure                                     │
 //!            └──────────────────────────────▶ halt + join threads ─▶ shutdown ─▶ stop modules
 //! ```
 //!
-//! Every workstream thread runs its Begin and End phases itself and hands
-//! its Work phase to one [`WorkPool`] they all share (`[engine] workers`
-//! threads; blocks.md §3a). Audio isn't a runtime thread and never uses
-//! it.
+//! Every workstream thread runs its Begin and End phases itself; their
+//! Parallel phases run on one pool they all share, rayon's global one
+//! (enso-block does it, nothing to turn on; `[engine] workers` sizes it;
+//! blocks.md §3a). Audio is real-time and never uses it.
 
 use std::{
     collections::HashMap,
@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, WorkPool, Workstream};
+use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, Workstream};
 use enso_core::Clock;
 use enso_vscode::{ClientOptions, RemoteClient};
 
@@ -129,8 +129,6 @@ pub struct Runtime {
     shutdown: Option<Workstream>,
     stage: Stage,
     workers: Vec<Worker>,
-    /// Runs every workstream thread's Work phase (made at startup).
-    pool: Option<WorkPool>,
     /// Tells the workstream threads to finish (set at shutdown).
     halt: Arc<AtomicBool>,
     /// Ends `run`.
@@ -163,7 +161,6 @@ impl Runtime {
             shutdown: None,
             stage: Stage::Ready,
             workers: Vec::new(),
-            pool: None,
             halt: Arc::new(AtomicBool::new(false)),
             stop: StopHandle::default(),
             published: None,
@@ -292,23 +289,25 @@ impl Runtime {
             return false;
         }
 
-        if !self.scheduled.is_empty() {
-            let threads = self.project.engine().workers.unwrap_or_else(WorkPool::default_threads);
-            match WorkPool::new(threads) {
-                Ok(pool) => self.pool = Some(pool),
-                Err(err) => self.fail("engine", "start", err),
+        // Size the Parallel phases' pool: `[engine] workers`, or every
+        // thread the machine runs at once less one per workstream with a
+        // compute-heavy thread of its own (audio). Only the first engine of
+        // a process can; later ones share the pool as it is.
+        let workers = self.project.engine().workers;
+        let threads = workers.unwrap_or_else(|| enso_block::default_parallel_threads(lock(&self.engine).heavy_threads()));
+        if let Err(why) = enso_block::configure_parallel_pool(Some(threads)) {
+            match workers {
+                Some(threads) => log::warn!("engine.workers = {threads} ignored: {why}"),
+                None => log::debug!("parallel pool not sized ({threads} wanted): {why}"),
             }
         }
         for s in std::mem::take(&mut self.scheduled) {
-            let Some(mut workstream) = lock(&self.engine).take(s.id) else {
+            let Some(workstream) = lock(&self.engine).take(s.id) else {
                 let error = format!("workstream {:?} was taken out of the engine before it could start", s.label);
                 self.fail(&s.module, "start", error);
                 continue;
             };
             let Schedule::Thread = s.schedule;
-            if let Some(pool) = &self.pool {
-                workstream.use_pool(pool);
-            }
             let name = format!("enso:{}/{}", s.module, s.label);
             let halt = self.halt.clone();
             let interrupter = workstream.interrupter();
@@ -323,12 +322,12 @@ impl Runtime {
         }
         self.stage = Stage::Running;
         log::info!(
-            "{}: {} module(s) running, {} workstream thread(s): {}; {} work pool thread(s)",
+            "{}: {} module(s) running, {} workstream thread(s): {}; {} parallel pool thread(s)",
             self.project.name(),
             self.modules.len(),
             self.workers.len(),
             self.workers.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", "),
-            self.pool.as_ref().map_or(0, WorkPool::threads),
+            enso_block::parallel_threads(),
         );
         true
     }
@@ -412,11 +411,6 @@ impl Runtime {
             instance.module.stop();
         }
         lock(&self.engine).collect_garbage();
-    }
-
-    /// The pool running the workstream threads' Work phases (once started).
-    pub fn pool(&self) -> Option<&WorkPool> {
-        self.pool.as_ref()
     }
 
     /// Whether every workstream thread has finished (their End phases

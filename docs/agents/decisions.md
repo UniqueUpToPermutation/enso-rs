@@ -634,6 +634,101 @@ Agent's choices, accepted with the plan:
   `Configure::add_paced_with_ecs` for the paced case.
 - Open: an ECS on a real-time workstream isn't rejected yet.
 
+**2026-12-02: `RenderWorld` → `RenderFrameDelta`; the render scene in
+the render workstream's ECS.** (Owner: rename `RenderWorld` to
+`RenderFrameDelta`, carrying only the differences from the last frame;
+the render workstream stores its state in its ECS; the renderer blocks
+query the ECS. This replaces R7 of design/render-delta.md, "internal to
+the renderer", and decision 27's "the sim mails a whole world".)
+Agent's choices (first slice; details in render-delta.md *Built so far*):
+- **All render state in the ECS**, the key map and scene-wide values
+  included (on a root entity), so a rebuilt workstream sharing the ECS
+  loses nothing. `RenderScene` wraps it; `apply` writes directly (Begin
+  runs alone, before ECS load), no staging.
+- **The renderer draws a `Scene` of queries**, so the same
+  `WgpuRenderer` works in the workstream (`Render`'s query pins, fed by
+  ECS load) and outside it (examples, golden tests: `SceneQueries`
+  refreshed by hand, via the new `Query::refresh_from`).
+- **The render Begin applies every delta in order** (`ApplyDeltas`,
+  replacing `AwaitMail`'s newest-only) and still holds the newest one
+  until the next comes: the sim's pacing and pool size stay as they were.
+  The inbox holds 64; the sim's `deltas` (renamed from `worlds`, which
+  stays as an alias) must be below it.
+- **Changes are ordered lists, the later write wins** (like `Store<T>`);
+  despawns apply last. Transforms are their own component (the draws lost
+  theirs), so a moving object sends only its transform. Material
+  parameters now persist until changed.
+- **Deferred** (not dropped): resources in deltas (R5), ECS change
+  tracking in the sim (R3), retained per-object GPU state (R6),
+  `RENDER_ERRORS` (R9). Golden images unchanged.
+
+**2026-12-02: ECS load and store in Work; `RenderFrameDelta` → generic
+`EcsDelta`.** (Owner: move ECS load and ECS store into the Work phase,
+since either can be heavy, and applying deltas with them; replace
+`RenderFrameDelta` with a renderer-agnostic `EcsDelta` encoding what
+changed in the ECS, for watched sets of components, output by ECS store,
+reusable by audio; ECS load gets an input for `EcsDelta`s, applied before
+the queries. design/ecs.md E9–E11, render-delta.md R11–R13.)
+Agent's choices:
+- **`EcsWork<W>` wraps the Work block** with ECS load and store as late
+  children. Load is ordered before query readers by its links; store
+  after every query reader and after load by **order edges**, new in
+  enso-block (`Registrar::order`, `run_after_late`): ordering with no
+  data, which the pooled Work plan respects. Blocks not touching the ECS
+  run alongside. Store registers before load (it must see the query pins
+  unlinked). `Unlinked::phase` lets them pick pins by phase.
+  `Workstream::work::<W>()` now finds `W` inside the wrapper.
+- **One pin type, two directions:** an unlinked `In<EcsDelta<S>>` (Work,
+  End) gets ECS store's changes; an unlinked `Out<EcsDelta<S>>` (Begin,
+  Work) is applied by ECS load (`Drain`, so several writers append).
+- **Change tracking lives in the `World`** (`watch`, `collect`), so
+  direct changes (setup, examples) count too; a new watch's first delta
+  holds everything. Values are cloned as they are when collected.
+  Receivers map the sender's entities in a map kept in their world
+  (`apply_delta`, `mirrored`): a rebuild keeps it. `RenderKey` is gone.
+- **The sim got its ECS** (holding the scene: `RenderSet` components; a
+  scene entity with `RenderSceneGlobals` + `MaterialValues`); `SimWork` sets
+  the time. `Publish` hands store an emptied delta with the new
+  `Io::replace`, so deltas still circulate without allocating (but for
+  components owning memory, cloned when they change).
+- **No startup delta** (owner, later the same day): the render Begin
+  doesn't wait on its first step, so `OpenGpu` no longer mails an empty
+  delta to wake it, and the sim no longer drops the extra delta that
+  came back (`deltas` may now be up to `DELTA_CAPACITY`).
+- **Instance values are a component sent whole** (`InstanceValues::set`
+  merges on the sim side); material values a component on the scene
+  entity. Golden images unchanged.
+
+**2026-12-02: the Work phase is the Parallel phase; any block can ask
+to loop; the pool is always used.** (Owner: rename the Work phase to the
+Parallel phase; a workstream loops while any block's `should_loop` output
+is true, so audio and ui get one; the content workstream isn't phased; a
+workstream uses rayon for its parallel section automatically, without a
+flag.)
+- **Renamed:** `Phase::Parallel` (`parallel` on the wire and in paths),
+  `Phased { begin, parallel, end }`, `LateScope::Parallel`,
+  `Workstream::parallel::<P>()` / `Engine::parallel::<P>(id)`,
+  `EcsParallel<W>`, the graph's "Parallel" band. Block types keep their
+  names (`SimWork`).
+- **Looping:** `Layout::should_loop` lists every `bool` output tagged
+  `SHOULD_LOOP`, anywhere; `should_loop()` is any of them true (several
+  are fine now: `SeveralShouldLoop` is gone). `AudioOut` and `Ui` have
+  one (always true); the audio driver outputs silence and the winit loop
+  stops stepping once nothing asks.
+- **Content** is one unphased tree: `Content::paced(Every)` adds the
+  pacer as its first child, and its `should_loop` is true while paced.
+  `add_paced` (and the ECS variant) stay phased.
+- **The pool:** rayon's global pool, from `Workstream::step` whenever a
+  phased, non-real-time workstream's Parallel phase has more than one
+  block with ports. `WorkPool` and `use_pool` are gone.
+  `[engine] workers` only sizes the pool (`configure_parallel_pool`),
+  and only the first engine of a process can; later ones get a warning.
+- **Default pool size** (owner, later the same day): without
+  `workers`, the threads the machine runs at once less one per workstream
+  that declares a **compute-heavy thread of its own**
+  (`Engine::set_heavy_thread`, like `set_icon`; only audio does, for the
+  sound card's callback). At least 1.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox
@@ -643,7 +738,7 @@ Agent's choices, accepted with the plan:
   project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).
 - Map shader error line numbers back to the user's file.
-- Move `RenderWorld` + ID types into `enso-core`.
+- Move the scene's components (`RenderSet`) + ID types into `enso-core`.
 - Render-to-texture / full-screen effect subrenderer (feedback trails).
 - Scene level: `world.scene` (ambient, fog), keyed lights in a storage
   buffer, optional `lighting.wgsl` helpers; a `struct Scene` for global knobs.

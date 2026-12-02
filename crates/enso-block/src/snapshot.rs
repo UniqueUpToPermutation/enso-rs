@@ -6,7 +6,7 @@
 //! touches them. It describes structure only (blocks, interfaces, links,
 //! execution order), not live values.
 //!
-//! Like `RenderWorld`, it's plain data: IDs, strings, numbers. No handles,
+//! Like a `RenderDelta`, it's plain data: IDs, strings, numbers. No handles,
 //! no `Arc`s, so it can be cloned, compared, and sent anywhere.
 
 use std::collections::HashMap;
@@ -71,7 +71,7 @@ pub struct BlockSnapshot {
     /// Position in the workstream's execution order (0 runs first).
     pub order: usize,
     /// In a phased workstream (design §3a): the phase this block belongs
-    /// to (`None` for the root, and without phases). The Begin, Work and
+    /// to (`None` for the root, and without phases). The Begin, Parallel and
     /// End blocks are the root's children with a phase.
     pub phase: Option<Phase>,
     /// The interfaces this block declares itself (not its children's),

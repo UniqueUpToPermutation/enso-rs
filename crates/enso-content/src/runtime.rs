@@ -3,10 +3,16 @@
 //! the `content` engine module that adds it.
 //!
 //! ```text
-//! content  Content          the workstream's root
+//! content  Content          the workstream's root (no phases); should_loop
+//! ├─ pace     Every           sleeps until the next step (`rate` a second)
 //! ├─ texture  Load<texture>   requests: LoadRequest ──▶ loaded: Loaded<Texture>
 //! └─ ...      one per importer
 //! ```
+//!
+//! **Not phased:** there's nothing to run in parallel, so it's one block
+//! tree, run in order on its thread: the pacer first (it has no inputs and
+//! is registered first), then the loaders. It loops for as long as its
+//! `should_loop` output says (always, while paced).
 //!
 //! ```toml
 //! [modules.content]
@@ -17,8 +23,8 @@
 
 use std::{any::Any, collections::BTreeMap, path::PathBuf};
 
-use enso_block::{Block, Child, Engine, Inbox, Outbox, Ports, Registrar, Spec};
-use enso_engine::{Configure, Module, ModuleError, Registry};
+use enso_block::{Block, Child, Engine, Inbox, Out, Outbox, Ports, Registrar, SHOULD_LOOP, Spec};
+use enso_engine::{Configure, Every, Module, ModuleError, Registry, Schedule};
 use serde::Deserialize;
 
 use crate::{BuildOptions, Importer, Importers, Load, LoadRequest, Loaded, build};
@@ -31,25 +37,43 @@ pub fn register(registry: &mut Registry) {
     registry.add("content", |settings| Ok(Box::new(ContentModule::new(settings.parse()?, Importers::builtin()))));
 }
 
-/// The `content` workstream's root: a [`Load`] child per importer.
+/// The `content` workstream's root (not phased): a pacer (if
+/// [`paced`](Self::paced)), then a [`Load`] child per importer.
 #[derive(Ports)]
 pub struct Content {
     out: PathBuf,
     importers: Importers,
     /// Importer kind → its `Child<Load<I>>`, typed away (see [`find`]).
     loaders: BTreeMap<&'static str, Box<dyn Any + Send>>,
+    pace: Option<Every>,
+    /// Asks for another step while paced: the module's thread steps it
+    /// until the engine shuts down. Unpaced (stepped by hand), `false`.
+    #[output(initial = self.pace.is_some(), provides = SHOULD_LOOP)]
+    pub should_loop: Out<bool>,
 }
 
 impl Content {
     /// Loads from `out` (the content output folder), one loader per
-    /// importer.
+    /// importer. Unpaced: step it yourself (tests).
     pub fn new(out: impl Into<PathBuf>, importers: Importers) -> Self {
-        Self { out: out.into(), importers, loaders: BTreeMap::new() }
+        Self { out: out.into(), importers, loaders: BTreeMap::new(), pace: None, should_loop: Out::default() }
+    }
+
+    /// Paced by `every` (a step at a time), and looping: for a thread of
+    /// its own.
+    pub fn paced(mut self, every: Every) -> Self {
+        self.pace = Some(every);
+        self
     }
 }
 
 impl Block for Content {
     fn register(&mut self, r: &mut Registrar) {
+        // First: with no inputs, it runs first, so each step waits for its
+        // tick before serving requests.
+        if let Some(every) = self.pace.take() {
+            r.child("pace", every);
+        }
         for importer in &self.importers.list {
             let child = importer.add_load(r, self.out.clone());
             self.loaders.insert(importer.kind(), child);
@@ -74,9 +98,7 @@ pub struct Loader<A> {
 /// holds the workstream then).
 pub fn find<I: Importer>(engine: &Engine) -> Option<Loader<I::Asset>> {
     engine.workstreams().find_map(|(id, _)| {
-        // The Work phase of the module's workstream, or the root of one
-        // built by hand (tests).
-        let root = engine.work::<Content>(id).or_else(|_| engine.root::<Content>(id)).ok()?;
+        let root = engine.root::<Content>(id).ok()?;
         let child = root.loaders.get(I::KIND)?.downcast_ref::<Child<Load<I>>>()?;
         let loader = engine.get(*child).ok()?;
         Some(Loader { requests: loader.requests, loaded: loader.loaded })
@@ -137,7 +159,9 @@ impl Module for ContentModule {
                 Err(err) => log::error!("content: build failed: {err}"),
             }
         }
-        let id = cx.add_paced(WORKSTREAM, Content::new(out, self.importers.clone()), self.settings.rate)?;
+        let every = Every::new(self.settings.rate, cx.clock()).map_err(|err| format!("content: {err}"))?;
+        let root = Content::new(out, self.importers.clone()).paced(every);
+        let id = cx.add_workstream(WORKSTREAM, enso_block::Workstream::build(root)?, Schedule::Thread)?;
         cx.engine().set_icon(id, "library")?;
         Ok(())
     }

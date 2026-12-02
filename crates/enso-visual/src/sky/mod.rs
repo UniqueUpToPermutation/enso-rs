@@ -5,8 +5,8 @@
 //! fragment shader the view direction for each pixel. Skies use ordinary
 //! materials: create one from a [`SkyShaderId`](crate::SkyShaderId), set its
 //! `struct Material` knobs with
-//! [`RenderWorld::set_param`](crate::RenderWorld::set_param), and show it
-//! with `world.sky = Some(material)`.
+//! [`MaterialValues::set`](crate::MaterialValues::set), and show it with
+//! [`RenderSceneGlobals::sky`](crate::RenderSceneGlobals::sky)` = Some(material)`.
 
 mod renderer;
 

@@ -23,7 +23,7 @@ use crate::{
     merge::{ClearFn, DrainFn, MergeFn},
 };
 
-/// A port's value: shared by the threads of a pooled Work phase, so it
+/// A port's value: shared by the threads of a pooled Parallel phase, so it
 /// must be `Sync` as well as `Send` (two blocks may read it at once).
 pub(crate) type Value = Box<dyn Any + Send + Sync>;
 
@@ -109,10 +109,10 @@ pub(crate) struct Layout {
     /// Requests nothing in the tree answered (ports keep their defaults;
     /// mailbox ends may still be answered by an engine).
     pub unresolved: Vec<u32>,
-    /// The Begin, Work and End blocks, if the root is `Phased`.
+    /// The Begin, Parallel and End blocks, if the root is `Phased`.
     pub phases: Option<[u32; 3]>,
-    /// The End phase's output tagged `SHOULD_LOOP`, if any.
-    pub should_loop: Option<u32>,
+    /// The outputs tagged `SHOULD_LOOP` (any phase).
+    pub should_loop: Vec<u32>,
 }
 
 impl Layout {
@@ -222,26 +222,26 @@ pub(crate) struct Graph {
     /// Per port (inboxes): messages this step may still take.
     pub budget: Vec<AtomicUsize>,
     pub inboxes: Vec<u32>,
-    /// How the Work phase runs on a pool (phased workstreams only).
-    pub work: Option<WorkPlan>,
+    /// How the Parallel phase runs on a pool (phased workstreams only).
+    pub parallel: Option<ParallelPlan>,
     pub layout: Arc<Layout>,
 }
 
-/// The Work phase as a dependency graph, for a thread pool (design §3a):
-/// a block may run once every Work block it reads from has run. Begin's
+/// The Parallel phase as a dependency graph, for a thread pool (design §3a):
+/// a block may run once every Parallel block it reads from has run. Begin's
 /// blocks have all run by then, and End's wait for the whole phase.
-pub(crate) struct WorkPlan {
-    /// Work blocks run at `order[start..end]` (the phases are contiguous
+pub(crate) struct ParallelPlan {
+    /// Parallel blocks run at `order[start..end]` (the phases are contiguous
     /// in the execution order).
     pub start: usize,
     pub end: usize,
-    /// The Work blocks (block indices), in execution order.
+    /// The Parallel blocks (block indices), in execution order.
     pub blocks: Vec<u32>,
-    /// Per entry of `blocks`: how many other Work blocks it reads from.
+    /// Per entry of `blocks`: how many other Parallel blocks it reads from.
     pub deps: Vec<u32>,
     /// Per entry: the entries that read from it.
     pub dependents: Vec<Vec<u32>>,
-    /// Whether the pool is worth it: more than one Work block has ports
+    /// Whether the pool is worth it: more than one Parallel block has ports
     /// (composites have none; they only link). With one, the hand-off
     /// would only add latency, so the phase runs on the workstream's
     /// thread.
@@ -362,8 +362,8 @@ pub(crate) fn compile(
         }
     }
 
-    let work = work_plan(&build, &phase, &order);
-    let should_loop = should_loop_port(&build)?;
+    let parallel = parallel_plan(&build, &phase, &order);
+    let should_loop = should_loop_ports(&build);
     let interfaces = std::mem::take(&mut build.block_mut(root_index).dictionary);
     let mut exposed = vec![false; port_count];
     for interface in &interfaces {
@@ -446,7 +446,7 @@ pub(crate) fn compile(
         mailbox,
         budget: (0..port_count).map(|_| AtomicUsize::new(0)).collect(),
         inboxes,
-        work,
+        parallel,
         layout: Arc::new(layout),
     };
     Ok((graph, targets))
@@ -492,20 +492,22 @@ fn check_takes(build: &Build) -> Result<(), BuildError> {
     Ok(())
 }
 
-/// The Work phase's plan (see [`WorkPlan`]), if the workstream has phases.
-fn work_plan(build: &Build, phase: &HashMap<u32, Phase>, order: &[u32]) -> Option<WorkPlan> {
+/// The Parallel phase's plan (see [`ParallelPlan`]), if the workstream has phases.
+fn parallel_plan(build: &Build, phase: &HashMap<u32, Phase>, order: &[u32]) -> Option<ParallelPlan> {
     build.phases?;
-    let is_work = |b: &u32| phase.get(b) == Some(&Phase::Work);
-    let start = order.iter().position(is_work)?;
-    let end = start + order[start..].iter().take_while(|b| is_work(b)).count();
-    debug_assert!(!order[end..].iter().any(is_work), "the Work phase is contiguous in the execution order");
+    let is_parallel = |b: &u32| phase.get(b) == Some(&Phase::Parallel);
+    let start = order.iter().position(is_parallel)?;
+    let end = start + order[start..].iter().take_while(|b| is_parallel(b)).count();
+    debug_assert!(!order[end..].iter().any(is_parallel), "the Parallel phase is contiguous in the execution order");
     let blocks = order[start..end].to_vec();
     let entry: HashMap<u32, u32> = blocks.iter().enumerate().map(|(i, &b)| (b, i as u32)).collect();
 
     let mut edges: Vec<(u32, u32)> = build
         .links
         .iter()
-        .filter_map(|&(from, to)| Some((*entry.get(&build.port(from).owner)?, *entry.get(&build.port(to).owner)?)))
+        .map(|&(from, to)| (build.port(from).owner, build.port(to).owner))
+        .chain(build.order_edges.iter().copied())
+        .filter_map(|(from, to)| Some((*entry.get(&from)?, *entry.get(&to)?)))
         .filter(|(from, to)| from != to)
         .collect();
     edges.sort_unstable();
@@ -517,7 +519,7 @@ fn work_plan(build: &Build, phase: &HashMap<u32, Phase>, order: &[u32]) -> Optio
         dependents[from as usize].push(to);
     }
     let with_ports = blocks.iter().filter(|&&b| !build.block(b).ports.is_empty()).count();
-    Some(WorkPlan {
+    Some(ParallelPlan {
         start,
         end,
         remaining: deps.iter().map(|&d| AtomicU32::new(d)).collect(),
@@ -530,7 +532,7 @@ fn work_plan(build: &Build, phase: &HashMap<u32, Phase>, order: &[u32]) -> Optio
 }
 
 /// Each block's phase, in a phased workstream: everything under the
-/// Begin, Work or End block. (The root has none.)
+/// Begin, Parallel or End block. (The root has none.)
 fn phases_of(build: &Build) -> HashMap<u32, Phase> {
     let mut result = HashMap::new();
     let Some(phases) = build.phases else { return result };
@@ -544,38 +546,27 @@ fn phases_of(build: &Build) -> HashMap<u32, Phase> {
     result
 }
 
-/// The End phase's output tagged `SHOULD_LOOP` (in End's dictionary: its
-/// own, or floated up from inside it). Several are an error.
-fn should_loop_port(build: &Build) -> Result<Option<u32>, BuildError> {
-    let Some([_, _, end]) = build.phases else { return Ok(None) };
-    let mut found: Vec<u32> = build
-        .block(end)
-        .dictionary
-        .iter()
-        .map(|i| i.port)
-        .filter(|&p| {
-            let p = build.port(p);
+/// Every `bool` output tagged `SHOULD_LOOP`, anywhere in the tree: the
+/// workstream steps again if any is `true` (decision 29, owner 2026-12-02).
+fn should_loop_ports(build: &Build) -> Vec<u32> {
+    build
+        .live_ports()
+        .filter(|(_, p)| {
             p.kind == InterfaceKind::Out
                 && p.provides.is_some_and(|t| t.id == SHOULD_LOOP.id())
                 && p.type_id == std::any::TypeId::of::<bool>()
         })
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    match found.as_slice() {
-        [] => Ok(None),
-        &[port] => Ok(Some(port)),
-        many => Err(BuildError::SeveralShouldLoop(many.iter().map(|&p| build.port_path(p)).collect())),
-    }
+        .map(|(port, _)| port)
+        .collect()
 }
 
 /// Topological order of all blocks: a block runs after every block whose
-/// outputs it reads. Kahn's algorithm, taking blocks in registration order
+/// outputs it reads, and after any it was ordered after (`order_edges`). Kahn's algorithm, taking blocks in registration order
 /// whenever there's a choice, so the order is deterministic. (Mail links
 /// don't order anything: messages arrive by the next step.)
 ///
 /// With phases, the choice goes to the earliest phase first, so every
-/// Begin block runs before every Work block, and those before End's. A
+/// Begin block runs before every Parallel block, and those before End's. A
 /// port link from a later phase back to an earlier one is an error.
 fn execution_order(build: &Build, phase: &HashMap<u32, Phase>) -> Result<Vec<u32>, BuildError> {
     let order = &build.order;
@@ -594,7 +585,23 @@ fn execution_order(build: &Build, phase: &HashMap<u32, Phase>) -> Result<Vec<u32
             });
         }
     }
-    let edges: Vec<(usize, usize)> = build.links.iter().map(|&(from, to)| (owner(from), owner(to))).collect();
+    for &(from, to) in &build.order_edges {
+        let (f, t) = (rank(position[&from]), rank(position[&to]));
+        if f > t {
+            return Err(BuildError::PhaseOrder {
+                from: build.block(from).path.clone(),
+                to: build.block(to).path.clone(),
+                from_phase: f,
+                to_phase: t,
+            });
+        }
+    }
+    let edges: Vec<(usize, usize)> = build
+        .links
+        .iter()
+        .map(|&(from, to)| (owner(from), owner(to)))
+        .chain(build.order_edges.iter().map(|&(from, to)| (position[&from], position[&to])))
+        .collect();
     let mut incoming = vec![0usize; order.len()];
     for &(_, to) in &edges {
         incoming[to] += 1;

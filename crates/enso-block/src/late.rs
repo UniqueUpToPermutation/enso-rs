@@ -6,7 +6,7 @@
 //! ports from them, and links itself to them
 //! ([`Registrar::connect_late`](crate::Registrar::connect_late)). The ECS
 //! is built this way (`docs/design/ecs.md`): ECS load gets an output per
-//! unlinked query pin type in the Work phase, ECS store an input per
+//! unlinked query pin type in the Parallel phase, ECS store an input per
 //! unlinked store pin type. Nothing here knows about the ECS.
 //!
 //! A late block can't name the types it meets (`Query<(Position,
@@ -160,8 +160,9 @@ impl PortHandle for AnyPort {
 /// Where a late block looks for unlinked interfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LateScope {
-    /// The workstream's Work phase (a `Phased` root's `work` subtree).
-    Work,
+    /// The workstream's Parallel phase (a `Phased` root's `parallel`
+    /// subtree).
+    Parallel,
     /// The whole tree.
     Tree,
 }
@@ -171,6 +172,8 @@ pub enum LateScope {
 #[derive(Debug, Clone)]
 pub struct Unlinked {
     pub port: AnyPort,
+    /// The phase of the block that owns it (`None` without phases).
+    pub phase: Option<crate::Phase>,
     pub kind: InterfaceKind,
     pub type_id: TypeId,
     pub type_name: &'static str,

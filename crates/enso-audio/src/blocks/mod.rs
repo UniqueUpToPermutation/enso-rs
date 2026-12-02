@@ -14,7 +14,7 @@ pub use effects::{Delay, Gain, LowPass, Transpose};
 pub use midi::{MidiFilter, MidiSource};
 pub use synth::TestSynth;
 
-use enso_block::{Block, In, Ports};
+use enso_block::{Block, In, Out, Ports, SHOULD_LOOP};
 
 use crate::{AudioBuf, AudioConfig};
 
@@ -26,11 +26,16 @@ pub struct AudioOut {
     config: AudioConfig,
     #[input(name = "in", default = AudioBuf::new(self.config), merge = Sum)]
     pub input: In<AudioBuf>,
+    /// Asks for another step (always): the audio plays until the engine
+    /// stops it. The driver stops stepping, and outputs silence, once no
+    /// block of the workstream asks any more.
+    #[output(initial = true, provides = SHOULD_LOOP)]
+    pub should_loop: Out<bool>,
 }
 
 impl AudioOut {
     pub fn new(config: AudioConfig) -> Self {
-        Self { config, input: In::default() }
+        Self { config, input: In::default(), should_loop: Out::default() }
     }
 }
 

@@ -3,18 +3,25 @@
 //! The GPU renderer.
 //!
 //! ```text
-//!   simulation (one step per frame)        render (the same frame)
-//!   ───────────────────────────────        ───────────────────────
-//!   step N ──▶ RenderWorld ──────────────▶ Renderer::render(target, world)
-//!                                             └─ subrenderers (private), drawn in order:
-//!                                                  sky, static meshes, skinned meshes, sprites, text
+//!   simulation (one step per frame)          render (the same frame)
+//!   ───────────────────────────────          ───────────────────────
+//!   sim ECS ──▶ RenderDelta ─────────────────▶ applied to the render ECS (ECS load)
+//!   (ECS store:  (EcsDelta<RenderSet>:         Renderer::render(target, scene queries)
+//!    what changed) only what changed)
+//!                                                └─ subrenderers (private), drawn in order:
+//!                                                     sky, static meshes, skinned meshes, sprites, text
 //! ```
 //!
 //! * [`Renderer`] is the interface: resource creation (returning IDs) and
 //!   `render`. [`WgpuRenderer`] is the implementation.
-//! * **Each frame**, the application describes what to draw in a
-//!   [`RenderWorld`]: plain data, no GPU handles. It is drawn as given (no
-//!   interpolation between frames: the sim steps once per frame).
+//! * **The scene is ECS components** ([`Transform`],
+//!   [`static_mesh::MeshDraw`], ..., [`RenderSceneGlobals`]): plain data, no GPU
+//!   handles. The sim keeps them in its ECS; **each frame** it sends what
+//!   changed, a [`RenderDelta`] (a generic `enso_ecs::EcsDelta` of
+//!   [`RenderSet`]). Applied in order to the render ECS, deltas mirror
+//!   the sim's scene there; the renderer draws it from ECS queries
+//!   ([`Scene`]) as it then is (no interpolation between frames: the sim
+//!   steps once per frame).
 //! * **Shaders** are written against a subrenderer's contract, a WGSL
 //!   prelude prepended to your code (see [`static_mesh::PRELUDE`],
 //!   [`skinned_mesh::PRELUDE`], [`sky::PRELUDE`]).
@@ -22,7 +29,7 @@
 //!   textures; they are shared by both mesh subrenderers.
 //! * **Named parameters**: a shader declares `struct Material { .. }` and/or
 //!   `struct Instance { .. }`; the renderer reflects their layouts, and you
-//!   set fields by name ([`Param`]) each frame.
+//!   set fields by name ([`Param`]); they keep their values until changed.
 //! * **In an engine**, the `render` module ([`runtime`], [`register`]) adds
 //!   a `render` workstream that draws into the window module's window.
 
@@ -36,6 +43,7 @@ mod offscreen;
 mod params;
 mod renderer;
 pub mod runtime;
+mod scene;
 mod shader;
 pub mod skinned_mesh;
 pub mod sky;
@@ -45,7 +53,6 @@ mod subrenderer;
 pub mod text;
 mod texture;
 mod transform;
-mod world;
 
 // Re-exports: the crate's public API, flattened so users write
 // `enso_visual::WgpuRenderer` instead of `enso_visual::renderer::WgpuRenderer`.
@@ -63,7 +70,10 @@ pub use renderer::{DEPTH_FORMAT, RenderTarget, WgpuRenderer};
 pub use shader::{BlendMode, GLOBALS_WGSL, ShaderDesc};
 pub use texture::TextureDesc;
 pub use transform::Transform;
-pub use world::{InstanceParams, RenderWorld};
+pub use scene::{
+    GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSet, Scene, RenderSceneGlobals,
+    SceneQueries, SkinnedQuery, SpriteQuery, TextQuery, TextString,
+};
 
 /// Make the `render` module available to `config/engine.toml` (see
 /// [`runtime`]).
@@ -85,7 +95,9 @@ use text::FontDesc;
 /// * **Resources** (textures, meshes, skeletons, shaders, materials) are
 ///   created up front and referred to by `Copy` IDs. IDs are never reused:
 ///   draws referring to a destroyed resource are skipped.
-/// * **Each frame**, [`render`](Self::render) draws one [`RenderWorld`].
+/// * **Each frame**, [`render`](Self::render) draws the [`Scene`]: a
+///   scene in an ECS, read through queries, after the frame's
+///   [`RenderDelta`]s were applied to it.
 ///
 /// Code that only describes scenes (an ECS, tests) can be written against
 /// this trait (`fn setup(r: &mut impl Renderer)`) instead of a concrete
@@ -153,12 +165,12 @@ pub trait Renderer {
     // ---- named parameters ----
 
     /// The fields of the material's `struct Material` (what
-    /// [`RenderWorld::set_param`] can set), e.g. to build a control panel.
+    /// [`MaterialValues::set`] can set), e.g. to build a control panel.
     /// `None` if the material doesn't exist.
     fn material_params(&self, material: MaterialId) -> Option<&[ParamInfo]>;
 
     /// The fields of the `struct Instance` declared by the material's shader
-    /// (what [`InstanceParams::with`] can set on draws using this material).
+    /// (what [`InstanceValues::set`] can set on objects using this material).
     fn instance_params(&self, material: MaterialId) -> Option<&[ParamInfo]>;
 
     /// A handle to the `struct Material` field `name`, checked to exist
@@ -220,10 +232,11 @@ pub trait Renderer {
 
     // ---- the frame ----
 
-    /// Draw `world` into `target`, exactly as described (one sim step
-    /// per frame; nothing is interpolated). `globals.delta_time` is the
-    /// difference between this world's `time` and the last rendered one's.
-    fn render(&mut self, target: Self::Target<'_>, world: &RenderWorld);
+    /// Draw `scene` into `target`, exactly as it is (one sim step per
+    /// frame; nothing is interpolated). `globals.delta_time` is the
+    /// difference between the scene's `time` and the last rendered one's.
+    /// Objects referring to missing resources are skipped.
+    fn render(&mut self, target: Self::Target<'_>, scene: &Scene<'_>);
 }
 
 fn checked_param<T: ParamType>(fields: &[ParamInfo], name: &str) -> Result<Param<T>, RenderError> {

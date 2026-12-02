@@ -413,3 +413,18 @@ fn a_panicking_block_is_switched_off_and_counted() {
     let read = stats.read();
     assert_eq!((read.disabled_blocks, read.callbacks, read.frames), (1, 1, BUFFER as u32));
 }
+
+#[test]
+fn the_audio_workstream_declares_a_heavy_thread_and_asks_to_loop() {
+    let engine = std::sync::Arc::new(std::sync::Mutex::new(Engine::new()));
+    let _audio = crate::BlockAudioEngine::in_engine(AudioConfig::new(RATE), engine.clone(), "audio");
+    // The sound card's callback: the parallel pool leaves a core for it.
+    assert_eq!(engine.lock().unwrap().heavy_threads(), 1);
+
+    // `AudioOut` asks for another step: the driver keeps playing.
+    let config = AudioConfig::new(RATE);
+    let mut ws = Workstream::build_realtime(crate::patch::Audio::new(config, Default::default())).unwrap();
+    let context = AudioContext { sample_rate: RATE as f32, frames: 64, start: Timestamp::ZERO, end: Timestamp::ZERO + frames(64) };
+    ws.step_with(&context);
+    assert!(ws.should_loop());
+}

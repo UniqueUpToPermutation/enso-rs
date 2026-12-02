@@ -94,7 +94,7 @@ pub struct BlockNode {
     /// Position in execution order (0 runs first).
     pub order: usize,
     pub interfaces: Vec<InterfaceNode>,
-    /// In a workstream with phases: `begin`, `work` or `end`, for every
+    /// In a workstream with phases: `begin`, `parallel` or `end`, for every
     /// block in that phase (the root's children with a phase are the
     /// phases themselves). Missing without phases, and from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]

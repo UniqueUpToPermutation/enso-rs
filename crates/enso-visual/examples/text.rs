@@ -10,9 +10,10 @@
 
 mod common;
 
-use common::{Example, Setup, hue};
+use common::{Example, Setup, Sim, hue};
+use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, FontId, MaterialDesc, MaterialId, Param, RenderWorld, Renderer, Transform,
+    BlendMode, Camera, InstanceValues, MaterialDesc, Param, Renderer, TextString, Transform,
     glam::{Quat, Vec3, Vec4},
     text::{FontDesc, TextAlign, TextDraw},
 };
@@ -26,13 +27,11 @@ const FONT: &[u8] = include_bytes!("fonts/NotoSans-Regular.ttf");
 const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 struct TextExample {
-    font: FontId,
-    sky: MaterialId,
-    /// Big text: thick outline, waving letters.
-    title: MaterialId,
-    /// Small text: thin outline, no wave.
-    small: MaterialId,
+    /// The `struct Instance` field that lights a note name.
     energy: Param<f32>,
+    /// The note names' entities. Made after the subtitle: they share its
+    /// (blended) material, and blended text draws in the order it was made.
+    notes: Vec<Entity>,
 }
 
 impl Example for TextExample {
@@ -45,6 +44,7 @@ impl Example for TextExample {
 
         let atlas = enso_content::font::build_atlas(FONT, &Default::default()).unwrap();
         let font = renderer.create_font(&FontDesc::new("Noto Sans", &atlas)).unwrap();
+        // Big text: thick outline, waving letters.
         let title = renderer
             .create_material(
                 &MaterialDesc::new(text_shader)
@@ -53,6 +53,7 @@ impl Example for TextExample {
                     .with_param("wave", 0.12f32),
             )
             .unwrap();
+        // Small text: thin outline, no wave.
         let small = renderer
             .create_material(
                 &MaterialDesc::new(text_shader)
@@ -69,49 +70,62 @@ impl Example for TextExample {
             )
             .unwrap();
 
-        Self { font, sky, title, small, energy: renderer.instance_param(small, "energy").unwrap() }
+        // Everything but the ring's motion and light never changes: the
+        // sky, both lines of text, and the note names' strings and colours.
+        let sim = &mut setup.sim;
+        sim.globals().sky = Some(sky);
+        let title_text = sim.spawn();
+        sim.set(
+            title_text,
+            TextDraw::new(font, title)
+                .with_size(1.6)
+                .with_align(TextAlign::Center)
+                .with_color(Vec4::new(1.0, 0.85, 0.6, 1.0)),
+        );
+        sim.set(title_text, TextString::new("enso"));
+        sim.set(title_text, Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)));
+        let subtitle = sim.spawn();
+        sim.set(
+            subtitle,
+            TextDraw::new(font, small)
+                .with_size(0.32)
+                .with_align(TextAlign::Center)
+                .with_color(Vec4::new(0.85, 0.85, 1.0, 1.0)),
+        );
+        sim.set(subtitle, TextString::new("improvise · listen · play"));
+        sim.set(subtitle, Transform::from_translation(Vec3::new(0.0, 0.5, 0.0)));
+        let mut notes = Vec::new();
+        for (k, name) in NOTES.iter().enumerate() {
+            let note = sim.spawn();
+            let f = k as f32 / NOTES.len() as f32;
+            let draw = TextDraw::new(font, small)
+                .with_size(0.5)
+                .with_align(TextAlign::Center)
+                .with_color(hue(f) * 0.6 + Vec4::splat(0.4));
+            sim.set(note, draw);
+            sim.set(note, TextString::new(*name));
+            notes.push(note);
+        }
+
+        Self { energy: renderer.instance_param(small, "energy").unwrap(), notes }
     }
 
-    fn simulate(&mut self, time: f64, world: &mut RenderWorld) {
+    fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        world.time = time;
-        world.sky = Some(self.sky);
-        world.camera = Camera {
+        sim.globals().camera = Camera {
             eye: Vec3::new((t * 0.15).sin() * 1.5, 1.0, 6.5),
             target: Vec3::new(0.0, 0.1, 0.0),
             ..Default::default()
         };
 
-        world.draw_text(
-            TextDraw::new(self.font, self.title, Vec3::new(0.0, 1.0, 0.0))
-                .with_size(1.6)
-                .with_align(TextAlign::Center)
-                .with_color(Vec4::new(1.0, 0.85, 0.6, 1.0)),
-            "enso",
-        );
-        world.draw_text(
-            TextDraw::new(self.font, self.small, Vec3::new(0.0, 0.5, 0.0))
-                .with_size(0.32)
-                .with_align(TextAlign::Center)
-                .with_color(Vec4::new(0.85, 0.85, 1.0, 1.0)),
-            "improvise · listen · play",
-        );
-
         // A ring of note names turning slowly; a "playhead" lights them in turn.
-        for (k, name) in NOTES.iter().enumerate() {
+        for (k, &note) in self.notes.iter().enumerate() {
             let f = k as f32 / NOTES.len() as f32;
             let angle = f * std::f32::consts::TAU + t * 0.2;
             let position = Vec3::new(angle.sin() * 3.2, -1.1, angle.cos() * 3.2);
             let playhead = (t * 2.0 - k as f32 * 0.5).cos().max(0.0).powi(6);
-            world
-                .draw_text(
-                    TextDraw::new(self.font, self.small, Transform::from_translation(position).with_rotation(Quat::from_rotation_y(angle)))
-                        .with_size(0.5)
-                        .with_align(TextAlign::Center)
-                        .with_color(hue(f) * 0.6 + Vec4::splat(0.4)),
-                    name,
-                )
-                .with(self.energy, playhead);
+            sim.set(note, Transform::from_translation(position).with_rotation(Quat::from_rotation_y(angle)));
+            sim.set(note, InstanceValues::new().with(self.energy, playhead));
         }
     }
 }

@@ -3,7 +3,7 @@
 Implementation of [design/blocks.md](../design/blocks.md), build-order
 steps 1–3, 5a–5c: blocks, ports, interfaces, linking, the `Workstream`,
 `#[derive(Ports)]`, mailboxes, the `Engine`, rebuilding while running,
-linking by tag, phases, and the work pool. **Not yet:** delay blocks, the ECS, moving `enso-audio`
+linking by tag, phases, and the Parallel phase on rayon's pool. **Not yet:** delay blocks, the ECS, moving `enso-audio`
 onto blocks.
 
 ## Files
@@ -19,11 +19,16 @@ onto blocks.
 - `build.rs`: build state, `Registrar`, `LoadContext`, `Linker`,
   interface dictionaries, `LinkError`/`BuildError`.
 - `graph.rs`: `compile` (storage slots, merge steps, execution order,
-  the `WorkPlan`), `Layout`.
-- `workstream.rs`: `Workstream::step` (inline, or with Work on the pool),
+  the `ParallelPlan`), `Layout`. Every `bool` output tagged
+  `SHOULD_LOOP`, anywhere, is in `Layout::should_loop`.
+- `workstream.rs`: `Workstream::step` (inline, or with Parallel on the pool),
   `Io`, and the control API (`read`, `set`).
-- `pool.rs`: `WorkPool` (a rayon `ThreadPool` of its own, threads
-  `enso:work#N`).
+- `parallel.rs`: `configure_parallel_pool(threads)` (sizes rayon's
+  global pool, names its threads `enso:parallel#N`; only the first call
+  in a process can), `default_parallel_threads(heavy)` (cores less
+  `heavy`, at least 1) and `parallel_threads()`. `Engine::set_heavy_thread
+  (id, true)` declares a workstream with a compute-heavy thread of its own
+  (audio's callback); `Engine::heavy_threads()` counts them.
 
 ## How a build runs (`Workstream::build(root)`)
 
@@ -66,17 +71,19 @@ onto blocks.
 - **Port values are `Send + Sync`** (`Registrar::input`/`output`,
   `Merge`, knob setters, `AwaitMail<M>`, importer `Params`): on the pool,
   two blocks may read one output at once.
-- **The work pool** (decision 33): `Workstream::use_pool(&WorkPool)`;
-  `is_pooled()` says whether Work really runs there (not for real-time
-  workstreams, nor without phases, nor when `WorkPlan::parallel` is
-  false: at most one Work block has ports). `graph::work_plan` (at
-  compile time): the Work blocks (contiguous in the execution order:
-  `order[start..end]`), `deps` (how many Work blocks each reads from, by
+- **The pool** (decision 33): rayon's **global** pool, always: there's
+  no setting (owner, 2026-12-02; `WorkPool` and `use_pool` are gone).
+  `is_pooled()` says whether Parallel really runs there (not for real-time
+  workstreams, nor without phases, nor when `ParallelPlan::parallel` is
+  false: at most one Parallel block has ports). `rayon::in_place_scope`
+  from the stepping thread. `graph::parallel_plan` (at
+  compile time): the Parallel blocks (contiguous in the execution order:
+  `order[start..end]`), `deps` (how many Parallel blocks each reads from, by
   port links, deduplicated), `dependents`, and per-step scratch
   (`remaining: AtomicU32`, `cells: Mutex<Option<Box<dyn Block>>>`). A
-  pooled step: Begin inline (`run_inline`) → `run_pooled`: move the Work
+  pooled step: Begin inline (`run_inline`) → `run_pooled`: move the Parallel
   blocks into `cells` (pointer moves), reset `remaining`, then
-  `in_place_scope`: spawn every block with no deps; each `Task::run`
+  `rayon::in_place_scope`: spawn every block with no deps; each `Task::run`
   merges its inputs, runs the block (`Shared::run`, panics caught), then
   `fetch_sub(AcqRel)` on each dependent and spawns the one it brought to
   zero; after the scope, blocks move back and failures are recorded →
@@ -287,22 +294,24 @@ even with no annotated fields, because `Ports` is a supertrait.
 ## Phases (design §3a, decisions 28–29)
 
 - `phases.rs`: `Phased::new(begin, work, end)` is a root with three
-  children labelled `begin`, `work`, `end`; its `register` calls the
+  children labelled `begin`, `parallel`, `end`; its `register` calls the
   crate-private `Registrar::mark_phases` (an error anywhere but the root),
   which sets `Build::phases`. `Repeat` (End: `should_loop` output, always
   `true`, tagged `SHOULD_LOOP`) and `Nothing` (an empty phase) are ready
-  made. `Phase { Begin, Work, End }` (`name()`: the label).
+  made. `Phase { Begin, Parallel, End }` (`name()`: the label).
 - Compile (`graph.rs`): `phases_of` gives every block of each subtree its
   phase (`BlockInfo::phase`; the root has none). `execution_order` first
   refuses a port link whose source's phase is later than its target's
   (`BuildError::PhaseOrder`), then picks the ready block with the lowest
   (phase, registration position), so phases run in order.
-  `should_loop_port`: the `bool` output tagged `SHOULD_LOOP` in End's
-  dictionary (`Layout::should_loop`); two → `SeveralShouldLoop`.
-- `Workstream::should_loop()` reads that slot after a step (no
-  allocation; `false` without one or without phases); `is_phased()`;
-  `work::<W>()` / `Engine::work::<W>(id)` reach the Work block as its own
-  type (`root::<R>()` gives the `Phased`).
+  `should_loop_ports`: **every** `bool` output tagged `SHOULD_LOOP`, in
+  any block, phased or not (`Layout::should_loop`; owner, 2026-12-02).
+- `Workstream::should_loop()` reads those slots after a step: `true` if
+  any is (no allocation; `false` without one); `is_phased()`;
+  `parallel::<P>()` / `Engine::parallel::<P>(id)` reach the Parallel block as its own
+  type, or, if it isn't a `W` (an ECS wraps it in `EcsWork<W>`), the first
+  block of type `W` in the Parallel phase, in registration order
+  (`root::<R>()` gives the `Phased`).
 - The snapshot has `BlockSnapshot::phase`. Tests: `tests/phases.rs`.
 - **Waiting in Begin** (`wake.rs`): `Io::wait(inbox, timeout) -> Waited
   { Ready, TimedOut, Interrupted }` and `Io::sleep(duration)`. A
@@ -321,8 +330,10 @@ even with no annotated fields, because `Ports` is a supertrait.
 - **Taking an input's value** (decision 32): `Registrar::takes(input)`
   (`#[input(take)]`) sets `PortEntry::takes`; `Io::take(input) -> T`
   (`T: Default`) does `mem::take` on the input's slot, so the value moves
-  instead of being copied (the sim hands a `RenderWorld` from Begin to
-  End this way). A `Single` input shares its source's slot, so
+  instead of being copied. **`Io::replace(input, value) -> T`** does
+  `mem::replace` instead (same inputs only): the writer finds `value` in
+  its output next step, e.g. an emptied buffer to refill (the sim gives
+  ECS store an emptied delta as it takes the full one). A `Single` input shares its source's slot, so
   `graph::check_takes` requires a take input to be the **only** input
   linked to that output (`BuildError::SharedTake`); merged and unlinked
   (knob) inputs have their own slot. `Graph::takes` / `Io::takes` mark
@@ -338,21 +349,29 @@ For the ECS (docs/design/ecs.md), but domain-agnostic (`late.rs`):
   every port and mailbox field by autoref specialization (`mark_port`,
   `ViaMarked`/`ViaUnmarked`, as `Describe`), calling `r.set_mark`; by
   hand: `r.mark(port)`. Stored in `PortEntry::mark`.
-- **Late blocks.** `r.late_child(spec, block, LateScope::{Work, Tree})`
+- **Late blocks.** `r.late_child(spec, block, LateScope::{Parallel, Tree})`
   registers the child normally and records it. In `Build::new`, after
   `resolve_tags`, `register_late` gives each (in registration order) the
   interfaces in its scope (not other late blocks') that are **still
-  unlinked and marked**, as `Unlinked { port: AnyPort, kind, type_id,
-  type_name, mark, path }`, in registration order, through
+  unlinked and marked**, as `Unlinked { port: AnyPort, phase, kind,
+  type_id, type_name, mark, path }` (`phase`: of the owning block, `None`
+  without phases), in registration order, through
   `Block::register_late(r, &unlinked)`. It declares ports by erased type
   (`r.output_of(spec, &PortType)`, `r.input_of(spec, &PortType, mode)`;
   `PortType::of::<T>()` / `merging::<T>()`, usually carried in the mark)
   and links them with `r.connect_late(from, to)` (no visibility check;
   recorded as a tag link, so it shows as hidden wiring; `LinkError::NotLate`
   outside `register_late`). Then it loads, dictionaries are rebuilt, and
-  requests it answered leave `unresolved`. `LateScope::Work` without
+  requests it answered leave `unresolved`. `LateScope::Parallel` without
   phases is a build error. Only ports: children added late aren't loaded.
   `Io::read_any`/`write_any(AnyPort)` reach erased ports as `dyn Any`.
+- **Order edges** (`Build::order_edges`, block → block, no data):
+  `r.order(first, then)` for two children of the registering block;
+  `r.run_after_late(port)` in `register_late` (this late block after the
+  port's owner). They order execution like links (`execution_order`, the
+  pooled `ParallelPlan`'s dependencies) and a backwards one across phases is a
+  `PhaseOrder` error. Not in snapshots yet. ECS store uses them to run
+  after every query reader and after ECS load.
 - **`MergeMode::Drain`:** fan-in that *takes* each source
   (`Merge::drain`, default append-then-clear; `Vec` moves), so writers
   start each step empty. `MergeStep::drain`; sources are sorted by their

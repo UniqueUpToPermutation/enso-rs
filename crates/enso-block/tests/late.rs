@@ -79,7 +79,7 @@ fn per_type(
     made.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Late, in Begin: answers every unlinked `Ask` input in Work with 42.
+/// Late, in Begin: answers every unlinked `Ask` input in Parallel with 42.
 #[derive(Ports, Default)]
 struct Answer {
     outs: Vec<AnyPort>,
@@ -105,7 +105,7 @@ impl Block for Answer {
     }
 }
 
-/// Late, in End: collects every unlinked `Notes` output in Work, draining.
+/// Late, in End: collects every unlinked `Notes` output in Parallel, draining.
 #[derive(Ports)]
 struct Collect {
     ins: Vec<AnyPort>,
@@ -137,7 +137,7 @@ struct AnswerBegin {
 
 impl Block for AnswerBegin {
     fn register(&mut self, r: &mut Registrar) {
-        self.answer = r.late_child("answer", Answer::default(), LateScope::Work);
+        self.answer = r.late_child("answer", Answer::default(), LateScope::Parallel);
     }
 }
 
@@ -151,11 +151,11 @@ struct CollectEnd {
 impl Block for CollectEnd {
     fn register(&mut self, r: &mut Registrar) {
         let collect = Collect { ins: Vec::new(), seen: self.seen.clone() };
-        self.collect = r.late_child("collect", collect, LateScope::Work);
+        self.collect = r.late_child("collect", collect, LateScope::Parallel);
     }
 }
 
-// ---- Work blocks ----------------------------------------------------------------
+// ---- Parallel blocks ----------------------------------------------------------------
 
 /// Reads an `Ask` (unlinked: the late block answers it).
 #[derive(Ports, Default)]
@@ -227,7 +227,7 @@ fn build(seen: &Arc<Mutex<Vec<Vec<u32>>>>) -> Workstream {
 }
 
 fn got(ws: &Workstream, asker: impl Fn(&Work) -> Child<Asker>) -> u32 {
-    let work = ws.work::<Work>().unwrap();
+    let work = ws.parallel::<Work>().unwrap();
     *ws.read(ws.get(asker(work)).unwrap().got).unwrap()
 }
 
@@ -257,7 +257,7 @@ fn draining_fan_in_empties_every_writer_each_step() {
     // Each step: one note from each writer, in their execution order; never
     // the earlier steps' again.
     assert_eq!(*seen.lock().unwrap(), [vec![1, 2], vec![1, 2], vec![1, 2]]);
-    let work = ws.work::<Work>().unwrap();
+    let work = ws.parallel::<Work>().unwrap();
     let w1 = ws.get(work.w1).unwrap().notes;
     assert!(ws.read(w1).unwrap().0.is_empty(), "drained");
 }

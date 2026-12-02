@@ -60,8 +60,8 @@ mod ids;
 pub mod late;
 mod mail;
 mod merge;
+mod parallel;
 mod phases;
-mod pool;
 mod snapshot;
 mod wake;
 mod workstream;
@@ -83,11 +83,11 @@ pub use enso_core::{Describe, describe};
 pub use enso_block_derive::Describe;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar, UnresolvedTag};
 pub use merge::{Events, Merge, MergeMode, Stamped};
+pub use parallel::{configure_parallel_pool, default_parallel_threads, parallel_threads};
 pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
-pub use pool::WorkPool;
 pub use late::{AnyPort, LateScope, Mark, Marked, PortType, Unlinked};
 /// What [`Io::read`]/[`Io::write`] and [`Workstream::read`] return: like
-/// `std::cell::Ref`/`RefMut`, usable from any thread of a [`WorkPool`].
+/// `std::cell::Ref`/`RefMut`, usable from any thread of the Parallel phase's pool.
 pub use atomic_refcell::{AtomicRef, AtomicRefMut};
 pub use snapshot::{
     BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, TagSnapshot, WorkstreamSnapshot,

@@ -45,16 +45,24 @@ runtime and its threads, the project template.
   a second, skipping ahead when far behind; outputs a `Tick { index,
   period, time }` tagged `TICK`; keeps its beat across rebuilds).
   `Configure::add_paced(label, work, rate)` builds `Phased(Every, work,
-  Repeat)` on `Schedule::Thread`; reach `work` with
-  `engine().work::<W>(id)`. Blocks wanting the tick request it:
+  Repeat)` on `Schedule::Thread`; reach `parallel` with
+  `engine().parallel::<P>(id)`. Blocks wanting the tick request it:
   `#[input(requests = TICK)] tick: In<Tick>`.
-- **Work pool:** `startup()` makes one `WorkPool` when there are
-  scheduled workstreams (`[engine] workers`, `EngineConfig::workers`,
-  default `WorkPool::default_threads()`; 0 is a config error) and calls
-  `use_pool` on each before its thread starts; `Runtime::pool()`. A pool
-  that can't start fails the engine ("engine", "start").
+- **Parallel pool:** rayon's global pool; workstreams use it on their
+  own (enso-block). `startup()` sizes it with
+  `enso_block::configure_parallel_pool`: `[engine] workers`
+  (`EngineConfig::workers`; 0 is a config error), else
+  `default_parallel_threads(engine.heavy_threads())`: the threads the
+  machine runs at once (`available_parallelism`) less one per workstream
+  that declared a compute-heavy thread of its own
+  (`Engine::set_heavy_thread`; the audio engine does), at least 1 (owner,
+  2026-12-02). If the pool already runs (another engine in the process,
+  tests): a warning when `workers` was set, else a debug line; never a
+  failure. The
+  startup log line says how many threads it has.
 - **Threads** (`step_while_asked`): step back to back until halted or
-  the workstream's End stops asking (`Workstream::should_loop`).
+  no block of the workstream asks any more (`Workstream::should_loop`:
+  any `SHOULD_LOOP` output `true`).
   `Runtime::finished()` = there were threads and all have ended; `run`
   and `Host::is_stopped` treat it as a stop (blocks.md decision 29).
   `Worker` keeps each workstream's `Interrupter`; `shut_down` interrupts
@@ -137,7 +145,7 @@ runtime and its threads, the project template.
   `device = "none"`, startup/shutdown blocks link by tag across modules
   in any list order and mail a running workstream, a failing startup
   block fails its module and shutdown still runs), template (creates,
-  loads, finds from a subfolder, runs `sim` and reads its worlds by ID).
+  loads, finds from a subfolder, runs `sim` and reads its frame deltas by ID).
 - A generated project builds on its own (not automated; slow):
 
   ```sh

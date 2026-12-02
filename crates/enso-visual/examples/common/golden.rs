@@ -7,10 +7,10 @@
 
 use std::path::PathBuf;
 
-use enso_visual::{Gpu, OffscreenTarget, Renderer, WgpuRenderer, wgpu};
+use enso_visual::{Gpu, OffscreenTarget, WgpuRenderer, wgpu};
 use image::{Rgba, RgbaImage};
 
-use super::{Example, GOLDEN_FPS, Setup, ShaderWatcher, Simulation};
+use super::{Example, GOLDEN_FPS, ShaderWatcher, Simulation};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -88,18 +88,18 @@ fn render_headless<E: Example>() -> RgbaImage {
     let mut renderer = WgpuRenderer::new(gpu.clone(), format);
 
     let mut shaders = ShaderWatcher::default();
-    let example = E::init(&mut Setup { renderer: &mut renderer, shaders: &mut shaders });
 
-    // Frames at a steady rate, as a window would see them, up to GOLDEN_TIME.
-    // Multiplying (rather than summing frame lengths) keeps time exact.
-    let mut sim = Simulation::new(example);
+    // Frames at a steady rate, as a window would see them, up to GOLDEN_TIME,
+    // each frame's delta applied in turn. Multiplying (rather than summing
+    // frame lengths) keeps time exact.
+    let mut sim = Simulation::<E>::new(&mut renderer, &mut shaders);
     let frames = (E::GOLDEN_TIME * GOLDEN_FPS).round() as u64;
     for frame in 0..=frames {
         sim.step(frame as f64 / GOLDEN_FPS);
     }
 
     let offscreen = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format);
-    renderer.render(offscreen.target(), &sim.world);
+    sim.render(&mut renderer, offscreen.target());
     let pixels = offscreen.read_pixels(&gpu).expect("failed to read back the rendered image");
     RgbaImage::from_raw(WIDTH, HEIGHT, pixels).expect("pixel buffer has the wrong size")
 }

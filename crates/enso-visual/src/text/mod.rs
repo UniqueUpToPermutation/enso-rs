@@ -12,8 +12,9 @@
 //!   uploads it.
 //! * Text shaders are written against [`PRELUDE`]; materials and named
 //!   parameters work as for meshes.
-//! * Each frame, [`RenderWorld::draw_text`](crate::RenderWorld::draw_text)
-//!   draws a [`TextDraw`] with its string.
+//! * An object's text is a [`TextDraw`] (how it looks,
+//!   a component) and its string ([`TextString`](crate::TextString)),
+//!   laid out each frame.
 //!
 //! Layout is simple: lines split on `\n`, aligned per [`TextAlign`], no
 //! kerning or complex-script shaping (yet).
@@ -27,7 +28,7 @@ pub use enso_core::{FontAtlas, Glyph};
 pub(crate) use font::FontLayout;
 pub(crate) use renderer::TextRenderer;
 
-use crate::{FontId, MaterialId, Transform, world::Span};
+use crate::{FontId, MaterialId};
 
 /// The WGSL contract prepended to every text shader (after the globals and
 /// material declarations).
@@ -55,36 +56,25 @@ pub enum TextAlign {
     Right,
 }
 
-/// A string in a [`RenderWorld`](crate::RenderWorld). Its glyphs reach the
-/// shader as `GlyphIn` (see [`PRELUDE`]).
+/// How an object's text looks (a component of the scene); what it says is
+/// its [`TextString`](crate::TextString).
+/// The object's transform places it: the origin is the first line's
+/// baseline, at the alignment point; text runs along +X with +Y up. Its
+/// glyphs reach the shader as `GlyphIn` (see [`PRELUDE`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextDraw {
     pub font: FontId,
     /// Must use a text shader ([`TextShaderId`](crate::TextShaderId)).
     pub material: MaterialId,
-    /// Places the text: its origin is the first line's baseline, at the
-    /// alignment point; text runs along +X with +Y up.
-    pub transform: Transform,
     pub color: Vec4,
     /// Height of one em, in world units.
     pub size: f32,
     pub align: TextAlign,
-    pub(crate) text: Span,
-    pub(crate) params: Span,
 }
 
 impl TextDraw {
-    pub fn new(font: FontId, material: MaterialId, transform: impl Into<Transform>) -> Self {
-        Self {
-            font,
-            material,
-            transform: transform.into(),
-            color: Vec4::ONE,
-            size: 1.0,
-            align: TextAlign::Left,
-            text: Span::default(),
-            params: Span::default(),
-        }
+    pub fn new(font: FontId, material: MaterialId) -> Self {
+        Self { font, material, color: Vec4::ONE, size: 1.0, align: TextAlign::Left }
     }
     pub fn with_color(mut self, color: Vec4) -> Self {
         self.color = color;

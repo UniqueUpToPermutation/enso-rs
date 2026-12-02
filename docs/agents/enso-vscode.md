@@ -175,7 +175,7 @@ and frames one, `select(block)` opens the block's). Links with a hidden
 end are drawn to the closed lane's title bar (inputs left, outputs
 right); links inside one closed lane aren't drawn. A workstream with
 phases (`BlockNode::phase`) is laid out in three bands, **Begin**,
-**Work**, **End**, left to right (each phase starts right of the previous
+**Parallel**, **End**, left to right (each phase starts right of the previous
 one's columns; an empty phase gets a narrow band of its own). Blocks
 drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
@@ -224,7 +224,36 @@ links come first and the opened type after them (the row is drawn by
 hand with `CollapsingState` rather than a `CollapsingHeader`, whose body
 always follows its line straight away), so the arrow stays short and
 never crosses the fields. Clicking the line opens and closes it, as a
-header would. Test: `links_come_before_an_opened_type` (enso-webview). An interface with a `schema` that has parts is a
+header would. Test: `links_come_before_an_opened_type` (enso-webview).
+**Long generic types are folded** (owner, 2026-12-02): `fold_params`
+shows `Query<…>`, `EcsDelta<…>` and `Store<…>` (list `FOLDED`, whole words only, at
+any depth: `Option<EcsDelta>`) without their parameters, on the canvas
+(pin labels, node widths, block types) and in the details (labels, types,
+link ends). The hover tooltip keeps the full type. In the details, a
+chevron button after a folded type toggles a list of its parameters
+under the interface's line (a single tuple parameter split into its
+elements: a query's or delta's components), indented past the links'
+arrow (state in egui temp memory, per interface). **Clicking a type's
+name opens its source** (owner, 2026-12-02): the block's type, an
+interface's type and each listed parameter are links (`type_link`,
+underlined on hover; only names with something to open). `source_type`
+picks the path to open: the outermost type that isn't the standard
+library's (`core::`, `alloc::`, `std::`: `Option`, `Arc`, `Box`, `Vec`
+are looked past, as are `dyn` and `&`, which aren't paths; owner,
+2026-12-02, clicking `Option<T>` used to fail), and for a listed
+parameter, past `With`/`Without` too. Nothing left (`Option<f32>`,
+`String`): not a link. `take_open_type()` hands it out once; the
+Properties view posts `open_type { name }` and `propertiesView.js` calls
+`typeSource.openType`: VS Code's workspace symbols (rust-analyzer) for
+the last segment, struct/enum/trait/alias kinds, else a text search of
+the workspace's `.rs` files (`definitionsIn`); the file matching most of
+the path's crate and modules wins (`rank`: `enso_visual` ↔
+`enso-visual/`, `scene` ↔ `scene.rs` / `scene/`), opened in the column
+that isn't the Properties tab's. Not found (a library type, say): an
+information message. Tests: `queries_and_deltas_are_shown_without_their_parameters`,
+`a_clicked_type_opens_its_outermost_path_or_past_wrappers` (enso-ui),
+the end of `links_come_before_an_opened_type` (enso-webview),
+`test/typeSource.test.js`. An interface with a `schema` that has parts is a
 collapsible row (closed by default): struct fields as `name Type`, list
 items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
 type; all-unit enums, like `Key`, are one wrapped line), each opening
@@ -282,7 +311,9 @@ and handles the view's messages:
   settings file. Undo/Redo here is the shared history (below).
 - **graph:** `block { engine, block? }`; the view keeps a details-only
   `GraphView` (`set_selected` doesn't move the view) and calls
-  `show_details`.
+  `show_details`. Clicked types come out as `open_type { name }`, handled by
+  `propertiesView.js` itself (any source), opening the source
+  (`typeSource.js`).
 
 Previews (`preview.rs`, `Previews`: request once per mtime, decode one
 per frame) are shared by the browser's tiles and the view's header.

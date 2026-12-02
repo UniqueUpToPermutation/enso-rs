@@ -2,53 +2,86 @@
 
 use std::time::Instant;
 
-use enso_block::{Block, In, Inbox, Io, Out, Outbox, Phased, Ports, SHOULD_LOOP, Waited, Workstream};
+use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, SHOULD_LOOP, Waited, Workstream};
+use enso_ecs::{Ecs, Query, Store};
 use enso_visual::{
-    RenderWorld,
-    runtime::{DRAWN, WORLD},
+    MaterialValues, RenderDelta, RenderSceneGlobals,
+    runtime::{DRAWN, FRAME_DELTA},
 };
 use glam::Vec4;
 
-use crate::{SIM_STEP, SIM_WORLD, SimSettings, SimStep};
+use crate::{EMPTY_RENDER_DELTA, SIM_STEP, SimSettings, SimStep};
 
-/// The sim workstream: [`SimBegin`] waits for a world and times the
-/// step, [`SimWork`] (empty for now) computes, [`Publish`] mails the world
-/// to the renderer and keeps the workstream looping.
+/// The sim workstream, with an ECS of its own (see
+/// [`workstream_with`]).
 pub fn workstream(settings: &SimSettings) -> Result<Workstream, enso_block::BuildError> {
-    Workstream::build(Phased::new(SimBegin::new(settings), SimWork, Publish::new(settings)))
+    workstream_with(settings, &Ecs::new())
+}
+
+/// The sim workstream on `ecs` (the sim's world, holding the scene):
+/// [`SimBegin`] waits for a delta and times the step; in Parallel, ECS load,
+/// [`SimWork`] (the clock, for now) and ECS store, which makes this step's
+/// [`RenderDelta`]; [`Publish`] mails it to the renderer and keeps the
+/// workstream looping.
+///
+/// The scene's entity (with [`RenderSceneGlobals`] and [`MaterialValues`]) is
+/// made if `ecs` has none yet, and given the settings' clear colour.
+/// Rebuilding with the same ECS keeps the world, and what the renderer
+/// was sent.
+pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, enso_block::BuildError> {
+    let [r, g, b] = settings.clear_color;
+    let clear_color = Vec4::new(r, g, b, 1.0);
+    {
+        let mut world = ecs.world_mut();
+        let existing = world.storage::<RenderSceneGlobals>().and_then(|s| s.entities().first().copied());
+        match existing {
+            Some(scene) => {
+                if let Some(globals) = world.get_mut::<RenderSceneGlobals>(scene)
+                    && globals.clear_color != clear_color
+                {
+                    globals.clear_color = clear_color;
+                }
+            }
+            None => {
+                let scene = world.spawn();
+                world.insert(scene, RenderSceneGlobals { clear_color, ..RenderSceneGlobals::default() });
+                world.insert(scene, MaterialValues::default());
+            }
+        }
+    }
+    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), SimWork::default(), Publish::new(settings)))
 }
 
 /// The Begin phase: decides when a step starts and provides what it needs.
 ///
-/// - The **first `worlds` steps** start at once, with no world
-///   (`None` on [`SIM_WORLD`]): [`Publish`] makes each one.
-/// - **After that**, a step starts when a drawn world comes back from the
-///   renderer ([`DRAWN`]); this parks the sim's thread until one does (or
-///   the engine shuts down). The world is handed on, by tag, for
+/// - The **first `deltas` steps** start at once, with no delta
+///   (`None` on [`EMPTY_RENDER_DELTA`]): [`Publish`] makes each one.
+/// - **After that**, a step starts when an applied delta comes back from
+///   the renderer ([`DRAWN`]); this parks the sim's thread until one does
+///   (or the engine shuts down). The delta is handed on, by tag, for
 ///   `Publish` to take and fill.
 /// - The step's time ([`SIM_STEP`]) is measured **after** the wait, so
 ///   it counts from when the step really starts.
 ///
-/// The renderer keeps the newest world (to redraw it) and returns only
-/// the ones it replaces, so at most `worlds − 1` are ever back here; any
-/// more (the render module's own first world) are dropped, which keeps
-/// the sim at most `worlds − 1` steps ahead.
+/// The renderer keeps the newest delta it applied until the next comes,
+/// and returns the one it held, so at most `deltas − 1` are ever back
+/// here, which keeps the sim at most `deltas − 1` steps ahead.
 #[derive(Ports)]
 pub struct SimBegin {
-    worlds: usize,
+    deltas: usize,
     max_dt: f32,
-    /// Drawn worlds, back from the renderer.
-    #[inbox(capacity = self.worlds + 1, provides = DRAWN)]
-    pub drawn: Inbox<RenderWorld>,
-    /// The world to fill this step, for End to take.
-    #[output(provides = SIM_WORLD)]
-    pub world: Out<Option<RenderWorld>>,
+    /// Applied deltas, back from the renderer.
+    #[inbox(capacity = self.deltas, provides = DRAWN)]
+    pub drawn: Inbox<RenderDelta>,
+    /// An emptied render delta for End to hand ECS store (`None`: none yet).
+    #[output(provides = EMPTY_RENDER_DELTA)]
+    pub empty_render_delta: Out<Option<RenderDelta>>,
     #[output(provides = SIM_STEP)]
     pub step: Out<SimStep>,
-    /// Worlds back from the renderer, waiting to be filled. Kept across
-    /// rebuilds, like the timing: a world lost would never come back.
+    /// Deltas back from the renderer, waiting to be filled. Kept across
+    /// rebuilds, like the timing: a delta lost would never come back.
     #[state]
-    pool: Vec<RenderWorld>,
+    pool: Vec<RenderDelta>,
     /// When the previous step began.
     #[state]
     last: Option<Instant>,
@@ -59,43 +92,39 @@ pub struct SimBegin {
 impl SimBegin {
     pub fn new(settings: &SimSettings) -> Self {
         Self {
-            worlds: settings.worlds,
+            deltas: settings.deltas,
             max_dt: settings.max_dt,
             drawn: Inbox::default(),
-            world: Out::default(),
+            empty_render_delta: Out::default(),
             step: Out::default(),
-            pool: Vec::with_capacity(settings.worlds),
+            pool: Vec::with_capacity(settings.deltas),
             last: None,
             next: SimStep::default(),
         }
     }
 
     fn collect(&mut self, io: &Io) {
-        for world in io.receive(self.drawn) {
-            if self.pool.len() < self.worlds - 1 {
-                self.pool.push(world);
-            }
-        }
+        self.pool.extend(io.receive(self.drawn));
     }
 }
 
 impl Block for SimBegin {
     fn process(&mut self, io: &Io) {
         self.collect(io);
-        let world = if self.next.index < self.worlds as u64 {
+        let delta = if self.next.index < self.deltas as u64 {
             None
         } else {
             while self.pool.is_empty() {
                 if io.wait(self.drawn, None) == Waited::Interrupted {
                     // Shutting down: no step to take (Publish sends nothing).
-                    *io.write(self.world) = None;
+                    *io.write(self.empty_render_delta) = None;
                     return;
                 }
                 self.collect(io);
             }
             self.pool.pop()
         };
-        *io.write(self.world) = world;
+        *io.write(self.empty_render_delta) = delta;
 
         let now = Instant::now();
         let dt = self.last.map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(self.max_dt));
@@ -107,42 +136,64 @@ impl Block for SimBegin {
     }
 }
 
-/// The Work phase: empty until the ECS arrives (design/blocks.md §8). Its
-/// own type, so `engine.work::<SimWork>(id)` keeps working when it fills.
+/// The Parallel phase: for now, the clock: the scene's time
+/// ([`RenderSceneGlobals::time`]) is the step's. Game blocks will join it (its
+/// own type, so `engine.parallel::<SimWork>(id)` keeps working).
 #[derive(Ports, Default)]
-pub struct SimWork;
-
-impl Block for SimWork {}
-
-/// The End phase: takes this step's world from Begin (or makes one in the
-/// first steps), clears it, sets the time and clear colour, and mails it
-/// to the renderer ([`WORLD`]). Asks for another step ([`SHOULD_LOOP`]).
-#[derive(Ports)]
-pub struct Publish {
-    worlds: usize,
-    clear_color: Vec4,
-    #[input(take, requests = SIM_WORLD)]
-    pub world: In<Option<RenderWorld>>,
+pub struct SimWork {
     #[input(requests = SIM_STEP)]
     pub step: In<SimStep>,
-    #[outbox(requests = WORLD)]
-    pub out: Outbox<RenderWorld>,
+    #[input]
+    pub globals: In<Query<(RenderSceneGlobals,)>>,
+    /// The globals, with this step's time. Named like the input it
+    /// updates (a field can't be: Rust names must differ).
+    #[output(name = "globals")]
+    pub set_globals: Out<Store<RenderSceneGlobals>>,
+}
+
+impl Block for SimWork {
+    fn process(&mut self, io: &Io) {
+        let time = io.read(self.step).time;
+        let globals = io.read(self.globals);
+        let mut set = io.write(self.set_globals);
+        for (entity, (globals,)) in globals.view().iter() {
+            set.set(entity, RenderSceneGlobals { time, ..*globals });
+        }
+    }
+}
+
+/// The End phase: takes this step's delta (what changed in the scene,
+/// made by ECS store) and mails it to the renderer ([`FRAME_DELTA`]),
+/// handing ECS store an emptied delta from Begin to fill next (or, in the
+/// first steps, letting it make one). Asks for another step
+/// ([`SHOULD_LOOP`]).
+#[derive(Ports)]
+pub struct Publish {
+    deltas: usize,
+    /// This step's changes to the scene (`RenderSet`). Unlinked: ECS store
+    /// fills it.
+    #[input(take)]
+    pub render_changes: In<RenderDelta>,
+    /// An emptied render delta back from the renderer, to give ECS store.
+    #[input(take, requests = EMPTY_RENDER_DELTA)]
+    pub empty_render_delta: In<Option<RenderDelta>>,
+    /// The render delta, mailed to the renderer.
+    #[outbox(requests = FRAME_DELTA)]
+    pub render_delta: Outbox<RenderDelta>,
     #[output(initial = true, provides = SHOULD_LOOP)]
     pub should_loop: Out<bool>,
-    /// How many worlds this sim has made (at most `worlds`).
+    /// How many deltas this sim has made (at most `deltas`).
     #[state]
     made: usize,
 }
 
 impl Publish {
     pub fn new(settings: &SimSettings) -> Self {
-        let [r, g, b] = settings.clear_color;
         Self {
-            worlds: settings.worlds,
-            clear_color: Vec4::new(r, g, b, 1.0),
-            world: In::default(),
-            step: In::default(),
-            out: Outbox::default(),
+            deltas: settings.deltas,
+            render_changes: In::default(),
+            empty_render_delta: In::default(),
+            render_delta: Outbox::default(),
             should_loop: Out::default(),
             made: 0,
         }
@@ -151,20 +202,17 @@ impl Publish {
 
 impl Block for Publish {
     fn process(&mut self, io: &Io) {
-        let step = *io.read(self.step);
-        let mut world = match io.take(self.world) {
-            Some(world) => world,
-            // The first steps make the worlds that will circulate.
-            None if self.made < self.worlds => {
+        let full = match io.take(self.empty_render_delta) {
+            // ECS store fills the returned one next step: no allocation.
+            Some(empty) => io.replace(self.render_changes, empty),
+            // The first steps: ECS store makes the deltas that will circulate.
+            None if self.made < self.deltas => {
                 self.made += 1;
-                RenderWorld::default()
+                io.take(self.render_changes)
             }
             // Begin was interrupted (shutting down): nothing to publish.
             None => return,
         };
-        world.clear();
-        world.time = step.time;
-        world.clear_color = self.clear_color;
-        io.send(self.out, world);
+        io.send(self.render_delta, full);
     }
 }

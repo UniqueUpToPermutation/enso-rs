@@ -6,7 +6,7 @@ use wgpu::util::DeviceExt;
 
 use super::{MeshData, PRELUDE, Vertex};
 use crate::{
-    BlendMode, MeshId, MeshShaderId, RenderError, ShaderDesc,
+    BlendMode, MeshId, MeshShaderId, RenderError, ShaderDesc, Transform,
     instancing::{BatchKey, InstanceBatches, InstanceData},
     material::{MATERIAL_WGSL, MaterialShader},
     params::ParamLayout,
@@ -178,7 +178,8 @@ impl StaticMeshRenderer {
 impl SubRenderer for StaticMeshRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
         self.instances.clear();
-        for draw in &frame.world.meshes {
+        let meshes = frame.scene.meshes.view();
+        for (_, (draw, transform, values)) in meshes.iter() {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
             let Some(material) = frame.materials.get(draw.material) else { continue };
@@ -187,7 +188,7 @@ impl SubRenderer for StaticMeshRenderer {
             if !self.meshes.contains_key(&draw.mesh) {
                 continue;
             }
-            let values = frame.world.instance_values(draw.params);
+            let values = values.map_or(&[][..], |v| &v.0);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
@@ -196,7 +197,7 @@ impl SubRenderer for StaticMeshRenderer {
                 mesh: draw.mesh,
             };
             let instance = InstanceRaw {
-                model: draw.transform.to_matrix().to_cols_array_2d(),
+                model: transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d(),
                 color: draw.color.to_array(),
                 param_slot: 0, // assigned in upload
             };

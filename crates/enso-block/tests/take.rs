@@ -129,3 +129,53 @@ fn an_unlinked_take_input_takes_its_knob() {
     ws.step();
     assert_eq!(*ws.read(kept).unwrap(), 0);
 }
+
+/// Swaps the buffer for one of its own, which the writer refills.
+#[derive(Ports, Default)]
+struct Swap {
+    #[input(take, requests = BUFFER)]
+    input: In<Vec<u32>>,
+    #[output]
+    got: Out<Vec<u32>>,
+}
+
+impl Block for Swap {
+    fn process(&mut self, io: &Io) {
+        let full = io.replace(self.input, Vec::with_capacity(64));
+        *io.write(self.got) = full;
+    }
+}
+
+/// Appends to whatever buffer it finds (keeping its memory).
+#[derive(Ports, Default)]
+struct Refill {
+    #[output(provides = BUFFER)]
+    out: Out<Vec<u32>>,
+}
+
+impl Block for Refill {
+    fn process(&mut self, io: &Io) {
+        io.write(self.out).push(7);
+    }
+}
+
+#[derive(Ports, Default)]
+struct RefillSwap {
+    #[child]
+    refill: Child<Refill>,
+    #[child]
+    swap: Child<Swap>,
+}
+
+impl Block for RefillSwap {}
+
+#[test]
+fn replace_hands_the_writer_a_buffer_back() {
+    let mut ws = Workstream::build(RefillSwap::default()).unwrap();
+    ws.step();
+    ws.step();
+    let root = ws.root::<RefillSwap>().unwrap();
+    let (out, got) = (ws.get(root.refill).unwrap().out, ws.get(root.swap).unwrap().got);
+    assert_eq!(*ws.read(got).unwrap(), vec![7], "one push a step, in the buffer handed back");
+    assert!(ws.read(out).unwrap().capacity() >= 64, "the writer's buffer is the one Swap gave");
+}

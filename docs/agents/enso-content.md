@@ -72,12 +72,17 @@ library and the `enso-content-builder` executable (`src/bin/`).
   (refuses `..` and absolute paths), the online block `Load<I>` (inbox
   `requests: LoadRequest {id, path}` → outbox `loaded: Loaded<Asset>
   {id, path, result: Result<Arc<Asset>, Arc<str>>}`).
-- `runtime.rs`: the `content` workstream (root `Content`, one `Load<I>`
-  child per importer, keyed by `Key::named(KIND)`; the typed handles kept
-  as `Box<dyn Any>` so `find::<I>(&engine) -> Loader { requests, loaded }`
-  can downcast them), the `content` module (`out`, `build`, `rate`:
-  builds in `configure`, logs failures, adds the workstream on its own
-  thread) and `register`.
+- `runtime.rs`: the `content` workstream, **not phased** (owner,
+  2026-12-02: nothing in it runs in parallel): root `Content` with, when
+  `paced(Every)`, a `pace` child registered first (no inputs, so it runs
+  first each step and sleeps until the tick), then one `Load<I>` child per
+  importer, keyed by `Key::named(KIND)`; the typed handles kept as
+  `Box<dyn Any>` so `find::<I>(&engine) -> Loader { requests, loaded }`
+  (from the root) can downcast them. `should_loop` output (tag
+  `SHOULD_LOOP`): `true` while paced, so its thread loops; `false` built
+  by hand (`Content::new`, tests step it). The `content` module (`out`,
+  `build`, `rate`: builds in `configure`, logs failures, adds the
+  workstream on its own thread) and `register`.
 - **VS Code:** `BuildOptions::vscode: Some(Inspect { address, app })`
   makes `build` connect (from the start, in the background; connect
   timeout 300 ms, since on Windows a refused loopback connection takes

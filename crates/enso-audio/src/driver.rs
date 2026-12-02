@@ -106,6 +106,11 @@ impl AudioDriver {
     /// the first two channels, extra channels are silent, mono gets the
     /// mix. Also how tests render offline, with chosen timestamps.
     pub fn render(&mut self, output: &mut [f32], channels: usize, now: Timestamp) {
+        // Finished: no block asks for another step (decision 29). Silence.
+        if self.workstream.steps() > 0 && !self.workstream.should_loop() {
+            output.fill(0.0);
+            return;
+        }
         let started = Instant::now();
         let channels = channels.max(1);
         let frames = output.len() / channels;

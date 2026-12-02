@@ -71,8 +71,10 @@ pub struct EngineConfig {
     pub vscode: Option<String>,
     /// How often the host thread runs module updates, in Hz.
     pub update_rate: f64,
-    /// Threads in the pool that runs every workstream's Work phase
-    /// (`None`: one per core, less one).
+    /// Threads in the pool that runs every workstream's Parallel phase
+    /// (`None`: the threads the machine runs at once, less one per
+    /// workstream with a compute-heavy thread of its own, e.g. audio).
+    /// Only a size: the pool is always used.
     pub workers: Option<usize>,
 }
 
@@ -215,7 +217,7 @@ impl EngineConfig {
             return Err(format!("engine.update_rate must be a positive number, not {}", file.engine.update_rate));
         }
         if file.engine.workers == Some(0) {
-            return Err("engine.workers must be at least 1 (leave it out for one per core, less one)".to_owned());
+            return Err("engine.workers must be at least 1 (leave it out for the default: one per core, less one per compute-heavy workstream thread)".to_owned());
         }
         let mut modules = Vec::new();
         for name in &file.engine.modules {

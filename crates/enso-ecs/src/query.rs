@@ -93,7 +93,7 @@ tuple_query!(A, B, C, D, E, F, G);
 tuple_query!(A, B, C, D, E, F, G, H);
 
 /// The value of a query pin, `In<Query<Q>>`: the entities matching `Q`, as
-/// the world was at the start of the step. Left unlinked in the Work phase,
+/// the world was at the start of the step. Left unlinked in the Parallel phase,
 /// ECS load provides it (one per query type, shared by every pin asking).
 ///
 /// Read it through a [`view`](Self::view), which borrows the world:
@@ -133,6 +133,15 @@ impl<Q: QueryData> Query<Q> {
     /// by an ECS (e.g. the workstream has none).
     pub fn view(&self) -> QueryView<'_, Q> {
         QueryView { world: self.ecs.as_ref().map(Ecs::world), matches: &self.matches, query: PhantomData }
+    }
+
+    /// Recompute the matches from `ecs`'s world as it is now. ECS load
+    /// does this for query pins each step; call it to use a query outside
+    /// a workstream (a renderer driven by hand, tests). Keeps its capacity.
+    /// Panics if the world is being written.
+    pub fn refresh_from(&mut self, ecs: &Ecs) {
+        let world = ecs.world();
+        self.refresh(ecs, &world);
     }
 
     /// Recompute the matches (ECS load, each step). Keeps its capacity.

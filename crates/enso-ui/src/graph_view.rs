@@ -14,7 +14,7 @@
 //! A block's **column** is its depth along port links (a block sits right
 //! of everything it reads), and within a column blocks follow execution
 //! order. A workstream with **phases** is drawn as three bands, Begin,
-//! Work and End, left to right, each holding its phase's blocks.
+//! Parallel and End, left to right, each holding its phase's blocks.
 //! Port links are solid curves; mailbox links are dashed, and those the
 //! engine made between workstreams are drawn in the accent colour (to a
 //! collapsed lane's title bar when its end is hidden).
@@ -65,6 +65,8 @@ pub struct GraphView {
     clicked: bool,
     /// A block to go to, asked for in the details (see `take_jump`).
     jump: Option<String>,
+    /// A type whose source was asked for in the details (see `take_open_type`).
+    open_type: Option<String>,
     /// Workstreams (by ID) shown open; the rest are collapsed.
     expanded: HashSet<u32>,
 }
@@ -80,6 +82,7 @@ impl Default for GraphView {
             fit: false,
             clicked: false,
             jump: None,
+            open_type: None,
             expanded: HashSet::new(),
         }
     }
@@ -272,7 +275,7 @@ impl GraphView {
                 words.text(
                     node.rect.left_top() + vec2(PAD, 22.0),
                     Align2::LEFT_TOP,
-                    format!("{} · #{}", short_type(&block.type_name), block.order),
+                    format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order),
                     FontId::proportional(11.0),
                     weak,
                 );
@@ -322,7 +325,16 @@ impl GraphView {
             };
             row("workstream", ws.label.clone());
             row("path", if block.path.is_empty() { "(root)".into() } else { block.path.clone() });
-            row("type", block.type_name.clone());
+            ui.weak("type");
+            if type_link(ui, egui::RichText::new(&block.type_name), &block.type_name, false) {
+                self.open_type = source_type(&block.type_name, false);
+            }
+            ui.end_row();
+            let mut row = |name: &str, value: String| {
+                ui.weak(name);
+                ui.label(value);
+                ui.end_row();
+            };
             row("runs", format!("#{} of {}", block.order, ws.blocks.len()));
             row("children", block.children.len().to_string());
             row("id", block.id.clone());
@@ -358,18 +370,35 @@ impl GraphView {
                 ends.entry(to).or_default().push((kind, Some(from)));
             }
         }
-        let links = Links { ends: &ends, names: &names, workstream: &ws.label, jump: RefCell::new(None) };
+        let links = Links {
+            ends: &ends,
+            names: &names,
+            workstream: &ws.label,
+            jump: RefCell::new(None),
+            open_type: RefCell::new(None),
+        };
 
         let (inputs, outputs): (Vec<&InterfaceNode>, Vec<&InterfaceNode>) =
             block.interfaces.iter().partition(|i| is_input(&i.kind));
         interface_table(ui, "Input", &inputs, &links);
         interface_table(ui, "Output", &outputs, &links);
 
+        // A type was clicked: its source, for whoever shows this to open.
+        if let Some(name) = links.open_type.into_inner() {
+            self.open_type = Some(name);
+        }
         // The other end of a link was clicked: go to its block.
         if let Some(block) = links.jump.into_inner() {
             self.select(&block);
             self.jump = Some(block);
         }
+    }
+
+    /// A type whose definition the user asked to see (clicked its name in
+    /// the details), once: its full path (`enso_visual::scene::RenderSceneGlobals`),
+    /// for the host to find in the source (VS Code: the extension does).
+    pub fn take_open_type(&mut self) -> Option<String> {
+        self.open_type.take()
     }
 
     /// A block the user asked to go to from the details (clicked the other
@@ -406,6 +435,8 @@ struct Links<'a> {
     workstream: &'a str,
     /// The block to go to, if a link's other end was clicked.
     jump: RefCell<Option<String>>,
+    /// The type whose source to open, if one was clicked.
+    open_type: RefCell<Option<String>>,
 }
 
 /// A block's interfaces of one direction (nothing if none). One row each;
@@ -436,14 +467,41 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
         let mut text = egui::text::LayoutJob::default();
         let style = ui.style();
         let strong = egui::TextFormat::simple(egui::TextStyle::Body.resolve(style), ui.visuals().text_color());
-        let weak = egui::TextFormat::simple(egui::TextStyle::Body.resolve(style), ui.visuals().weak_text_color());
-        text.append(&format!("{} {}", kind_symbol(&i.kind), i.label), 0.0, strong);
-        text.append(&short_type(&i.type_name), 10.0, weak.clone());
-        if !flags.is_empty() {
-            text.append(&flags.join(", "), 10.0, weak);
-        }
+        let (label, label_parts) = fold_params(&i.label);
+        let (type_name, _) = fold_params(&short_type(&i.type_name));
+        text.append(&format!("{} {}", kind_symbol(&i.kind), label), 0.0, strong);
+        // What a folded type (`Query`, `EcsDelta`) is made of: shown on
+        // request. Full paths, so each can be opened.
+        let parts = fold_params(&i.type_name).1.or(label_parts);
+        let parts_id = ui.make_persistent_id(("type-parts", &i.id));
+        let mut parts_open = parts.is_some() && ui.data(|d| d.get_temp::<bool>(parts_id)).unwrap_or(false);
+        // After the line's text: the type (click: its source), the button
+        // that opens its parts, then the flags.
+        let mut after_text = |ui: &mut Ui| {
+            ui.add_space(4.0);
+            if type_link(ui, egui::RichText::new(&type_name).weak(), &i.type_name, true) {
+                *links.open_type.borrow_mut() = source_type(&i.type_name, false);
+            }
+            if parts.is_some() {
+                let icon = if parts_open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT };
+                let button = egui::Button::new(egui::RichText::new(icon.to_string()).weak()).frame(false);
+                let hint = if parts_open { "Hide the types it's made of" } else { "Show the types it's made of" };
+                if ui.add(button).on_hover_text(hint).clicked() {
+                    parts_open = !parts_open;
+                    ui.data_mut(|d| d.insert_temp(parts_id, parts_open));
+                }
+            }
+            if !flags.is_empty() {
+                ui.label(egui::RichText::new(flags.join(", ")).weak());
+            }
+        };
         let ends = links.ends.get(i.id.as_str());
-        let draw_links = |ui: &mut Ui, row: Rect, text_left: f32| {
+        // Under the line: the type's parts if open, then the links (whose
+        // arrow passes left of the parts, which are indented past it).
+        let under_line = |ui: &mut Ui, row: Rect, text_left: f32, open: bool| {
+            if let Some(parts) = parts.as_deref().filter(|_| open) {
+                type_parts_rows(ui, parts, text_left - ui.min_rect().left() + 22.0, &links.open_type);
+            }
             if let Some(ends) = ends {
                 link_rows(ui, row, text_left, kind_symbol(&i.kind), is_input(&i.kind), &i.type_name, ends, links);
             }
@@ -466,21 +524,80 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
                     if label.clicked() {
                         state.toggle(ui);
                     }
+                    after_text(ui);
                     label.rect.left()
                 });
-                draw_links(ui, header.response.rect, header.inner);
+                under_line(ui, header.response.rect, header.inner, parts_open);
                 state.show_body_indented(&header.response, ui, |ui| schema_tree(ui, schema, &i.id));
             }
             None => {
                 let row = ui.horizontal(|ui| {
                     // Line up with the headers' text, past their arrow.
                     ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-                    ui.label(text).on_hover_text(interface_tooltip(i)).rect.left()
+                    let left = ui.label(text).on_hover_text(interface_tooltip(i)).rect.left();
+                    after_text(ui);
+                    left
                 });
-                draw_links(ui, row.response.rect, row.inner);
+                under_line(ui, row.response.rect, row.inner, parts_open);
             }
         }
     }
+}
+
+/// A folded type's parts (`Query<(A, Option<B>)>` → `A`, `Option<B>`), one
+/// per row, `indent` in from the panel's left. Clicking one asks for the
+/// source of the type it's about (`B` for `Option<B>` or `With<B>`).
+fn type_parts_rows(ui: &mut Ui, parts: &[String], indent: f32, open_type: &RefCell<Option<String>>) {
+    for part in parts {
+        ui.horizontal(|ui| {
+            ui.add_space(indent.max(0.0));
+            if type_link(ui, egui::RichText::new(short_type(part)).weak(), part, true) {
+                *open_type.borrow_mut() = source_type(part, true);
+            }
+        });
+    }
+}
+
+/// A type's name that opens its source when clicked (`true`), if it has
+/// one to open (see [`source_type`]; `parts`: look past ECS filters too).
+fn type_link(ui: &mut Ui, text: egui::RichText, full: &str, parts: bool) -> bool {
+    let Some(target) = source_type(full, parts) else {
+        ui.label(text);
+        return false;
+    };
+    let response = ui.add(egui::Label::new(text).sense(Sense::click()));
+    let response = if response.hovered() {
+        // Underlined while hovered, like a link.
+        ui.painter().hline(response.rect.x_range(), response.rect.bottom(), Stroke::new(1.0, ui.visuals().weak_text_color()));
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Go to {target}"))
+    } else {
+        response
+    };
+    response.clicked()
+}
+
+/// Crates whose types are never opened: the standard library's. Their
+/// source isn't in the workspace, and they're mostly wrappers (`Option`,
+/// `Arc`, `Box`, `Vec`, `Mutex`) around the type that matters.
+const STD_CRATES: [&str; 3] = ["core", "alloc", "std"];
+
+/// ECS filters looked past when a part of a folded type is clicked:
+/// `With<B>` is about `B`.
+const FILTERS: [&str; 2] = ["With", "Without"];
+
+/// The type to open for a full type name: the outermost one with a path
+/// that isn't the standard library's (`a::Query<(b::X,)>` → `a::Query`;
+/// `core::option::Option<alloc::sync::Arc<dyn b::Window>>` → `b::Window`).
+/// With `skip_filters`, ECS filters are looked past too (`With<b::X>` →
+/// `b::X`). `None` if nothing is left to open (`f32`,
+/// `core::option::Option<f32>`, `alloc::string::String`).
+pub fn source_type(type_name: &str, skip_filters: bool) -> Option<String> {
+    type_name
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .filter(|word| word.contains("::"))
+        .filter(|word| !STD_CRATES.contains(&word.split("::").next().unwrap_or(word)))
+        .find(|word| !skip_filters || !FILTERS.contains(&word.rsplit("::").next().unwrap_or(word)))
+        .map(str::to_owned)
 }
 
 /// An interface's links, one row each under its line: only the other end,
@@ -701,7 +818,7 @@ fn other_end(ui: &mut Ui, end: Option<End<'_>>, here: &str, jump: &RefCell<Optio
         if n > 0 {
             ui.weak("›");
         }
-        let text = egui::RichText::new(*segment);
+        let text = egui::RichText::new(fold_params(segment).0);
         if n < last {
             chip(ui, text, false);
             continue;
@@ -741,7 +858,7 @@ fn draw_pin(
     words.text(
         pin.pos + offset,
         align,
-        &interface.label,
+        fold_params(&interface.label).0,
         FontId::proportional(12.0),
         if interface.knob { weak } else { text },
     );
@@ -874,6 +991,87 @@ pub fn short_type(type_name: &str) -> String {
     out
 }
 
+/// Generic types shown without their parameters: an ECS query's, delta's
+/// or store's components make a name too long to read. The details list
+/// the parameters on request.
+const FOLDED: [&str; 3] = ["Query", "EcsDelta", "Store"];
+
+/// `text` (a type name, shortened, or a label) with the parameters of every
+/// [`FOLDED`] type left out, and the parameters of the first one, split:
+/// `Query<(A, Option<B>)>` → (`Query`, [`A`, `Option<B>`]);
+/// `Option<EcsDelta<(A, B)>>` → (`Option<EcsDelta>`, [`A`, `B`]). A single
+/// tuple parameter is split into its elements. Anything else is unchanged.
+pub fn fold_params(text: &str) -> (String, Option<Vec<String>>) {
+    let chars: Vec<char> = text.chars().collect();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    let (mut out, mut parts) = (String::with_capacity(text.len()), None);
+    let mut at = 0;
+    while at < chars.len() {
+        if !is_word(chars[at]) {
+            out.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < chars.len() && is_word(chars[at]) {
+            at += 1;
+        }
+        let word: String = chars[start..at].iter().collect();
+        out.push_str(&word);
+        let name = word.rsplit("::").next().unwrap_or(&word);
+        if !FOLDED.contains(&name) || chars.get(at) != Some(&'<') {
+            continue;
+        }
+        // The matching `>` (`->`, in a `fn` type, isn't one).
+        let mut depth = 0usize;
+        let close = (at..chars.len()).find(|&j| {
+            match chars[j] {
+                '<' => depth += 1,
+                '>' if j == 0 || chars[j - 1] != '-' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let Some(close) = close else { continue }; // unbalanced: leave it as it is
+        let inner: String = chars[at + 1..close].iter().collect();
+        parts.get_or_insert_with(|| {
+            let mut items = split_top_level(&inner);
+            if let [only] = items.as_slice()
+                && let Some(tuple) = only.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
+            {
+                items = split_top_level(tuple);
+            }
+            items
+        });
+        at = close + 1;
+    }
+    (out, parts)
+}
+
+/// `a, B<c, d>, (e, f)` → `a`, `B<c, d>`, `(e, f)`: split at commas outside
+/// any brackets, trimmed.
+fn split_top_level(text: &str) -> Vec<String> {
+    let (mut items, mut item, mut depth, mut previous) = (Vec::new(), String::new(), 0i32, ' ');
+    for c in text.chars() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if previous != '-' => depth -= 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                items.push(std::mem::take(&mut item).trim().to_owned());
+                previous = c;
+                continue;
+            }
+            _ => {}
+        }
+        item.push(c);
+        previous = c;
+    }
+    items.push(item.trim().to_owned());
+    items.retain(|i| !i.is_empty());
+    items
+}
+
 /// A stable colour per type, so links carrying the same type look alike.
 fn type_color(type_name: &str) -> Color32 {
     // FNV-1a: stable across runs and platforms.
@@ -905,7 +1103,7 @@ struct LaneBox {
     /// The title bar: click to open or close.
     header: Rect,
     expanded: bool,
-    /// Begin, Work and End, in an open workstream with phases.
+    /// Begin, Parallel and End, in an open workstream with phases.
     bands: Vec<BandBox>,
 }
 
@@ -960,7 +1158,7 @@ fn drawn(block: &BlockNode) -> bool {
 }
 
 /// The phases, in order, as the protocol names them, and their band titles.
-const PHASES: [(&str, &str); 3] = [("begin", "Begin"), ("work", "Work"), ("end", "End")];
+const PHASES: [(&str, &str); 3] = [("begin", "Begin"), ("parallel", "Parallel"), ("end", "End")];
 
 impl GraphLayout {
     fn new(graph: &EngineGraph, expanded: &HashSet<u32>) -> Self {
@@ -982,7 +1180,7 @@ impl GraphLayout {
             let phased = ws.blocks.iter().any(|b| b.phase.is_some());
             let icon = crate::icons::workstream(ws.icon.as_deref(), ws.realtime);
             let realtime = if ws.realtime { " · real-time" } else { "" };
-            let phases = if phased { " · begin → work → end" } else { "" };
+            let phases = if phased { " · begin → parallel → end" } else { "" };
             let lane_title = format!("{icon} {}{realtime} · {} blocks{phases}", ws.label, ws.blocks.len());
             let lane_top = top;
 
@@ -1063,10 +1261,12 @@ impl GraphLayout {
                 }
             }
             let width = |b: &BlockNode| {
-                let longest_in = b.interfaces.iter().filter(|i| is_input(&i.kind)).map(|i| i.label.len()).max();
-                let longest_out = b.interfaces.iter().filter(|i| !is_input(&i.kind)).map(|i| i.label.len()).max();
+                let label = |i: &InterfaceNode| fold_params(&i.label).0.chars().count();
+                let longest_in = b.interfaces.iter().filter(|i| is_input(&i.kind)).map(label).max();
+                let longest_out = b.interfaces.iter().filter(|i| !is_input(&i.kind)).map(label).max();
                 let pins = (longest_in.unwrap_or(0) + longest_out.unwrap_or(0)) as f32 * CHAR + 50.0;
-                let header = (title(b).len() + 2).max(short_type(&b.type_name).len() + 5) as f32 * CHAR + 2.0 * PAD;
+                let type_name = fold_params(&short_type(&b.type_name)).0;
+                let header = (title(b).len() + 2).max(type_name.chars().count() + 5) as f32 * CHAR + 2.0 * PAD;
                 pins.max(header).max(MIN_WIDTH)
             };
             let mut column_width = vec![if phased { 60.0f32 } else { 0.0 }; columns];
@@ -1356,16 +1556,16 @@ mod tests {
     /// One workstream with phases: begin (a leaf), work (x → y), end (a leaf).
     fn phased() -> EngineGraph {
         let mut root = block("root", None, 0, Vec::new());
-        root.children = vec!["begin".into(), "work".into(), "end".into()];
+        root.children = vec!["begin".into(), "parallel".into(), "end".into()];
         let phase = |mut b: BlockNode, p: &str| {
             b.phase = Some(p.into());
             b
         };
         let begin = phase(block("begin", Some("root"), 1, vec![interface("begin.tick", "out")]), "begin");
-        let mut work = phase(block("work", Some("root"), 2, Vec::new()), "work");
+        let mut work = phase(block("parallel", Some("root"), 2, Vec::new()), "parallel");
         work.children = vec!["x".into(), "y".into()];
-        let x = phase(block("x", Some("work"), 3, vec![interface("x.in", "in"), interface("x.out", "out")]), "work");
-        let y = phase(block("y", Some("work"), 4, vec![interface("y.in", "in")]), "work");
+        let x = phase(block("x", Some("parallel"), 3, vec![interface("x.in", "in"), interface("x.out", "out")]), "parallel");
+        let y = phase(block("y", Some("parallel"), 4, vec![interface("y.in", "in")]), "parallel");
         let end = phase(block("end", Some("root"), 5, Vec::new()), "end");
         let link = |from: &str, to: &str| Link { from: from.into(), to: to.into(), by_tag: true };
         EngineGraph {
@@ -1390,7 +1590,7 @@ mod tests {
         let layout = GraphLayout::new(&phased(), &HashSet::from([7]));
         let lane = &layout.lanes[0];
         let titles: Vec<&str> = lane.bands.iter().map(|b| b.title).collect();
-        assert_eq!(titles, ["Begin", "Work", "End"]);
+        assert_eq!(titles, ["Begin", "Parallel", "End"]);
         let node = |id: &str| layout.nodes.iter().find(|n| n.block == id).unwrap();
         // Each phase's blocks sit inside its band, bands left to right.
         assert!(lane.bands[0].rect.contains_rect(node("begin").rect));
@@ -1400,7 +1600,7 @@ mod tests {
         assert!(lane.bands[0].rect.right() < lane.bands[1].rect.left());
         assert!(lane.bands[1].rect.right() < lane.bands[2].rect.left());
         assert!(lane.rect.contains_rect(lane.bands[2].rect));
-        assert!(lane.title.contains("begin → work → end"));
+        assert!(lane.title.contains("begin → parallel → end"));
     }
 
     #[test]
@@ -1409,5 +1609,42 @@ mod tests {
         assert_eq!(short_type("enso_block::Events<enso_core::midi::MidiEvent>"), "Events<MidiEvent>");
         assert_eq!(short_type("f32"), "f32");
         assert_eq!(short_type("(f32, alloc::vec::Vec<u8>)"), "(f32, Vec<u8>)");
+    }
+
+    #[test]
+    fn queries_and_deltas_are_shown_without_their_parameters() {
+        let parts = |items: &[&str]| Some(items.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            fold_params("Query<(RenderSceneGlobals, Option<MaterialValues>)>"),
+            ("Query".to_owned(), parts(&["RenderSceneGlobals", "Option<MaterialValues>"]))
+        );
+        assert_eq!(
+            fold_params(&short_type("core::option::Option<enso_ecs::delta::EcsDelta<(a::Transform, b::Pose)>>")),
+            ("Option<EcsDelta>".to_owned(), parts(&["Transform", "Pose"]))
+        );
+        assert_eq!(fold_params("Query<(Position,)>"), ("Query".to_owned(), parts(&["Position"])));
+        assert_eq!(fold_params("Store<RenderSceneGlobals>"), ("Store".to_owned(), parts(&["RenderSceneGlobals"])));
+        assert_eq!(fold_params("Events<MidiEvent>"), ("Events<MidiEvent>".to_owned(), None), "others keep theirs");
+        assert_eq!(fold_params("QueryView<A>"), ("QueryView<A>".to_owned(), None), "whole words only");
+        assert_eq!(fold_params("Query<(fn() -> A, B)>").1, parts(&["fn() -> A", "B"]));
+        assert_eq!(fold_params("Query<(A, B"), ("Query<(A, B".to_owned(), None), "unbalanced: unchanged");
+    }
+
+    #[test]
+    fn a_clicked_type_opens_its_outermost_path_or_past_wrappers() {
+        let query = "enso_ecs::query::Query<(enso_visual::scene::RenderSceneGlobals, core::option::Option<x::Values>)>";
+        assert_eq!(source_type(query, false).as_deref(), Some("enso_ecs::query::Query"));
+        assert_eq!(source_type("core::option::Option<x::Values>", true).as_deref(), Some("x::Values"));
+        assert_eq!(source_type("enso_ecs::query::With<x::Frozen>", true).as_deref(), Some("x::Frozen"));
+        assert_eq!(source_type("f32", false), None, "a primitive has no source here");
+        assert_eq!(source_type("(f32, bool)", false), None);
+        // The standard library's wrappers are looked past, `dyn` too.
+        assert_eq!(source_type("core::option::Option<x::Values>", false).as_deref(), Some("x::Values"));
+        let window = "core::option::Option<alloc::sync::Arc<dyn enso_engine::window::NativeWindow>>";
+        assert_eq!(source_type(window, false).as_deref(), Some("enso_engine::window::NativeWindow"));
+        assert_eq!(source_type("alloc::vec::Vec<alloc::boxed::Box<x::Node>>", false).as_deref(), Some("x::Node"));
+        // Nothing left to open: not a link.
+        assert_eq!(source_type("core::option::Option<f32>", false), None);
+        assert_eq!(source_type("alloc::string::String", false), None);
     }
 }

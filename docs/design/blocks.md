@@ -83,9 +83,12 @@ composites. An execution engine runs the computation.
     links carry over automatically; handles stay valid (stable internal
     indices). Why: keeping the old instance (the first implementation)
     also kept its old configuration, so a rebuild's changes didn't apply.
-27. *(Being changed: the sim will send only what changed each frame,
-    `RenderFrameDelta`, to a retained renderer with its own ECS; see
-    [render-delta.md](render-delta.md), draft.)*
+27. *(Changed 2026-12-02: the sim sends only what changed each frame, a
+    `RenderDelta` (an `EcsDelta`, made by the sim's ECS store); the render
+    workstream applies every delta, in order, to the scene in its ECS (in
+    Parallel, by ECS load), and its blocks query it to draw. Where
+    this entry says "world", read "delta"; pacing is unchanged. See
+    [render-delta.md](render-delta.md).)*
     **The sim and the renderer are pipelined, one sim step per frame**
     (owner, 2026-11-30). The sim workstream ends each step by mailing its
     `RenderWorld` to the render workstream, and starts its next step at
@@ -98,14 +101,19 @@ composites. An execution engine runs the computation.
     follows the display's, a slow frame slows the sim, and replays aren't
     bit-exact (variable time steps). The renderer's interpolation was
     removed (owner, 2026-11-30): `render(target, &world)`.
-28. **Every workstream has three phases: Begin, Work and End** (owner,
-    2026-12-01). Its root has exactly these three children. Begin and End
-    run on the workstream's own thread; Work (and all its descendants) is
+28. **Every workstream has three phases: Begin, Parallel and End** (owner,
+    2026-12-01; the middle one was called Work until 2026-12-02, when the
+    owner renamed it Parallel; and not every workstream: content, ui and
+    audio aren't phased). Its root has exactly these three children. Begin and End
+    run on the workstream's own thread; Parallel (and all its descendants) is
     farmed out to a thread pool (decision 33). See §3a.
-29. **A workstream doesn't loop by default.** It steps again only if End
-    exposes a `bool` output carrying the well-known tag `SHOULD_LOOP` and
-    that output is `true` after the step. Without one, it runs once. The
-    **engine shuts down when no workstreams are left.**
+29. **A workstream doesn't loop by default.** It steps again only if
+    **any** of its blocks has a `bool` output carrying the well-known tag
+    `SHOULD_LOOP` that is `true` after the step (owner, 2026-12-02: any
+    block, phased or not; it used to be End's only). Without one, it runs
+    once. The **engine shuts down when no workstreams are left.** Audio
+    and ui have one too (always `true`), and whoever steps them stops
+    when it's `false`.
 30. **Tags are the default way to link** (owner, 2026-12-01). Any
     interface (port or mailbox end) may *provide* a tag (a unique, typed
     ID) and may *request* one. After explicit linking, every interface
@@ -124,19 +132,21 @@ composites. An execution engine runs the computation.
     from one phase to another without a copy. It must be the **only**
     input linked to its source output (a build error otherwise), so no
     other block finds the value gone. Every other input stays read-only.
-33. **One thread pool runs the Work phase of every workstream** (owner,
+33. **One thread pool runs the Parallel phase of every workstream** (owner,
     2026-12-01; rayon chosen by the owner; "as parallel as possible").
-    Each step, the workstream's thread runs Begin, hands Work to the
-    shared `WorkPool`, waits, then runs End. Within Work, a block runs as
-    soon as every Work block it reads from (its port links) has run, so
+    Each step, the workstream's thread runs Begin, hands Parallel to
+    **rayon's global pool**, waits, then runs End. **Always** (owner,
+    2026-12-02): no setting turns it on (`WorkPool` and `use_pool` are
+    gone); `[engine] workers` only sizes the pool. Within Parallel, a block runs as
+    soon as every Parallel block it reads from (its port links) has run, so
     independent blocks and branches run at once. Not pooled: real-time
-    (audio) workstreams, workstreams without phases, and a Work phase with
+    (audio) workstreams, workstreams without phases, and a Parallel phase with
     at most one block that has ports (nothing to run alongside; the
     hand-off would only add latency). Consequences (agent's, accepted
     with the plan): port values must be `Send + Sync` (two blocks may
     read one at once); slots are `AtomicRefCell`s; blocking in pooled
-    Work (`Io::wait`, `Io::sleep`) switches the block off; mail sent by
-    two Work blocks in one step may arrive in either order (decision 6
+    Parallel (`Io::wait`, `Io::sleep`) switches the block off; mail sent by
+    two Parallel blocks in one step may arrive in either order (decision 6
     only promises arrival order).
 
 ## 0. Identity
@@ -176,7 +186,7 @@ questions for the owner.
 | **Leaf block** | A block with a core routine and its own ports. |
 | **Composite block** | A block made of children, which it links to each other. Its outside surface is the interfaces its children float up. |
 | **Engine** | The whole runtime in the process: its workstreams and the mailbox links between them. |
-| **Workstream** | A thread that owns one root block and runs its whole tree, step after step; its Work phase runs on the engine's shared pool (decision 33). |
+| **Workstream** | A thread that owns one root block and runs its whole tree, step after step; its Parallel phase runs on the engine's shared pool (decision 33). |
 | **Step** | One run of a workstream's computation: one audio buffer, one frame, one tick. |
 | **Port** | `In<T>` / `Out<T>`: synchronous data flow within one workstream and one step. Defines execution order. |
 | **Mailbox** | `Inbox<M>` / `Outbox<M>`: asynchronous messages, across steps and workstreams. |
@@ -220,7 +230,7 @@ engine.connect_mail(meter.level, visuals.level)?;   // typed: checked by the com
   or by `InterfaceId` for wiring that comes from data. Both ends must be
   exposed by their roots. A show can therefore be one file of IDs.
 - **Each workstream runs its tree, step by step.** Each step: drain
-  inboxes → run core routines in port order → publish outboxes. Its Work
+  inboxes → run core routines in port order → publish outboxes. Its Parallel
   phase runs on a thread pool shared by every workstream (decision 33):
   blocks whose inputs are ready run in parallel (port links are exactly
   the dependencies). Blocks don't change.
@@ -233,7 +243,7 @@ engine.connect_mail(meter.level, visuals.level)?;   // typed: checked by the com
   for today's `Node`. **Open (later):** blocks declare *capabilities*
   ("real-time safe", "does I/O") so a wrong tree fails when compiled.
 
-## 3a. Workstream phases: Begin, Work, End
+## 3a. Workstream phases: Begin, Parallel, End
 
 Decisions 28 and 29. A workstream's root is always the same shape:
 
@@ -247,14 +257,14 @@ Decisions 28 and 29. A workstream's root is always the same shape:
              provide SHOULD_LOOP: bool to ask for another step
 ```
 
-- **Order within a step:** begin → work → end. Begin, Work and End are
+- **Order within a step:** begin → parallel → end. Begin, Parallel and End are
   ordinary blocks (usually composites), linked by ports like any others,
   mostly through tags (§5a). Begin's outputs typically provide tags that
-  blocks deep inside Work request. Nothing in a step flows back from End to
+  blocks deep inside Parallel request. Nothing in a step flows back from End to
   Begin except through mail or block state (a cycle is still an error).
-- **Looping (decision 29):** after End, the workstream reads the output
-  tagged `SHOULD_LOOP` (searched in End's dictionary). `true` → step
-  again; `false` or absent → the workstream is finished, and its thread
+- **Looping (decision 29):** after the step, the workstream reads every
+  output tagged `SHOULD_LOOP`, in any block (owner, 2026-12-02; it used
+  to be End's only). Any `true` → step again; `false` or absent → the workstream is finished, and its thread
   exits. A workstream that has finished still holds its inboxes until the
   engine drops it. When **no workstreams are left, the engine shuts
   down.**
@@ -275,18 +285,20 @@ Decisions 28 and 29. A workstream's root is always the same shape:
     newest message on `latest` (tag out; kept across steps, so a timed-out
     step sees the previous one), and mails a replaced message back
     (`returning(tag)`), for two worlds to circulate.
-- **Audio is the exception:** the sound card's callback paces it and its
-  steps never end by choice, so `SHOULD_LOOP` doesn't apply, and its Work
-  runs inline on the callback's thread (a pool can't make real-time
-  guarantees). Begin and End still mark where input arrives and output
-  leaves.
+- **Audio is the exception:** the sound card's callback paces it; it isn't
+  phased, and as a real-time workstream it never uses the pool (a pool
+  can't make real-time guarantees). Its `AudioOut` has a `should_loop`
+  output (always `true`); the driver outputs silence once nothing asks.
 - **Real-time and blocking rules** (§3) apply per phase: Begin may block
-  (except in audio), Work must not: it shares the pool with every other
+  (except in audio), Parallel must not: it shares the pool with every other
   workstream, so `Io::wait`/`Io::sleep` there switch the block off.
-- **The pool** (decision 33, `WorkPool`, rayon): the runtime makes one
-  (`[engine] workers` threads; default one per core, less one) and gives
-  it to every workstream thread it starts (`Workstream::use_pool`). At
-  compile time each Work block gets the number of Work blocks it reads
+- **The pool** (decision 33): rayon's global one, used by every phased,
+  non-real-time workstream's `step` automatically (`[engine] workers`
+  sizes it, at the first startup of a process; default: the threads the
+  machine runs at once, less one per workstream that declares a
+  **compute-heavy thread of its own**, `Engine::set_heavy_thread`: today
+  only audio; owner, 2026-12-02). At
+  compile time each Parallel block gets the number of Parallel blocks it reads
   from; each step, those with none go to the pool, and whichever block
   finishes another's last dependency hands that one to the pool. The
   workstream's thread waits for the phase, then runs End.
@@ -424,7 +436,7 @@ struct Integrate {
   ancestor with a candidate wins**. So:
   - two `Voice`s may each provide `env` internally; a request inside a
     voice finds its own voice's `env` first;
-  - Begin's `DT` floats up to the root, so every block in Work finds it,
+  - Begin's `DT` floats up to the root, so every block in Parallel finds it,
     however deep the provider sits inside Begin;
   - `private` stops a provider floating further, exactly as it stops
     linking, which limits how far out it can be found.
@@ -528,6 +540,9 @@ own design (any workstream may have one; ECS load and ECS store blocks):
     it to End (an input End takes from, decision 32). The renderer keeps
     the newest, so the sim runs at most n − 1 steps ahead; the render
     module's own first world, returned too, is dropped. n ≥ 2.
+    *(2026-12-02: the render module sends no first world (delta) any
+    more: its first step doesn't wait. Nothing extra comes back, so
+    nothing is dropped.)*
   - **Time step:** the measured time since the sim's previous step
     (clamped, so a stall doesn't make one huge step), provided by its
     Begin.
@@ -622,7 +637,7 @@ No blocking questions remain for a first implementation. Deferred:
 2. Per-component ECS merge rules beyond last-wins (§8).
 3. Asynchronous loading through a content-server workstream (§9).
 4. ~~Thread pools inside workstreams~~ Done (2026-12-01): one pool for
-   every workstream's Work phase (decision 33, §3a).
+   every workstream's Parallel phase (decision 33, §3a).
 5. Timestamp-ordered mailbox delivery, e.g. for deterministic replay.
 6. ~~Stepping a workstream when mail arrives~~ Done (2026-12-01): Begin
    waits with `Io::wait(inbox, timeout)` (park/unpark, woken by senders),
@@ -649,23 +664,23 @@ No blocking questions remain for a first implementation. Deferred:
 5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
    it mails each `RenderWorld` to the render workstream, which mails it
    back after drawing (decision 27).
-   ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Work/End, n
-   worlds circulating, `Io::take` (decision 32); Work is empty.
+   ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Parallel/End, n
+   worlds circulating, `Io::take` (decision 32); Parallel is empty.
    ✅ The ECS (`enso-ecs`, 2026-12-01; design: [ecs.md](ecs.md)): any
    workstream's, through ECS load/store blocks built last.
-   Next: ECS blocks in the sim's Work, and extracting the `RenderWorld`.
+   Next: ECS blocks in the sim's Parallel, and extracting the `RenderWorld`.
 5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
    the derive and `Registrar`, resolution after `link` (nearest
    enclosing provider, warnings, ambiguity errors), engine-scope mailbox
    resolution, `engine.sender(tag)`/`listen(tag)`, "by tag" in the
    snapshot. Needs nothing else first.
-5b. ✅ **Begin/Work/End** (§3a, decisions 28–29): `Phased` roots,
+5b. ✅ **Begin/Parallel/End** (§3a, decisions 28–29): `Phased` roots,
    `SHOULD_LOOP`, workstreams finishing, the engine shutting down when none
    are left, Begin pacing (`Every`, replacing `Schedule::Thread { rate }`).
    render, content and pulse use it. ✅ Begin waits for mail (`Io::wait`,
    `AwaitMail`); render's Begin waits for worlds. Not yet: phases for the
    `ui` and audio workstreams.
-5c. ✅ The thread pool for Work (open question 4, decision 33):
-   `WorkPool` (rayon), `Workstream::use_pool`, the runtime's
-   `[engine] workers`.
+5c. ✅ The thread pool for Parallel (open question 4, decision 33):
+   rayon's global pool, always used (`WorkPool`/`use_pool` removed
+   2026-12-02), sized by `[engine] workers`.
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

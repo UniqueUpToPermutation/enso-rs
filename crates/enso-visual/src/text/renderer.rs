@@ -6,7 +6,7 @@ use wgpu::util::DeviceExt;
 
 use super::{FontDesc, FontLayout, PRELUDE, font::PlacedGlyph};
 use crate::{
-    BlendMode, FontId, RenderError, ShaderDesc, TextShaderId,
+    BlendMode, FontId, RenderError, ShaderDesc, TextShaderId, Transform,
     instancing::{BatchKey, InstanceBatches, InstanceData},
     material::{MATERIAL_WGSL, MaterialShader},
     params::ParamLayout,
@@ -236,14 +236,15 @@ impl TextRenderer {
 impl SubRenderer for TextRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
         self.instances.clear();
-        for draw in &frame.world.texts {
+        let texts = frame.scene.texts.view();
+        for (_, (draw, string, transform, values)) in texts.iter() {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
             let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Text(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
             let Some(font) = self.fonts.get(&draw.font) else { continue };
-            let values = frame.world.instance_values(draw.params);
+            let values = values.map_or(&[][..], |v| &v.0);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
@@ -251,10 +252,10 @@ impl SubRenderer for TextRenderer {
                 material: draw.material,
                 mesh: draw.font,
             };
-            let model = draw.transform.to_matrix().to_cols_array_2d();
+            let model = transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d();
 
             // The string is laid out fresh each frame (cheap for short text).
-            font.layout.layout(frame.world.text_of(draw), draw.align, &mut self.glyphs);
+            font.layout.layout(string.as_str(), draw.align, &mut self.glyphs);
             for glyph in &self.glyphs {
                 let instance = GlyphRaw {
                     model,

@@ -14,9 +14,9 @@ use std::{
 use atomic_refcell::{AtomicRef, AtomicRefMut};
 
 use crate::{
-    Block, BlockId, BuildError, Child, In, Inbox, Interface, InterfaceId, Message, Out, Outbox, PortHandle, WorkPool,
+    Block, BlockId, BuildError, Child, In, Inbox, Interface, InterfaceId, Message, Out, Outbox, PortHandle,
     control::{Command, Control, Garbage, RunnerQueues},
-    graph::{Graph, MergeStep, Slot, TargetTable, WorkPlan},
+    graph::{Graph, MergeStep, Slot, TargetTable, ParallelPlan},
     mail::{AnyMailbox, Mailbox},
     wake::{Interrupt, Interrupter, Waited},
 };
@@ -33,9 +33,14 @@ pub struct BuildOptions {
 }
 
 /// Runs one block tree: [`step`](Self::step) runs every block once, in
-/// dependency order. On the thread that steps it, unless it has a
-/// [`WorkPool`] ([`use_pool`](Self::use_pool)): then its Work phase runs
-/// there, every block as soon as the blocks it reads from have run.
+/// dependency order, on the thread that steps it. A phased workstream's
+/// **Parallel phase runs on rayon's (global) thread pool**, every block as
+/// soon as the blocks it reads from have run: no setting needed. Not for
+/// a real-time workstream (audio: a pool can't make real-time
+/// guarantees), nor while the Parallel phase has at most one block with
+/// ports (nothing to run in parallel; the hand-off would only add
+/// latency). Blocks in the Parallel phase must not block: [`Io::wait`]
+/// and [`Io::sleep`] switch them off.
 ///
 /// Port values live here, one storage slot per output (and per input that
 /// keeps its own value), each in an `AtomicRefCell` (a `RefCell` with an
@@ -65,8 +70,6 @@ pub struct Workstream {
     failures: Vec<(u32, String)>,
     /// Wakes waits in the Begin phase for good (shutting down).
     interrupt: Arc<Interrupt>,
-    /// Runs the Work phase, if given.
-    pool: Option<WorkPool>,
 }
 
 impl Workstream {
@@ -100,7 +103,6 @@ impl Workstream {
             disabled: Vec::new(),
             failures: Vec::new(),
             interrupt: Arc::default(),
-            pool: None,
         })
     }
 
@@ -153,17 +155,17 @@ impl Workstream {
             interrupt: &self.interrupt,
         };
         let mut failed = Vec::new();
-        let pooled = match (&self.pool, &mut graph.work) {
-            (Some(pool), Some(plan)) if plan.parallel && !graph.layout.realtime => Some((pool, plan)),
+        let pooled = match &mut graph.parallel {
+            Some(plan) if plan.parallel && !graph.layout.realtime => Some(plan),
             _ => None,
         };
         match pooled {
-            // Begin and End here; Work on the pool, as parallel as the
-            // links allow.
-            Some((pool, plan)) => {
+            // Begin and End here; Parallel on rayon's pool, as parallel as
+            // the links allow.
+            Some(plan) => {
                 let (start, end) = (plan.start, plan.end);
                 run_inline(&shared, &graph.order[..start], &mut graph.blocks, &mut failed);
-                run_pooled(&shared, pool, plan, &mut graph.blocks, &mut failed);
+                run_pooled(&shared, plan, &mut graph.blocks, &mut failed);
                 run_inline(&shared, &graph.order[end..], &mut graph.blocks, &mut failed);
             }
             None => run_inline(&shared, &graph.order, &mut graph.blocks, &mut failed),
@@ -181,21 +183,11 @@ impl Workstream {
         }
     }
 
-    /// Run the Work phase on `pool` from now on (shared with other
-    /// workstreams, usually: one per engine). Begin and End stay on the
-    /// thread that steps this workstream. Ignored without phases, for a
-    /// real-time workstream (audio: a pool can't make real-time
-    /// guarantees), and while the Work phase has at most one block with
-    /// ports (nothing to run in parallel; the hand-off would only add
-    /// latency). Blocks in a pooled Work phase must not block:
-    /// [`Io::wait`] and [`Io::sleep`] switch them off.
-    pub fn use_pool(&mut self, pool: &WorkPool) {
-        self.pool = Some(pool.clone());
-    }
-
-    /// Whether the Work phase runs on a pool (see [`use_pool`](Self::use_pool)).
+    /// Whether the Parallel phase runs on rayon's pool: a phased,
+    /// non-real-time workstream whose Parallel phase has more than one
+    /// block with ports (see the type's docs).
     pub fn is_pooled(&self) -> bool {
-        self.pool.is_some() && !self.graph.layout.realtime && self.graph.work.as_ref().is_some_and(|w| w.parallel)
+        !self.graph.layout.realtime && self.graph.parallel.as_ref().is_some_and(|p| p.parallel)
     }
 
     /// Apply what the control side sent, while there's room to send back
@@ -278,23 +270,34 @@ impl Workstream {
         self.graph.blocks.get(root as usize)?.as_deref().and_then(|b| (b as &dyn Any).downcast_ref::<R>())
     }
 
-    /// The Work phase's block, as its own type, if this workstream's root
-    /// is [`Phased`](crate::Phased) (the starting point for reaching handles
-    /// in it, as [`root`](Self::root) is without phases).
-    pub fn work<W: Block>(&self) -> Option<&W> {
-        let [_, work, _] = self.graph.layout.phases?;
-        self.graph.blocks.get(work as usize)?.as_deref().and_then(|b| (b as &dyn Any).downcast_ref::<W>())
+    /// The Parallel phase's block, as its own type, if this workstream's
+    /// root is [`Phased`](crate::Phased) (the starting point for reaching
+    /// handles in it, as [`root`](Self::root) is without phases). If the
+    /// Parallel block isn't a `P` (it wraps the user's, as an ECS's does),
+    /// the first block of type `P` inside it, in registration order.
+    pub fn parallel<P: Block>(&self) -> Option<&P> {
+        let layout = &self.graph.layout;
+        let [_, parallel, _] = layout.phases?;
+        let as_p = |b: u32| self.graph.blocks.get(b as usize)?.as_deref().and_then(|b| (b as &dyn Any).downcast_ref::<P>());
+        as_p(parallel).or_else(|| {
+            layout
+                .registration
+                .iter()
+                .copied()
+                .filter(|&b| layout.blocks[b as usize].as_ref().is_some_and(|i| i.phase == Some(crate::Phase::Parallel)))
+                .find_map(as_p)
+        })
     }
 
-    /// Whether the last step asked for another (decision 29): the End
-    /// phase's output tagged [`SHOULD_LOOP`](crate::SHOULD_LOOP). Without
-    /// one (or without phases): `false`, the workstream has finished.
-    /// Never allocates.
+    /// Whether the last step asked for another (decision 29): **any**
+    /// `bool` output tagged [`SHOULD_LOOP`](crate::SHOULD_LOOP), in any
+    /// block, phased or not, is `true`. Without one: `false`, the
+    /// workstream has finished. Never allocates.
     pub fn should_loop(&self) -> bool {
-        let layout = &self.graph.layout;
-        let Some(port) = layout.should_loop else { return false };
-        let Some(slot) = self.graph.slots.get(self.graph.port_slot[port as usize] as usize) else { return false };
-        slot.try_borrow().ok().and_then(|v| v.downcast_ref::<bool>().copied()).unwrap_or(false)
+        self.graph.layout.should_loop.iter().any(|&port| {
+            let Some(slot) = self.graph.slots.get(self.graph.port_slot[port as usize] as usize) else { return false };
+            slot.try_borrow().ok().and_then(|v| v.downcast_ref::<bool>().copied()).unwrap_or(false)
+        })
     }
 
     /// A handle that wakes this workstream if it waits in its Begin phase
@@ -557,14 +560,13 @@ fn run_inline(shared: &Shared, order: &[u32], blocks: &mut [Option<Box<dyn Block
     }
 }
 
-/// Run the Work phase on `pool`: every block whose Work dependencies have
-/// all run is handed to the pool at once, so independent blocks run in
-/// parallel; each block, when done, hands on the ones that were waiting
-/// only for it. Returns when all have run.
+/// Run the Parallel phase on rayon's global pool: every block whose
+/// Parallel dependencies have all run is handed to the pool at once, so
+/// independent blocks run in parallel; each block, when done, hands on the
+/// ones that were waiting only for it. Returns when all have run.
 fn run_pooled(
     shared: &Shared,
-    pool: &WorkPool,
-    plan: &mut WorkPlan,
+    plan: &mut ParallelPlan,
     blocks: &mut [Option<Box<dyn Block>>],
     failed: &mut Vec<(u32, String)>,
 ) {
@@ -575,7 +577,7 @@ fn run_pooled(
     }
     let failures = Mutex::new(Vec::new());
     let task = Task { shared, plan, failures: &failures };
-    pool.0.in_place_scope(|scope| {
+    rayon::in_place_scope(|scope| {
         for (i, &deps) in plan.deps.iter().enumerate() {
             if deps == 0 {
                 scope.spawn(move |scope| task.run(scope, i));
@@ -588,11 +590,11 @@ fn run_pooled(
     failed.extend(failures.into_inner().unwrap_or_else(PoisonError::into_inner));
 }
 
-/// One Work block's turn on a pool thread (`Copy`: only references).
+/// One Parallel block's turn on a pool thread (`Copy`: only references).
 #[derive(Clone, Copy)]
 struct Task<'a> {
     shared: &'a Shared<'a>,
-    plan: &'a WorkPlan,
+    plan: &'a ParallelPlan,
     failures: &'a Mutex<Vec<(u32, String)>>,
 }
 
@@ -636,7 +638,7 @@ pub struct Io<'a> {
     context: &'a (dyn Any + Sync),
     failure: &'a RefCell<Option<String>>,
     interrupt: &'a Interrupt,
-    /// Running on a pool thread (the Work phase): may not block.
+    /// Running on a pool thread (the Parallel phase): may not block.
     pooled: bool,
 }
 
@@ -679,6 +681,17 @@ impl Io<'_> {
         assert!(self.takes[port], "Io::take on an input not registered with `takes` (port {port})");
         let slot = &self.slots[self.port_slot[port] as usize];
         std::mem::take(slot.borrow_mut().downcast_mut::<T>().expect("port type"))
+    }
+
+    /// Put `value` in an input's place and return what was there: like
+    /// [`take`](Self::take) (and only for the same inputs), but leaving
+    /// something to reuse instead of the default. For handing a writer a
+    /// buffer back to fill (an emptied delta) as you take its full one.
+    pub fn replace<T: 'static>(&self, input: In<T>, value: T) -> T {
+        let port = self.own(input.index);
+        assert!(self.takes[port], "Io::replace on an input not registered with `takes` (port {port})");
+        let slot = &self.slots[self.port_slot[port] as usize];
+        std::mem::replace(slot.borrow_mut().downcast_mut::<T>().expect("port type"), value)
     }
 
     /// Take the messages that had arrived in `inbox` when this step began,
@@ -729,7 +742,7 @@ impl Io<'_> {
     /// **For the Begin phase**, which runs on the workstream's own thread
     /// and may block (design §3a): it's how a workstream steps when mail
     /// arrives (the renderer, when the sim's world comes). Never on a
-    /// real-time workstream, nor (later) in Work, which shares a pool.
+    /// real-time workstream, nor (later) in Parallel, which shares a pool.
     pub fn wait<M: 'static>(&self, inbox: Inbox<M>, timeout: Option<std::time::Duration>) -> Waited {
         self.may_block("wait");
         let port = self.own(inbox.index);
@@ -795,11 +808,11 @@ impl Io<'_> {
         *self.failure.borrow_mut() = Some(message.into());
     }
 
-    /// Panics (and so switches the block off) in a pooled Work phase,
+    /// Panics (and so switches the block off) in a pooled Parallel phase,
     /// which shares its threads with every workstream: blocking there
     /// would stall them all (design §3a). A bug in the block.
     fn may_block(&self, what: &str) {
-        assert!(!self.pooled, "Io::{what} in the Work phase: it runs on the shared pool and must not block (wait in Begin)");
+        assert!(!self.pooled, "Io::{what} in the Parallel phase: it runs on the shared pool and must not block (wait in Begin)");
     }
 
     /// Panics (and so switches the block off) on another block's

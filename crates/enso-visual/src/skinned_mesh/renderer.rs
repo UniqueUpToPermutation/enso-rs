@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 
 use super::{PRELUDE, SkeletonDesc, SkinnedMeshData, SkinnedVertex, skeleton::Skeleton};
 use crate::{
-    BlendMode, RenderError, ShaderDesc, SkeletonId, SkinnedMeshId, SkinnedShaderId,
+    BlendMode, RenderError, ShaderDesc, SkeletonId, SkinnedMeshId, SkinnedShaderId, Transform,
     instancing::{BatchKey, InstanceBatches, InstanceData},
     material::{MATERIAL_WGSL, MaterialShader},
     params::ParamLayout,
@@ -271,7 +271,8 @@ impl SubRenderer for SkinnedMeshRenderer {
         self.instances.clear();
         self.joint_matrices.clear();
 
-        for draw in &frame.world.skinned {
+        let skinned = frame.scene.skinned.view();
+        for (_, (draw, transform, pose, values)) in skinned.iter() {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
             let Some(material) = frame.materials.get(draw.material) else { continue };
@@ -283,10 +284,10 @@ impl SubRenderer for SkinnedMeshRenderer {
             }
 
             let joint_offset = self.joint_matrices.len() as u32;
-            let pose = frame.world.pose_of(draw);
+            let pose = pose.map_or(&[][..], |p| p.joints());
             skeleton.skinning_matrices(pose, &mut self.model_space, &mut self.joint_matrices);
             debug_assert_eq!(self.joint_matrices.len(), joint_offset as usize + skeleton.joint_count());
-            let values = frame.world.instance_values(draw.params);
+            let values = values.map_or(&[][..], |v| &v.0);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
@@ -295,7 +296,7 @@ impl SubRenderer for SkinnedMeshRenderer {
                 mesh: draw.mesh,
             };
             let instance = InstanceRaw {
-                model: draw.transform.to_matrix().to_cols_array_2d(),
+                model: transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d(),
                 color: draw.color.to_array(),
                 joint_offset,
                 param_slot: 0, // assigned in upload

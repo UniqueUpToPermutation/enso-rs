@@ -1399,6 +1399,7 @@ name = "enso-sim"
 version = "0.1.0"
 dependencies = [
  "enso-block",
+ "enso-ecs",
  "enso-engine",
  "enso-visual",
  "glam 0.34.2",
@@ -1432,6 +1433,7 @@ dependencies = [
  "enso-block",
  "enso-content",
  "enso-core",
+ "enso-ecs",
  "enso-engine",
  "enso-io",
  "env_logger",

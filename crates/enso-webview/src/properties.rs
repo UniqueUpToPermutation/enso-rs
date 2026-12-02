@@ -17,6 +17,8 @@
 //!                    select { block }                (the other end of a link was clicked in a
 //!                                                     block's details: select that block in the
 //!                                                     graph this view follows)
+//!                    open_type { name }              (a type's name was clicked: open its source;
+//!                                                     `name` is its full path)
 //! ```
 //!
 //! **Undo/Redo** (toolbar, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y) is the
@@ -79,6 +81,10 @@ pub enum PropertiesRequest {
     /// Select `block` in the graph this view follows (a link's other end
     /// was clicked).
     Select { block: String },
+    /// Open the source of the type `name` (a full path, as Rust's
+    /// `type_name` gives it: `enso_visual::scene::RenderSceneGlobals`): its name
+    /// was clicked.
+    OpenType { name: String },
 }
 
 enum Shown {
@@ -184,7 +190,7 @@ impl PropertiesApp {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
-            let mut jump = None;
+            let (mut jump, mut open_type) = (None, None);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
                     ui.weak("Select a file or folder in an enso content browser, or a block in a compute graph.");
@@ -192,11 +198,15 @@ impl PropertiesApp {
                 Shown::Block(view) => {
                     view.show_details(ui);
                     jump = view.take_jump();
+                    open_type = view.take_open_type();
                 }
                 Shown::Content(..) => self.content(ui),
             });
             if let Some(block) = jump {
                 self.post(&PropertiesRequest::Select { block });
+            }
+            if let Some(name) = open_type {
+                self.post(&PropertiesRequest::OpenType { name });
             }
         });
     }
@@ -425,7 +435,7 @@ mod tests {
 
         // Open the output's type by clicking its line.
         let shapes = run(&mut app, Vec::new());
-        let line = find(&shapes, &|t| t.contains("out") && t.contains("Note")).expect("the output's line");
+        let line = find(&shapes, &|t| t.ends_with(" out")).expect("the output's line");
         assert!(find(&shapes, &|t| t.starts_with("pitch")).is_none(), "starts closed");
         let press = |pressed| egui::Event::PointerButton {
             pos: line,
@@ -443,5 +453,18 @@ mod tests {
         let link = find(&shapes, &|t| t == "level").expect("the link's other end");
         let field = find(&shapes, &|t| t.starts_with("pitch")).expect("the opened type's field");
         assert!(link.y < field.y, "the link ({link:?}) should come before the fields ({field:?})");
+
+        // Clicking the type's name asks the extension to open its source.
+        app.take_outgoing();
+        let name = find(&shapes, &|t| t == "Note").expect("the output's type");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: name,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(name), press(true)]);
+        run(&mut app, vec![press(false)]);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"open_type","name":"x::Note"}"#]);
     }
 }

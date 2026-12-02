@@ -20,7 +20,7 @@ pub struct Entity {
 /// The generation that marks a placeholder (real entities skip it).
 const PLACEHOLDER: u32 = u32::MAX;
 
-/// Placeholder numbers: unique across every block and workstream (Work
+/// Placeholder numbers: unique across every block and workstream (Parallel
 /// blocks spawn in parallel), without coordination.
 static NEXT_PLACEHOLDER: AtomicU32 = AtomicU32::new(0);
 

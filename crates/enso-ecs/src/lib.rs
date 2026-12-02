@@ -9,12 +9,22 @@
 //!   remove), `Out<Spawn>` new entities, `Out<Despawn>` removals: applied
 //!   at the end of the step, the later writer winning.
 //!
-//! Nothing is linked by hand. Two blocks built last do it (`enso_block::late`):
-//! **ECS load** (at the end of Begin) gets one output per query type left
-//! unlinked in the Work phase, and refreshes them each step; **ECS store**
-//! (at the start of End) gets one input per store type, draining every
-//! writer, and applies them: spawns, then sets and removes, then despawns.
-//! [`phased`] builds a workstream root with both.
+//! Nothing is linked by hand. Two blocks built last do it (`enso_block::late`),
+//! both in the **Parallel** phase (so heavy loading and storing run on the
+//! pool, alongside blocks that don't touch the world): **ECS load** runs
+//! before every block reading a query, gets one output per query type left
+//! unlinked in Parallel, and refreshes them each step; **ECS store** runs after
+//! every block reading or writing the world, gets one input per store type,
+//! draining every writer, and applies them: spawns, then sets and removes,
+//! then despawns. [`phased`] builds a workstream root with both.
+//!
+//! **Deltas** carry what changed in one world to another: an [`EcsDelta<S>`]
+//! holds the changes to a [`ComponentSet`] `S` (a tuple of component
+//! types). A pin `In<EcsDelta<S>>` left unlinked gets this step's changes
+//! from ECS store (the world watches `S`); a pin `Out<EcsDelta<S>>` left
+//! unlinked (in Begin, say, from mail) is applied by ECS load before it
+//! refreshes the queries. The sim sends its scene to the renderer this
+//! way; any other workstream (audio) can watch its own sets.
 //!
 //! ```
 //! use enso_block::{Block, In, Io, Out, Ports, Workstream, Nothing};
@@ -59,13 +69,15 @@
 //! ```
 
 mod blocks;
+mod delta;
 mod entity;
 mod query;
 mod storage;
 mod store;
 mod world;
 
-pub use blocks::{EcsBegin, EcsEnd, EcsLoad, EcsStore, phased};
+pub use blocks::{EcsLoad, EcsStore, EcsParallel, phased};
+pub use delta::{Changes, ComponentSet, EcsDelta};
 pub use entity::Entity;
 pub use query::{Query, QueryData, QueryView, Term, With, Without};
 pub use storage::SparseSet;

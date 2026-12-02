@@ -110,7 +110,7 @@ fn the_template_sim_runs() {
     let mut runtime = Runtime::start(Project::load(&dir).unwrap(), &registry);
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
 
-    // Listen to the worlds it publishes, by ID, as a tool would (once
+    // Listen to the deltas it publishes, by ID, as a tool would (once
     // started, the runner is on its thread, so not by handle).
     let receiver = {
         let mut engine = runtime.engine().lock().unwrap();
@@ -119,26 +119,28 @@ fn the_template_sim_runs() {
             .blocks
             .iter()
             .flat_map(|b| &b.interfaces)
-            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "end/out")
-            .expect("the world outbox")
+            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "end/render_delta")
+            .expect("the delta outbox")
             .id;
-        engine.listen_id::<enso_visual::RenderWorld>(out, Delivery::Queue(16)).unwrap()
+        engine.listen_id::<enso_visual::RenderDelta>(out, Delivery::Queue(16)).unwrap()
     };
     assert!(runtime.startup());
     assert_eq!(runtime.threads().collect::<Vec<_>>(), ["sim"]);
 
-    // No renderer hands worlds back: the template's two are published, then
+    // No renderer hands deltas back: the template's two are published, then
     // the sim waits (until shutdown wakes it).
     let start = Instant::now();
-    let mut worlds = Vec::new();
-    while worlds.len() < 2 && start.elapsed() < Duration::from_secs(5) {
-        worlds.extend(receiver.drain());
+    let mut deltas = Vec::new();
+    while deltas.len() < 2 && start.elapsed() < Duration::from_secs(5) {
+        deltas.extend(receiver.drain());
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(50));
-    worlds.extend(receiver.drain());
-    assert_eq!(worlds.len(), 2);
-    assert_eq!(worlds[0].clear_color.to_array(), [0.02, 0.02, 0.04, 1.0], "the template's clear colour");
+    deltas.extend(receiver.drain());
+    assert_eq!(deltas.len(), 2);
+    let globals = deltas[0].changes::<enso_visual::RenderSceneGlobals>().and_then(|c| c.iter().next()).and_then(|(_, g)| g.copied());
+    let clear_color = globals.map(|g| g.clear_color.to_array());
+    assert_eq!(clear_color, Some([0.02, 0.02, 0.04, 1.0]), "the template's clear colour, in the first delta");
     drop(runtime);
     std::fs::remove_dir_all(&dir).unwrap();
 }

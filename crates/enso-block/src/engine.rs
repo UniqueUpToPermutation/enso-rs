@@ -49,6 +49,8 @@ struct Entry {
     label: String,
     /// A Codicon name, for display (see [`Engine::set_icon`]).
     icon: Option<String>,
+    /// Has a compute-heavy thread of its own (see [`Engine::set_heavy_thread`]).
+    heavy_thread: bool,
     /// The control side: always here.
     control: Control,
     /// The stepping side, until it's taken to its own thread.
@@ -108,7 +110,7 @@ impl Engine {
     pub fn add(&mut self, label: &str, mut workstream: Workstream) -> WorkstreamId {
         let control = workstream.take_control().expect("a fresh workstream has its control side");
         let id = WorkstreamId(control.layout.tree);
-        self.entries.push(Entry { label: label.to_owned(), icon: None, control, runner: Some(workstream) });
+        self.entries.push(Entry { label: label.to_owned(), icon: None, heavy_thread: false, control, runner: Some(workstream) });
         self.revision += 1;
         self.resolve_tags();
         id
@@ -122,6 +124,22 @@ impl Engine {
         self.entry_mut(id)?.icon = Some(icon.to_owned());
         self.revision += 1;
         Ok(())
+    }
+
+    /// Declare that a workstream has a **compute-heavy thread of its own**
+    /// (the audio workstream: the sound card's callback). The parallel
+    /// pool, unless `[engine] workers` sizes it, leaves a core for each
+    /// (see [`heavy_threads`](Self::heavy_threads),
+    /// [`default_parallel_threads`](crate::default_parallel_threads)).
+    pub fn set_heavy_thread(&mut self, id: WorkstreamId, heavy: bool) -> Result<(), EngineError> {
+        self.entry_mut(id)?.heavy_thread = heavy;
+        Ok(())
+    }
+
+    /// How many workstreams declared a compute-heavy thread of their own
+    /// ([`set_heavy_thread`](Self::set_heavy_thread)).
+    pub fn heavy_threads(&self) -> usize {
+        self.entries.iter().filter(|e| e.heavy_thread).count()
     }
 
     /// Replace a workstream's tree with one built from `root`, while it runs.
@@ -307,11 +325,11 @@ impl Engine {
         runner.root::<R>().ok_or(EngineError::Access(AccessError::ForeignHandle))
     }
 
-    /// A phased workstream's Work block, as its own type (see
-    /// [`Workstream::work`]), while the engine holds it.
-    pub fn work<W: Block>(&self, id: WorkstreamId) -> Result<&W, EngineError> {
+    /// A phased workstream's Parallel block, as its own type (see
+    /// [`Workstream::parallel`]), while the engine holds it.
+    pub fn parallel<P: Block>(&self, id: WorkstreamId) -> Result<&P, EngineError> {
         let runner = self.entry(id)?.runner.as_ref().ok_or(EngineError::Taken)?;
-        runner.work::<W>().ok_or(EngineError::Access(AccessError::ForeignHandle))
+        runner.parallel::<P>().ok_or(EngineError::Access(AccessError::ForeignHandle))
     }
 
     /// A block anywhere in the engine, as its own type (while the engine

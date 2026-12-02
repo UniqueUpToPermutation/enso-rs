@@ -1,6 +1,5 @@
-//! The Work phase on a thread pool (`WorkPool`, `Workstream::use_pool`):
-//! as parallel as the links allow, and otherwise the same as stepping on
-//! one thread.
+//! The Parallel phase on rayon's pool (always, no setting): as parallel
+//! as the links allow, and otherwise the same as stepping on one thread.
 
 use std::{
     sync::{
@@ -13,12 +12,8 @@ use std::{
 
 use enso_block::{
     Block, Child, In, Inbox, Io, LinkError, Linker, Nothing, Out, Phased, Ports, Registrar, Repeat, Tag,
-    Workstream, WorkPool,
+    Workstream,
 };
-
-fn pool() -> WorkPool {
-    WorkPool::new(4).unwrap()
-}
 
 // ---- running at the same time ------------------------------------------------------
 
@@ -80,16 +75,15 @@ fn meeting(n: usize, patience: Duration) -> (Meeting, Arc<AtomicBool>) {
 fn independent_blocks_run_at_the_same_time() {
     let (work, met) = meeting(3, Duration::from_secs(2));
     let mut ws = Workstream::build(Phased::new(Nothing, work, Nothing)).unwrap();
-    ws.use_pool(&pool());
     assert!(ws.is_pooled());
     ws.step();
-    assert!(met.load(SeqCst), "three unlinked Work blocks should have run at once");
+    assert!(met.load(SeqCst), "three unlinked Parallel blocks should have run at once");
 }
 
 #[test]
-fn without_a_pool_work_runs_on_the_stepping_thread() {
-    let (work, met) = meeting(2, Duration::from_millis(200));
-    let mut ws = Workstream::build(Phased::new(Nothing, work, Nothing)).unwrap();
+fn without_phases_everything_runs_on_the_stepping_thread() {
+    let (blocks, met) = meeting(2, Duration::from_millis(200));
+    let mut ws = Workstream::build(blocks).unwrap();
     assert!(!ws.is_pooled());
     ws.step();
     assert!(!met.load(SeqCst));
@@ -209,7 +203,7 @@ impl Block for Fed {
     }
 }
 
-/// Copies Begin's count into the Work phase.
+/// Copies Begin's count into the Parallel phase.
 #[derive(Ports, Default)]
 struct Feed {
     #[input(requests = SOURCE)]
@@ -224,7 +218,7 @@ impl Block for Feed {
     }
 }
 
-/// End: records what Work computed.
+/// End: records what Parallel computed.
 #[derive(Ports, Default)]
 struct Record {
     #[input(requests = RESULT)]
@@ -252,7 +246,6 @@ fn seen(ws: &Workstream) -> f32 {
 #[test]
 fn dependencies_and_merges_hold_on_the_pool() {
     let mut ws = diamond();
-    ws.use_pool(&pool());
     assert!(ws.is_pooled());
     for step in 0..10 {
         ws.step();
@@ -262,14 +255,11 @@ fn dependencies_and_merges_hold_on_the_pool() {
 }
 
 #[test]
-fn two_workstreams_share_a_pool() {
-    let pool = pool();
+fn two_workstreams_share_the_pool() {
     let handles: Vec<_> = (0..2)
         .map(|_| {
-            let pool = pool.clone();
             thread::spawn(move || {
                 let mut ws = diamond();
-                ws.use_pool(&pool);
                 for step in 0..20 {
                     ws.step();
                     assert_eq!(seen(&ws), 50.0 * step as f32);
@@ -296,7 +286,7 @@ impl Block for Panics {
     }
 }
 
-/// Tries to wait for mail in Work.
+/// Tries to wait for mail in Parallel.
 #[derive(Ports, Default)]
 struct Waits {
     #[inbox]
@@ -324,15 +314,14 @@ impl Block for Trouble {}
 #[test]
 fn failing_blocks_are_switched_off_and_the_step_completes() {
     let mut ws = Workstream::build(Phased::new(Nothing, Trouble::default(), Repeat::default())).unwrap();
-    ws.use_pool(&pool());
     let started = Instant::now();
     ws.step();
     assert!(started.elapsed() < Duration::from_secs(5), "waiting in Work must be refused, not block");
     let mut disabled: Vec<_> = ws.disabled().collect();
     disabled.sort();
-    assert_eq!(disabled, ["work/panics", "work/waits"]);
+    assert_eq!(disabled, ["parallel/panics", "parallel/waits"]);
     let failures = ws.failures();
-    let waits = failures.iter().find(|f| f.path == "work/waits").unwrap();
+    let waits = failures.iter().find(|f| f.path == "parallel/waits").unwrap();
     assert!(waits.message.contains("must not block"), "{}", waits.message);
     // The others go on, step after step.
     ws.step();
@@ -343,9 +332,8 @@ fn failing_blocks_are_switched_off_and_the_step_completes() {
 // ---- when the pool isn't used -------------------------------------------------------
 
 #[test]
-fn a_single_work_block_runs_inline() {
-    let mut ws = Workstream::build(Phased::new(Nothing, Count::default(), Nothing)).unwrap();
-    ws.use_pool(&pool());
+fn a_single_parallel_block_runs_inline() {
+    let ws = Workstream::build(Phased::new(Nothing, Count::default(), Nothing)).unwrap();
     assert!(!ws.is_pooled(), "nothing to run in parallel");
 }
 
@@ -353,8 +341,24 @@ fn a_single_work_block_runs_inline() {
 fn realtime_workstreams_never_use_the_pool() {
     let (work, met) = meeting(2, Duration::from_millis(200));
     let mut ws = Workstream::build_realtime(Phased::new(Nothing, work, Nothing)).unwrap();
-    ws.use_pool(&pool());
     assert!(!ws.is_pooled());
     ws.step();
     assert!(!met.load(SeqCst));
+}
+
+// ---- the pool's size ---------------------------------------------------------------------
+
+#[test]
+fn the_default_size_leaves_a_core_per_heavy_thread() {
+    let cores = thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(enso_block::default_parallel_threads(0), cores);
+    assert_eq!(enso_block::default_parallel_threads(1), cores.saturating_sub(1).max(1));
+    assert_eq!(enso_block::default_parallel_threads(cores + 5), 1, "never empty");
+
+    let mut engine = enso_block::Engine::new();
+    let a = engine.add("a", Workstream::build(Count::default()).unwrap());
+    let _b = engine.add("b", Workstream::build(Count::default()).unwrap());
+    assert_eq!(engine.heavy_threads(), 0);
+    engine.set_heavy_thread(a, true).unwrap();
+    assert_eq!(engine.heavy_threads(), 1);
 }

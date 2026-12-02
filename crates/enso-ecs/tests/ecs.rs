@@ -1,9 +1,10 @@
 //! The ECS in a workstream: queries see the start-of-step world, stores
-//! apply at the end (last writer wins), placeholders resolve, despawns
-//! come last, buffers drain, hand-linked pins are left alone.
+//! apply at the end of Parallel (last writer wins), placeholders resolve,
+//! despawns come last, buffers drain, hand-linked pins are left alone;
+//! deltas are made by ECS store and applied by ECS load.
 
-use enso_block::{Block, Child, In, Io, LinkError, Linker, Nothing, Out, Phased, Ports, WorkPool, Workstream};
-use enso_ecs::{Component, Despawn, Ecs, EcsBegin, EcsEnd, Entity, Query, Spawn, Store, With, Without, World};
+use enso_block::{Block, Child, Engine, In, Io, LinkError, Linker, Nothing, Out, Phase, Phased, Ports, Workstream};
+use enso_ecs::{Component, Despawn, Ecs, EcsDelta, EcsParallel, Entity, Query, Spawn, Store, With, Without, World};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Position(f32);
@@ -15,6 +16,9 @@ impl Component for Velocity {}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Frozen;
+
+/// What the tests watch and send.
+type Moving = (Position, Velocity);
 impl Component for Frozen {}
 
 fn ecs_with(things: &[(f32, Option<f32>)]) -> (Ecs, Vec<Entity>) {
@@ -40,7 +44,7 @@ fn position(ecs: &Ecs, e: Entity) -> Option<f32> {
     ecs.world().get::<Position>(e).map(|p| p.0)
 }
 
-type Root<W> = Phased<EcsBegin<Nothing>, W, EcsEnd<Nothing>>;
+type Root<W> = Phased<Nothing, EcsParallel<W>, Nothing>;
 
 fn workstream<W: Block>(ecs: &Ecs, work: W) -> Workstream {
     Workstream::build(enso_ecs::phased(ecs, Nothing, work, Nothing)).unwrap()
@@ -117,7 +121,7 @@ fn queries_read_the_start_of_step_world_and_stores_apply_at_the_end() {
     assert_eq!([position(&ecs, e[0]), position(&ecs, e[1]), position(&ecs, e[2])], [Some(1.0), Some(12.0), Some(100.0)]);
     // `Watch` read the world as it was when the step began.
     let sum = |ws: &Workstream| {
-        let work = ws.work::<MoveAndWatch>().unwrap();
+        let work = ws.parallel::<MoveAndWatch>().unwrap();
         *ws.read(ws.get(work.watch).unwrap().sum).unwrap()
     };
     assert_eq!(sum(&ws), 110.0);
@@ -136,8 +140,8 @@ fn one_port_per_type_and_filters_apply() {
     assert_eq!(position(&ecs, e[1]), Some(0.0), "frozen: Without<Frozen> excludes it");
 
     let root = ws.root::<Root<MoveAndWatch>>().unwrap();
-    let load = ws.get(ws.get(root.begin).unwrap().load).unwrap();
-    let store = ws.get(ws.get(root.end).unwrap().store).unwrap();
+    let work = ws.get(root.parallel).unwrap();
+    let (load, store) = (ws.get(work.load).unwrap(), ws.get(work.store).unwrap());
     assert_eq!(load.queries(), 2, "two query types: (Position, Velocity, Without<Frozen>) and (Position,)");
     assert_eq!(store.stores(), 1);
 }
@@ -146,7 +150,6 @@ fn one_port_per_type_and_filters_apply() {
 fn the_ecs_runs_the_same_on_a_pool() {
     let (ecs, e) = ecs_with(&[(0.0, Some(1.0)), (5.0, Some(-1.0))]);
     let mut ws = workstream(&ecs, MoveAndWatch::default());
-    ws.use_pool(&WorkPool::new(3).unwrap());
     assert!(ws.is_pooled());
     for _ in 0..4 {
         ws.step();
@@ -190,14 +193,13 @@ impl Block for TwoWriters {}
 fn the_later_writer_wins_and_buffers_start_each_step_empty() {
     let (ecs, e) = ecs_with(&[(0.0, None)]);
     let mut ws = workstream(&ecs, TwoWriters::default());
-    ws.use_pool(&WorkPool::new(2).unwrap());
     for _ in 0..5 {
         ws.step();
         // `second` runs after `first` (registration order), so it wins,
         // even when the pool runs them at once.
         assert_eq!(position(&ecs, e[0]), Some(2.0));
     }
-    let work = ws.work::<TwoWriters>().unwrap();
+    let work = ws.parallel::<TwoWriters>().unwrap();
     let first = ws.get(work.first).unwrap().out;
     assert!(ws.read(first).unwrap().is_empty(), "drained by ECS store");
 }
@@ -329,9 +331,9 @@ fn a_hand_linked_query_pin_is_left_alone() {
     let mut ws = workstream(&ecs, HandLinked::default());
     ws.step();
     let root = ws.root::<Root<HandLinked>>().unwrap();
-    let load = ws.get(ws.get(root.begin).unwrap().load).unwrap();
+    let load = ws.get(ws.get(root.parallel).unwrap().load).unwrap();
     assert_eq!(load.queries(), 0);
-    let work = ws.work::<HandLinked>().unwrap();
+    let work = ws.parallel::<HandLinked>().unwrap();
     assert_eq!(*ws.read(ws.get(work.watch).unwrap().sum).unwrap(), 0.0, "the fake query is empty");
 }
 
@@ -341,7 +343,7 @@ fn without_an_ecs_queries_are_empty() {
     // default, an empty query.
     let mut ws = Workstream::build(Phased::new(Nothing, Watch::default(), Nothing)).unwrap();
     ws.step();
-    let watch = ws.work::<Watch>().unwrap();
+    let watch = ws.parallel::<Watch>().unwrap();
     assert_eq!(*ws.read(watch.sum).unwrap(), 0.0);
 }
 
@@ -381,4 +383,196 @@ fn sparse_sets_stay_dense() {
     let far = (0..5000).map(|_| world.spawn()).last().unwrap();
     world.insert(far, Position(9.0));
     assert_eq!(world.get::<Position>(far), Some(&Position(9.0)));
+}
+
+#[test]
+fn a_query_refreshes_by_hand_and_values_change_in_place() {
+    let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (5.0, None)]);
+    // Outside a workstream: no ECS load, so refresh it yourself.
+    let mut movers = Query::<(Position, Velocity)>::default();
+    assert!(movers.is_empty());
+    movers.refresh_from(&ecs);
+    assert_eq!(movers.entities(), &[e[0]]);
+
+    if let Some(p) = ecs.world_mut().get_mut::<Position>(e[1]) {
+        p.0 += 1.0;
+    }
+    assert_eq!(position(&ecs, e[1]), Some(6.0));
+    ecs.world_mut().despawn(e[1]);
+    assert!(ecs.world_mut().get_mut::<Position>(e[1]).is_none(), "a stale entity has nothing to change");
+}
+
+// ---- where load and store run ----------------------------------------------------------
+
+#[test]
+fn load_and_store_run_in_work_around_the_blocks_using_the_world() {
+    let (ecs, _) = ecs_with(&[(0.0, Some(1.0))]);
+    let mut engine = Engine::new();
+    engine.add("ecs", workstream(&ecs, MoveAndWatch::default()));
+    let snapshot = engine.snapshot();
+    let blocks = &snapshot.workstreams[0].blocks;
+    let block = |path: &str| blocks.iter().find(|b| b.path == path).unwrap_or_else(|| panic!("no {path}: {blocks:#?}"));
+    let (load, store) = (block("parallel/ecs load"), block("parallel/ecs store"));
+    assert_eq!((load.phase, store.phase), (Some(Phase::Parallel), Some(Phase::Parallel)));
+    for user in ["parallel/main/movement", "parallel/main/watch"] {
+        assert!(load.order < block(user).order && block(user).order < store.order, "{user}");
+    }
+    // `tick` touches no ECS: nothing orders it after load.
+    assert!(block("parallel/main/tick").order < load.order);
+
+    // Generated ports are named after the pins they're linked to.
+    let labels = |b: &enso_block::BlockSnapshot| b.interfaces.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+    assert_eq!(labels(load), ["movers", "all"]);
+    assert_eq!(labels(store), ["moved"]);
+}
+
+// ---- deltas -----------------------------------------------------------------------------
+
+#[test]
+fn the_first_delta_holds_everything_later_ones_only_changes() {
+    let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (3.0, None)]);
+    let mut world = ecs.world_mut();
+    let mut delta = EcsDelta::<Moving>::new();
+    world.collect(&mut delta);
+    assert_eq!(delta.changes::<Position>().unwrap().len(), 2);
+    assert_eq!(delta.changes::<Velocity>().unwrap().len(), 1);
+
+    world.collect(&mut delta);
+    assert!(delta.is_empty(), "nothing changed since");
+
+    world.insert(e[1], Position(4.0));
+    world.insert(e[1], Position(5.0)); // twice: sent once, as it is now
+    world.remove::<Velocity>(e[0]);
+    world.insert(e[0], Frozen); // not watched
+    world.collect(&mut delta);
+    let positions: Vec<_> = delta.changes::<Position>().unwrap().iter().map(|(e, p)| (e, p.copied())).collect();
+    assert_eq!(positions, [(e[1], Some(Position(5.0)))]);
+    let velocities: Vec<_> = delta.changes::<Velocity>().unwrap().iter().map(|(e, v)| (e, v.copied())).collect();
+    assert_eq!(velocities, [(e[0], None)]);
+    assert!(delta.changes::<Frozen>().is_none());
+
+    world.despawn(e[0]);
+    let other = world.spawn();
+    world.insert(other, Frozen);
+    world.despawn(other); // had nothing watched
+    world.collect(&mut delta);
+    assert_eq!(delta.despawned(), &[e[0]]);
+}
+
+#[test]
+fn applied_in_order_deltas_rebuild_the_set_in_another_world() {
+    let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (3.0, None)]);
+    let mut other = World::new();
+    let mut delta = EcsDelta::<Moving>::new();
+    let mut step = |change: &dyn Fn(&mut World)| {
+        change(&mut ecs.world_mut());
+        ecs.world_mut().collect(&mut delta);
+        other.apply_delta(&mut delta);
+        assert!(delta.is_empty(), "applying empties it");
+        let mirror = |source: Entity| other.mirrored::<Moving>(source);
+        let a = mirror(e[0]).map(|a| (other.get::<Position>(a).copied(), other.get::<Velocity>(a).copied()));
+        let b = mirror(e[1]).map(|b| (other.get::<Position>(b).copied(), other.get::<Velocity>(b).copied()));
+        (a, b, other.len())
+    };
+    assert_eq!(
+        step(&|_| {}),
+        (Some((Some(Position(1.0)), Some(Velocity(2.0)))), Some((Some(Position(3.0)), None)), 2)
+    );
+    assert_eq!(
+        step(&|w| {
+            w.insert(e[1], Velocity(-1.0));
+            w.remove::<Position>(e[0]);
+        }),
+        (Some((None, Some(Velocity(2.0)))), Some((Some(Position(3.0)), Some(Velocity(-1.0)))), 2)
+    );
+    assert_eq!(
+        step(&|w| {
+            w.despawn(e[0]);
+        }),
+        (None, Some((Some(Position(3.0)), Some(Velocity(-1.0)))), 1)
+    );
+}
+
+#[test]
+fn appended_deltas_apply_as_the_two_would() {
+    let mut first = EcsDelta::<Moving>::new();
+    let mut world = World::new();
+    let source = world.spawn();
+    first.set(source, Position(1.0));
+    let mut second = EcsDelta::<Moving>::new();
+    second.set(source, Position(2.0));
+    assert!(!second.set(source, Frozen), "not in the set");
+    first.append(&mut second);
+    assert!(second.is_empty());
+    let mut other = World::new();
+    other.apply_delta(&mut first);
+    let local = other.mirrored::<Moving>(source).unwrap();
+    assert_eq!(other.get::<Position>(local), Some(&Position(2.0)));
+}
+
+/// End: takes this step's delta of `Moving` from ECS store.
+#[derive(Ports, Default)]
+struct Publish {
+    #[input(take)]
+    changes: In<EcsDelta<Moving>>,
+    #[output]
+    sent: Out<Vec<EcsDelta<Moving>>>,
+}
+
+impl Block for Publish {
+    fn process(&mut self, io: &Io) {
+        let delta = io.take(self.changes);
+        io.write(self.sent).push(delta);
+    }
+}
+
+/// Begin: hands ECS load whatever deltas it's given (its `next` knob).
+#[derive(Ports, Default)]
+struct Receive {
+    #[input(take)]
+    next: In<EcsDelta<Moving>>,
+    #[output]
+    apply: Out<EcsDelta<Moving>>,
+}
+
+impl Block for Receive {
+    fn process(&mut self, io: &Io) {
+        let mut next = io.take(self.next);
+        io.write(self.apply).append(&mut next);
+    }
+}
+
+#[test]
+fn ecs_store_makes_deltas_and_ecs_load_applies_them_before_the_queries() {
+    // The sender moves things; its ECS store sends what changed.
+    let (sender, e) = ecs_with(&[(0.0, Some(1.0)), (10.0, None)]);
+    let mut sending = Workstream::build(enso_ecs::phased(&sender, Nothing, Move::default(), Publish::default())).unwrap();
+    // The receiver mirrors it, and reads it through a query in the same step.
+    let receiver = Ecs::new();
+    let mut receiving = Workstream::build(enso_ecs::phased(&receiver, Receive::default(), Watch::default(), Nothing)).unwrap();
+    let next = receiving.root::<Phased<Receive, EcsParallel<Watch>, Nothing>>().map(|r| r.begin).unwrap();
+    let next = receiving.get(next).unwrap().next;
+    let sum = receiving.parallel::<Watch>().unwrap().sum;
+
+    let mut sums = Vec::new();
+    for _ in 0..3 {
+        sending.step();
+        let publish = sending.root::<Phased<Nothing, EcsParallel<Move>, Publish>>().map(|r| r.end).unwrap();
+        let sent = sending.get(publish).unwrap().sent;
+        let delta = sending.read(sent).unwrap().last().cloned().unwrap();
+        receiving.set(next, delta).unwrap();
+        receiving.step();
+        sums.push(*receiving.read(sum).unwrap());
+    }
+    // Positions after each sender step: (1, 10), (2, 10), (3, 10).
+    assert_eq!(sums, [11.0, 12.0, 13.0], "the step reads the delta it applied");
+    let world = receiver.world();
+    assert_eq!(world.len(), 2);
+    let a = world.mirrored::<Moving>(e[0]).unwrap();
+    assert_eq!(world.get::<Velocity>(a), Some(&Velocity(1.0)));
+
+    let root = receiving.root::<Phased<Receive, EcsParallel<Watch>, Nothing>>().unwrap();
+    assert_eq!(receiving.get(receiving.get(root.parallel).unwrap().load).unwrap().deltas(), 1);
+    let root = sending.root::<Phased<Nothing, EcsParallel<Move>, Publish>>().unwrap();
+    assert_eq!(sending.get(sending.get(root.parallel).unwrap().store).unwrap().deltas(), 1);
 }

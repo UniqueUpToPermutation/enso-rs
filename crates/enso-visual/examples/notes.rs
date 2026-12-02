@@ -12,7 +12,10 @@
 //! * `note_spark.wgsl` declares a *different* `struct Instance { tint, energy }`
 //!   for the sparks rising from struck keys.
 //!
-//! Every value is set by name each frame.
+//! Every value is set by name. The keys and sparks are entities of the
+//! scene's ECS: the keys are made once and only their parameters change;
+//! sparks are spawned and despawned as they come and go. Each frame the
+//! renderer receives only what changed.
 //! Try adding a field to a shader's struct while the example runs.
 
 mod common;
@@ -23,11 +26,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Example, Setup, hue};
+use common::{Example, Setup, Sim, hue};
 use enso_core::{Clock, MidiEvent, MidiMessage};
 use enso_io::midi::MidiInputs;
+use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, MaterialId, MeshId, Param, RenderWorld, Renderer, Transform,
+    BlendMode, Camera, InstanceValues, MaterialDesc, MaterialId, MeshId, Param, Renderer, Transform,
     glam::{Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -56,8 +60,13 @@ struct Strike {
     velocity: f32,
 }
 
+/// A spark rising from a strike: an object of its own while it lives.
+struct Spark {
+    strike: Strike,
+    entity: Entity,
+}
+
 struct Notes {
-    key_mesh: MeshId,
     spark_mesh: MeshId,
     key_material: MaterialId,
     spark_material: MaterialId,
@@ -78,8 +87,10 @@ struct Notes {
     melody_step: u64,
     /// The last strike of each key.
     last_strike: [Option<Strike>; KEYS],
-    /// Strikes younger than `SPARK_LIFE`, oldest first.
-    sparks: VecDeque<Strike>,
+    /// Sparks of strikes younger than `SPARK_LIFE`, oldest first.
+    sparks: VecDeque<Spark>,
+    /// The keyboard's keys, by pitch class.
+    keys: Vec<Entity>,
 }
 
 impl Example for Notes {
@@ -105,8 +116,23 @@ impl Example for Notes {
             log::info!("{what} params: {:?}", fields.unwrap_or_default());
         }
 
+        // The keyboard's keys never move; only their parameters change.
+        let key_mesh = renderer.create_mesh(&MeshData::cube(1.0));
+        let sim = &mut setup.sim;
+        let keys = (0..KEYS)
+            .map(|key| {
+                let placement = Transform::from_translation(Vec3::new(key_x(key), 0.0, 0.0))
+                    .with_scale(Vec3::new(0.7, 0.3, 2.4));
+                let entity = sim.spawn();
+                sim.set(entity, MeshDraw::new(key_mesh, key_material));
+                sim.set(entity, placement);
+                sim.set(entity, InstanceValues::new());
+                entity
+            })
+            .collect();
+        sim.globals().clear_color = Vec4::new(0.015, 0.015, 0.03, 1.0);
+
         Self {
-            key_mesh: renderer.create_mesh(&MeshData::cube(1.0)),
             spark_mesh: renderer.create_mesh(&MeshData::uv_sphere(1.0, 16, 8)),
             key_material,
             spark_material,
@@ -123,16 +149,15 @@ impl Example for Notes {
             melody_step: 0,
             last_strike: [None; KEYS],
             sparks: VecDeque::new(),
+            keys,
         }
     }
 
-    fn simulate(&mut self, time: f64, world: &mut RenderWorld) {
-        self.take_input(time);
+    fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
+        self.take_input(time, sim);
 
         let t = time as f32;
-        world.time = time;
-        world.clear_color = Vec4::new(0.015, 0.015, 0.03, 1.0);
-        world.camera = Camera {
+        sim.globals().camera = Camera {
             eye: Vec3::new((t * 0.15).sin() * 2.0, 4.5, 8.0),
             target: Vec3::new(0.0, 0.6, 0.0),
             ..Default::default()
@@ -140,43 +165,37 @@ impl Example for Notes {
 
         // Shared knobs: the glow colour drifts, the decay breathes.
         let glow = hue(0.55 + t * 0.03).truncate();
-        world.set_param(self.key_material, self.glow_color, glow);
-        world.set_param(self.key_material, self.decay, 2.5 + 1.5 * (t * 0.4).sin());
+        let materials = sim.materials();
+        materials.set(self.key_material, self.glow_color, glow);
+        materials.set(self.key_material, self.decay, 2.5 + 1.5 * (t * 0.4).sin());
 
         for (key, strike) in self.last_strike.iter().enumerate() {
             let (velocity, age) = match strike {
                 Some(s) if time - s.time <= KEY_MEMORY => (s.velocity, (time - s.time) as f32),
                 _ => (0.0, 10.0),
             };
-            let placement = Transform::from_translation(Vec3::new(key_x(key), 0.0, 0.0))
-                .with_scale(Vec3::new(0.7, 0.3, 2.4));
-            world
-                .draw_mesh(MeshDraw::new(self.key_mesh, self.key_material, placement))
-                .with(self.velocity, velocity)
-                .with(self.age, age);
+            let values = sim.get_mut::<InstanceValues>(self.keys[key]);
+            values.set(self.velocity, velocity);
+            values.set(self.age, age);
         }
 
         // One spark per recent strike, rising and fading.
-        for strike in &self.sparks {
+        for &Spark { strike, entity } in &self.sparks {
             let age = (time - strike.time) as f32;
             let life = 1.0 - age / SPARK_LIFE as f32;
             let placement =
                 Transform::from_translation(Vec3::new(key_x(strike.key), 0.5 + age * 2.2, 0.3 * (age * 5.0).sin()))
                     .with_uniform_scale(0.15 + 0.3 * strike.velocity * life);
-            world
-                .draw_mesh(
-                    // Keys from a separate range so they never collide with the keys' keys.
-                    MeshDraw::new(self.spark_mesh, self.spark_material, placement),
-                )
-                .with(self.tint, hue(strike.key as f32 / KEYS as f32).truncate())
-                .with(self.energy, strike.velocity * life);
+            sim.set(entity, placement);
+            sim.get_mut::<InstanceValues>(entity).set(self.energy, strike.velocity * life);
         }
     }
 }
 
 impl Notes {
-    /// Apply every strike that happened up to `time`, then forget old sparks.
-    fn take_input(&mut self, time: f64) {
+    /// Apply every strike that happened up to `time` (new sparks appear),
+    /// then forget old sparks (they're despawned).
+    fn take_input(&mut self, time: f64, sim: &mut Sim<'_>) {
         let mut played = Vec::new();
         if let Some(midi) = &mut self.midi {
             midi.notes_until(time, &mut played);
@@ -185,26 +204,31 @@ impl Notes {
             self.melody_step = u64::MAX; // someone's playing: the demo stops for good
         }
         for (key, at, velocity) in played {
-            self.strike(key, at, velocity);
+            self.strike(key, at, velocity, sim);
         }
 
         // The melody, while nobody has played.
         while self.melody_step != u64::MAX && self.melody_step as f64 * STEP <= time {
             let step = self.melody_step;
             let velocity = 0.45 + 0.55 * ((step * 7 % 5) as f32 / 4.0);
-            self.strike(MELODY[step as usize % MELODY.len()], step as f64 * STEP, velocity);
+            self.strike(MELODY[step as usize % MELODY.len()], step as f64 * STEP, velocity, sim);
             self.melody_step += 1;
         }
 
-        while self.sparks.front().is_some_and(|s| s.time < time - SPARK_LIFE) {
-            self.sparks.pop_front();
+        while let Some(spark) = self.sparks.pop_front_if(|s| s.strike.time < time - SPARK_LIFE) {
+            sim.despawn(spark.entity);
         }
     }
 
-    fn strike(&mut self, key: usize, time: f64, velocity: f32) {
+    /// `key` struck: it lights, and a spark appears (its tint never
+    /// changes).
+    fn strike(&mut self, key: usize, time: f64, velocity: f32, sim: &mut Sim<'_>) {
         let strike = Strike { key, time, velocity };
         self.last_strike[key] = Some(strike);
-        self.sparks.push_back(strike);
+        let spark = sim.spawn();
+        sim.set(spark, MeshDraw::new(self.spark_mesh, self.spark_material));
+        sim.set(spark, InstanceValues::new().with(self.tint, hue(key as f32 / KEYS as f32).truncate()));
+        self.sparks.push_back(Spark { strike, entity: spark });
     }
 }
 

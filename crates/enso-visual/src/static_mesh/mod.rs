@@ -2,8 +2,8 @@
 //! transforms and user-written shaders.
 //!
 //! This module holds the *public contract* of the static mesh subrenderer:
-//! the data you create resources from and put into a
-//! [`RenderWorld`](crate::RenderWorld). The subrenderer itself is private.
+//! the data you create resources from, and the scene component
+//! ([`MeshDraw`]). The subrenderer itself is private.
 //! Shaders ([`ShaderDesc`](crate::ShaderDesc)) and materials
 //! ([`MaterialDesc`](crate::MaterialDesc)) are shared with skinned meshes.
 //!
@@ -17,36 +17,27 @@ use glam::Vec4;
 pub use geometry::{MeshData, Vertex};
 pub(crate) use renderer::StaticMeshRenderer;
 
-use crate::{MaterialId, MeshId, Transform, world::Span};
+use crate::{MaterialId, MeshId};
 
 /// The WGSL contract prepended to every static mesh shader (after the
 /// globals and material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
-/// One instance of a mesh in a [`RenderWorld`](crate::RenderWorld).
-/// Its fields reach the shader as `InstanceIn` (see [`PRELUDE`]); its
-/// shader's `struct Instance` values are set with
-/// [`RenderWorld::draw_mesh`](crate::RenderWorld::draw_mesh)`(..).with(..)`.
+/// An object's static mesh (a component of the scene), drawn where its
+/// [`Transform`](crate::Transform) puts it. Its fields reach the shader as
+/// `InstanceIn` (see [`PRELUDE`]); its shader's `struct Instance` values
+/// are the object's [`InstanceValues`](crate::InstanceValues).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshDraw {
     pub mesh: MeshId,
     /// Must use a mesh shader ([`MeshShaderId`](crate::MeshShaderId)).
     pub material: MaterialId,
-    pub transform: Transform,
     pub color: Vec4,
-    /// This draw's `struct Instance` values in the world's packed array.
-    pub(crate) params: Span,
 }
 
 impl MeshDraw {
-    pub fn new(mesh: MeshId, material: MaterialId, transform: impl Into<Transform>) -> Self {
-        Self {
-            mesh,
-            material,
-            transform: transform.into(),
-            color: Vec4::ONE,
-            params: Span::default(),
-        }
+    pub fn new(mesh: MeshId, material: MaterialId) -> Self {
+        Self { mesh, material, color: Vec4::ONE }
     }
     pub fn with_color(mut self, color: Vec4) -> Self {
         self.color = color;

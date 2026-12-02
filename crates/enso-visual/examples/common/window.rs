@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use enso_visual::{Gpu, RenderTarget, Renderer, WgpuRenderer, wgpu};
+use enso_visual::{Gpu, RenderTarget, WgpuRenderer, wgpu};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
@@ -12,7 +12,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use super::{Example, Setup, ShaderWatcher, Simulation};
+use super::{Example, ShaderWatcher, Simulation};
 
 /// Open a window and run `E` until it is closed.
 pub fn run<E: Example>() {
@@ -93,7 +93,7 @@ impl<E: Example> State<E> {
 
         let mut renderer = WgpuRenderer::new(gpu, config.format);
         let mut shaders = ShaderWatcher::default();
-        let example = E::init(&mut Setup { renderer: &mut renderer, shaders: &mut shaders });
+        let sim = Simulation::new(&mut renderer, &mut shaders);
 
         let state = Self {
             window,
@@ -101,7 +101,7 @@ impl<E: Example> State<E> {
             config,
             renderer,
             shaders,
-            sim: Simulation::new(example),
+            sim,
             time: 0.0,
             last_frame: Instant::now(),
         };
@@ -146,9 +146,9 @@ impl<E: Example> State<E> {
         };
         let view = surface_texture.texture.create_view(&Default::default());
 
-        self.renderer.render(
+        self.sim.render(
+            &mut self.renderer,
             RenderTarget { view: &view, width: self.config.width, height: self.config.height },
-            &self.sim.world,
         );
 
         self.window.pre_present_notify();

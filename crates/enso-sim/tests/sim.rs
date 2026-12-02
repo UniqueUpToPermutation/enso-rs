@@ -1,4 +1,4 @@
-//! The sim workstream: worlds circulate between it and the renderer.
+//! The sim workstream: deltas circulate between it and the renderer.
 
 use std::{
     sync::{
@@ -9,11 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enso_block::{AwaitMail, Block, Delivery, Engine, In, Interrupter, Io, MailReceiver, Phased, Ports, Repeat, Tag, Workstream};
+use enso_block::{Block, Delivery, Engine, In, Interrupter, Io, MailReceiver, Phased, Ports, Repeat, Workstream};
+use enso_ecs::{EcsParallel, Entity, Query};
 use enso_sim::{Publish, SimBegin, SimSettings, SimWork};
 use enso_visual::{
-    RenderWorld,
-    runtime::{DRAWN, WORLD},
+    MaterialId, MaterialValues, MeshId, RenderDelta, RenderSceneGlobals, Transform,
+    runtime::{AwaitDeltas, DRAWN},
+    static_mesh::MeshDraw,
 };
 
 /// A workstream stepped on its own thread until interrupted, as the
@@ -50,132 +52,136 @@ impl Running {
     }
 }
 
-fn settings(worlds: usize) -> SimSettings {
-    SimSettings { worlds, max_dt: 0.1, clear_color: [0.25, 0.5, 0.75] }
+fn settings(deltas: usize) -> SimSettings {
+    SimSettings { deltas, max_dt: 0.1, clear_color: [0.25, 0.5, 0.75] }
 }
 
-/// Wait (up to a second) until `receiver` has `count` worlds in total.
-fn receive(receiver: &MailReceiver<RenderWorld>, got: &mut Vec<RenderWorld>, count: usize) {
+/// The scene's time in `delta` (`None`: it didn't change).
+fn time(delta: &RenderDelta) -> Option<f64> {
+    delta.changes::<RenderSceneGlobals>()?.iter().last().and_then(|(_, g)| Some(g?.time))
+}
+
+/// Wait (up to a second) until `receiver` has `count` deltas in total.
+fn receive(receiver: &MailReceiver<RenderDelta>, got: &mut Vec<RenderDelta>, count: usize) {
     let deadline = Instant::now() + Duration::from_secs(1);
     while got.len() < count && Instant::now() < deadline {
         got.extend(receiver.drain());
         thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(got.len(), count, "worlds published");
+    assert_eq!(got.len(), count, "deltas published");
 }
 
 /// Wait a moment, then check that nothing more came.
-fn nothing_more(receiver: &MailReceiver<RenderWorld>) {
+fn nothing_more(receiver: &MailReceiver<RenderDelta>) {
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(receiver.drain().count(), 0, "the sim should be waiting for a world");
+    assert_eq!(receiver.drain().count(), 0, "the sim should be waiting for a delta");
 }
 
 /// The sim in an engine, with the test standing in for the renderer: it
-/// receives the worlds (`WORLD`) and hands them back (`DRAWN`).
-fn sim(settings: &SimSettings) -> (Running, MailReceiver<RenderWorld>, enso_block::MailSender<RenderWorld>) {
+/// receives the deltas (`FRAME_DELTA`) and hands them back (`DRAWN`).
+fn sim(settings: &SimSettings) -> (Running, MailReceiver<RenderDelta>, enso_block::MailSender<RenderDelta>) {
     let mut engine = Engine::new();
     let id = engine.add("sim", enso_sim::workstream(settings).unwrap());
-    let end = engine.root::<Phased<SimBegin, SimWork, Publish>>(id).unwrap().end;
-    let out = engine.get(end).unwrap().out;
-    let worlds = engine.listen(out, Delivery::Queue(16)).unwrap();
+    let end = engine.root::<Phased<SimBegin, EcsParallel<SimWork>, Publish>>(id).unwrap().end;
+    let out = engine.get(end).unwrap().render_delta;
+    let deltas = engine.listen(out, Delivery::Queue(16)).unwrap();
     let drawn = engine.sender_tag(DRAWN).unwrap();
-    (Running::start(engine.take(id).unwrap()), worlds, drawn)
+    (Running::start(engine.take(id).unwrap()), deltas, drawn)
 }
 
 #[test]
-fn the_first_steps_go_at_once_then_the_sim_waits_for_a_world() {
-    let (running, worlds, drawn) = sim(&settings(3));
+fn the_first_steps_go_at_once_then_the_sim_waits_for_a_delta() {
+    let (running, deltas, drawn) = sim(&settings(3));
     let mut got = Vec::new();
-    receive(&worlds, &mut got, 3);
-    nothing_more(&worlds);
-    assert!(got.iter().all(|w| w.clear_color.to_array() == [0.25, 0.5, 0.75, 1.0]));
-    assert_eq!(got[0].time, 0.0, "the first step has no time before it");
+    receive(&deltas, &mut got, 3);
+    nothing_more(&deltas);
+    // Only what changed: the whole scene first (its globals, with the
+    // clear colour, and its material values), then the time every step.
+    let globals = got[0].changes::<RenderSceneGlobals>().unwrap().iter().next().unwrap().1.copied().unwrap();
+    assert_eq!(globals.clear_color.to_array(), [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(got[0].changes::<MaterialValues>().unwrap().len(), 1);
+    assert_eq!(time(&got[0]), Some(0.0), "the first step has no time before it");
+    for delta in &got[1..] {
+        assert_eq!(delta.changes::<RenderSceneGlobals>().unwrap().len(), 1, "the time changed");
+        assert!(delta.changes::<MaterialValues>().unwrap().is_empty(), "nothing else did");
+    }
 
     drawn.send(got.remove(0));
-    receive(&worlds, &mut got, 3);
-    nothing_more(&worlds);
+    receive(&deltas, &mut got, 3);
+    nothing_more(&deltas);
     running.stop();
 }
 
 #[test]
-fn drawn_worlds_are_cleared_and_reused() {
-    let (running, worlds, drawn) = sim(&settings(2));
+fn drawn_deltas_are_emptied_and_reused() {
+    let (running, deltas, drawn) = sim(&settings(2));
     let mut got = Vec::new();
-    receive(&worlds, &mut got, 2);
+    receive(&deltas, &mut got, 2);
 
-    let mut world = got.remove(0);
-    world.meshes.reserve(1000); // a mark: its memory comes back
-    world.time = 1e9;
-    drawn.send(world);
-    receive(&worlds, &mut got, 2);
+    let mut delta = got.remove(0);
+    // A mark: its memory comes back.
+    let draw = MeshDraw::new(MeshId::next(), MaterialId::next());
+    let fake: Entity = enso_ecs::World::new().spawn();
+    for _ in 0..1000 {
+        delta.set(fake, draw);
+    }
+    drawn.send(delta);
+    // ECS store fills a returned delta in the step after it comes back.
+    receive(&deltas, &mut got, 2);
+    drawn.send(got.remove(0));
+    receive(&deltas, &mut got, 2);
     let reused = &got[1];
-    assert!(reused.meshes.capacity() >= 1000, "the same world, memory kept");
-    assert!(reused.meshes.is_empty());
-    assert!(reused.time < 1.0, "the sim's time, not what the world held");
-    running.stop();
-}
-
-#[test]
-fn worlds_beyond_the_limit_are_dropped() {
-    // The renderer keeps one world, so with 2 in circulation at most one
-    // ever comes back to the sim: a second (the render module's own first
-    // world) would let it run further ahead.
-    let (running, worlds, drawn) = sim(&settings(2));
-    let mut got = Vec::new();
-    receive(&worlds, &mut got, 2);
-    drawn.send(got.remove(0));
-    drawn.send(got.remove(0));
-    drawn.send(RenderWorld::default());
-    receive(&worlds, &mut got, 1);
-    nothing_more(&worlds);
+    let meshes = reused.changes::<MeshDraw>().unwrap();
+    assert!(meshes.capacity() >= 1000, "the same delta, memory kept");
+    assert!(meshes.is_empty(), "refilled with the sim's changes only");
+    assert!(time(reused).unwrap() < 1.0);
     running.stop();
 }
 
 #[test]
 fn a_step_is_at_most_max_dt() {
     let settings = SimSettings { max_dt: 0.001, ..settings(2) };
-    let (running, worlds, drawn) = sim(&settings);
+    let (running, deltas, drawn) = sim(&settings);
     let mut got = Vec::new();
-    receive(&worlds, &mut got, 2);
+    receive(&deltas, &mut got, 2);
     thread::sleep(Duration::from_millis(50));
     drawn.send(got.remove(0));
-    receive(&worlds, &mut got, 2);
+    receive(&deltas, &mut got, 2);
     // Three steps: the first has no dt, the others at most 1 ms each,
     // though the last waited 50 ms.
-    assert!(got[1].time > 0.0 && got[1].time <= 0.002 + 1e-6, "time {}", got[1].time);
+    let t = time(&got[1]).unwrap();
+    assert!(t > 0.0 && t <= 0.002 + 1e-6, "time {t}");
     running.stop();
 }
 
 #[test]
 fn shutting_down_wakes_a_waiting_sim() {
-    let (running, worlds, _drawn) = sim(&settings(2));
-    receive(&worlds, &mut Vec::new(), 2);
-    nothing_more(&worlds);
+    let (running, deltas, _drawn) = sim(&settings(2));
+    receive(&deltas, &mut Vec::new(), 2);
+    nothing_more(&deltas);
     running.stop();
-    assert_eq!(worlds.drain().count(), 0, "nothing published while shutting down");
+    assert_eq!(deltas.drain().count(), 0, "nothing published while shutting down");
 }
 
 // ---- with a renderer ----------------------------------------------------------------
 
-const LATEST: Tag<Option<RenderWorld>> = Tag::named("test::latest_world");
-
-/// A stand-in for the render workstream's Work: records the time of every
-/// world it draws.
+/// A stand-in for the render workstream's Parallel: records the scene's time
+/// each frame (after ECS load applied every delta the real Begin joined).
 #[derive(Ports)]
 struct Draw {
-    #[input(requests = LATEST)]
-    world: In<Option<RenderWorld>>,
+    #[input]
+    globals: In<Query<(RenderSceneGlobals,)>>,
     times: Arc<Mutex<Vec<f64>>>,
     frames: Arc<AtomicU64>,
 }
 
 impl Block for Draw {
     fn process(&mut self, io: &Io) {
-        if let Some(world) = &*io.read(self.world) {
-            self.times.lock().unwrap().push(world.time);
-            self.frames.fetch_add(1, SeqCst);
-            thread::sleep(Duration::from_millis(2)); // "vsync"
+        if let Some((_, (globals,))) = io.read(self.globals).view().iter().next() {
+            self.times.lock().unwrap().push(globals.time);
         }
+        self.frames.fetch_add(1, SeqCst);
+        thread::sleep(Duration::from_millis(2)); // "vsync"
     }
 }
 
@@ -183,13 +189,14 @@ impl Block for Draw {
 fn sim_and_renderer_step_each_other() {
     let times = Arc::new(Mutex::new(Vec::new()));
     let frames = Arc::new(AtomicU64::new(0));
+    let scene = enso_ecs::Ecs::new();
     let mut engine = Engine::new();
     let sim = engine.add("sim", enso_sim::workstream(&settings(2)).unwrap());
-    let draw = Draw { world: In::default(), times: times.clone(), frames: frames.clone() };
-    let begin = AwaitMail::new(WORLD, LATEST).returning(DRAWN);
-    let render = engine.add("render", Workstream::build(Phased::new(begin, draw, Repeat::default())).unwrap());
+    let draw = Draw { globals: In::default(), times: times.clone(), frames: frames.clone() };
+    let root = enso_ecs::phased(&scene, AwaitDeltas::default(), draw, Repeat::default());
+    let render = engine.add("render", Workstream::build(root).unwrap());
     assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
-    assert!(engine.work::<SimWork>(sim).is_ok());
+    assert!(engine.parallel::<SimWork>(sim).is_ok());
 
     let render = Running::start(engine.take(render).unwrap());
     let sim = Running::start(engine.take(sim).unwrap());
@@ -201,7 +208,12 @@ fn sim_and_renderer_step_each_other() {
     sim.stop();
     render.stop();
 
-    // Every frame drew a newer world than the one before.
+    // Every frame drew a newer scene than the one before, and the clear
+    // colour, sent once, stayed.
     let times = times.lock().unwrap();
     assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+    let world = scene.world();
+    let globals = world.storage::<RenderSceneGlobals>().unwrap().iter().next().unwrap().1;
+    assert_eq!(globals.clear_color.x, 0.25);
+    assert!(world.storage::<Transform>().is_none(), "nothing else in the scene yet");
 }

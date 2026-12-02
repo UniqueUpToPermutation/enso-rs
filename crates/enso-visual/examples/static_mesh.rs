@@ -6,9 +6,10 @@
 
 mod common;
 
-use common::{Example, Setup, checkerboard, hue};
+use common::{Example, Setup, Sim, checkerboard, hue};
+use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, MaterialId, MeshId, Param, RenderWorld, Renderer, TextureDesc, Transform,
+    BlendMode, Camera, MaterialDesc, MaterialId, Param, Renderer, TextureDesc, Transform,
     glam::{EulerRot, Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -18,9 +19,8 @@ fn main() {
 }
 
 struct StaticMesh {
-    cube: MeshId,
-    sphere: MeshId,
-    cube_material: MaterialId,
+    /// The ring's cubes (entities of the scene).
+    cubes: Vec<Entity>,
     blob_material: MaterialId,
     /// `struct Material` fields of wobble.wgsl.
     glow_color: Param<Vec3>,
@@ -32,7 +32,7 @@ const CUBE_COUNT: u64 = 12;
 impl Example for StaticMesh {
     const TITLE: &'static str = "static mesh";
 
-    /// Create all GPU resources once, up front.
+    /// Create all GPU resources once, up front, and the scene's objects.
     fn init(setup: &mut Setup<'_>) -> Self {
         let lit = setup.mesh_shader("lit.wgsl", BlendMode::Opaque);
         let wobble = setup.mesh_shader("wobble.wgsl", BlendMode::Opaque);
@@ -44,12 +44,26 @@ impl Example for StaticMesh {
             .unwrap();
 
         let blob_material = renderer.create_material(&MaterialDesc::new(wobble)).unwrap();
+        let cube = renderer.create_mesh(&MeshData::cube(0.8));
+        let sphere = renderer.create_mesh(&MeshData::uv_sphere(1.2, 64, 32));
+        let cube_material = renderer.create_material(&MaterialDesc::new(lit).with_textures(&[checker])).unwrap();
+
+        // The scene. The cubes' colours never change; they move (see
+        // `simulate`). The sphere stays at the origin (no transform).
+        let sim = &mut setup.sim;
+        sim.globals().clear_color = Vec4::new(0.01, 0.01, 0.02, 1.0);
+        let cubes = (0..CUBE_COUNT)
+            .map(|i| {
+                let f = i as f32 / CUBE_COUNT as f32;
+                let cube_entity = sim.spawn();
+                sim.set(cube_entity, MeshDraw::new(cube, cube_material).with_color(hue(f)));
+                cube_entity
+            })
+            .collect();
+        let blob = sim.spawn();
+        sim.set(blob, MeshDraw::new(sphere, blob_material));
         Self {
-            cube: renderer.create_mesh(&MeshData::cube(0.8)),
-            sphere: renderer.create_mesh(&MeshData::uv_sphere(1.2, 64, 32)),
-            cube_material: renderer
-                .create_material(&MaterialDesc::new(lit).with_textures(&[checker]))
-                .unwrap(),
+            cubes,
             blob_material,
             // Checked: these fail here if wobble.wgsl lacks the field or it has another type.
             glow_color: renderer.material_param(blob_material, "glow_color").unwrap(),
@@ -57,17 +71,15 @@ impl Example for StaticMesh {
         }
     }
 
-    /// One simulation tick: describe the world at time `t`. Pure data out.
-    fn simulate(&mut self, time: f64, world: &mut RenderWorld) {
+    /// One simulation tick: the scene at time `t`.
+    fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        world.time = time;
-        world.clear_color = Vec4::new(0.01, 0.01, 0.02, 1.0);
-        world.camera = Camera {
+        sim.globals().camera = Camera {
             eye: Vec3::new((t * 0.2).sin() * 7.0, 3.0, (t * 0.2).cos() * 7.0),
             ..Default::default()
         };
 
-        for i in 0..CUBE_COUNT {
+        for (i, &cube) in self.cubes.iter().enumerate() {
             let f = i as f32 / CUBE_COUNT as f32;
             let angle = f * std::f32::consts::TAU + t * 0.8;
             let transform = Transform::from_translation(Vec3::new(
@@ -77,15 +89,14 @@ impl Example for StaticMesh {
             ))
             .with_rotation(Quat::from_euler(EulerRot::YXZ, t * 1.5 + f * 3.0, t, 0.0));
 
-            world.draw_mesh(
-                MeshDraw::new(self.cube, self.cube_material, transform).with_color(hue(f)),
-            );
+            sim.set(cube, transform);
         }
 
-        // Material knobs, by name: where MIDI CCs will plug in later.
-        world.set_param(self.blob_material, self.glow_color, hue(t * 0.05).truncate());
-        world.set_param(self.blob_material, self.wobble, 0.08 + 0.06 * (t * 0.5).sin());
-        world.draw_mesh(MeshDraw::new(self.sphere, self.blob_material, Transform::IDENTITY));
+        // Material knobs, by name: where MIDI CCs will plug in later. They
+        // keep their values until set again.
+        let materials = sim.materials();
+        materials.set(self.blob_material, self.glow_color, hue(t * 0.05).truncate());
+        materials.set(self.blob_material, self.wobble, 0.08 + 0.06 * (t * 0.5).sin());
     }
 }
 

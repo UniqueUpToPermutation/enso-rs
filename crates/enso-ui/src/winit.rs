@@ -65,7 +65,7 @@ use ::winit::{
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
-use enso_block::{Block, Child, Engine, Inbox, Io, MailSender, Out, Outbox, Ports, Workstream, WorkstreamId};
+use enso_block::{Block, Child, Engine, Inbox, Io, MailSender, Out, Outbox, Ports, SHOULD_LOOP, Workstream, WorkstreamId};
 use enso_core::{
     Clock, InputEvent, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerEventKind, ScrollDelta, TextEvent,
     Timestamp, WindowEvent, WindowEventKind,
@@ -114,6 +114,11 @@ impl Default for WinitSettings {
 pub struct Ui {
     #[child]
     pub window: Child<WindowInput>,
+    /// Asks for another step (always): the window's input is forwarded
+    /// until the engine shuts down. The event loop stops stepping the
+    /// workstream once no block asks any more.
+    #[output(initial = true, provides = SHOULD_LOOP)]
+    pub should_loop: Out<bool>,
 }
 
 impl Block for Ui {}
@@ -385,6 +390,10 @@ impl App {
     }
 
     fn step(&mut self, now: Instant) {
+        // Finished: no block asks for another step (decision 29).
+        if self.index > 0 && !self.runner.should_loop() {
+            return;
+        }
         self.runner.step_with(&Tick { index: self.index, period: self.period, time: self.clock.now() });
         self.index += 1;
         self.pending = false;

@@ -19,7 +19,7 @@ use std::{
 
 use crate::{
     Block, BlockError, BlockId, Child, Delivery, In, Inbox, InterfaceId, Key, Merge, MergeMode, Message, Out,
-    Outbox, PortHandle, PortValue, Spec, Tag,
+    Outbox, Phase, PortHandle, PortValue, Spec, Tag,
     graph::Layout,
     ids::TagRef,
     late::{AnyPort, LateScope, Mark, Marked, PortType, Unlinked},
@@ -127,8 +127,6 @@ pub enum BuildError {
     AmbiguousTag { path: String, tag: &'static str, candidates: Vec<String> },
     #[error("{from:?} → {to:?} points back: {from_phase:?} runs after {to_phase:?} (use mail, or block state, to carry a value to the next step)")]
     PhaseOrder { from: String, to: String, from_phase: crate::Phase, to_phase: crate::Phase },
-    #[error("the End phase exposes several outputs tagged should_loop: {}", .0.join(", "))]
-    SeveralShouldLoop(Vec<String>),
     #[error(
         "{input:?} takes its value, so it must be the only input linked to {output:?}, but {} read it too",
         .others.join(", ")
@@ -211,8 +209,11 @@ pub(crate) struct Build {
     /// Requests no provider in this tree answered (mailbox ends among them
     /// may still be answered across workstreams by an engine).
     pub unresolved: Vec<u32>,
-    /// The Begin, Work and End blocks, if the root is `Phased`.
+    /// The Begin, Parallel and End blocks, if the root is `Phased`.
     pub phases: Option<[u32; 3]>,
+    /// Ordering without data: (block, block that runs after it). Made by
+    /// [`Registrar::order`] and [`Registrar::run_after_late`].
+    pub order_edges: Vec<(u32, u32)>,
     /// Late blocks (registered last) and where they look, in registration order.
     late: Vec<(u32, LateScope)>,
     /// A late block is registering (it may `connect_late`).
@@ -244,6 +245,7 @@ impl Build {
             tag_links: Vec::new(),
             unresolved: Vec::new(),
             phases: None,
+            order_edges: Vec::new(),
             late: Vec::new(),
             in_late: false,
             errors: Vec::new(),
@@ -314,11 +316,11 @@ impl Build {
         let late_blocks: Vec<u32> = late.iter().map(|&(b, _)| b).collect();
         for &(index, scope) in &late {
             let scope_root = match (scope, self.phases) {
-                (LateScope::Work, Some([_, work, _])) => work,
-                (LateScope::Work, None) => {
+                (LateScope::Parallel, Some([_, parallel, _])) => parallel,
+                (LateScope::Parallel, None) => {
                     return Err(BuildError::Register {
                         path: self.block(index).path.clone(),
-                        message: "a late block looking in the Work phase needs a phased root (Phased)".to_owned(),
+                        message: "a late block looking in the Parallel phase needs a phased root (Phased)".to_owned(),
                     });
                 }
                 (LateScope::Tree, _) => self.order[0],
@@ -326,6 +328,12 @@ impl Build {
             // In registration order, so what a late block makes is the same
             // on every build.
             let scope = self.subtree(scope_root);
+            let phase_of: HashMap<u32, Phase> = self
+                .phases
+                .into_iter()
+                .flat_map(|roots| roots.into_iter().zip(Phase::ALL))
+                .flat_map(|(root, phase)| self.subtree(root).into_iter().map(move |b| (b, phase)))
+                .collect();
             let found: Vec<Unlinked> = self
                 .order
                 .iter()
@@ -337,6 +345,7 @@ impl Build {
                     let port = self.port(p);
                     Some(Unlinked {
                         port: AnyPort { index: p, tree: self.tree },
+                        phase: phase_of.get(&port.owner).copied(),
                         kind: port.kind,
                         type_id: port.type_id,
                         type_name: port.type_name,
@@ -823,6 +832,37 @@ impl Registrar<'_> {
         child
     }
 
+    /// Run `then` after `first` (two of this block's children), though no
+    /// link says so: for blocks that share something links don't show
+    /// (ECS load and store share a world). Within one phase only.
+    pub fn order<A, B>(&mut self, first: Child<A>, then: Child<B>) {
+        let own = |c: u32| self.build.blocks.get(c as usize).is_some_and(Option::is_some);
+        if !own(first.index) || !own(then.index) {
+            self.error("`order` takes two registered children".to_owned());
+            return;
+        }
+        self.build.order_edges.push((first.index, then.index));
+    }
+
+    /// Run this (late) block after the block that owns `port`, though no
+    /// link says so: only in [`Block::register_late`](crate::Block::register_late),
+    /// for a port it was handed (ECS store runs after every block that
+    /// reads the world). A port in a later phase is a build error, as a
+    /// link pointing back would be.
+    pub fn run_after_late(&mut self, port: impl PortHandle) -> Result<(), LinkError> {
+        if !self.build.in_late {
+            return Err(LinkError::NotLate);
+        }
+        let Some(Some(entry)) = self.build.ports.get(port.port_index() as usize) else {
+            return Err(LinkError::Unregistered);
+        };
+        let edge = (entry.owner, self.block);
+        if edge.0 != edge.1 && !self.build.order_edges.contains(&edge) {
+            self.build.order_edges.push(edge);
+        }
+        Ok(())
+    }
+
     /// An output whose type is only known at run time (a late block's):
     /// starts as the type's default.
     pub fn output_of(&mut self, spec: impl Into<Spec>, ty: &PortType) -> AnyPort {
@@ -898,7 +938,7 @@ impl Registrar<'_> {
         }
     }
 
-    /// Mark `blocks` (this root's children) as the workstream's Begin, Work
+    /// Mark `blocks` (this root's children) as the workstream's Begin, Parallel
     /// and End phases. Only `Phased` does this.
     pub(crate) fn mark_phases(&mut self, blocks: [u32; 3]) {
         if self.build.order.first() == Some(&self.block) {

@@ -1,8 +1,8 @@
 # Design: render frame deltas and the render ECS
 
-**Status:** draft. The owner's decisions are under *Decisions*; sections
-marked **Proposal** are the agent's; **Open** marks questions for the
-owner. Changes blocks.md decision 27 (the sim mails a whole `RenderWorld`
+**Status:** built in two slices (2026-12-02, see *Built so far*; the
+second made the delta a generic `EcsDelta`, R11–R13); the rest is draft. The owner's decisions are under *Decisions*; sections marked
+**Proposal** are the agent's; **Open** marks questions for the owner. Changes blocks.md decision 27 (the sim mails a whole `RenderWorld`
 each frame) and builds on [ecs.md](ecs.md).
 
 **Owner's brief (2026-12-01):** `RenderWorld` becomes `RenderFrameDelta`,
@@ -29,21 +29,88 @@ R5. **GPU resources travel in deltas as front-end descriptions**: an
     never sees wgpu.
 R6. **The renderer is retained**: it keeps GPU state per object and updates
     only what changed, instead of rebuilding everything every frame.
-R7. **The render ECS is internal** to the renderer for now (2026-12-01):
-    the renderer owns its world, so it stays usable and testable outside a
-    workstream. Opening it to render blocks (custom passes) can come later.
-R8. **Keys are a plain `RenderKey(u64)`** (2026-12-01), `From<Entity>`, so
-    enso-visual doesn't depend on enso-ecs's types.
+R7. **The render ECS is the render workstream's** (owner, 2026-12-02;
+    replaces "internal to the renderer, opened to blocks later"): the
+    render workstream uses its ECS to store the scene, and **its blocks
+    query it**. The renderer stays usable outside a workstream: it draws a
+    `Scene` (a set of queries), which outside a workstream are refreshed by
+    hand (`SceneQueries`).
+R8. ~~**Keys are a plain `RenderKey(u64)`** (2026-12-01)~~ Superseded by
+    R12: a delta is keyed by the sender's `Entity`.
 R9. **Errors are logged, kept and mailed out** (2026-12-01): a description
     that fails (a shader that doesn't compile) is logged, kept on its
     entity (the previous version keeps running), and mailed out under a
     tag (`RENDER_ERRORS`) for whoever listens (VS Code, the sim).
+R11. **ECS load and ECS store run in Parallel** (owner, 2026-12-02): either
+    may be heavy; Parallel runs on the pool. **Applying deltas moves into
+    Parallel too**: the render Begin only waits for mail and hands the deltas
+    on (ecs.md E9).
+R12. **`RenderFrameDelta` gives way to a generic `EcsDelta`** (owner,
+    2026-12-02): what changed in a watched **set of components**,
+    agnostic of the renderer, so the audio workstream can reuse it. The
+    world **watches sets** (the renderer's components, transforms, ...),
+    and **ECS store outputs an `EcsDelta`** for each set asked for. The
+    sim sends `EcsDelta<RenderSet>` (`RenderDelta`). This is R3's change
+    tracking, at the world (ecs.md E10).
+R13. **ECS load has an input for `EcsDelta`s**, applied before the
+    queries (owner, 2026-12-02): the render ECS mirrors the sim's scene
+    (ecs.md E11).
 R10. **No resync** (2026-12-01; a `RESYNC` request was proposed, then
     dropped as unnecessary): the render workstream's inbox exists from
     the moment it's built, so the sim's first delta (the whole scene)
     waits there whichever starts first; and a rebuild of the render
     workstream **carries its renderer over** (block state), so its world
     is never lost.
+
+## Built so far (2026-12-02)
+
+What the code does now; where it differs from the proposals below, this
+section is current. (The first slice had a render-specific
+`RenderFrameDelta` keyed by `RenderKey`, applied by a `RenderScene` in
+Begin; R11–R13 replaced it the same day.)
+
+- **The scene is ECS components** (`enso-visual/src/scene.rs`):
+  `Transform`, `MeshDraw`, `SkinnedDraw` + `Pose`, `SpriteDraw`, `TextDraw`
+  + `TextString`, `InstanceValues` (by name; sent whole), and on one
+  entity `RenderSceneGlobals` (time, camera, clear colour, sky) + `MaterialValues`
+  (persist until changed). **`RenderSet`** lists them; **`RenderDelta` =
+  `EcsDelta<RenderSet>`**. The draw types have no transform: it's its own
+  component.
+- **`EcsDelta<S>`** (enso-ecs, `delta.rs`): per type of the set, the
+  values set and removed, then the despawned entities, keyed by the
+  **sender's** entities. The world **watches** a set (`World::watch`):
+  `insert`, `remove`, `get_mut` and `despawn` log entities; `collect`
+  makes the delta (values as they are now; a new watch's first delta holds
+  everything). `apply_delta` mirrors it into another world, mapping
+  entities (the map lives in that world). Applied in order, none skipped.
+- **ECS load and store are Parallel blocks** (`EcsWork`, ecs.md §1): load
+  applies unlinked `Out<EcsDelta<S>>` pins, then refreshes the queries;
+  store applies the staged writes, then fills unlinked `In<EcsDelta<S>>`
+  pins. Order edges (enso-block) put store after every query reader.
+- **The sim has an ECS** (`enso-sim`): a scene entity (globals with the
+  settings' clear colour, material values); Parallel's `SimWork` sets the
+  time; ECS store makes the `RenderDelta`; `Publish` (End) takes it with
+  `Io::replace`, handing store an emptied delta back from the renderer,
+  and mails it (`FRAME_DELTA`). Pacing unchanged: n deltas, the sim
+  ≤ n − 1 steps ahead.
+- **The render workstream** (`runtime.rs`) is `enso_ecs::phased(ecs,
+  AwaitDeltas, Render, Repeat)`. **`AwaitDeltas`** (Begin) parks until a
+  delta comes (but not on its first step, so the window gets one frame
+  without a sim; there's no startup delta any more), appends every one that came into its `delta` output,
+  keeps the newest (emptied) and returns the one it held before
+  (`DRAWN`). **ECS load** applies `delta` in Parallel. **`Render`** (Parallel)
+  draws from its query pins; its renderer is `#[state]`.
+- **The renderer draws ECS queries:** `Renderer::render(target, &Scene)`,
+  where `Scene` holds `&Query`s. Instance buffers are still rebuilt each
+  frame.
+- Examples keep their scene in a sim world and mirror it into a render
+  world each frame (`collect`, `apply_delta`). **Golden images
+  unchanged.**
+
+**Not yet** (the rest of the build order): resources in deltas (R5:
+`create_*` still on the `Renderer` trait, IDs in the components); a
+retained GPU side (R6: per-object instance slots, realising only what
+changed); `RENDER_ERRORS` (R9); `Changed<T>` as a query term for blocks.
 
 ## Consequences (not choices)
 
@@ -68,7 +135,7 @@ R10. **No resync** (2026-12-01; a `RESYNC` request was proposed, then
 ```
  sim workstream                                       render workstream
  ──────────────                                       ─────────────────
- Work: game blocks change the sim ECS
+ Parallel: game blocks change the sim ECS
        extraction blocks: Changed<Transform>, ...
        → staged into this frame's delta
  End:  ECS store; Publish mails the delta ─── WORLD ──▶ Begin: every delta that came, in order:
@@ -77,15 +144,15 @@ R10. **No resync** (2026-12-01; a `RESYNC` request was proposed, then
                                                           → wgpu objects, as components
                                                           update retained per-object GPU data
             ◀── the delta, cleared ─────────── DRAWN ──┘
-                                                        Work: draw from the render ECS
+                                                        Parallel: draw from the render ECS
                                                         End:  Repeat
 ```
 
-**Proposal: GPU work happens in Begin.** Writes from Work blocks to an ECS
-are staged and land at End (ecs.md), so a mesh created in Work would be
+**Proposal: GPU work happens in Begin.** Writes from Parallel blocks to an ECS
+are staged and land at End (ecs.md), so a mesh created in Parallel would be
 drawable only next frame. Begin runs alone on the render thread, so it can
 apply deltas and create and update GPU objects directly, with no staging.
-Work then only reads (encodes the frame), which is what can later go wide
+Parallel then only reads (encodes the frame), which is what can later go wide
 on the pool (one subrenderer's passes per task).
 
 ## 2. `RenderFrameDelta`
@@ -197,9 +264,11 @@ frame a delta of what moved"; their golden images must not change.
 
 ## 6. Open questions
 
-None blocking. Later: opening the render ECS to blocks (R7); a sim
-workstream's extraction blocks for every render component (step 4 starts
-with the scene-wide values).
+None blocking. §§1–5 below are the original proposal, kept for the parts
+not built yet (R5, R6, R9); where they name `RenderFrameDelta`,
+`RenderKey` or per-type extraction blocks, *Built so far* replaces them
+(the sim's components *are* the render components, and ECS store sends
+what changed).
 
 ## 7. Build order
 
@@ -211,7 +280,7 @@ with the scene-wide values).
    and its fake; every example ported, **golden images unchanged**.
 3. **The render workstream**: Begin applies every delta that arrived, in
    order (a Begin that drains, replacing `AwaitMail`'s newest-only), then
-   returns them cleared (`DRAWN`); Work renders, and keeps its renderer
+   returns them cleared (`DRAWN`); Parallel renders, and keeps its renderer
    across rebuilds (R10). Errors mailed out (`RENDER_ERRORS`, R9).
 4. **enso-sim**: `Publish` sends a `RenderFrameDelta` (time; clear colour
    once); extraction blocks from sim ECS components with `Changed<T>`.

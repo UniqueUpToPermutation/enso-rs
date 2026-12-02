@@ -18,7 +18,7 @@ const NUMBERS: Tag<u64> = Tag::named("numbers");
 const LATEST: Tag<Option<u64>> = Tag::named("latest number");
 const RETURNED: Tag<u64> = Tag::named("returned numbers");
 
-/// Work: records the latest number it sees, and counts its steps.
+/// Parallel: records the latest number it sees, and counts its steps.
 #[derive(Ports)]
 struct Record {
     seen: Arc<AtomicU64>,
@@ -56,7 +56,7 @@ fn run(begin: AwaitMail<u64>) -> Running {
     let mut ws = engine.take(id).unwrap();
     let stop = ws.interrupter();
     let stopping = stop.clone();
-    // As the engine's threads do: step while End asks, until interrupted.
+    // As the engine's threads do: step while a block asks, until interrupted.
     let thread = thread::spawn(move || {
         loop {
             ws.step();
@@ -79,7 +79,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn a_workstream_steps_when_mail_arrives() {
     let r = run(AwaitMail::new(NUMBERS, LATEST));
-    // Nothing sent: Begin waits, Work never runs.
+    // Nothing sent: Begin waits, Parallel never runs.
     thread::sleep(Duration::from_millis(50));
     assert_eq!(r.steps.load(SeqCst), 0);
 

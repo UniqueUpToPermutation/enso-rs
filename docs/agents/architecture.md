@@ -37,10 +37,10 @@ block `Engine`; each scheduled workstream gets a thread. See
 ```
 MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation (one step per frame, overlapping the render)
         │                                          │                  │
-        │ (lock-free ring buffer, lowest latency)  │ commands (rtrb)  │ RenderWorld per tick
+        │ (lock-free ring buffer, lowest latency)  │ commands (rtrb)  │ RenderDelta per tick
         ▼                                          ▼                  ▼
    audio thread (cpal callback)  ◀───────────  enso-audio        render thread (paced by vsync)
-   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     Renderer::render(world, world, 1.0)
+   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     render ECS ── queries ──▶ Renderer
 ```
 
 - Notes go straight from MIDI to audio for latency, and are copied to the
@@ -51,11 +51,14 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
   doesn't play to a fixed grid. Rhythm, if needed, is *derived* from what
   they play.
 - **Sim and render are pipelined** (decision 27 in
-  [blocks.md](../design/blocks.md)): the sim mails each step's
-  `RenderWorld` to the render workstream and starts the next step while
-  that frame renders; the renderer mails the world back when done (two
-  worlds circulate, so the sim is at most a frame ahead). The renderer
-  has no interpolation: each frame draws one world as is.
+  [blocks.md](../design/blocks.md), [render-delta.md](../design/render-delta.md)):
+  the sim mails each step's `RenderDelta` (what changed in its ECS, made
+  by ECS store: a generic `EcsDelta`) to the
+  render workstream and starts the next step while that frame renders.
+  The render workstream applies every delta, in order, to the scene in
+  its ECS, its blocks query that ECS to draw, and the delta goes back to
+  be refilled (two circulate, so the sim is at most a frame ahead). No
+  interpolation: each frame draws the scene as it is.
 
 ## Asset loading (planned, enso-io)
 

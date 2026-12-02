@@ -64,8 +64,8 @@ rtrb = "0.3"
 # Bounded lock-free multi-producer queue: MIDI from any number of input
 # threads into the audio thread.
 crossbeam-queue = "0.3"
-# The thread pool that runs every workstream's Work phase (enso-block):
-# work-stealing, with its own pool instance (never rayon's global one).
+# The thread pool that runs every workstream's Parallel phase (enso-block):
+# work-stealing, on rayon's global pool (sized by `[engine] workers`).
 rayon = "1"
 # RefCell with an atomic borrow flag: port slots shared by the pool's
 # threads, still checked, still without locks or allocation.

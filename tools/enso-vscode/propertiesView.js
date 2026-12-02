@@ -14,6 +14,7 @@
 const vscode = require("vscode");
 const { webviewHtml } = require("./webviewHtml");
 const undoHub = require("./undoHub");
+const { openType } = require("./typeSource");
 
 /**
  * Something the Properties view can show: its latest message for the view
@@ -74,6 +75,9 @@ function create() {
       undoHub.redo();
     } else if (message.type === "error") {
       log.appendLine(`properties: ${message.message}`);
+    } else if (message.type === "open_type" && typeof message.name === "string") {
+      // A type's name was clicked in a block's details: its source.
+      openType(vscode, message.name, panel.viewColumn, log).catch((err) => log.appendLine(`open type: ${err}`));
     } else if (message.type === "inspect_change" && message.source !== undefined) {
       // To the browser it names (it may not be the one followed now).
       const target = byKey.get(message.source);

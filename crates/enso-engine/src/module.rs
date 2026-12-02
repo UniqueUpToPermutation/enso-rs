@@ -87,11 +87,11 @@ pub trait HostLoop {
 /// (`Engine::take`) and hands it to whatever steps it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Schedule {
-    /// A thread of its own, stepping the workstream as long as its End
-    /// phase asks for another step (`SHOULD_LOOP`, blocks.md decision 29),
-    /// back to back: its **Begin phase sets the pace** (e.g. [`Every`]
-    /// waits for the next tick, a render Begin for the next world). A
-    /// workstream without phases, or whose End doesn't ask, steps once.
+    /// A thread of its own, stepping the workstream as long as any of its
+    /// blocks asks for another step (`SHOULD_LOOP`, blocks.md decision
+    /// 29), back to back: something in it **sets the pace** (e.g. an
+    /// [`Every`], or a render Begin waiting for the next delta). A
+    /// workstream where nothing asks steps once.
     /// The thread ends with the workstream, or when the engine shuts down.
     ///
     /// [`Every`]: crate::Every
@@ -137,12 +137,12 @@ impl<'a> Configure<'a> {
         Ok(id)
     }
 
-    /// The common case: a workstream on its own thread, stepping `work`
+    /// The common case: a workstream on its own thread, stepping `parallel`
     /// `rate` times a second until the engine shuts down. Built as
     /// `Phased(Every(rate), work, Repeat)`: [`Every`](crate::Every) paces
     /// it and provides each step's [`Tick`](crate::Tick) (tag
-    /// [`TICK`](crate::TICK)); [`Repeat`] keeps it looping. Reach `work`'s
-    /// handles with `engine().work::<W>(id)`.
+    /// [`TICK`](crate::TICK)); [`Repeat`] keeps it looping. Reach `parallel`'s
+    /// handles with `engine().parallel::<W>(id)`.
     pub fn add_paced<W: Block>(&mut self, label: &str, work: W, rate: f64) -> Result<WorkstreamId, ModuleError> {
         let every = crate::Every::new(rate, self.context.clock)
             .map_err(|err| -> ModuleError { format!("workstream {label:?}: {err}").into() })?;
@@ -151,9 +151,9 @@ impl<'a> Configure<'a> {
     }
 
     /// Like [`add_paced`](Self::add_paced), **with an ECS**
-    /// (docs/design/ecs.md): ECS load runs at the end of Begin and ECS
-    /// store at the start of End, so query and store pins left unlinked in
-    /// `work` reach the world. Returns the world too, to set up (spawn the
+    /// (docs/design/ecs.md): ECS load and ECS store run in the Parallel phase,
+    /// around `parallel`, so query and store pins left unlinked in `parallel`
+    /// reach the world (and delta pins, `EcsDelta`, other worlds). Returns the world too, to set up (spawn the
     /// first entities). A workstream built by hand gets one with
     /// `enso_ecs::phased`.
     pub fn add_paced_with_ecs<W: Block>(

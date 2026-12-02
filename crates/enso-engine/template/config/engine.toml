@@ -11,9 +11,10 @@
 # startup, whatever the order. If any module fails, the engine doesn't
 # run: it says why and shuts down.
 modules = ["winit", "content", "render", "audio", "sim"]
-# Threads that run every workstream's Work phase, in parallel where the
+# Threads that run every workstream's Parallel phase, in parallel where the
 # links allow (Begin and End stay on the workstream's own thread). Leave it
-# out for one per core, less one.
+# out for one per core, less one per workstream with a compute-heavy thread
+# of its own (audio).
 # workers = 4
 
 [modules.winit]
@@ -38,7 +39,7 @@ patch = "synth"      # "synth": any MIDI input → test synth → speakers; "emp
 gain_db = -6.0       # output level, in dB
 
 [modules.sim]
-worlds = 2           # worlds passed between sim and renderer: the sim runs up to worlds - 1 steps ahead
+deltas = 2           # frame deltas passed between sim and renderer: the sim runs up to deltas - 1 steps ahead
 max_dt = 0.1         # longest step, in seconds (a stall doesn't become one huge step)
 clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 

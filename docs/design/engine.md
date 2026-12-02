@@ -10,7 +10,7 @@ fashion. Audio, visual, etc. are each a module; on startup the modules
 configure the engine's workstreams as they want. Every workstream
 generally runs on its own thread; for now those threads run the compute
 graphs, later a thread pool does and the workstream threads (except
-audio) only control. *(2026-12-01: the pool runs every Work phase;
+audio) only control. *(2026-12-01: the pool runs every Parallel phase;
 blocks.md decision 33.)* An enso **project** is a folder with `config/`
 (TOML configuring the engine, e.g. which modules to create), `content/`
 (textures, sounds, ...) and `crates/` (crates unique to the project). The
@@ -139,7 +139,7 @@ renderer needs the window's native handle to open the GPU) say so with
   changes through the lock-free command queues.
 - **`Configure::add_workstream(label, ws, Schedule::Thread)`**: the
   runtime gives the workstream a thread (after startup), which steps it
-  as long as its End phase asks (blocks.md §3a); its Begin phase sets the
+  as long as any of its blocks asks (`SHOULD_LOOP`, blocks.md §3a); its Begin phase sets the
   pace. **`Configure::add_paced(label, work, rate)`** is the common case:
   `Phased(Every(rate), work, Repeat)`. A module that steps a workstream
   itself (audio, from the sound card's callback) takes the runner out of
@@ -165,10 +165,11 @@ renderer needs the window's native handle to open the GPU) say so with
   requests the `winit` module's `WINDOW` tag, opens the GPU and the
   surface on the entry thread, and mails them to the render workstream.
 - **Simulation: `sim`** (enso-sim, 2026-12-01). The `sim` workstream
-  mails the renderer a `RenderWorld` at the end of each step and runs its
-  next step while that one renders, without interpolation (blocks.md
-  decision 27). `worlds` (default 2) worlds circulate, so it runs at
-  most one step ahead. The frame is empty until the ECS
+  mails the renderer a `RenderDelta` (what changed in its ECS's scene,
+  made by ECS store) at the end of each step and runs its next step while that one renders, without
+  interpolation (blocks.md decision 27, [render-delta.md](render-delta.md)).
+  `deltas` (default 2) deltas circulate, so it runs at most one step
+  ahead. Nothing moves yet: Parallel only sets the scene's time
   ([enso-sim.md](../agents/enso-sim.md)).
 
 ## 4. Threads
@@ -176,32 +177,39 @@ renderer needs the window's native handle to open the GPU) say so with
 ```
 host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
 │                    with `winit`: its event loop, which also steps the `ui` workstream
-├── enso:render/render Begin: AwaitMail parks until a world comes; Work: draw; End: Repeat
-├── enso:sim/sim       Begin: after the first n steps, parks until a drawn world comes back,
-│                      provides SIM_STEP { index, dt, time }; Work: (the ECS, later);
-│                      End: Publish mails the world (WORLD), Repeat
-├── enso:work#0..N     the work pool (`[engine] workers`): every workstream's Work phase
+├── enso:render/render Begin: AwaitDeltas parks until a delta comes, joins every one;
+│                      Parallel: ECS load applies them to the render ECS, Render queries and
+│                      draws; End: Repeat
+├── enso:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
+│                      provides SIM_STEP { index, dt, time }; Parallel: ECS load, SimWork
+│                      (the clock), ECS store (makes the delta);
+│                      End: Publish mails the delta (FRAME_DELTA), Repeat
+├── enso:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase
 └── sound card thread  steps the audio workstream (not a runtime thread)
 ```
 
 - **Now (owner, 2026-12-01; blocks.md §3a):** one thread per scheduled
-  workstream, stepping it back to back **while its End phase asks**
-  (`SHOULD_LOOP`); its **Begin phase does the pacing** (`Every` sleeps
+  workstream, stepping it back to back **while any of its blocks asks**
+  (`SHOULD_LOOP`; owner, 2026-12-02: any block, not only End's); its **Begin phase does the pacing** (`Every` sleeps
   until the next tick; if far behind, it skips ahead rather than burst;
-  render's `AwaitMail` parks until a world comes). At shutdown
+  render's `AwaitDeltas` parks until a delta comes). At shutdown
   the runtime interrupts every thread's workstream, so a waiting Begin
   wakes at once. A thread whose workstream stops
   asking ends; **when every thread has ended, the engine shuts down**
   (`Runtime::finished`; an engine with no threads, e.g. audio only, runs
-  until stopped). The `ui` (host loop) and audio (device) workstreams
-  aren't phased yet: whoever steps them decides.
-- **The work pool** (owner, 2026-12-01; blocks.md decision 33): one
-  `WorkPool` (rayon, `[engine] workers` threads, default one per core
-  less one), made at startup when there are workstream threads, runs
-  every one's Work phase: blocks whose inputs are ready run in parallel.
+  until stopped). The `ui` (host loop), audio (device) and content
+  workstreams aren't phased; ui and audio have a `should_loop` output
+  (always `true`) that their hosts check before stepping.
+- **The parallel pool** (owner, 2026-12-01; blocks.md decision 33):
+  rayon's global pool (`[engine] workers` threads; default one per core
+  less one per workstream with a compute-heavy thread of its own, i.e.
+  audio, owner 2026-12-02;
+  always used, owner 2026-12-02: no setting turns it on) runs every
+  workstream's Parallel phase: blocks whose inputs are ready run in
+  parallel.
   The workstream threads run Begin (pacing, waiting) and End, and wait
-  for Work in between. The audio workstream keeps its own real-time
-  thread. A Work phase with at most one block that has ports stays on
+  for Parallel in between. The audio workstream keeps its own real-time
+  thread. A Parallel phase with at most one block that has ports stays on
   its workstream's thread (render and sim, today).
 - **Order of a run:** create and configure modules → start them →
   startup workstream (entry thread) → workstream threads → main loop →

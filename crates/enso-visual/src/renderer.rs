@@ -6,9 +6,10 @@ use bytemuck::Zeroable as _;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    FontId, Gpu, MaterialId, MeshId, MeshShaderId, ParamInfo, RenderError, RenderWorld, Renderer, ShaderDesc,
+    FontId, Gpu, MaterialId, MeshId, MeshShaderId, ParamInfo, RenderError, Renderer, Scene, ShaderDesc,
     SkeletonId, SkinnedMeshId, SkinnedShaderId, SkyShaderId, SpriteShaderId, TextShaderId, TextureId,
     material::{MaterialDesc, MaterialShader, MaterialStore},
+    scene::RenderSceneGlobals,
     skinned_mesh::{SkeletonDesc, SkinnedMeshData, SkinnedMeshRenderer},
     sky::{SkyRenderer, SkyShaderDesc},
     sprite::SpriteRenderer,
@@ -341,16 +342,21 @@ impl Renderer for WgpuRenderer {
 
     // ---- the frame ----
 
-    fn render(&mut self, target: RenderTarget<'_>, world: &RenderWorld) {
+    fn render(&mut self, target: RenderTarget<'_>, scene: &Scene<'_>) {
         // Needs `&mut self`, so do it before borrowing fields below.
         let depth_view = self.depth_view(target.width, target.height).clone();
 
-        // Frame-wide values.
-        let camera = &world.camera;
-        let time = world.time;
+        // Frame-wide values: the scene's one entity with globals.
+        let globals_view = scene.globals.view();
+        let (scene_globals, material_values) = match globals_view.iter().next() {
+            Some((_, (globals, values))) => (*globals, values),
+            None => (RenderSceneGlobals::default(), None),
+        };
+        let camera = &scene_globals.camera;
+        let time = scene_globals.time;
         let delta_time = self.last_time.map_or(0.0, |last| (time - last).max(0.0));
         self.last_time = Some(time);
-        let clear = world.clear_color.as_dvec4();
+        let clear = scene_globals.clear_color.as_dvec4();
         let aspect = target.width as f32 / target.height.max(1) as f32;
 
         let view = camera.view();
@@ -367,9 +373,9 @@ impl Renderer for WgpuRenderer {
         let gpu = &self.ctx.gpu;
         gpu.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        self.materials.update_params(world);
+        self.materials.update_params(material_values);
 
-        let frame = FrameData { world, materials: &self.materials };
+        let frame = FrameData { scene: *scene, sky: scene_globals.sky, materials: &self.materials };
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enso frame") });

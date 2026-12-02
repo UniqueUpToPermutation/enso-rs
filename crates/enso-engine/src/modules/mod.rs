@@ -1,6 +1,7 @@
 //! Modules enso provides (registered by [`Registry::builtin`](crate::Registry::builtin)).
 //!
-//! `visual` comes once rendering runs on blocks (a render workstream fed
-//! `RenderWorld`s through a `Latest` mailbox, design/blocks.md §8).
+//! `render` lives in enso-visual (it needs the renderer) and `sim` in
+//! enso-sim: the sim mails `RenderDelta`s to the render workstream
+//! (design/render-delta.md).
 
 pub mod audio;

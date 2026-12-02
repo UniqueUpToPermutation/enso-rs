@@ -179,6 +179,20 @@ fn fonts_compile_with_their_settings_and_load() {
 }
 
 #[test]
+fn the_content_workstream_is_not_phased_and_loops_while_paced() {
+    let (_, out) = project("unphased");
+    let every = enso_engine::Every::new(1000.0, enso_core::Clock::new()).unwrap();
+    let mut ws = Workstream::build(Content::new(&out, Importers::builtin()).paced(every)).unwrap();
+    assert!(!ws.is_phased());
+    ws.step();
+    assert!(ws.should_loop(), "paced: it runs until the engine stops it");
+
+    let mut by_hand = Workstream::build(Content::new(&out, Importers::builtin())).unwrap();
+    by_hand.step();
+    assert!(!by_hand.should_loop(), "unpaced: stepped by hand");
+}
+
+#[test]
 fn the_content_workstream_loads_on_request() {
     let (content, out) = project("runtime");
     run(&content, &out);

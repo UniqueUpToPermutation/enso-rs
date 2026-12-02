@@ -9,14 +9,14 @@
 //!   material layout at group 1);
 //! * a **WGSL prelude** declaring all of the above, which is prepended to
 //!   every user shader written for it;
-//! * how to read its section of the [`RenderWorld`] and draw it.
+//! * how to read its query of the [`Scene`] and draw it.
 //!
 //! Subrenderers are private to this crate. Users only see the
 //! [`Renderer`](crate::Renderer) trait (implemented by
-//! [`WgpuRenderer`](crate::WgpuRenderer)) and the data types that go into a
-//! `RenderWorld`.
+//! [`WgpuRenderer`](crate::WgpuRenderer)), and the scene's components
+//! (sent in a `RenderDelta`).
 
-use crate::{Gpu, RenderWorld, material::MaterialStore};
+use crate::{Gpu, Scene, material::MaterialStore};
 
 /// Shared GPU state a subrenderer needs to build its objects.
 #[derive(Debug, Clone)]
@@ -34,7 +34,10 @@ pub(crate) struct RenderContext {
 
 /// The frame being rendered.
 pub(crate) struct FrameData<'a> {
-    pub world: &'a RenderWorld,
+    /// The scene, as the deltas so far left it.
+    pub scene: Scene<'a>,
+    /// Its sky material (from the scene's globals).
+    pub sky: Option<crate::MaterialId>,
     /// Material params for this frame are already uploaded.
     pub materials: &'a MaterialStore,
 }

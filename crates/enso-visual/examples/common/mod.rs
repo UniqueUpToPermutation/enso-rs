@@ -5,7 +5,10 @@
 //! includes it with `mod common;`.
 //!
 //! An example implements [`Example`] and gets, for free:
-//! * a window that simulates and renders once per frame ([`run`]);
+//! * a window that simulates and renders once per frame ([`run`]): the
+//!   example keeps its scene in a sim ECS world, as a sim workstream
+//!   would; each frame, what changed in it ([`RenderDelta`]) is applied to
+//!   a second ECS (the render ECS), which is then drawn through its queries;
 //!   **Esc** quits;
 //! * shader hot reload via [`Setup::mesh_shader`];
 //! * a headless golden-image test ([`assert_golden`], test builds only).
@@ -22,9 +25,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use enso_ecs::{Component, Ecs, Entity, World};
 use enso_visual::{
-    BlendMode, MeshShaderId, RenderError, RenderWorld, Renderer, ShaderDesc, SkinnedShaderId, SkyShaderId,
-    SpriteShaderId, TextShaderId, WgpuRenderer,
+    BlendMode, MaterialValues, MeshShaderId, RenderDelta, RenderError, RenderTarget, Renderer, RenderSceneGlobals,
+    SceneQueries, ShaderDesc, SkinnedShaderId, SkyShaderId, SpriteShaderId, TextShaderId, WgpuRenderer,
     glam::Vec4,
     sky::SkyShaderDesc,
 };
@@ -43,19 +47,60 @@ pub trait Example: 'static {
     /// simulates frames at a steady [`GOLDEN_FPS`] up to it.
     const GOLDEN_TIME: f64 = 1.0;
 
-    /// Create GPU resources. Called once, after the GPU exists.
+    /// Create GPU resources, and put in [`Setup::sim`] what the scene
+    /// starts with. Called once, after the GPU exists.
     fn init(setup: &mut Setup<'_>) -> Self;
 
-    /// Describe the world at `time` (seconds). Called once per frame.
-    /// `world` arrives with draws and material params cleared; camera,
-    /// time, clear colour and sky still hold the previous frame's values.
-    fn simulate(&mut self, time: f64, world: &mut RenderWorld);
+    /// Change the scene for `time` (seconds). Called once per frame. Only
+    /// what changes needs touching: the scene keeps everything else.
+    fn simulate(&mut self, time: f64, sim: &mut Sim<'_>);
 }
 
 /// Handed to [`Example::init`].
 pub struct Setup<'a> {
     pub renderer: &'a mut WgpuRenderer,
+    /// The scene, to fill.
+    pub sim: Sim<'a>,
     shaders: &'a mut ShaderWatcher,
+}
+
+/// The example's scene: its sim ECS world (changed directly: no sim
+/// workstream here), and the entity holding what belongs to the whole
+/// scene.
+pub struct Sim<'a> {
+    pub world: &'a mut World,
+    scene: Entity,
+}
+
+impl Sim<'_> {
+    /// A new object.
+    pub fn spawn(&mut self) -> Entity {
+        self.world.spawn()
+    }
+
+    /// Give `entity` a component (or replace it).
+    pub fn set<T: Component>(&mut self, entity: Entity, value: T) {
+        self.world.insert(entity, value);
+    }
+
+    /// `entity`'s component, to change in place.
+    pub fn get_mut<T: Component>(&mut self, entity: Entity) -> &mut T {
+        self.world.get_mut::<T>(entity).expect("the example set it")
+    }
+
+    pub fn despawn(&mut self, entity: Entity) {
+        self.world.despawn(entity);
+    }
+
+    /// Time, camera, clear colour, sky.
+    pub fn globals(&mut self) -> &mut RenderSceneGlobals {
+        self.get_mut(self.scene)
+    }
+
+    /// Material parameters.
+    pub fn materials(&mut self) -> &mut MaterialValues {
+        self.get_mut(self.scene)
+    }
 }
 
 impl Setup<'_> {
@@ -126,21 +171,50 @@ impl Setup<'_> {
 /// Frames per second the golden-image test simulates at.
 pub const GOLDEN_FPS: f64 = 60.0;
 
-/// An example and the world it describes, one step per frame.
+/// An example, its scene (the sim ECS) and the render ECS that mirrors it
+/// through deltas (as the render workstream does, but driven by hand).
 struct Simulation<E> {
     example: E,
-    world: RenderWorld,
+    sim: Ecs,
+    /// The sim's entity with `RenderSceneGlobals` and `MaterialValues`.
+    scene: Entity,
+    delta: RenderDelta,
+    render: Ecs,
+    queries: SceneQueries,
 }
 
 impl<E: Example> Simulation<E> {
-    fn new(example: E) -> Self {
-        Self { example, world: RenderWorld::new() }
+    /// The example, set up by `init`.
+    fn new(renderer: &mut WgpuRenderer, shaders: &mut ShaderWatcher) -> Self {
+        let sim = Ecs::new();
+        let (example, scene) = {
+            let mut world = sim.world_mut();
+            let scene = world.spawn();
+            world.insert(scene, RenderSceneGlobals::default());
+            world.insert(scene, MaterialValues::default());
+            let setup = &mut Setup { renderer, sim: Sim { world: &mut world, scene }, shaders };
+            (E::init(setup), scene)
+        };
+        Self { example, sim, scene, delta: RenderDelta::default(), render: Ecs::new(), queries: SceneQueries::default() }
     }
 
-    /// Describe the frame at `time` (seconds), reusing the world's memory.
+    /// Step to `time` (seconds): the example changes its scene, and what
+    /// changed goes to the render ECS (a sim's ECS store and the render
+    /// workstream's ECS load do this in an engine). The first delta holds
+    /// the whole scene. The delta is reused, so it doesn't allocate.
     fn step(&mut self, time: f64) {
-        self.world.clear();
-        self.example.simulate(time, &mut self.world);
+        let mut world = self.sim.world_mut();
+        let mut sim = Sim { world: &mut world, scene: self.scene };
+        self.example.simulate(time, &mut sim);
+        sim.globals().time = time;
+        world.collect(&mut self.delta);
+        self.render.world_mut().apply_delta(&mut self.delta);
+    }
+
+    /// Draw the scene as the deltas so far left it.
+    fn render(&mut self, renderer: &mut WgpuRenderer, target: RenderTarget<'_>) {
+        self.queries.refresh(&self.render);
+        renderer.render(target, &self.queries.scene());
     }
 }
 

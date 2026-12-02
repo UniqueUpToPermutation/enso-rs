@@ -1,88 +1,113 @@
-//! ECS load and ECS store: the blocks built last (design E2), and
-//! [`phased`], a workstream root with both.
+//! ECS load and ECS store: the blocks built last (design E2), in the Parallel
+//! phase, and [`phased`], a workstream root with both.
 
 use std::any::{Any, TypeId};
 
 use enso_block::{
-    AnyPort, Block, Child, InterfaceKind, Io, LateScope, MergeMode, Phased, Ports, Registrar, Unlinked,
+    AnyPort, Block, Child, InterfaceKind, Io, LateScope, MergeMode, Phase, Phased, Ports, Registrar, Unlinked,
 };
 
 use crate::{
     Ecs,
+    delta::{DeltaInfo, DeltaKind},
     query::{QueryInfo, QueryKind, RefreshFn},
     store::{ApplyFn, Resolve, Stage, StoreInfo, StoreKind},
 };
 
-/// A workstream root with an ECS: `begin`, then **ECS load**; `work`;
-/// **ECS store**, then `end`. Query pins left unlinked in `work` are fed by
-/// ECS load, store pins by ECS store (one port per type, design E6).
-pub fn phased<B: Block, W: Block, E: Block>(ecs: &Ecs, begin: B, work: W, end: E) -> Phased<EcsBegin<B>, W, EcsEnd<E>> {
-    Phased::new(EcsBegin::new(ecs, begin), work, EcsEnd::new(ecs, end))
+/// A workstream root with an ECS: `begin`; `parallel` wrapped with **ECS
+/// load** and **ECS store** ([`EcsParallel`]); `end`. Unlinked pins find them
+/// (one port per type, design E6):
+///
+/// - `In<Query<Q>>` in Parallel: fed by ECS load;
+/// - `Out<Store<T>>`, `Out<Spawn>`, `Out<Despawn>` in Parallel: applied by ECS
+///   store;
+/// - `Out<EcsDelta<S>>` in Begin or Parallel: applied by ECS load, before it
+///   refreshes the queries;
+/// - `In<EcsDelta<S>>` in Parallel or End: what changed in `S` this step,
+///   made by ECS store after it applies the step's writes.
+pub fn phased<B: Block, W: Block, E: Block>(ecs: &Ecs, begin: B, work: W, end: E) -> Phased<B, EcsParallel<W>, E> {
+    Phased::new(begin, EcsParallel::new(ecs, work), end)
 }
 
 /// One port per distinct type among the `unlinked` interfaces of mark kind
-/// `K` going `direction`, each linked to every pin of its type. Returns
-/// the ports made, with their mark's info.
+/// `K` that `wanted` picks, each linked to every pin of its type (from
+/// the port to an input, from an output to the port). `make` gets the
+/// port's [`Spec`](enso_block::Spec): keyed by the type's full name
+/// (stable across builds), named after the pins it's linked to (see
+/// [`named_after`]). Returns the ports made, with their mark's info.
 fn per_type<K: 'static, I: Any>(
     r: &mut Registrar,
     unlinked: &[Unlinked],
-    direction: InterfaceKind,
-    mut make: impl FnMut(&mut Registrar, &Unlinked, &I) -> AnyPort,
+    wanted: impl Fn(&Unlinked) -> bool,
+    mut make: impl FnMut(&mut Registrar, enso_block::Spec, &I) -> AnyPort,
 ) -> Vec<(AnyPort, std::sync::Arc<dyn Any + Send + Sync>)> {
-    let mut made: Vec<(TypeId, AnyPort, std::sync::Arc<dyn Any + Send + Sync>)> = Vec::new();
-    for pin in unlinked.iter().filter(|u| u.mark.kind == TypeId::of::<K>() && u.kind == direction) {
-        let Some(info) = pin.mark.info.downcast_ref::<I>() else { continue };
-        let port = match made.iter().find(|(t, _, _)| *t == pin.type_id) {
-            Some(&(_, port, _)) => port,
-            None => {
-                let port = make(r, pin, info);
-                made.push((pin.type_id, port, pin.mark.info.clone()));
-                port
-            }
-        };
-        // Same type, so these can't fail but for a bug: never panic in a build.
-        let _ = if direction == InterfaceKind::In { r.connect_late(port, pin.port) } else { r.connect_late(pin.port, port) };
-    }
-    made.into_iter().map(|(_, port, info)| (port, info)).collect()
-}
-
-/// `enso_ecs::Query<(a::Position, b::Velocity)>` → `Query<(Position, Velocity)>`:
-/// a port's label (its key is the full name, so it's stable).
-fn short(type_name: &str) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    for c in type_name.chars() {
-        if c.is_alphanumeric() || c == '_' || c == ':' {
-            word.push(c);
-        } else {
-            out.push_str(word.rsplit("::").next().unwrap_or(&word));
-            word.clear();
-            out.push(c);
+    // The pins of each type, in the order the types were first met.
+    let mut groups: Vec<(TypeId, Vec<&Unlinked>)> = Vec::new();
+    for pin in unlinked.iter().filter(|u| u.mark.kind == TypeId::of::<K>() && wanted(u)) {
+        match groups.iter_mut().find(|(t, _)| *t == pin.type_id) {
+            Some((_, pins)) => pins.push(pin),
+            None => groups.push((pin.type_id, vec![pin])),
         }
     }
-    out.push_str(word.rsplit("::").next().unwrap_or(&word));
-    out
+    let mut made = Vec::new();
+    for (_, pins) in groups {
+        let first = pins[0];
+        let Some(info) = first.mark.info.downcast_ref::<I>() else { continue };
+        let spec = enso_block::Spec::new(enso_block::Key::named(first.type_name), named_after(&pins));
+        let port = make(r, spec, info);
+        for pin in &pins {
+            // Same type, so these can't fail but for a bug: never panic in a build.
+            let _ = if pin.kind == InterfaceKind::In { r.connect_late(port, pin.port) } else { r.connect_late(pin.port, port) };
+        }
+        made.push((port, first.mark.info.clone()));
+    }
+    made
 }
 
-fn spec(type_name: &str) -> enso_block::Spec {
-    enso_block::Spec::new(enso_block::Key::named(type_name), short(type_name))
+/// A generated port's name: the names of the pins it's linked to, each
+/// once (`globals`; `meshes, sprites` when two blocks name theirs
+/// differently), so the graph reads as the blocks do.
+fn named_after(pins: &[&Unlinked]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for pin in pins {
+        let name = pin.path.rsplit('/').next().unwrap_or(&pin.path);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
 }
 
-/// **ECS load** (end of Begin): one output per query type left unlinked in
-/// the Work phase, refreshed from the world each step.
+fn in_work(pin: &Unlinked) -> bool {
+    pin.phase == Some(Phase::Parallel)
+}
+
+/// Applies (ECS load) or collects into (ECS store) a type-erased delta.
+type DeltaFn = fn(&mut dyn Any, &mut crate::World);
+
+/// **ECS load** (first in Parallel, before every block reading a query):
+/// applies the deltas written to unlinked `Out<EcsDelta<S>>` pins (one
+/// input per set, draining every writer), then refreshes one output per
+/// query type left unlinked in Parallel.
 pub struct EcsLoad {
     ecs: Ecs,
+    incoming: Vec<(AnyPort, DeltaFn)>,
     outputs: Vec<(AnyPort, RefreshFn)>,
 }
 
 impl EcsLoad {
     pub fn new(ecs: &Ecs) -> Self {
-        Self { ecs: ecs.clone(), outputs: Vec::new() }
+        Self { ecs: ecs.clone(), incoming: Vec::new(), outputs: Vec::new() }
     }
 
     /// How many query types it feeds.
     pub fn queries(&self) -> usize {
         self.outputs.len()
+    }
+
+    /// How many sets of deltas it applies.
+    pub fn deltas(&self) -> usize {
+        self.incoming.len()
     }
 }
 
@@ -92,9 +117,15 @@ impl Ports for EcsLoad {
 
 impl Block for EcsLoad {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
-        let made = per_type::<QueryKind, QueryInfo>(r, unlinked, InterfaceKind::In, |r, pin, info| {
-            r.output_of(spec(pin.type_name), &info.port)
+        let incoming = |pin: &Unlinked| pin.kind == InterfaceKind::Out && matches!(pin.phase, Some(Phase::Begin | Phase::Parallel));
+        let made = per_type::<DeltaKind, DeltaInfo>(r, unlinked, incoming, |r, spec, info| {
+            r.input_of(spec, &info.port, MergeMode::Drain)
         });
+        self.incoming =
+            made.into_iter().filter_map(|(port, info)| Some((port, info.downcast_ref::<DeltaInfo>()?.apply))).collect();
+
+        let queries = |pin: &Unlinked| pin.kind == InterfaceKind::In && in_work(pin);
+        let made = per_type::<QueryKind, QueryInfo>(r, unlinked, queries, |r, spec, info| r.output_of(spec, &info.port));
         self.outputs = made
             .into_iter()
             .filter_map(|(port, info)| Some((port, info.downcast_ref::<QueryInfo>()?.refresh)))
@@ -102,6 +133,12 @@ impl Block for EcsLoad {
     }
 
     fn process(&mut self, io: &Io) {
+        if !self.incoming.is_empty() {
+            let mut world = self.ecs.world_mut();
+            for &(port, apply) in &self.incoming {
+                apply(&mut *io.write_any(port), &mut world);
+            }
+        }
         let world = self.ecs.world();
         for &(port, refresh) in &self.outputs {
             refresh(&mut *io.write_any(port), &self.ecs, &world);
@@ -109,23 +146,31 @@ impl Block for EcsLoad {
     }
 }
 
-/// **ECS store** (start of End): one input per store type left unlinked in
-/// the Work phase, draining every writer (in the order they ran), applied
-/// to the world: spawns, then writes, then despawns.
+/// **ECS store** (last in Parallel, after every block that reads or writes the
+/// world): applies one input per store type left unlinked in Parallel,
+/// draining every writer (in the order they ran): spawns, then writes,
+/// then despawns. Then fills one output per unlinked `In<EcsDelta<S>>`
+/// (in Parallel or End) with what changed in `S`.
 pub struct EcsStore {
     ecs: Ecs,
     inputs: Vec<(AnyPort, Stage, ApplyFn)>,
+    outgoing: Vec<(AnyPort, DeltaFn)>,
     resolve: Resolve,
 }
 
 impl EcsStore {
     pub fn new(ecs: &Ecs) -> Self {
-        Self { ecs: ecs.clone(), inputs: Vec::new(), resolve: Resolve::default() }
+        Self { ecs: ecs.clone(), inputs: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
     }
 
     /// How many store types it applies.
     pub fn stores(&self) -> usize {
         self.inputs.len()
+    }
+
+    /// How many sets it makes deltas of.
+    pub fn deltas(&self) -> usize {
+        self.outgoing.len()
     }
 }
 
@@ -135,8 +180,15 @@ impl Ports for EcsStore {
 
 impl Block for EcsStore {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
-        let made = per_type::<StoreKind, StoreInfo>(r, unlinked, InterfaceKind::Out, |r, pin, info| {
-            r.input_of(spec(pin.type_name), &info.port, MergeMode::Drain)
+        // After every block that reads the world (it writes it). Query
+        // pins are still unlinked: ECS store registers before ECS load.
+        for pin in unlinked.iter().filter(|u| u.mark.kind == TypeId::of::<QueryKind>() && u.kind == InterfaceKind::In && in_work(u)) {
+            let _ = r.run_after_late(pin.port);
+        }
+
+        let stores = |pin: &Unlinked| pin.kind == InterfaceKind::Out && in_work(pin);
+        let made = per_type::<StoreKind, StoreInfo>(r, unlinked, stores, |r, spec, info| {
+            r.input_of(spec, &info.port, MergeMode::Drain)
         });
         self.inputs = made
             .into_iter()
@@ -146,6 +198,21 @@ impl Block for EcsStore {
             })
             .collect();
         self.inputs.sort_by_key(|&(_, stage, _)| stage);
+
+        let outgoing = |pin: &Unlinked| pin.kind == InterfaceKind::In && matches!(pin.phase, Some(Phase::Parallel | Phase::End));
+        let made = per_type::<DeltaKind, DeltaInfo>(r, unlinked, outgoing, |r, spec, info| r.output_of(spec, &info.port));
+        let mut world = self.ecs.world_mut();
+        let mut sets = Vec::new();
+        self.outgoing = made
+            .into_iter()
+            .filter_map(|(port, info)| {
+                let info = info.downcast_ref::<DeltaInfo>()?;
+                (info.watch)(&mut world);
+                sets.push(info.set);
+                Some((port, info.collect))
+            })
+            .collect();
+        world.keep_watches(&sets);
     }
 
     fn process(&mut self, io: &Io) {
@@ -154,64 +221,41 @@ impl Block for EcsStore {
         for &(port, _, apply) in &self.inputs {
             apply(&mut *io.write_any(port), &mut world, &mut self.resolve);
         }
+        for &(port, collect) in &self.outgoing {
+            collect(&mut *io.write_any(port), &mut world);
+        }
     }
 }
 
-/// A Begin phase with ECS load after it (see [`phased`]).
-pub struct EcsBegin<B> {
-    parts: Option<(B, Ecs)>,
-    pub begin: Child<B>,
+/// A Parallel phase with an ECS: **ECS load**, the workstream's own Parallel
+/// block (`main`), **ECS store** (see [`phased`]). Load runs before every
+/// block reading a query, store after every block reading or writing the
+/// world (and after load); blocks that don't touch the ECS run alongside
+/// them, on the pool.
+pub struct EcsParallel<W> {
+    parts: Option<(W, Ecs)>,
     pub load: Child<EcsLoad>,
-}
-
-impl<B: Block> EcsBegin<B> {
-    pub fn new(ecs: &Ecs, begin: B) -> Self {
-        Self { parts: Some((begin, ecs.clone())), begin: Child::default(), load: Child::default() }
-    }
-}
-
-impl<B: Block> Ports for EcsBegin<B> {
-    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
-}
-
-impl<B: Block> Block for EcsBegin<B> {
-    fn register(&mut self, r: &mut Registrar) {
-        let Some((begin, ecs)) = self.parts.take() else { return };
-        self.begin = r.child("main", begin);
-        self.load = r.late_child("ecs load", EcsLoad::new(&ecs), LateScope::Work);
-    }
-}
-
-/// An End phase with ECS store before it (see [`phased`]).
-pub struct EcsEnd<E> {
-    parts: Option<(E, Ecs)>,
+    pub main: Child<W>,
     pub store: Child<EcsStore>,
-    pub end: Child<E>,
 }
 
-impl<E: Block> EcsEnd<E> {
-    pub fn new(ecs: &Ecs, end: E) -> Self {
-        Self { parts: Some((end, ecs.clone())), store: Child::default(), end: Child::default() }
+impl<W: Block> EcsParallel<W> {
+    pub fn new(ecs: &Ecs, work: W) -> Self {
+        Self { parts: Some((work, ecs.clone())), load: Child::default(), main: Child::default(), store: Child::default() }
     }
 }
 
-impl<E: Block> Ports for EcsEnd<E> {
+impl<W: Block> Ports for EcsParallel<W> {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
 }
 
-impl<E: Block> Block for EcsEnd<E> {
+impl<W: Block> Block for EcsParallel<W> {
     fn register(&mut self, r: &mut Registrar) {
-        let Some((end, ecs)) = self.parts.take() else { return };
-        self.store = r.late_child("ecs store", EcsStore::new(&ecs), LateScope::Work);
-        self.end = r.child("main", end);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn short_type_names() {
-        assert_eq!(super::short("enso_ecs::Query<(a::b::Position, c::Velocity)>"), "Query<(Position, Velocity)>");
-        assert_eq!(super::short("enso_ecs::store::Spawn"), "Spawn");
+        let Some((work, ecs)) = self.parts.take() else { return };
+        self.main = r.child("main", work);
+        // Store first: it must see the query pins before load links them.
+        self.store = r.late_child("ecs store", EcsStore::new(&ecs), LateScope::Tree);
+        self.load = r.late_child("ecs load", EcsLoad::new(&ecs), LateScope::Tree);
+        r.order(self.load, self.store);
     }
 }

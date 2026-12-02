@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::{PRELUDE, SpriteDraw};
 use crate::{
-    BlendMode, RenderError, ShaderDesc, SpriteShaderId,
+    BlendMode, RenderError, ShaderDesc, SpriteShaderId, Transform,
     instancing::{BatchKey, InstanceBatches, InstanceData},
     material::{MATERIAL_WGSL, MaterialShader},
     params::ParamLayout,
@@ -33,10 +33,10 @@ impl InstanceData for SpriteRaw {
     }
 }
 
-impl From<&SpriteDraw> for SpriteRaw {
-    fn from(d: &SpriteDraw) -> Self {
+impl SpriteRaw {
+    fn new(d: &SpriteDraw, transform: &Transform) -> Self {
         Self {
-            model: d.transform.to_matrix().to_cols_array_2d(),
+            model: transform.to_matrix().to_cols_array_2d(),
             color: d.color.to_array(),
             uv_rect: d.uv_rect,
             size_anchor: [d.size.x, d.size.y, d.anchor.x, d.anchor.y],
@@ -145,13 +145,14 @@ impl SpriteRenderer {
 impl SubRenderer for SpriteRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
         self.instances.clear();
-        for draw in &frame.world.sprites {
+        let sprites = frame.scene.sprites.view();
+        for (_, (draw, transform, values)) in sprites.iter() {
             // Missing resources (or a material for another subrenderer)
             // just don't draw.
             let Some(material) = frame.materials.get(draw.material) else { continue };
             let MaterialShader::Sprite(shader_id) = material.shader else { continue };
             let Some(shader) = self.shaders.get(&shader_id) else { continue };
-            let values = frame.world.instance_values(draw.params);
+            let values = values.map_or(&[][..], |v| &v.0);
 
             let key = BatchKey {
                 blended: shader.blend != BlendMode::Opaque,
@@ -159,7 +160,7 @@ impl SubRenderer for SpriteRenderer {
                 material: draw.material,
                 mesh: (),
             };
-            self.instances.push(key, SpriteRaw::from(draw), |out| {
+            self.instances.push(key, SpriteRaw::new(draw, transform.unwrap_or(&Transform::IDENTITY)), |out| {
                 shader.instance_layout.pack(values, out);
             });
         }

@@ -13,7 +13,7 @@
 // The sky is drawn before everything else, without depth, so anything drawn
 // after it appears in front. Because it covers every pixel, the renderer
 // skips clearing the screen first, unless your shader uses `discard`, in
-// which case it clears to `RenderWorld::clear_color` so no pixel is left
+// which case it clears to the scene's clear colour so no pixel is left
 // undefined. Prefer writing every pixel.
 
 struct SkyIn {

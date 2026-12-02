@@ -16,7 +16,7 @@ use glam::{Vec2, Vec4};
 
 pub(crate) use renderer::SpriteRenderer;
 
-use crate::{MaterialId, Transform, world::Span};
+use crate::MaterialId;
 
 /// The WGSL contract prepended to every sprite shader (after the globals
 /// and material declarations).
@@ -45,14 +45,14 @@ impl Billboard {
     }
 }
 
-/// One sprite in a [`RenderWorld`](crate::RenderWorld). Its fields reach the
-/// shader as `SpriteIn` (see [`PRELUDE`]).
+/// An object's sprite (a component of the scene).
+/// Placed by the object's transform: its position and scale (and, for
+/// [`Billboard::Fixed`], rotation). Its fields reach the shader as
+/// `SpriteIn` (see [`PRELUDE`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpriteDraw {
     /// Must use a sprite shader ([`SpriteShaderId`](crate::SpriteShaderId)).
     pub material: MaterialId,
-    /// Position and scale (and, for [`Billboard::Fixed`], rotation).
-    pub transform: Transform,
     /// Width and height, in world units (before the transform's scale).
     pub size: Vec2,
     /// The point of the quad placed at the transform's position: (0, 0) =
@@ -66,21 +66,18 @@ pub struct SpriteDraw {
     pub uv_rect: [f32; 4],
     pub color: Vec4,
     pub billboard: Billboard,
-    pub(crate) params: Span,
 }
 
 impl SpriteDraw {
-    pub fn new(material: MaterialId, transform: impl Into<Transform>) -> Self {
+    pub fn new(material: MaterialId) -> Self {
         Self {
             material,
-            transform: transform.into(),
             size: Vec2::ONE,
             anchor: Vec2::splat(0.5),
             spin: 0.0,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             color: Vec4::ONE,
             billboard: Billboard::Fixed,
-            params: Span::default(),
         }
     }
     pub fn with_size(mut self, size: Vec2) -> Self {

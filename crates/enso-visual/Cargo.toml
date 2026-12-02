@@ -13,6 +13,8 @@ enso-block.workspace = true
 # Plain data shared with the rest of enso (font atlases).
 enso-core.workspace = true
 enso-engine.workspace = true
+# The renderer keeps its scene in an ECS (RenderScene), read through queries.
+enso-ecs.workspace = true
 glam.workspace = true
 log.workspace = true
 pollster.workspace = true

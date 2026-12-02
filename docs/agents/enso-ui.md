@@ -33,7 +33,9 @@ enso-protocol and builds for WebAssembly.
 - `winit.rs` (feature **`winit`**, default; `enso_ui::register` adds
   the kind): the engine module that opens the window. `configure` makes
   the `EventLoop` (winit panics off the main thread: caught, the module
-  fails) and adds the `ui` workstream (root `Ui`, the UI's parts as children;
+  fails) and adds the `ui` workstream (root `Ui`, not phased, with a
+  `should_loop` output, tag `SHOULD_LOOP`, always `true`: the host loop
+  stops stepping it once nothing asks; the UI's parts as children;
   for now `window: WindowInput`: `input` inbox, capacity 1024 →
   `pointer`, `keys`, `text`, `window`, `events` outboxes, floated up); `start` takes the runner; `host_loop` hands the event loop
   to the runtime (see [enso-engine.md](enso-engine.md)). In the loop:

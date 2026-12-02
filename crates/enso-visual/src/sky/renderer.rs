@@ -137,7 +137,7 @@ impl SubRenderer for SkyRenderer {
     fn prepare(&mut self, frame: &FrameData<'_>, _encoder: &mut wgpu::CommandEncoder) {
         // The material's knobs were already packed and uploaded by the
         // material store; all that's left is to pick the pipeline.
-        self.current = frame.world.sky.and_then(|material_id| {
+        self.current = frame.sky.and_then(|material_id| {
             let material = frame.materials.get(material_id)?;
             // A material for another subrenderer, or a destroyed shader,
             // just doesn't draw.

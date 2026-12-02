@@ -29,16 +29,24 @@ fn adds_the_sim_workstream() {
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
     assert!(runtime.startup());
     assert_eq!(runtime.threads().collect::<Vec<_>>(), [enso_sim::WORKSTREAM]);
-    // Without a renderer it publishes `worlds` worlds, then waits; shutting
+    // `worlds`, the setting's old name, still works.
+    // Without a renderer it publishes `deltas` deltas, then waits; shutting
     // down wakes it.
     runtime.shut_down();
 }
 
 #[test]
-fn fewer_than_two_worlds_is_an_error() {
-    let runtime = Runtime::start(project("worlds = 1"), &registry());
+fn fewer_than_two_deltas_is_an_error() {
+    let runtime = Runtime::start(project("deltas = 1"), &registry());
     assert_eq!(runtime.failed().len(), 1);
     assert!(runtime.failed()[0].error.contains("at least 2"), "{:?}", runtime.failed());
+}
+
+#[test]
+fn more_deltas_than_the_render_inbox_holds_is_an_error() {
+    let runtime = Runtime::start(project("deltas = 1000"), &registry());
+    assert_eq!(runtime.failed().len(), 1);
+    assert!(runtime.failed()[0].error.contains("at most"), "{:?}", runtime.failed());
 }
 
 #[test]

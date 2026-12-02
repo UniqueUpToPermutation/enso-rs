@@ -47,6 +47,12 @@ impl<T> SparseSet<T> {
         (self.entities[slot] == entity).then(|| &self.values[slot])
     }
 
+    /// `entity`'s value, to change in place.
+    pub fn get_mut(&mut self, entity: Entity) -> Option<&mut T> {
+        let slot = self.slot(entity.index())?;
+        (self.entities[slot] == entity).then(|| &mut self.values[slot])
+    }
+
     pub fn contains(&self, entity: Entity) -> bool {
         self.slot(entity.index()).is_some_and(|slot| self.entities[slot] == entity)
     }
@@ -104,6 +110,7 @@ impl<T> SparseSet<T> {
 /// A sparse set of some component type, for the world's map of them.
 pub(crate) trait AnyStorage: Send + Sync {
     fn remove_entity(&mut self, entity: Entity);
+    fn contains_entity(&self, entity: Entity) -> bool;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -111,6 +118,9 @@ pub(crate) trait AnyStorage: Send + Sync {
 impl<T: Component> AnyStorage for SparseSet<T> {
     fn remove_entity(&mut self, entity: Entity) {
         self.remove(entity);
+    }
+    fn contains_entity(&self, entity: Entity) -> bool {
+        self.contains(entity)
     }
     fn as_any(&self) -> &dyn Any {
         self

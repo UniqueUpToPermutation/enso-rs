@@ -13,7 +13,8 @@ pub struct ParamSetting {
 /// How the nodes are wired and what their parameters are, described each
 /// tick by the application (simulation, patch editor) and handed to
 /// [`AudioEngine::submit`](crate::AudioEngine::submit). The audio-side
-/// counterpart of `enso_visual::RenderWorld`.
+/// counterpart of what an `enso_visual::RenderDelta` describes (though this one
+/// is whole each tick, not a delta).
 ///
 /// **Plain data:** node IDs and numbers only, so it can be built on any
 /// thread and kept between ticks (call [`clear`](Self::clear) and refill it

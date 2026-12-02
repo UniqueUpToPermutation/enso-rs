@@ -8,9 +8,10 @@
 
 mod common;
 
-use common::{Example, Setup, hue};
+use common::{Example, Setup, Sim, hue};
+use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, MaterialId, RenderWorld, Renderer, SkeletonId, SkinnedMeshId, Transform,
+    BlendMode, Camera, MaterialDesc, Pose, Renderer, Transform,
     glam::{Quat, Vec3, Vec4},
     skinned_mesh::{SkeletonDesc, SkinnedDraw, SkinnedMeshData},
 };
@@ -24,15 +25,10 @@ const JOINTS: usize = 10;
 const LENGTH: f32 = 3.0;
 
 struct Tentacles {
-    mesh: SkinnedMeshId,
-    skeleton: SkeletonId,
     /// Kept for its rest pose, which every tick's pose starts from.
     skeleton_desc: SkeletonDesc,
-    material: MaterialId,
-    /// A material of sky.wgsl.
-    sky: MaterialId,
-    /// Reused each tick to build a pose without allocating.
-    pose: Vec<Transform>,
+    /// The tentacles' entities.
+    tentacles: Vec<Entity>,
 }
 
 impl Example for Tentacles {
@@ -53,34 +49,48 @@ impl Example for Tentacles {
             )
             .unwrap();
         let skeleton_desc = SkeletonDesc::chain(JOINTS, LENGTH);
-        Self {
-            mesh: renderer.create_skinned_mesh(&SkinnedMeshData::tube(0.18, LENGTH, 16, 40, JOINTS)),
-            skeleton: renderer.create_skeleton(&skeleton_desc).unwrap(),
-            skeleton_desc,
-            material: renderer.create_material(&MaterialDesc::new(shader)).unwrap(),
-            sky,
-            pose: Vec::with_capacity(JOINTS),
+        let mesh = renderer.create_skinned_mesh(&SkinnedMeshData::tube(0.18, LENGTH, 16, 40, JOINTS));
+        let skeleton = renderer.create_skeleton(&skeleton_desc).unwrap();
+        let material = renderer.create_material(&MaterialDesc::new(shader)).unwrap();
+
+        // The sky, and where each tentacle stands, never change. Only poses
+        // do (see `simulate`).
+        let sim = &mut setup.sim;
+        sim.globals().sky = Some(sky);
+        let mut tentacles = Vec::new();
+        for k in 0..COUNT {
+            let f = k as f32 / COUNT as f32;
+            let angle = f * std::f32::consts::TAU;
+            let placement = Transform::from_translation(Vec3::new(angle.cos() * 2.2, 0.0, angle.sin() * 2.2))
+                .with_rotation(Quat::from_rotation_y(-angle));
+            let tentacle = sim.spawn();
+            let color = hue(f) * 0.85 + Vec4::splat(0.15);
+            sim.set(tentacle, SkinnedDraw::new(mesh, skeleton, material).with_color(color));
+            sim.set(tentacle, placement);
+            sim.set(tentacle, Pose::new(Vec::with_capacity(JOINTS)));
+            tentacles.push(tentacle);
         }
+
+        Self { skeleton_desc, tentacles }
     }
 
-    fn simulate(&mut self, time: f64, world: &mut RenderWorld) {
+    fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        world.time = time;
-        world.camera = Camera {
+        sim.globals().camera = Camera {
             eye: Vec3::new((t * 0.1).sin() * 7.0, 3.5, (t * 0.1).cos() * 7.0),
             target: Vec3::new(0.0, 1.4, 0.0),
             ..Default::default()
         };
-        world.sky = Some(self.sky);
 
-        for k in 0..COUNT {
-            let f = k as f32 / COUNT as f32;
+        for (k, &tentacle) in self.tentacles.iter().enumerate() {
             let phase = k as f32 * 1.3;
 
             // Start from the rest pose and bend every joint a little. The
             // phase shift per joint makes the wave travel up the tentacle;
-            // scaling each joint slightly tapers it towards the tip.
-            self.pose.clear();
+            // scaling each joint slightly tapers it towards the tip. Filled
+            // in place: no allocation.
+            let pose = sim.get_mut::<Pose>(tentacle).joints_mut();
+            pose.clear();
             for (j, rest) in self.skeleton_desc.rest_pose.iter().enumerate() {
                 let j = j as f32;
                 // Rotations accumulate down the chain, so small angles per
@@ -88,20 +98,11 @@ impl Example for Tentacles {
                 let sway = 0.15 * (t * 1.6 - j * 0.55 + phase).sin();
                 let nod = 0.09 * (t * 1.1 - j * 0.4 + phase * 0.7).sin();
                 let scale = if j == 0.0 { 1.0 } else { 0.94 };
-                self.pose.push(
+                pose.push(
                     rest.with_rotation(Quat::from_rotation_z(sway) * Quat::from_rotation_x(nod))
                         .with_uniform_scale(scale),
                 );
             }
-
-            let angle = f * std::f32::consts::TAU;
-            let placement = Transform::from_translation(Vec3::new(angle.cos() * 2.2, 0.0, angle.sin() * 2.2))
-                .with_rotation(Quat::from_rotation_y(-angle));
-            world.draw_skinned(
-                SkinnedDraw::new(self.mesh, self.skeleton, self.material, placement)
-                    .with_color(hue(f) * 0.85 + Vec4::splat(0.15)),
-                &self.pose,
-            );
         }
     }
 }

@@ -1,5 +1,5 @@
-//! Workstream phases (design §3a, decisions 28–29): Begin → Work → End,
-//! and looping only when End asks.
+//! Workstream phases (design §3a, decisions 28–29): Begin → Parallel → End,
+//! and looping only while some block asks.
 
 use std::sync::{Arc, Mutex};
 
@@ -51,7 +51,7 @@ fn phases_run_in_order() {
     assert!(ws.is_phased());
     ws.step();
     assert_eq!(*log.lock().unwrap(), ["b1", "b2", "w1", "w2", "e"]);
-    // No SHOULD_LOOP in End: the workstream has finished.
+    // No SHOULD_LOOP anywhere: the workstream has finished.
     assert!(!ws.should_loop());
 }
 
@@ -86,7 +86,7 @@ impl Block for UntilThree {
 }
 
 #[test]
-fn end_decides_whether_to_loop() {
+fn should_loop_decides_whether_to_loop() {
     let mut ws = Workstream::build(Phased::new(Nothing, Counter::default(), UntilThree::default())).unwrap();
     let mut steps = 0;
     loop {
@@ -102,25 +102,71 @@ fn end_decides_whether_to_loop() {
     forever.step();
     assert!(forever.should_loop());
 
-    // Without phases there's no End: it has finished after any step.
+    // Nothing asks: it has finished after any step.
     let mut plain = Workstream::build(Counter::default()).unwrap();
     plain.step();
     assert!(!plain.should_loop());
 }
 
+/// Any block can ask, in any phase or with no phases; the workstream loops
+/// while any of them does.
+#[derive(Ports, Default)]
+struct AnyAsk {
+    #[child]
+    counter: Child<Counter>,
+    #[child]
+    never: Child<Never>,
+    #[child]
+    until_three: Child<UntilThree>,
+}
+
+impl Block for AnyAsk {}
+
+/// Never asks for another step (but has the output).
+#[derive(Ports, Default)]
+struct Never {
+    #[output(provides = SHOULD_LOOP)]
+    should_loop: Out<bool>,
+}
+
+impl Block for Never {}
+
 #[test]
-fn the_work_block_is_reachable_by_type() {
+fn any_block_asking_keeps_it_looping_phases_or_not() {
+    // No phases: `until_three` asks twice, `never` doesn't.
+    let mut ws = Workstream::build(AnyAsk::default()).unwrap();
+    let mut steps = 0;
+    while steps < 10 {
+        ws.step();
+        steps += 1;
+        if !ws.should_loop() {
+            break;
+        }
+    }
+    assert_eq!(steps, 3);
+
+    // In Begin or Parallel, not only End.
+    let mut begin = Workstream::build(Phased::new(Repeat::default(), Counter::default(), Never::default())).unwrap();
+    begin.step();
+    assert!(begin.should_loop());
+    let mut parallel = Workstream::build(Phased::new(Nothing, Repeat::default(), Nothing)).unwrap();
+    parallel.step();
+    assert!(parallel.should_loop());
+}
+
+#[test]
+fn the_parallel_block_is_reachable_by_type() {
     let ws = Workstream::build(Phased::new(Nothing, Counter::default(), Repeat::default())).unwrap();
-    let count = ws.work::<Counter>().unwrap().count;
-    assert!(ws.work::<Repeat>().is_none(), "wrong type");
+    let count = ws.parallel::<Counter>().unwrap().count;
+    assert!(ws.parallel::<Repeat>().is_none(), "wrong type");
     let mut engine = Engine::new();
     let id = engine.add("counter", ws);
     engine.step_all();
     assert_eq!(*engine.workstream(id).unwrap().read(count).unwrap(), 1);
-    assert!(engine.work::<Counter>(id).is_ok());
+    assert!(engine.parallel::<Counter>(id).is_ok());
 }
 
-/// A Work block that wants something End computes: a link back in time.
+/// A Parallel block that wants something End computes: a link back in time.
 #[derive(Ports, Default)]
 struct WantsCount {
     #[input(requests = COUNT)]
@@ -134,8 +180,8 @@ fn a_link_back_to_an_earlier_phase_is_an_error() {
     let err = Workstream::build(Phased::new(Nothing, WantsCount::default(), Counter::default())).err().expect("error");
     match err {
         BuildError::PhaseOrder { from, to, from_phase, to_phase } => {
-            assert_eq!((from.as_str(), to.as_str()), ("end/count", "work/count"));
-            assert_eq!((from_phase, to_phase), (Phase::End, Phase::Work));
+            assert_eq!((from.as_str(), to.as_str()), ("end/count", "parallel/count"));
+            assert_eq!((from_phase, to_phase), (Phase::End, Phase::Parallel));
         }
         other => panic!("expected PhaseOrder, got {other}"),
     }
@@ -157,9 +203,9 @@ fn the_snapshot_shows_phases() {
         [
             ("", None),
             ("begin", Some(Phase::Begin)),
-            ("work", Some(Phase::Work)),
-            ("work/a", Some(Phase::Work)),
-            ("work/b", Some(Phase::Work)),
+            ("parallel", Some(Phase::Parallel)),
+            ("parallel/a", Some(Phase::Parallel)),
+            ("parallel/b", Some(Phase::Parallel)),
             ("end", Some(Phase::End)),
         ]
     );
@@ -175,4 +221,37 @@ fn phased_must_be_the_root() {
     impl Block for Nested {}
     let err = Workstream::build(Nested { inner: Child::default() }).err().expect("error");
     assert!(err.to_string().contains("root"), "{err}");
+}
+
+/// Wraps a phase's block, as an ECS's Parallel phase does, and orders its
+/// two other children though no link says so.
+#[derive(Ports)]
+struct Wrapper {
+    #[child(init = note("first", &self.log))]
+    first: Child<Note>,
+    #[child(init = pair(("inner a", "inner b"), &self.log))]
+    inner: Child<Pair>,
+    #[child(init = note("last", &self.log))]
+    last: Child<Note>,
+    log: Log,
+}
+
+impl Block for Wrapper {
+    fn register(&mut self, r: &mut enso_block::Registrar) {
+        // Registered after `first`, but ordered before it.
+        r.order(self.last, self.first);
+    }
+}
+
+#[test]
+fn order_runs_blocks_in_order_without_links_and_parallel_finds_a_wrapped_block() {
+    let log = Log::default();
+    let wrapper = Wrapper { first: Child::default(), inner: Child::default(), last: Child::default(), log: log.clone() };
+    let mut ws = Workstream::build(Phased::new(Nothing, wrapper, Nothing)).unwrap();
+    ws.step();
+    let ran = log.lock().unwrap().clone();
+    let at = |name| ran.iter().position(|n| *n == name).unwrap();
+    assert!(at("last") < at("first"), "{ran:?}");
+    assert!(ws.parallel::<Pair>().is_some(), "the first Pair inside the Work phase");
+    assert!(ws.parallel::<Wrapper>().is_some());
 }
