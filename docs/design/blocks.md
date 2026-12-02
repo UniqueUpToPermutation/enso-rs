@@ -481,7 +481,9 @@ order: decision 6.)
 
 ## 8. Simulation and the ECS
 
-Decision 11: blocks encode the simulation side of the ECS.
+Decision 11: blocks encode the simulation side of the ECS. **The ECS's
+own design (any workstream may have one; ECS load and ECS store blocks):
+[ecs.md](ecs.md)** (draft).
 
 ```
  sim step:   read ECS (snapshot) ──▶ blocks compute ──▶ staged changes ──▶ merge into ECS at end of step

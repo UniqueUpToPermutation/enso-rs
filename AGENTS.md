@@ -111,6 +111,8 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/blocks.md](docs/design/blocks.md): **the block compute platform** (blocks, ports,
   mailboxes, workstreams, engine, ECS). The planned foundation for audio, render, sim and UI;
   read it before structural work
+- [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): ECS load/store blocks built last,
+  query and store pins, sparse sets
 
 Keep this wiki current: if you change a design or learn a non-obvious fact,
 update the matching page in the same change.
