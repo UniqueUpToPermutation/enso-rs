@@ -180,7 +180,13 @@ one's columns; an empty phase gets a narrow band of its own). Blocks
 drawn are those with interfaces of their own or leaves (pure composites
 appear only in the tree); column = depth along port links (one pass in
 execution order); rows by execution order. Drawing in an `egui::Scene`
-(pan/zoom). Edge colours hash the type name, so equal types look alike.
+(pan/zoom). **Canvas text is kept sharp** (`CanvasText`): the Scene zooms
+by scaling its layer's finished shapes, which stretches glyphs laid out
+at zoom 1 (blurry). So text is laid out at its zoomed size (rounded to
+whole points, halves below 8, so the font atlas doesn't fill with sizes;
+skipped below 4 px) and placed through the Scene's transform on its own
+untransformed layer, registered as the next sublayer after the Scene's,
+so it's drawn on top. Test: `canvas_text_is_laid_out_at_the_zoomed_size`. Edge colours hash the type name, so equal types look alike.
 **Icons** are VS Code's own (Codicons, `enso_ui::icons`, font vendored in
 `third_party/codicons`, CC BY 4.0): a workstream's own icon (`icon`,
 looked up by name with `icons::by_name` in the font's `codicon.csv`,

@@ -180,8 +180,10 @@ impl GraphView {
         let mut clicked = None;
         let mut toggled = None;
         let scene = egui::Scene::new().zoom_range(0.1..=4.0);
+        let outer_layer = ui.layer_id();
         scene.show(ui, &mut self.scene_rect, |ui| {
             let painter = ui.painter().clone();
+            let words = CanvasText::new(ui, outer_layer);
             let visuals = ui.visuals().clone();
             let text = visuals.text_color();
             let weak = visuals.weak_text_color();
@@ -197,7 +199,7 @@ impl GraphView {
                 painter.rect_filled(lane.rect, 6.0, visuals.faint_bg_color);
                 painter.rect_filled(lane.header, 6.0, fill);
                 let chevron = if lane.expanded { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT };
-                painter.text(
+                words.text(
                     lane.header.left_center() + vec2(PAD, 0.0),
                     Align2::LEFT_CENTER,
                     format!("{chevron} {}", lane.title),
@@ -212,7 +214,7 @@ impl GraphView {
                         Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
                         egui::StrokeKind::Inside,
                     );
-                    painter.text(
+                    words.text(
                         band.rect.left_top() + vec2(PAD, 4.0),
                         Align2::LEFT_TOP,
                         band.title,
@@ -234,7 +236,7 @@ impl GraphView {
                 let stroke = Stroke::new(if highlight { 3.0 } else { 1.6 }, color);
                 draw_curve(&painter, edge.from, edge.to, stroke, edge.kind != EdgeKind::Port);
                 if edge.listener {
-                    painter.text(edge.to, Align2::LEFT_CENTER, " host", FontId::proportional(11.0), weak);
+                    words.text(edge.to, Align2::LEFT_CENTER, " host", FontId::proportional(11.0), weak);
                 }
             }
 
@@ -254,14 +256,14 @@ impl GraphView {
                     visuals.widgets.noninteractive.bg_stroke
                 };
                 painter.rect(node.rect, 5.0, visuals.window_fill, stroke, egui::StrokeKind::Inside);
-                painter.text(
+                words.text(
                     node.rect.left_top() + vec2(PAD, 5.0),
                     Align2::LEFT_TOP,
                     format!("{} {}", block_icon(block, None), title(block)),
                     FontId::proportional(14.0),
                     text,
                 );
-                painter.text(
+                words.text(
                     node.rect.left_top() + vec2(PAD, 22.0),
                     Align2::LEFT_TOP,
                     format!("{} · #{}", short_type(&block.type_name), block.order),
@@ -270,7 +272,7 @@ impl GraphView {
                 );
                 for pin in &node.pins {
                     let Some(interface) = block.interfaces.iter().find(|i| i.id == pin.interface) else { continue };
-                    draw_pin(&painter, pin, interface, text, weak);
+                    draw_pin(&painter, &words, pin, interface, text, weak);
                     let hit = Rect::from_center_size(pin.pos, Vec2::splat(ROW));
                     ui.interact(hit, egui::Id::unique(("enso-graph-pin", &pin.interface)), Sense::hover())
                         .on_hover_text(interface_tooltip(interface));
@@ -658,7 +660,14 @@ fn other_end(ui: &mut Ui, interface: Option<(&str, &str, &str)>, here: &str) {
     }
 }
 
-fn draw_pin(painter: &egui::Painter, pin: &PinBox, interface: &InterfaceNode, text: Color32, weak: Color32) {
+fn draw_pin(
+    painter: &egui::Painter,
+    words: &CanvasText,
+    pin: &PinBox,
+    interface: &InterfaceNode,
+    text: Color32,
+    weak: Color32,
+) {
     let color = if interface.knob { weak } else { type_color(&interface.type_name) };
     let mailbox = interface.kind == "inbox" || interface.kind == "outbox";
     if mailbox {
@@ -673,13 +682,53 @@ fn draw_pin(painter: &egui::Painter, pin: &PinBox, interface: &InterfaceNode, te
     } else {
         (vec2(-PIN - 5.0, 0.0), Align2::RIGHT_CENTER)
     };
-    painter.text(
+    words.text(
         pin.pos + offset,
         align,
         &interface.label,
         FontId::proportional(12.0),
         if interface.knob { weak } else { text },
     );
+}
+
+/// Text on the zoomable canvas, kept sharp at any zoom.
+///
+/// `egui::Scene` zooms by scaling the finished shapes of its layer, text
+/// included: glyphs rasterised for zoom 1 get stretched (blurry zoomed in,
+/// smeared zoomed out). So the canvas's text isn't drawn there. Each piece
+/// is laid out at its *zoomed* size and placed through the scene's
+/// transform on a layer of its own, with no transform, drawn right above
+/// the scene's: the glyphs are rasterised for the pixels they cover.
+struct CanvasText {
+    painter: egui::Painter,
+    /// Scene → screen (this frame's: the scene sets it before drawing).
+    to_global: egui::emath::TSTransform,
+}
+
+impl CanvasText {
+    /// For the scene whose content `scene` draws; `outer` is the layer the
+    /// scene was shown in (the scene's layer is its sublayer; this one
+    /// becomes the next, so it's drawn after it).
+    fn new(scene: &Ui, outer: egui::LayerId) -> Self {
+        let ctx = scene.ctx();
+        let to_global = ctx.layer_transform_to_global(scene.layer_id()).unwrap_or_default();
+        let layer = egui::LayerId::new(outer.order, scene.layer_id().id.with("enso-graph-text"));
+        ctx.set_sublayer(outer, layer);
+        let painter = egui::Painter::new(ctx.clone(), layer, to_global * scene.clip_rect());
+        Self { painter, to_global }
+    }
+
+    /// Like `Painter::text`, in scene coordinates.
+    fn text(&self, pos: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) {
+        let size = font.size * self.to_global.scaling;
+        if size < 4.0 {
+            return; // a few pixels tall: unreadable, and only noise
+        }
+        // Whole points (halves when small), so zooming doesn't fill the
+        // font atlas with a size per frame.
+        let size = if size < 8.0 { (size * 2.0).round() / 2.0 } else { size.round() };
+        self.painter.text(self.to_global * pos, align, text, FontId::new(size, font.family), color);
+    }
 }
 
 fn draw_curve(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) {
@@ -1131,6 +1180,41 @@ mod tests {
 
     fn all_open(graph: &EngineGraph) -> HashSet<u32> {
         graph.workstreams.iter().map(|w| w.id).collect()
+    }
+
+    /// Zoomed in, the canvas's text is laid out at its zoomed size (sharp),
+    /// not laid out at zoom 1 and stretched by the scene's transform.
+    #[test]
+    fn canvas_text_is_laid_out_at_the_zoomed_size() {
+        let graph = graph();
+        let mut view = GraphView::new();
+        view.set_graph(graph.clone());
+        for ws in &graph.workstreams {
+            view.set_expanded(ws.id, true);
+        }
+        // An 800×600 view of a 400×300 part of the scene: zoom 2.
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        view.scene_rect = Rect::from_center_size(view.layout.bounds.center(), vec2(400.0, 300.0));
+        view.fit = false;
+
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| view.show(ui));
+        });
+        output.textures_delta.clear();
+
+        let sizes: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => text.galley.job.sections.first().map(|s| s.format.font_id.size),
+                _ => None,
+            })
+            .collect();
+        assert!(!sizes.is_empty(), "the canvas drew no text");
+        // The smallest canvas text is 11 pt: doubled, 22.
+        assert!(sizes.iter().all(|&size| size >= 22.0), "text laid out at zoom 1: {sizes:?}");
     }
 
     #[test]
