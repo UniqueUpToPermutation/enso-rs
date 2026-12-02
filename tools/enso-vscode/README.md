@@ -20,7 +20,7 @@ my-show/
 ├── enso.toml          the project's name
 ├── config/engine.toml which modules the engine creates, and their settings
 ├── content/           textures, sounds, ...
-└── crates/            the project's code: app (the binary), pulse (an example module)
+└── crates/            the project's code: app (the binary), and any modules of its own
 ```
 
 Creating one runs enso's own tool from the enso source folder (setting

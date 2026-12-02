@@ -1,0 +1,48 @@
+//! The `sim` engine module: registration and settings.
+
+use enso_engine::{EngineConfig, ModuleConfig, Project, Registry, Runtime, Settings};
+
+fn project(settings: &str) -> Project {
+    let modules = vec![ModuleConfig {
+        name: "sim".into(),
+        kind: "sim".into(),
+        settings: Settings::new(toml::from_str(settings).unwrap()),
+    }];
+    let config = EngineConfig { modules, vscode: None, update_rate: 100.0 };
+    Project::in_memory(std::env::temp_dir(), "test", config)
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::new();
+    enso_sim::register(&mut registry);
+    registry
+}
+
+#[test]
+fn registered_as_sim() {
+    assert_eq!(registry().kinds().collect::<Vec<_>>(), ["sim"]);
+}
+
+#[test]
+fn adds_the_sim_workstream() {
+    let mut runtime = Runtime::start(project("worlds = 3\nclear_color = [1.0, 0.0, 0.0]"), &registry());
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(runtime.startup());
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), [enso_sim::WORKSTREAM]);
+    // Without a renderer it publishes `worlds` worlds, then waits; shutting
+    // down wakes it.
+    runtime.shut_down();
+}
+
+#[test]
+fn fewer_than_two_worlds_is_an_error() {
+    let runtime = Runtime::start(project("worlds = 1"), &registry());
+    assert_eq!(runtime.failed().len(), 1);
+    assert!(runtime.failed()[0].error.contains("at least 2"), "{:?}", runtime.failed());
+}
+
+#[test]
+fn unknown_settings_are_errors() {
+    let runtime = Runtime::start(project("rate = 60"), &registry());
+    assert_eq!(runtime.failed().len(), 1, "{:?}", runtime.failed());
+}

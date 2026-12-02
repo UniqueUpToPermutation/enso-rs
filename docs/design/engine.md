@@ -36,8 +36,8 @@ my-show/
 ├── config/engine.toml which modules, in order, and their settings
 ├── content/           assets, found by modules via cx.content_dir()
 └── crates/
-    ├── app/           main() { enso_engine::main(registry) }
-    └── pulse/         an example module, to copy
+    └── app/           main() { enso_engine::main(registry) }; a project's own
+                       modules go next to it
 ```
 
 - **Why a Cargo workspace:** Rust has no stable ABI, so loading project
@@ -54,14 +54,14 @@ my-show/
   in.
 - **The template lives in Rust** (`crates/enso-engine/template/`,
   compiled in), and the extension creates projects by running
-  `enso-project new`, so the format is defined in one place. The example
-  module's source is compiled by enso's tests.
+  `enso-project new`, so the format is defined in one place. enso's
+  tests create a project and run it.
 
 ## 2. `config/engine.toml`
 
 ```toml
 [engine]
-modules = ["audio", "pulse"]   # created and configured in this order
+modules = ["audio", "sim"]     # created and configured in this order
 update_rate = 30               # host updates per second
 
 [modules.audio]                # one module instance, named "audio";
@@ -144,8 +144,9 @@ renderer needs the window's native handle to open the GPU) say so with
   itself (audio, from the sound card's callback) takes the runner out of
   the engine instead.
 - **Registry:** kinds by name; `Registry::builtin()` has `audio`;
-  `enso_ui::register` adds `winit`; `enso_visual::register` adds `render`; a project's `app` adds its own
-  (`pulse::register(&mut registry)`).
+  `enso_ui::register` adds `winit`; `enso_visual::register` adds `render`;
+  `enso_sim::register` adds `sim`; a project's `app` adds its own
+  (`my_module::register(&mut registry)`).
 - **The window: `winit`** (enso-ui; owner, 2026-11-29). Runs winit's
   event loop on the host thread (`Module::host_loop`: on some platforms
   it must be the main thread) and forwards keyboard, mouse and window
@@ -161,18 +162,23 @@ renderer needs the window's native handle to open the GPU) say so with
 - **Visual: `render`** (enso-visual, 2026-11-30). A `render`
   workstream on its own thread draws into the window. Its startup block
   requests the `winit` module's `WINDOW` tag, opens the GPU and the
-  surface on the entry thread, and mails them to the render workstream. For now an empty
-  scene; next, the sim workstream mails it a `RenderWorld` at the end
-  of each step and runs its next step while that one renders, without
-  interpolation (blocks.md decision 27, owner 2026-11-30).
+  surface on the entry thread, and mails them to the render workstream.
+- **Simulation: `sim`** (enso-sim, 2026-12-01). The `sim` workstream
+  mails the renderer a `RenderWorld` at the end of each step and runs its
+  next step while that one renders, without interpolation (blocks.md
+  decision 27). `worlds` (default 2) worlds circulate, so it runs at
+  most one step ahead. The frame is empty until the ECS
+  ([enso-sim.md](../agents/enso-sim.md)).
 
 ## 4. Threads
 
 ```
 host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
 │                    with `winit`: its event loop, which also steps the `ui` workstream
-├── enso:pulse/pulse   Begin: Every(60 Hz) waits, provides TICK { index, period, time }; Work; End: Repeat
-├── enso:sim/sim       ...
+├── enso:render/render Begin: AwaitMail parks until a world comes; Work: draw; End: Repeat
+├── enso:sim/sim       Begin: after the first n steps, parks until a drawn world comes back,
+│                      provides SIM_STEP { index, dt, time }; Work: (the ECS, later);
+│                      End: Publish mails the world (WORLD), Repeat
 └── sound card thread  steps the audio workstream (not a runtime thread)
 ```
 

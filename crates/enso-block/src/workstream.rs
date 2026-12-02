@@ -146,6 +146,7 @@ impl Workstream {
                 slots: &graph.slots,
                 port_slot: &graph.port_slot,
                 port_owner: &graph.port_owner,
+                takes: &graph.takes,
                 mailbox: &graph.mailbox,
                 targets: &self.targets.0,
                 budget: &graph.budget,
@@ -466,6 +467,7 @@ pub struct Io<'a> {
     slots: &'a [RefCell<Box<dyn Any + Send>>],
     port_slot: &'a [u32],
     port_owner: &'a [u32],
+    takes: &'a [bool],
     mailbox: &'a [Option<AnyMailbox>],
     targets: &'a [Option<Box<dyn Any + Send + Sync>>],
     budget: &'a [Cell<usize>],
@@ -487,6 +489,19 @@ impl Io<'_> {
     pub fn write<T: 'static>(&self, output: Out<T>) -> RefMut<'_, T> {
         let slot = &self.slots[self.port_slot[self.own(output.index)] as usize];
         RefMut::map(slot.borrow_mut(), |v| (**v).downcast_mut::<T>().expect("port type"))
+    }
+
+    /// Move an input's value out, leaving `T::default()` behind: for
+    /// handing on something that owns memory (a world to fill) without
+    /// copying it. Only for inputs registered with
+    /// [`Registrar::takes`](crate::Registrar::takes) (`#[input(take)]`),
+    /// which the build checks no other block reads; on any other input it
+    /// panics, which switches the block off (a bug in the block).
+    pub fn take<T: Default + 'static>(&self, input: In<T>) -> T {
+        let port = self.own(input.index);
+        assert!(self.takes[port], "Io::take on an input not registered with `takes` (port {port})");
+        let slot = &self.slots[self.port_slot[port] as usize];
+        std::mem::take(slot.borrow_mut().downcast_mut::<T>().expect("port type"))
     }
 
     /// Take the messages that had arrived in `inbox` when this step began,

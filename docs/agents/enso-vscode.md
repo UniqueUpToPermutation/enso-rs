@@ -79,8 +79,8 @@ enso → host:
 ```
 
 - **A workstream is shown as its root block**: the root's `label` is the
-  workstream's (`audio`, `pulse`, `ui`; set by `Engine::add`), so the
-  graph view's tree and the sidebar show one row (`pulse  Pulse`), not a
+  workstream's (`audio`, `sim`, `ui`; set by `Engine::add`), so the
+  graph view's tree and the sidebar show one row per workstream, not a
   workstream row over a "(root)" row. Roots from older engines have an
   empty label; the view then shows the type.
 - `hello` first on every connection; then the latest `snapshot` (if any),

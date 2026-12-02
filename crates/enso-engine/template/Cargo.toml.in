@@ -23,6 +23,8 @@ enso-ui = { path = ".enso/crates/enso-ui", default-features = false, features = 
 enso-content = { path = ".enso/crates/enso-content" }
 # Drawing into the window (`render` module).
 enso-visual = { path = ".enso/crates/enso-visual" }
+# The simulation, which feeds the renderer a world each frame (`sim` module).
+enso-sim = { path = ".enso/crates/enso-sim" }
 serde = { version = "1", features = ["derive"] }
 
 # Optimise dependencies even in debug builds (audio and graphics code is

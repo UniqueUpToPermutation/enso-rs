@@ -1,6 +1,6 @@
 # What the engine creates at startup. Each module sets up its own
-# workstreams (usually one thread each); see crates/pulse for how a
-# project adds its own module.
+# workstreams (usually one thread each). A project adds modules of its own
+# in crates/ and registers them in crates/app/src/main.rs.
 
 [engine]
 # Created and configured in this order. The names refer to the
@@ -10,7 +10,7 @@
 # (enso_content::runtime::find). `render` finds the window by tag at
 # startup, whatever the order. If any module fails, the engine doesn't
 # run: it says why and shuts down.
-modules = ["winit", "content", "render", "audio", "pulse"]
+modules = ["winit", "content", "render", "audio", "sim"]
 
 [modules.winit]
 title = ""           # the window's title; empty: the project's name
@@ -27,16 +27,16 @@ rate = 60              # steps per second: how often load requests are served
 
 [modules.render]
 vsync = true         # wait for the display: no tearing, up to a frame more latency
-clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 
 [modules.audio]
 device = "default"   # an output whose name contains this, "default", or "none"
 patch = "synth"      # "synth": any MIDI input → test synth → speakers; "empty"
 gain_db = -6.0       # output level, in dB
 
-[modules.pulse]
-rate = 60            # steps per second (its own thread)
-hz = 0.5             # how fast it pulses
+[modules.sim]
+worlds = 2           # worlds passed between sim and renderer: the sim runs up to worlds - 1 steps ahead
+max_dt = 0.1         # longest step, in seconds (a stall doesn't become one huge step)
+clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 
 [vscode]
 # Where the enso VS Code extension listens ("off" to not connect). The

@@ -1326,6 +1326,8 @@ dependencies = [
  "enso-block",
  "enso-core",
  "enso-io",
+ "enso-sim",
+ "enso-visual",
  "enso-vscode",
  "env_logger",
  "log",
@@ -1354,6 +1356,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "enso-sim"
+version = "0.1.0"
+dependencies = [
+ "enso-block",
+ "enso-engine",
+ "enso-visual",
+ "glam 0.34.2",
+ "serde",
+ "toml",
 ]
 
 [[package]]

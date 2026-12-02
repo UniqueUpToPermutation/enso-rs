@@ -24,7 +24,7 @@ pub fn derive_ports(input: TokenStream) -> TokenStream {
 
 /// What a field's attribute asks for.
 enum Kind {
-    Input { default: Option<Expr>, merge: Option<Ident> },
+    Input { default: Option<Expr>, merge: Option<Ident>, take: bool },
     Output { initial: Option<Expr> },
     Inbox { capacity: Option<Expr>, latest: bool },
     Outbox,
@@ -99,11 +99,11 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         };
         let spec = quote! { ::enso_block::Spec::new(#key, #name) };
         let register = match &port.kind {
-            Kind::Input { default, merge: None } => {
+            Kind::Input { default, merge: None, .. } => {
                 let default = or_default(default);
                 quote_spanned! {*span=> self.#ident = r.input(#spec, #default); }
             }
-            Kind::Input { default, merge: Some(mode) } => {
+            Kind::Input { default, merge: Some(mode), .. } => {
                 let default = or_default(default);
                 quote_spanned! {*span=>
                     self.#ident = r.input_merged(#spec, #default, ::enso_block::MergeMode::#mode);
@@ -128,6 +128,8 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         };
         let private = port.private.then(|| quote_spanned! {*span=> r.private(self.#ident); });
+        let take = matches!(port.kind, Kind::Input { take: true, .. })
+            .then(|| quote_spanned! {*span=> r.takes(self.#ident); });
         let provides = port.provides.as_ref().map(|tag| quote_spanned! {*span=> r.provide(self.#ident, #tag); });
         let requests = port.requests.as_ref().map(|tag| quote_spanned! {*span=> r.request(self.#ident, #tag); });
         // What the port carries, if its type can say (see
@@ -143,7 +145,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 }
             }
         });
-        quote! { #register #private #provides #requests #describe }
+        quote! { #register #private #take #provides #requests #describe }
     });
 
     // On a rebuild, `#[state]` fields move over from the running instance.
@@ -202,7 +204,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
             return Err(syn::Error::new(attr.span(), "a field can be only one of input, output, inbox, outbox or child"));
         }
 
-        let (mut value, mut merge, mut latest) = (None, None, false);
+        let (mut value, mut merge, mut latest, mut take) = (None, None, false, false);
         // `#[input]` alone has no arguments; `#[input(..)]` has some.
         if matches!(attr.meta, syn::Meta::List(_)) {
             attr.parse_nested_meta(|meta| {
@@ -214,6 +216,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
                         value = Some(meta.value()?.parse::<Expr>()?);
                     }
                     ("inbox", "latest") => latest = true,
+                    ("input", "take") => take = true,
                     (w, "provides") if w != "child" => provides = Some(meta.value()?.parse::<Expr>()?),
                     (w, "requests") if w != "child" => requests = Some(meta.value()?.parse::<Expr>()?),
                     ("input", "merge") => {
@@ -225,7 +228,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
                     }
                     _ => {
                         let allowed = match which {
-                            "input" => "name, id, default, merge, provides, requests",
+                            "input" => "name, id, default, merge, take, provides, requests",
                             "output" => "name, id, initial, provides, requests",
                             "inbox" => "name, id, capacity, latest, provides, requests",
                             "outbox" => "name, id, provides, requests",
@@ -255,7 +258,7 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
         }
 
         kind = Some(match which {
-            "input" => Kind::Input { default: value, merge },
+            "input" => Kind::Input { default: value, merge, take },
             "output" => Kind::Output { initial: value },
             "inbox" => Kind::Inbox { capacity: value, latest },
             "outbox" => Kind::Outbox,

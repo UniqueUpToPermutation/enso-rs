@@ -113,9 +113,12 @@ runtime and its threads, the project template.
 - **Any failure means no run** (owner, 2026-12-01): `failed()` non-empty
   → `startup()` refuses, `run()` goes straight to `shut_down()`. Tests
   that expect threads call `runtime.startup()` first.
-- The template's `pulse` source is compiled by `tests/template.rs`
-  (`#[path]`). Its manifests aren't: check a generated project builds
-  standalone after changing them (below).
+- The template has no example module of its own any more (pulse was
+  removed when the sim became a standard module). `tests/template.rs`
+  creates a project and runs its `sim` (enso-sim is a dev-dependency; a
+  dev-dependency may point back at a crate that depends on this one). The
+  template's manifests and `app` aren't compiled by tests: check a
+  generated project builds standalone after changing them (below).
 
 ## Testing
 
@@ -125,7 +128,7 @@ runtime and its threads, the project template.
   `device = "none"`, startup/shutdown blocks link by tag across modules
   in any list order and mail a running workstream, a failing startup
   block fails its module and shutdown still runs), template (creates,
-  loads, finds from a subfolder, runs `pulse` and reads its outbox by ID).
+  loads, finds from a subfolder, runs `sim` and reads its worlds by ID).
 - A generated project builds on its own (not automated; slow):
 
   ```sh

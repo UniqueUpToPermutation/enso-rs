@@ -1,5 +1,5 @@
-//! The project template: creating a project, loading it, and running the
-//! template's example module (its source is compiled right here).
+//! The project template: creating a project, loading it, and running it
+//! with its settings.
 
 use std::{
     path::PathBuf,
@@ -8,11 +8,6 @@ use std::{
 
 use enso_block::{Delivery, InterfaceKind};
 use enso_engine::{ENSO_LINK, Project, Registry, Runtime, create_project, find_enso_source, link_enso, linked_enso};
-
-/// The template's `crates/pulse/src/lib.rs`, compiled as a module of this
-/// test: if the template stops building, this test does.
-#[path = "../template/crates/pulse/src/lib.rs"]
-mod pulse;
 
 /// This checkout, found at run time (the test runs inside it).
 fn enso() -> PathBuf {
@@ -52,8 +47,6 @@ fn creates_a_loadable_project() {
         "content/README.md",
         "crates/app/Cargo.toml",
         "crates/app/src/main.rs",
-        "crates/pulse/Cargo.toml",
-        "crates/pulse/src/lib.rs",
         ".vscode/tasks.json",
         "enso.code-workspace",
     ] {
@@ -80,7 +73,7 @@ fn creates_a_loadable_project() {
     let project = Project::load(&dir).unwrap();
     assert_eq!(project.name(), "My Show");
     let modules: Vec<&str> = project.engine().modules.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(modules, ["winit", "content", "render", "audio", "pulse"]);
+    assert_eq!(modules, ["winit", "content", "render", "audio", "sim"]);
     // Found from inside, too (what `cargo run -p app` relies on).
     assert_eq!(Project::find(&dir.join("crates/app/src")).unwrap().name(), "My Show");
 
@@ -102,47 +95,50 @@ fn creates_a_loadable_project() {
 }
 
 #[test]
-fn the_template_module_runs() {
-    let dir = scratch("pulse");
-    create_project(&dir, "Pulse test", &enso()).unwrap();
-    // Only the pulse module (no sound card or window in tests), no VS Code.
+fn the_template_sim_runs() {
+    let dir = scratch("sim");
+    create_project(&dir, "Sim test", &enso()).unwrap();
+    // Only the sim (no sound card or window in tests), no VS Code.
     let config = std::fs::read_to_string(dir.join("config/engine.toml"))
         .unwrap()
-        .replace(r#"modules = ["winit", "content", "render", "audio", "pulse"]"#, r#"modules = ["pulse"]"#)
-        .replace(r#"address = "127.0.0.1:7878""#, r#"address = "off""#)
-        .replace("rate = 60 ", "rate = 500 ");
+        .replace(r#"modules = ["winit", "content", "render", "audio", "sim"]"#, r#"modules = ["sim"]"#)
+        .replace(r#"address = "127.0.0.1:7878""#, r#"address = "off""#);
     std::fs::write(dir.join("config/engine.toml"), config).unwrap();
 
     let mut registry = Registry::builtin();
-    pulse::register(&mut registry);
+    enso_sim::register(&mut registry);
     let mut runtime = Runtime::start(Project::load(&dir).unwrap(), &registry);
     assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
-    assert!(runtime.startup());
-    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["pulse"]);
 
-    // Listen to its level outbox by ID, as a tool would (the runner is on
-    // its thread now, so not by handle).
+    // Listen to the worlds it publishes, by ID, as a tool would (once
+    // started, the runner is on its thread, so not by handle).
     let receiver = {
         let mut engine = runtime.engine().lock().unwrap();
         let snapshot = engine.snapshot();
-        let level = snapshot.workstreams[0]
+        let out = snapshot.workstreams[0]
             .blocks
             .iter()
             .flat_map(|b| &b.interfaces)
-            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "work/level/level")
-            .expect("the level outbox")
+            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "end/out")
+            .expect("the world outbox")
             .id;
-        engine.listen_id::<f32>(level, Delivery::Queue(1000)).unwrap()
+        engine.listen_id::<enso_visual::RenderWorld>(out, Delivery::Queue(16)).unwrap()
     };
+    assert!(runtime.startup());
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["sim"]);
+
+    // No renderer hands worlds back: the template's two are published, then
+    // the sim waits (until shutdown wakes it).
     let start = Instant::now();
-    let mut levels = Vec::new();
-    while levels.len() < 50 && start.elapsed() < Duration::from_secs(5) {
-        levels.extend(receiver.drain());
+    let mut worlds = Vec::new();
+    while worlds.len() < 2 && start.elapsed() < Duration::from_secs(5) {
+        worlds.extend(receiver.drain());
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(levels.len() >= 50, "only {} levels", levels.len());
-    assert!(levels.iter().all(|l| (0.0..=1.0).contains(l)));
-    assert!(levels.windows(2).any(|w| w[0] != w[1]), "the pulse should move");
+    std::thread::sleep(Duration::from_millis(50));
+    worlds.extend(receiver.drain());
+    assert_eq!(worlds.len(), 2);
+    assert_eq!(worlds[0].clear_color.to_array(), [0.02, 0.02, 0.04, 1.0], "the template's clear colour");
     drop(runtime);
     std::fs::remove_dir_all(&dir).unwrap();
 }

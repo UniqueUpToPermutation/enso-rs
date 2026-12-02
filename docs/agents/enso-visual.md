@@ -103,8 +103,9 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 ## The `render` engine module
 
 `src/runtime.rs`; `enso_visual::register(&mut registry)` adds the kind.
-Settings: `vsync` (`AutoVsync` / `AutoNoVsync`), `clear_color` (linear
-RGB, of the first, empty world). No `rate`: it draws when a world comes.
+Settings: `vsync` (`AutoVsync` / `AutoNoVsync`). No `rate`: it draws
+when a world comes. No `clear_color`: that's the sim's (`[modules.sim]`,
+see [enso-sim.md](enso-sim.md)), like everything in the world.
 
 - **configure:** builds the workstream (root `Render`, whose `surface`
   inbox provides the `SURFACE` tag) and adds the startup block `OpenGpu`.
@@ -117,7 +118,7 @@ RGB, of the first, empty world). No `rate`: it draws when a world comes.
   `on_uncaptured_error` to log (wgpu's default panics), configures the
   surface (sRGB format preferred), and mails a `WindowSurface { gpu,
   surface: Arc, config, window }` through an outbox requesting
-  `SURFACE`, then a first, empty `RenderWorld` in `clear_color` through
+  `SURFACE`, then a first, empty (black) `RenderWorld` through
   an outbox requesting `WORLD` (so the window gets one frame without a
   sim).
 - **The workstream** (`runtime::workstream()`, render thread,
@@ -132,7 +133,7 @@ RGB, of the first, empty world). No `rate`: it draws when a world comes.
   - **Work, `Render::process`:** on a `WindowSurface`, builds the
     `WgpuRenderer`. Every step: reconfigure if `window.size()` changed,
     skip if 0×0 (minimised), acquire, `render` the newest world (or an
-    empty one in `clear_color` until one comes), present.
+    nothing until one comes), present.
 - `WindowOutput` fields drop surface before window. The window outlives
   the render thread anyway: the startup workstream's `WINDOW` port holds
   it until the runtime is dropped, after the threads are joined.

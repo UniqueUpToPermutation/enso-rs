@@ -4,8 +4,8 @@ An enso project.
 
 - `config/engine.toml`: which modules the engine creates, and their settings.
 - `content/`: textures, sounds and other assets.
-- `crates/`: this project's code. `app` is the binary; `pulse` is an
-  example module to copy from.
+- `crates/`: this project's code. `app` is the binary; add module crates
+  next to it and register them in `app/src/main.rs`.
 
 `.enso` is a link to this machine's enso source folder (git-ignored). If
 it's missing (a fresh clone, another machine), the enso VS Code extension

@@ -1,0 +1,63 @@
+//! The `sim` engine module: adds the [`workstream`](crate::workstream) on
+//! its own thread.
+
+use enso_engine::{Configure, Module, ModuleError, Schedule};
+use serde::Deserialize;
+
+use crate::WORKSTREAM;
+
+/// `[modules.sim]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SimSettings {
+    /// How many `RenderWorld`s circulate between sim and renderer: the sim
+    /// runs at most `worlds − 1` steps ahead. At least 2, because the
+    /// renderer always keeps one (the newest, to redraw).
+    pub worlds: usize,
+    /// The longest step, in seconds: a stall (a debugger, a slow frame)
+    /// doesn't become one huge step.
+    pub max_dt: f32,
+    /// Linear RGB, behind everything.
+    pub clear_color: [f32; 3],
+}
+
+impl Default for SimSettings {
+    fn default() -> Self {
+        Self { worlds: 2, max_dt: 0.1, clear_color: [0.0; 3] }
+    }
+}
+
+impl SimSettings {
+    /// Settings that make sense, or why not.
+    pub fn check(&self) -> Result<(), String> {
+        if self.worlds < 2 {
+            return Err(format!(
+                "worlds must be at least 2 (the renderer keeps one to redraw), not {}",
+                self.worlds
+            ));
+        }
+        if !(self.max_dt.is_finite() && self.max_dt > 0.0) {
+            return Err(format!("max_dt must be a positive number of seconds, not {}", self.max_dt));
+        }
+        Ok(())
+    }
+}
+
+/// The `sim` module: see the [crate docs](crate).
+pub struct SimModule {
+    settings: SimSettings,
+}
+
+impl SimModule {
+    pub fn new(settings: SimSettings) -> Result<Self, ModuleError> {
+        settings.check()?;
+        Ok(Self { settings })
+    }
+}
+
+impl Module for SimModule {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        cx.add_workstream(WORKSTREAM, crate::workstream(&self.settings)?, Schedule::Thread)?;
+        Ok(())
+    }
+}

@@ -203,6 +203,8 @@ pub(crate) struct Graph {
     pub port_slot: Vec<u32>,
     /// Per port: its block (`u32::MAX` for holes).
     pub port_owner: Vec<u32>,
+    /// Per port: an input its block may take the value of (`Io::take`).
+    pub takes: Vec<bool>,
     /// Per port: the inbox's mailbox.
     pub mailbox: Vec<Option<AnyMailbox>>,
     /// Per port (inboxes): messages this step may still take.
@@ -274,6 +276,8 @@ pub(crate) fn compile(
             }
         }
     }
+
+    check_takes(&build)?;
 
     // Mailboxes: one per inbox (the previous one if the inbox survived).
     let mut mailbox: Vec<Option<AnyMailbox>> = vec![None; port_count];
@@ -386,6 +390,7 @@ pub(crate) fn compile(
 
     let graph = Graph {
         port_owner: (0..port_count).map(|i| build.ports[i].as_ref().map_or(u32::MAX, |p| p.owner)).collect(),
+        takes: (0..port_count).map(|i| build.ports[i].as_ref().is_some_and(|p| p.takes)).collect(),
         blocks: build.blocks.into_iter().map(|b| b.and_then(|b| b.block)).collect(),
         order,
         merges,
@@ -397,6 +402,27 @@ pub(crate) fn compile(
         layout: Arc::new(layout),
     };
     Ok((graph, targets))
+}
+
+/// An input whose block takes its value must be the only reader of the
+/// output it's linked to (with a single link the two share one slot, so
+/// another reader would find the value gone). A merged input has its own
+/// slot, so taking from it is always fine.
+fn check_takes(build: &Build) -> Result<(), BuildError> {
+    for (input, port) in build.live_ports().filter(|(_, p)| p.takes && p.merge == MergeMode::Single) {
+        let Some(&(output, _)) = build.links.iter().find(|&&(_, to)| to == input) else { continue };
+        let others: Vec<String> = build
+            .links
+            .iter()
+            .filter(|&&(from, to)| from == output && to != input)
+            .map(|&(_, to)| build.port_path(to))
+            .collect();
+        if !others.is_empty() {
+            debug_assert_eq!(port.kind, InterfaceKind::In);
+            return Err(BuildError::SharedTake { input: build.port_path(input), output: build.port_path(output), others });
+        }
+    }
+    Ok(())
 }
 
 /// Each block's phase, in a phased workstream: everything under the

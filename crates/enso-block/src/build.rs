@@ -126,6 +126,11 @@ pub enum BuildError {
     PhaseOrder { from: String, to: String, from_phase: crate::Phase, to_phase: crate::Phase },
     #[error("the End phase exposes several outputs tagged should_loop: {}", .0.join(", "))]
     SeveralShouldLoop(Vec<String>),
+    #[error(
+        "{input:?} takes its value, so it must be the only input linked to {output:?}, but {} read it too",
+        .others.join(", ")
+    )]
+    SharedTake { input: String, output: String, others: Vec<String> },
     #[error("this workstream is controlled by an engine; rebuild it through the engine")]
     Controlled,
     #[error("the workstream isn't keeping up with changes (is it being stepped?)")]
@@ -178,6 +183,8 @@ pub(crate) struct PortEntry {
     /// The tag this interface answers to, and the one it asks for (§5a).
     pub provides: Option<TagRef>,
     pub requests: Option<TagRef>,
+    /// An input its block moves the value out of (`Io::take`).
+    pub takes: bool,
 }
 
 pub(crate) struct Build {
@@ -694,6 +701,21 @@ impl Registrar<'_> {
         }
     }
 
+    /// Let this block move `input`'s value out with
+    /// [`Io::take`](crate::Io::take) instead of reading it, leaving the
+    /// type's default behind: for handing on something that owns memory
+    /// (a world to fill) without copying it. The output it's linked to must
+    /// feed no other input (a build error otherwise), so nobody else finds
+    /// the value gone. Unlinked, it takes the knob's value.
+    pub fn takes<T>(&mut self, input: In<T>) {
+        let index = input.port_index();
+        let block = self.block;
+        match self.build.ports.get_mut(index as usize) {
+            Some(Some(p)) if p.owner == block && p.kind == InterfaceKind::In => p.takes = true,
+            _ => self.error("`takes` goes on the block's own inputs".to_owned()),
+        }
+    }
+
     /// Mark `blocks` (this root's children) as the workstream's Begin, Work
     /// and End phases. Only `Phased` does this.
     pub(crate) fn mark_phases(&mut self, blocks: [u32; 3]) {
@@ -782,6 +804,7 @@ impl PortEntry {
             delivery: Delivery::default(),
             provides: None,
             requests: None,
+            takes: false,
         }
     }
 }

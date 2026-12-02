@@ -291,6 +291,16 @@ even with no annotated fields, because `Ports` is a supertrait.
   inbox tag), output `latest: Option<M>` (provides the latest tag),
   outbox `returned` (requests the `returning` tag, if any). Ports are
   registered by hand (tags are fields). Tests: `tests/wait.rs`.
+- **Taking an input's value** (decision 32): `Registrar::takes(input)`
+  (`#[input(take)]`) sets `PortEntry::takes`; `Io::take(input) -> T`
+  (`T: Default`) does `mem::take` on the input's slot, so the value moves
+  instead of being copied (the sim hands a `RenderWorld` from Begin to
+  End this way). A `Single` input shares its source's slot, so
+  `graph::check_takes` requires a take input to be the **only** input
+  linked to that output (`BuildError::SharedTake`); merged and unlinked
+  (knob) inputs have their own slot. `Graph::takes` / `Io::takes` mark
+  the ports; `Io::take` on any other input panics (block switched off).
+  Tests: `tests/take.rs`.
 
 ## Inspection
 

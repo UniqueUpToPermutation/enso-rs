@@ -1,7 +1,9 @@
 # Design: blocks
 
-**Status:** agreed. Steps 1–4, 5a and 6 of the build order (§12) are implemented (in
-`crates/enso-block` and `enso-audio`; see [enso-block.md](../agents/enso-block.md)).
+**Status:** agreed. Steps 1–4, 5a, 5b, 6 and the sim workstream of step 5 are
+implemented (in `crates/enso-block`, `enso-audio` and `enso-sim`; see
+[enso-block.md](../agents/enso-block.md), [enso-sim.md](../agents/enso-sim.md)).
+The ECS is next.
 
 **Owner's brief (2026-11-21):** The user defines *blocks*. Blocks have
 inputs (`In<T>`) and outputs (`Out<T>`). Attaching inputs to outputs builds
@@ -111,6 +113,13 @@ composites. An execution engine runs the computation.
     an outbox in one workstream finds an inbox in another by tag, and
     outside senders (MIDI threads, the host) find inboxes by tag too.
     Ports still never link across workstreams (decision 4).
+32. **An input may be taken from** (agent's proposal, accepted by the
+    owner with the sim plan, 2026-12-01). `#[input(take)]` lets its block
+    move the value out (`Io::take`, leaving `T::default()`) instead of
+    reading it, so something that owns memory (a `RenderWorld`) can pass
+    from one phase to another without a copy. It must be the **only**
+    input linked to its source output (a build error otherwise), so no
+    other block finds the value gone. Every other input stays read-only.
 
 ## 0. Identity
 
@@ -233,9 +242,9 @@ Decisions 28 and 29. A workstream's root is always the same shape:
   down.**
 - **Pacing belongs to Begin** (implemented). Begin runs on the
   workstream's own thread, not the pool, so it may block: the render
-  workstream's Begin waits for a `RenderWorld` to arrive, the sim's will
-  wait for an empty world to come back (decision 27), a pulse's sleeps
-  until its next tick. `Schedule` shrank to "give this workstream a
+  workstream's Begin waits for a `RenderWorld` to arrive, the sim's
+  waits for a drawn world to come back (decision 27; after its first n
+  steps), `Every` sleeps until its next tick. `Schedule` shrank to "give this workstream a
   thread", and the loop's pace lives in the graph.
   - `Io::wait(inbox, timeout)`: until the inbox has mail (mail arriving
     during the wait can be taken in this step), the timeout passes, or
@@ -483,12 +492,19 @@ Decision 11: blocks encode the simulation side of the ECS.
   - **Both are stepped by mail, not by a clock:** the sim when it has an
     empty world, the renderer when a full one arrives. Their Begin phases
     wait for that mail (`AwaitMail`, `Io::wait`; §3a). The renderer's
-    exists (tag `WORLD` in, `DRAWN` back); the sim's comes with the sim.
+    exists (tag `WORLD` in, `DRAWN` back); the sim's (enso-sim,
+    `SimBegin`) waits on `DRAWN` once its first n steps are done.
+  - **n worlds** (`[modules.sim] worlds`, default 2; owner, 2026-12-01):
+    the sim's End makes a new world in each of its first n steps and
+    sends it; after that, its Begin waits for one to come back and hands
+    it to End (an input End takes from, decision 32). The renderer keeps
+    the newest, so the sim runs at most n − 1 steps ahead; the render
+    module's own first world, returned too, is dropped. n ≥ 2.
   - **Time step:** the measured time since the sim's previous step
     (clamped, so a stall doesn't make one huge step), provided by its
     Begin.
-  - Without a sim, the renderer draws at its own `rate` (the empty scene
-    today).
+  - Without a sim, the renderer draws its startup world (black) once and
+    waits.
 
 - **Conflicts are last-wins** (decision 16): if two blocks stage the same
   component in one step, the change from the block that ran later wins.
@@ -603,7 +619,10 @@ No blocking questions remain for a first implementation. Deferred:
    no-alloc tests must pass at every step.
 5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
    it mails each `RenderWorld` to the render workstream, which mails it
-   back after drawing (decision 27). Needs workstreams stepped on mail.
+   back after drawing (decision 27).
+   ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Work/End, n
+   worlds circulating, `Io::take` (decision 32); Work is empty.
+   Next: the ECS, filling the world in Work.
 5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
    the derive and `Registrar`, resolution after `link` (nearest
    enclosing provider, warnings, ambiguity errors), engine-scope mailbox

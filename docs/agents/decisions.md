@@ -539,6 +539,36 @@ sim. Accepted: a resize or an uncovered window shows the last frame until
 the next world (a later "redraw" mail, e.g. from winit on resize, could
 wake it). Supersedes "at most a frame" in the entry above.
 
+**2026-12-01: the sim workstream (`enso-sim`), a standard module; pulse
+removed.** (Owner: a sim workstream with Begin, Work and End like the
+others; no ECS yet, so the frame stays empty; pulse goes, sim becomes a
+standard module.) Owner's design for the worlds: **n `RenderWorld`s
+(default 2)**; for the first n steps the sim doesn't wait and its End
+makes a world and sends it; after that, **its Begin waits** for a drawn
+world to come back. n − 1 is how many steps the sim may run ahead.
+Agent's choices, accepted with the plan:
+- **`Io::take` / `#[input(take)]`** (blocks.md decision 32) so Begin can
+  hand the world to End without a copy: ports were read-only to their
+  consumers, and the wait belongs in Begin (input is read after the wait,
+  not before it). A take input must be its source's only reader.
+- **A new crate:** enso-engine can't host the module (enso-visual, which
+  owns `RenderWorld`, depends on enso-engine). Registered by the app
+  (`enso_sim::register`), listed in the template after `render`.
+- **The pool holds at most n − 1** (the renderer always keeps one);
+  extras are dropped, which is what happens to the render module's own
+  first world, so exactly n circulate. Hence **n ≥ 2** (a settings error
+  otherwise).
+- **dt** is measured after the wait, clamped to `max_dt` (default 0.1 s);
+  `SimStep { index, dt, time }` is provided by tag (`SIM_STEP`).
+- **`clear_color` moved from `[modules.render]` to `[modules.sim]`**: the
+  sim builds every world. The render module's first world is black.
+  Breaking: an `engine.toml` that still sets `render.clear_color` fails
+  (unknown field). Supersedes "in `clear_color`" in the entry above.
+- **Without a renderer** the sim parks after n steps until shutdown
+  (accepted for now; the build warns that `WORLD` has no receiver).
+- The template has no example module any more; `tests/template.rs` runs
+  a generated project's `sim` instead.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

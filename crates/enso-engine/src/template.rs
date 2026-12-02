@@ -11,9 +11,8 @@
 //!
 //! The template's files are compiled into this crate (`include_str!`).
 //! `{{name}}` is replaced; `.in` suffixes (which keep Cargo from treating
-//! template manifests as real ones) are dropped. The example module's
-//! source is also compiled by `tests/template.rs`, so the template can't
-//! silently stop building.
+//! template manifests as real ones) are dropped. `tests/template.rs`
+//! creates a project and runs its modules.
 
 use std::path::{Path, PathBuf};
 
@@ -28,8 +27,6 @@ const FILES: &[(&str, &str)] = &[
     ("content/README.md", include_str!("../template/content/README.md")),
     ("crates/app/Cargo.toml.in", include_str!("../template/crates/app/Cargo.toml.in")),
     ("crates/app/src/main.rs", include_str!("../template/crates/app/src/main.rs")),
-    ("crates/pulse/Cargo.toml.in", include_str!("../template/crates/pulse/Cargo.toml.in")),
-    ("crates/pulse/src/lib.rs", include_str!("../template/crates/pulse/src/lib.rs")),
 ];
 
 /// The link inside a project to the enso source folder.

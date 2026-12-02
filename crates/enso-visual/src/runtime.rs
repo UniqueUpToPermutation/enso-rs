@@ -5,7 +5,6 @@
 //! ```toml
 //! [modules.render]
 //! vsync = true                 # wait for the display (no tearing; may add up to a frame of latency)
-//! clear_color = [0.0, 0.0, 0.0] # linear RGB behind everything
 //! ```
 //!
 //! ```text
@@ -15,7 +14,7 @@
 //!                                  surface, GPU ── mail, tag SURFACE ──▶ Work: Render
 //!                                  a first, empty world ── tag WORLD ──┐
 //!                                                                      ▼
-//!  a sim (any workstream) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (parks until one comes)
+//!  the sim (enso-sim) ── RenderWorld, tag WORLD ──▶ Begin: AwaitMail (parks until one comes)
 //!                         ◀── the replaced world, tag DRAWN ──┘   │ newest world (LATEST_WORLD)
 //!                                                                 ▼
 //!                                                    Work: Render: resize if needed, render, present
@@ -36,10 +35,11 @@
 //!   an outbox requesting [`WORLD`] and runs its next step while this one
 //!   draws. The Begin phase ([`AwaitMail`], no timeout) **parks the render
 //!   thread** until one comes. The startup block mails a first, empty
-//!   world in `clear_color`, so the window gets one frame even without a
-//!   sim. When a newer world replaces one, the old one is mailed back to
-//!   whoever provides [`DRAWN`], for the sim to refill (two worlds
-//!   circulate; nothing allocates per frame).
+//!   (black) world, so the window gets one frame even without a sim. The
+//!   clear colour is the sim's to set, like everything in the world
+//!   (`[modules.sim] clear_color`). When a newer world replaces one, the
+//!   old one is mailed back to whoever provides [`DRAWN`], for the sim to
+//!   refill (the sim's worlds circulate; nothing allocates per frame).
 //! - **Not redrawn on its own:** a resize (or an uncovered window) shows
 //!   the last frame until the next world comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
@@ -51,7 +51,6 @@ use enso_engine::{
     Configure, Module, ModuleError, Registry, Schedule,
     window::{NativeWindow, WINDOW, WindowPort},
 };
-use glam::Vec4;
 use serde::Deserialize;
 
 use crate::{Gpu, RenderTarget, RenderWorld, Renderer, WgpuRenderer};
@@ -81,13 +80,11 @@ pub struct RenderSettings {
     /// Wait for the display's refresh: no tearing, but up to a frame more
     /// latency. Off: present at once.
     pub vsync: bool,
-    /// Linear RGB, behind everything.
-    pub clear_color: [f32; 3],
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        Self { vsync: true, clear_color: [0.0; 3] }
+        Self { vsync: true }
     }
 }
 
@@ -114,7 +111,6 @@ pub struct WindowSurface {
 #[derive(Ports)]
 pub struct OpenGpu {
     vsync: bool,
-    clear_color: [f32; 3],
     #[input(requests = WINDOW)]
     pub window: In<WindowPort>,
     #[outbox(requests = SURFACE)]
@@ -127,7 +123,6 @@ impl OpenGpu {
     pub fn new(settings: &RenderSettings) -> Self {
         Self {
             vsync: settings.vsync,
-            clear_color: settings.clear_color,
             window: In::default(),
             surface: Outbox::default(),
             first_world: Outbox::default(),
@@ -144,10 +139,7 @@ impl Block for OpenGpu {
         match open_surface(window, self.vsync) {
             Ok(surface) => {
                 io.send(self.surface, surface);
-                let mut world = RenderWorld::default();
-                let [r, g, b] = self.clear_color;
-                world.clear_color = Vec4::new(r, g, b, 1.0);
-                io.send(self.first_world, world);
+                io.send(self.first_world, RenderWorld::default());
             }
             Err(err) => io.fail(err),
         }

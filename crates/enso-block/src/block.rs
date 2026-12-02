@@ -104,7 +104,9 @@ pub trait Block: Ports + Any + Send {
 ///
 /// And per kind:
 /// - `#[input]` on `In<T>`: `default = expr` (default: `T::default()`),
-///   `merge = Single | Append | Sum`;
+///   `merge = Single | Append | Sum`, `take` (the block moves the value
+///   out with [`Io::take`](crate::Io::take); see
+///   [`Registrar::takes`](crate::Registrar::takes));
 /// - `#[output]` on `Out<T>`: `initial = expr`;
 /// - `#[inbox]` on `Inbox<M>`: `capacity = expr` or `latest`;
 /// - `#[outbox]` on `Outbox<M>`;
