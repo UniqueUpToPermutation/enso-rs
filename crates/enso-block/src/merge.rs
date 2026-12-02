@@ -24,7 +24,7 @@ pub enum MergeMode {
 /// Merging runs on the workstream's thread before the block runs, so on a
 /// real-time thread it must not allocate: reserve capacity in the input's
 /// default value (e.g. `Vec::with_capacity`).
-pub trait Merge: Send + 'static {
+pub trait Merge: Send + Sync + 'static {
     /// Whether `mode` makes sense for this type (`Single` always does).
     fn supports(mode: MergeMode) -> bool;
     /// Empty the value before sources are merged in.
@@ -52,7 +52,7 @@ summable!(f32, f64, i32, i64);
 
 /// Plain lists append in link order. (Allocates if the input's capacity
 /// runs out; give its default value room.)
-impl<T: Clone + Send + 'static> Merge for Vec<T> {
+impl<T: Clone + Send + Sync + 'static> Merge for Vec<T> {
     fn supports(mode: MergeMode) -> bool {
         matches!(mode, MergeMode::Single | MergeMode::Append)
     }
@@ -132,7 +132,7 @@ impl<T: enso_core::Describe> enso_core::Describe for Events<T> {
     }
 }
 
-impl<T: Stamped + Clone + Send + 'static> Merge for Events<T> {
+impl<T: Stamped + Clone + Send + Sync + 'static> Merge for Events<T> {
     fn supports(mode: MergeMode) -> bool {
         matches!(mode, MergeMode::Single | MergeMode::Append)
     }

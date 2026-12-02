@@ -3,15 +3,20 @@
 
 use std::{
     any::Any,
-    cell::{Cell, Ref, RefCell, RefMut},
+    cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
+use atomic_refcell::{AtomicRef, AtomicRefMut};
+
 use crate::{
-    Block, BlockId, BuildError, Child, In, Inbox, Interface, InterfaceId, Message, Out, Outbox, PortHandle,
+    Block, BlockId, BuildError, Child, In, Inbox, Interface, InterfaceId, Message, Out, Outbox, PortHandle, WorkPool,
     control::{Command, Control, Garbage, RunnerQueues},
-    graph::{Graph, TargetTable},
+    graph::{Graph, MergeStep, Slot, TargetTable, WorkPlan},
     mail::{AnyMailbox, Mailbox},
     wake::{Interrupt, Interrupter, Waited},
 };
@@ -27,14 +32,17 @@ pub struct BuildOptions {
     pub realtime: bool,
 }
 
-/// Runs one block tree. Single-threaded: [`step`](Self::step) runs every
-/// block once, in dependency order.
+/// Runs one block tree: [`step`](Self::step) runs every block once, in
+/// dependency order. On the thread that steps it, unless it has a
+/// [`WorkPool`] ([`use_pool`](Self::use_pool)): then its Work phase runs
+/// there, every block as soon as the blocks it reads from have run.
 ///
 /// Port values live here, one storage slot per output (and per input that
-/// keeps its own value), each in a `RefCell`. That's what lets
-/// [`Io::read`] and [`Io::write`] hand out references to different slots at
-/// once. `RefCell` checks borrows with a plain counter: no locks, no
-/// allocation, fine on the audio thread.
+/// keeps its own value), each in an `AtomicRefCell` (a `RefCell` with an
+/// atomic borrow flag). That's what lets [`Io::read`] and [`Io::write`]
+/// hand out references to different slots at once, from any pool thread.
+/// Borrows are checked with a counter: no locks, no allocation, fine on
+/// the audio thread.
 ///
 /// **Changing it while it runs** (step 3): [`rebuild`](Self::rebuild) (or
 /// `Engine::rebuild` once an engine controls it) builds the new tree
@@ -57,6 +65,8 @@ pub struct Workstream {
     failures: Vec<(u32, String)>,
     /// Wakes waits in the Begin phase for good (shutting down).
     interrupt: Arc<Interrupt>,
+    /// Runs the Work phase, if given.
+    pool: Option<WorkPool>,
 }
 
 impl Workstream {
@@ -90,6 +100,7 @@ impl Workstream {
             disabled: Vec::new(),
             failures: Vec::new(),
             interrupt: Arc::default(),
+            pool: None,
         })
     }
 
@@ -118,52 +129,48 @@ impl Workstream {
     /// the host knows about this step (for audio: sample rate, frame count,
     /// the step's time window). Blocks read it with [`Io::context`]. Keeps
     /// the platform domain-agnostic: the workstream never looks inside.
-    pub fn step_with(&mut self, context: &dyn Any) {
+    pub fn step_with(&mut self, context: &(dyn Any + Sync)) {
         self.apply_commands();
 
-        let graph = &*self.graph;
+        let graph = &mut *self.graph;
         for &inbox in &graph.inboxes {
             let inbox = inbox as usize;
             let (Some(fns), Some(mailbox)) = (graph.layout.port(inbox).mail, &graph.mailbox[inbox]) else { continue };
-            graph.budget[inbox].set((fns.pending)(&**mailbox));
+            graph.budget[inbox].store((fns.pending)(&**mailbox), Ordering::Relaxed);
         }
 
-        let graph = &mut *self.graph;
-        for &block in &graph.order {
-            let block = block as usize;
-            for merge in &graph.merges[block] {
-                let mut into = graph.slots[merge.into].borrow_mut();
-                (merge.clear)(&mut **into);
-                for &source in &merge.sources {
-                    (merge.merge)(&mut **into, &**graph.slots[source].borrow(), merge.mode);
-                }
+        let shared = Shared {
+            slots: &graph.slots,
+            port_slot: &graph.port_slot,
+            port_owner: &graph.port_owner,
+            takes: &graph.takes,
+            mailbox: &graph.mailbox,
+            targets: &self.targets.0,
+            budget: &graph.budget,
+            merges: &graph.merges,
+            step: self.steps,
+            context,
+            interrupt: &self.interrupt,
+        };
+        let mut failed = Vec::new();
+        let pooled = match (&self.pool, &mut graph.work) {
+            (Some(pool), Some(plan)) if plan.parallel && !graph.layout.realtime => Some((pool, plan)),
+            _ => None,
+        };
+        match pooled {
+            // Begin and End here; Work on the pool, as parallel as the
+            // links allow.
+            Some((pool, plan)) => {
+                let (start, end) = (plan.start, plan.end);
+                run_inline(&shared, &graph.order[..start], &mut graph.blocks, &mut failed);
+                run_pooled(&shared, pool, plan, &mut graph.blocks, &mut failed);
+                run_inline(&shared, &graph.order[end..], &mut graph.blocks, &mut failed);
             }
-
-            let Some(routine) = graph.blocks[block].as_mut() else { continue };
-            let failure = RefCell::new(None);
-            let io = Io {
-                block: block as u32,
-                slots: &graph.slots,
-                port_slot: &graph.port_slot,
-                port_owner: &graph.port_owner,
-                takes: &graph.takes,
-                mailbox: &graph.mailbox,
-                targets: &self.targets.0,
-                budget: &graph.budget,
-                step: self.steps,
-                context,
-                failure: &failure,
-                interrupt: &self.interrupt,
-            };
-            let failed = match catch_unwind(AssertUnwindSafe(|| routine.process(&io))) {
-                Ok(()) => failure.into_inner(),
-                Err(payload) => Some(panic_message(&*payload)),
-            };
-            if let Some(message) = failed {
-                graph.blocks[block] = None;
-                self.disabled.push(block as u32);
-                self.failures.push((block as u32, message));
-            }
+            None => run_inline(&shared, &graph.order, &mut graph.blocks, &mut failed),
+        }
+        for (block, message) in failed {
+            self.disabled.push(block);
+            self.failures.push((block, message));
         }
         self.steps += 1;
 
@@ -172,6 +179,23 @@ impl Workstream {
         if !self.graph.layout.realtime {
             self.collect_garbage();
         }
+    }
+
+    /// Run the Work phase on `pool` from now on (shared with other
+    /// workstreams, usually: one per engine). Begin and End stay on the
+    /// thread that steps this workstream. Ignored without phases, for a
+    /// real-time workstream (audio: a pool can't make real-time
+    /// guarantees), and while the Work phase has at most one block with
+    /// ports (nothing to run in parallel; the hand-off would only add
+    /// latency). Blocks in a pooled Work phase must not block:
+    /// [`Io::wait`] and [`Io::sleep`] switch them off.
+    pub fn use_pool(&mut self, pool: &WorkPool) {
+        self.pool = Some(pool.clone());
+    }
+
+    /// Whether the Work phase runs on a pool (see [`use_pool`](Self::use_pool)).
+    pub fn is_pooled(&self) -> bool {
+        self.pool.is_some() && !self.graph.layout.realtime && self.graph.work.as_ref().is_some_and(|w| w.parallel)
     }
 
     /// Apply what the control side sent, while there's room to send back
@@ -297,7 +321,7 @@ impl Workstream {
 
     /// The current value of a port (an output, or what an input sees). It
     /// must be exposed by the root.
-    pub fn read<T: 'static>(&self, port: impl ValuePort<T>) -> Result<Ref<'_, T>, AccessError> {
+    pub fn read<T: 'static>(&self, port: impl ValuePort<T>) -> Result<AtomicRef<'_, T>, AccessError> {
         let port = self.graph.layout.typed::<T>(&port)?;
         Ok(self.value(port))
     }
@@ -305,17 +329,17 @@ impl Workstream {
     /// Like [`read`](Self::read), but never allocates, even when it fails
     /// (`None`: foreign, removed, unexposed, or of another type). For hosts
     /// reading results on a real-time thread, e.g. the audio output.
-    pub fn peek<T: 'static>(&self, port: impl ValuePort<T>) -> Option<Ref<'_, T>> {
+    pub fn peek<T: 'static>(&self, port: impl ValuePort<T>) -> Option<AtomicRef<'_, T>> {
         let layout = &self.graph.layout;
         let index = port.port_index() as usize;
         let info = layout.ports.get(index)?.as_ref()?;
         let ok = port.port_tree() == layout.tree && layout.exposed[index] && info.type_id == std::any::TypeId::of::<T>();
         let slot = self.graph.slots.get(*self.graph.port_slot.get(index)? as usize).filter(|_| ok)?;
-        Some(Ref::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("type checked")))
+        Some(AtomicRef::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("type checked")))
     }
 
     /// Like [`read`](Self::read), by ID (for tools working from data).
-    pub fn read_id<T: 'static>(&self, id: InterfaceId) -> Result<Ref<'_, T>, AccessError> {
+    pub fn read_id<T: 'static>(&self, id: InterfaceId) -> Result<AtomicRef<'_, T>, AccessError> {
         let layout = &self.graph.layout;
         let port = layout.by_id(id)?;
         if layout.port(port).kind.is_mailbox() {
@@ -328,13 +352,13 @@ impl Workstream {
     /// Turn a knob: set the value of an unconnected input (exposed by the
     /// root). Call between steps, on the thread that steps it (from
     /// elsewhere, use `Engine::set`).
-    pub fn set<T: Send + 'static>(&mut self, input: In<T>, value: T) -> Result<(), AccessError> {
+    pub fn set<T: Send + Sync + 'static>(&mut self, input: In<T>, value: T) -> Result<(), AccessError> {
         let port = self.graph.layout.typed::<T>(&input)?;
         self.set_port(port, value)
     }
 
     /// Like [`set`](Self::set), by ID.
-    pub fn set_id<T: Send + 'static>(&mut self, id: InterfaceId, value: T) -> Result<(), AccessError> {
+    pub fn set_id<T: Send + Sync + 'static>(&mut self, id: InterfaceId, value: T) -> Result<(), AccessError> {
         let port = self.graph.layout.by_id(id)?;
         self.graph.layout.check_type::<T>(port)?;
         self.set_port(port, value)
@@ -379,12 +403,12 @@ impl Workstream {
             .collect()
     }
 
-    fn value<T: 'static>(&self, port: usize) -> Ref<'_, T> {
+    fn value<T: 'static>(&self, port: usize) -> AtomicRef<'_, T> {
         let slot = &self.graph.slots[self.graph.port_slot[port] as usize];
-        Ref::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("type checked"))
+        AtomicRef::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("type checked"))
     }
 
-    fn set_port<T: Send + 'static>(&mut self, port: usize, value: T) -> Result<(), AccessError> {
+    fn set_port<T: Send + Sync + 'static>(&mut self, port: usize, value: T) -> Result<(), AccessError> {
         let slot = self.graph.layout.knob_slot(port)?;
         *self.graph.slots[slot].borrow_mut() = Box::new(value);
         Ok(())
@@ -461,34 +485,169 @@ pub enum AccessError {
     Busy,
 }
 
-/// A block's access to its ports and mailboxes during [`Block::process`].
-pub struct Io<'a> {
-    block: u32,
-    slots: &'a [RefCell<Box<dyn Any + Send>>],
+/// What every block of a step shares: the graph's storage, read by the
+/// workstream's thread or by any thread of its pool. All of it is `Sync`.
+struct Shared<'a> {
+    slots: &'a [Slot],
     port_slot: &'a [u32],
     port_owner: &'a [u32],
     takes: &'a [bool],
     mailbox: &'a [Option<AnyMailbox>],
     targets: &'a [Option<Box<dyn Any + Send + Sync>>],
-    budget: &'a [Cell<usize>],
+    budget: &'a [AtomicUsize],
+    merges: &'a [Vec<MergeStep>],
     step: u64,
-    context: &'a dyn Any,
+    context: &'a (dyn Any + Sync),
+    interrupt: &'a Interrupt,
+}
+
+impl Shared<'_> {
+    /// Merge `block`'s fan-in inputs (before it runs).
+    fn merge(&self, block: usize) {
+        for merge in &self.merges[block] {
+            let mut into = self.slots[merge.into].borrow_mut();
+            (merge.clear)(&mut **into);
+            for &source in &merge.sources {
+                (merge.merge)(&mut **into, &**self.slots[source].borrow(), merge.mode);
+            }
+        }
+    }
+
+    /// Run `block`'s routine: `Some(why)` if it failed (panicked, or
+    /// called [`Io::fail`]).
+    fn run(&self, block: usize, routine: &mut dyn Block, pooled: bool) -> Option<String> {
+        let failure = RefCell::new(None);
+        let io = Io {
+            block: block as u32,
+            slots: self.slots,
+            port_slot: self.port_slot,
+            port_owner: self.port_owner,
+            takes: self.takes,
+            mailbox: self.mailbox,
+            targets: self.targets,
+            budget: self.budget,
+            step: self.step,
+            context: self.context,
+            failure: &failure,
+            interrupt: self.interrupt,
+            pooled,
+        };
+        match catch_unwind(AssertUnwindSafe(|| routine.process(&io))) {
+            Ok(()) => failure.into_inner(),
+            Err(payload) => Some(panic_message(&*payload)),
+        }
+    }
+}
+
+/// Run `order`'s blocks one after another on this thread. A block that
+/// fails is switched off (dropped here) and added to `failed`.
+fn run_inline(shared: &Shared, order: &[u32], blocks: &mut [Option<Box<dyn Block>>], failed: &mut Vec<(u32, String)>) {
+    for &block in order {
+        let block = block as usize;
+        shared.merge(block);
+        let Some(routine) = blocks[block].as_deref_mut() else { continue };
+        if let Some(message) = shared.run(block, routine, false) {
+            blocks[block] = None;
+            failed.push((block as u32, message));
+        }
+    }
+}
+
+/// Run the Work phase on `pool`: every block whose Work dependencies have
+/// all run is handed to the pool at once, so independent blocks run in
+/// parallel; each block, when done, hands on the ones that were waiting
+/// only for it. Returns when all have run.
+fn run_pooled(
+    shared: &Shared,
+    pool: &WorkPool,
+    plan: &mut WorkPlan,
+    blocks: &mut [Option<Box<dyn Block>>],
+    failed: &mut Vec<(u32, String)>,
+) {
+    // Move the blocks where pool threads can take them (pointers only).
+    for (i, &block) in plan.blocks.iter().enumerate() {
+        *plan.cells[i].get_mut().unwrap_or_else(PoisonError::into_inner) = blocks[block as usize].take();
+        plan.remaining[i].store(plan.deps[i], Ordering::Relaxed);
+    }
+    let failures = Mutex::new(Vec::new());
+    let task = Task { shared, plan, failures: &failures };
+    pool.0.in_place_scope(|scope| {
+        for (i, &deps) in plan.deps.iter().enumerate() {
+            if deps == 0 {
+                scope.spawn(move |scope| task.run(scope, i));
+            }
+        }
+    });
+    for (i, &block) in plan.blocks.iter().enumerate() {
+        blocks[block as usize] = plan.cells[i].get_mut().unwrap_or_else(PoisonError::into_inner).take();
+    }
+    failed.extend(failures.into_inner().unwrap_or_else(PoisonError::into_inner));
+}
+
+/// One Work block's turn on a pool thread (`Copy`: only references).
+#[derive(Clone, Copy)]
+struct Task<'a> {
+    shared: &'a Shared<'a>,
+    plan: &'a WorkPlan,
+    failures: &'a Mutex<Vec<(u32, String)>>,
+}
+
+impl<'a> Task<'a> {
+    fn run<'scope>(self, scope: &rayon::Scope<'scope>, i: usize)
+    where
+        'a: 'scope,
+    {
+        let block = self.plan.blocks[i] as usize;
+        self.shared.merge(block);
+        {
+            let mut cell = self.plan.cells[i].lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(routine) = cell.as_deref_mut()
+                && let Some(message) = self.shared.run(block, routine, true)
+            {
+                *cell = None;
+                self.failures.lock().unwrap_or_else(PoisonError::into_inner).push((block as u32, message));
+            }
+        }
+        // Whoever finishes a block's last dependency hands it on. AcqRel:
+        // what this block wrote is visible to the thread that runs it.
+        for &next in &self.plan.dependents[i] {
+            if self.plan.remaining[next as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+                scope.spawn(move |scope| self.run(scope, next as usize));
+            }
+        }
+    }
+}
+
+/// A block's access to its ports and mailboxes during [`Block::process`].
+pub struct Io<'a> {
+    block: u32,
+    slots: &'a [Slot],
+    port_slot: &'a [u32],
+    port_owner: &'a [u32],
+    takes: &'a [bool],
+    mailbox: &'a [Option<AnyMailbox>],
+    targets: &'a [Option<Box<dyn Any + Send + Sync>>],
+    budget: &'a [AtomicUsize],
+    step: u64,
+    context: &'a (dyn Any + Sync),
     failure: &'a RefCell<Option<String>>,
     interrupt: &'a Interrupt,
+    /// Running on a pool thread (the Work phase): may not block.
+    pooled: bool,
 }
 
 impl Io<'_> {
     /// Read an input: the linked output's value, the merged inputs, or the
     /// knob's value.
-    pub fn read<T: 'static>(&self, input: In<T>) -> Ref<'_, T> {
+    pub fn read<T: 'static>(&self, input: In<T>) -> AtomicRef<'_, T> {
         let slot = &self.slots[self.port_slot[self.own(input.index)] as usize];
-        Ref::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("port type"))
+        AtomicRef::map(slot.borrow(), |v| (**v).downcast_ref::<T>().expect("port type"))
     }
 
     /// Write an output. Downstream blocks read it later in this step.
-    pub fn write<T: 'static>(&self, output: Out<T>) -> RefMut<'_, T> {
+    pub fn write<T: 'static>(&self, output: Out<T>) -> AtomicRefMut<'_, T> {
         let slot = &self.slots[self.port_slot[self.own(output.index)] as usize];
-        RefMut::map(slot.borrow_mut(), |v| (**v).downcast_mut::<T>().expect("port type"))
+        AtomicRefMut::map(slot.borrow_mut(), |v| (**v).downcast_mut::<T>().expect("port type"))
     }
 
     /// Move an input's value out, leaving `T::default()` behind: for
@@ -539,7 +698,8 @@ impl Io<'_> {
     /// What the host handed to [`Workstream::step_with`] for this step, if
     /// it's a `C`. Audio blocks read an `AudioContext` here.
     pub fn context<C: 'static>(&self) -> Option<&C> {
-        self.context.downcast_ref::<C>()
+        let context: &dyn Any = self.context;
+        context.downcast_ref::<C>()
     }
 
     /// Wait until `inbox` has mail to take, `timeout` passes (`None`:
@@ -553,19 +713,20 @@ impl Io<'_> {
     /// arrives (the renderer, when the sim's world comes). Never on a
     /// real-time workstream, nor (later) in Work, which shares a pool.
     pub fn wait<M: 'static>(&self, inbox: Inbox<M>, timeout: Option<std::time::Duration>) -> Waited {
+        self.may_block("wait");
         let port = self.own(inbox.index);
         let mailbox = self.mailbox[port].as_deref().and_then(|m| m.downcast_ref::<Mailbox<M>>());
         let Some(mailbox) = mailbox else { return Waited::TimedOut };
         let budget = &self.budget[port];
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         loop {
-            if budget.get() > 0 {
+            if budget.load(Ordering::Relaxed) > 0 {
                 return Waited::Ready;
             }
             let pending = mailbox.pending();
             if pending > 0 {
                 // Arrived since the step began: let this step take it.
-                budget.set(pending);
+                budget.store(pending, Ordering::Relaxed);
                 return Waited::Ready;
             }
             if self.interrupt.is_set() {
@@ -590,6 +751,7 @@ impl Io<'_> {
     /// ([`Waited::Interrupted`]). For pacing in the Begin phase (see
     /// [`wait`](Self::wait)).
     pub fn sleep(&self, duration: std::time::Duration) -> Waited {
+        self.may_block("sleep");
         let deadline = std::time::Instant::now() + duration;
         loop {
             if self.interrupt.is_set() {
@@ -615,6 +777,13 @@ impl Io<'_> {
         *self.failure.borrow_mut() = Some(message.into());
     }
 
+    /// Panics (and so switches the block off) in a pooled Work phase,
+    /// which shares its threads with every workstream: blocking there
+    /// would stall them all (design §3a). A bug in the block.
+    fn may_block(&self, what: &str) {
+        assert!(!self.pooled, "Io::{what} in the Work phase: it runs on the shared pool and must not block (wait in Begin)");
+    }
+
     /// Panics (and so switches the block off) on another block's
     /// interface: a bug in the block, never user input.
     fn own(&self, port: u32) -> usize {
@@ -630,19 +799,20 @@ impl Io<'_> {
 /// The messages an inbox delivers this step: see [`Io::receive`].
 pub struct Receive<'a, M> {
     mailbox: Option<&'a Mailbox<M>>,
-    budget: &'a Cell<usize>,
+    budget: &'a AtomicUsize,
 }
 
 impl<M> Iterator for Receive<'_, M> {
     type Item = M;
 
     fn next(&mut self) -> Option<M> {
-        let left = self.budget.get();
+        // Only the inbox's own block uses its budget: no ordering needed.
+        let left = self.budget.load(Ordering::Relaxed);
         if left == 0 {
             return None;
         }
         let message = self.mailbox?.take()?;
-        self.budget.set(left - 1);
+        self.budget.store(left - 1, Ordering::Relaxed);
         Some(message)
     }
 }

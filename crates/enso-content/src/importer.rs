@@ -41,7 +41,7 @@ pub trait Importer: Send + Sync + 'static {
     /// defaults; TOML files override fields by name (so use
     /// `#[serde(default, deny_unknown_fields)]`: a missing field keeps its
     /// value, a misspelt one is an error).
-    type Params: Serialize + DeserializeOwned + Default + Clone + PartialEq + std::fmt::Debug + Send + 'static;
+    type Params: Serialize + DeserializeOwned + Default + Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
     /// What loading a compiled file gives (sent out of a mailbox, shared
     /// in an `Arc`).
     type Asset: Send + Sync + 'static;

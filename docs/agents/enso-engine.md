@@ -44,6 +44,11 @@ runtime and its threads, the project template.
   Repeat)` on `Schedule::Thread`; reach `work` with
   `engine().work::<W>(id)`. Blocks wanting the tick request it:
   `#[input(requests = TICK)] tick: In<Tick>`.
+- **Work pool:** `startup()` makes one `WorkPool` when there are
+  scheduled workstreams (`[engine] workers`, `EngineConfig::workers`,
+  default `WorkPool::default_threads()`; 0 is a config error) and calls
+  `use_pool` on each before its thread starts; `Runtime::pool()`. A pool
+  that can't start fails the engine ("engine", "start").
 - **Threads** (`step_while_asked`): step back to back until halted or
   the workstream's End stops asking (`Workstream::should_loop`).
   `Runtime::finished()` = there were threads and all have ended; `run`

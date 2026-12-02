@@ -7,7 +7,7 @@
 //! what it replaces comes back as [`Garbage`], to be freed here. The same
 //! split as `enso-audio`'s engine and processor.
 
-use std::{any::Any, collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     AccessError, Block, BuildError, InterfaceId,
@@ -22,7 +22,7 @@ const QUEUE: usize = 64;
 pub(crate) enum Command {
     Swap(Box<Swap>),
     Targets(Box<TargetTable>),
-    Set { slot: u32, value: Box<dyn Any + Send> },
+    Set { slot: u32, value: crate::graph::Value },
 }
 
 /// A rebuilt graph, with what to carry over from the running one.
@@ -43,7 +43,7 @@ pub(crate) struct Swap {
 pub(crate) enum Garbage {
     Swap(Box<Swap>),
     Targets(Box<TargetTable>),
-    Value(Box<dyn Any + Send>),
+    Value(crate::graph::Value),
 }
 
 /// The stepping side's ends of the queues.
@@ -125,7 +125,7 @@ impl Control {
     }
 
     /// Replace the value of the knob in `slot`.
-    pub fn set(&mut self, slot: usize, value: Box<dyn Any + Send>) -> Result<(), AccessError> {
+    pub fn set(&mut self, slot: usize, value: crate::graph::Value) -> Result<(), AccessError> {
         self.collect_garbage();
         self.send(Command::Set { slot: slot as u32, value }).map_err(|_| AccessError::Busy)
     }

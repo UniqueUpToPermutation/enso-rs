@@ -6,9 +6,11 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+atomic_refcell.workspace = true
 crossbeam-queue.workspace = true
 enso-block-derive.workspace = true
 enso-core.workspace = true
+rayon.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

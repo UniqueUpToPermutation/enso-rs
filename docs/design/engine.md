@@ -10,7 +10,8 @@ fashion. Audio, visual, etc. are each a module; on startup the modules
 configure the engine's workstreams as they want. Every workstream
 generally runs on its own thread; for now those threads run the compute
 graphs, later a thread pool does and the workstream threads (except
-audio) only control. An enso **project** is a folder with `config/`
+audio) only control. *(2026-12-01: the pool runs every Work phase;
+blocks.md decision 33.)* An enso **project** is a folder with `config/`
 (TOML configuring the engine, e.g. which modules to create), `content/`
 (textures, sounds, ...) and `crates/` (crates unique to the project). The
 VS Code extension becomes `enso-vscode`, with a projects page to see
@@ -179,6 +180,7 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 ├── enso:sim/sim       Begin: after the first n steps, parks until a drawn world comes back,
 │                      provides SIM_STEP { index, dt, time }; Work: (the ECS, later);
 │                      End: Publish mails the world (WORLD), Repeat
+├── enso:work#0..N     the work pool (`[engine] workers`): every workstream's Work phase
 └── sound card thread  steps the audio workstream (not a runtime thread)
 ```
 
@@ -193,11 +195,14 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
   (`Runtime::finished`; an engine with no threads, e.g. audio only, runs
   until stopped). The `ui` (host loop) and audio (device) workstreams
   aren't phased yet: whoever steps them decides.
-- **Later (owner):** a thread pool runs the graphs (blocks.md §3: blocks
-  whose inputs are ready run in parallel), and the workstream threads
-  only *control*: decide when a step happens, hand work to the pool, wait.
-  The audio workstream keeps its own real-time thread. Blocks don't
-  change; `Schedule` grows (e.g. `Pool { rate }`, `MainThread`).
+- **The work pool** (owner, 2026-12-01; blocks.md decision 33): one
+  `WorkPool` (rayon, `[engine] workers` threads, default one per core
+  less one), made at startup when there are workstream threads, runs
+  every one's Work phase: blocks whose inputs are ready run in parallel.
+  The workstream threads run Begin (pacing, waiting) and End, and wait
+  for Work in between. The audio workstream keeps its own real-time
+  thread. A Work phase with at most one block that has ports stays on
+  its workstream's thread (render and sim, today).
 - **Order of a run:** create and configure modules → start them →
   startup workstream (entry thread) → workstream threads → main loop →
   halt and join the threads → shutdown workstream (entry thread) → stop

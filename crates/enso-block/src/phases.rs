@@ -122,7 +122,7 @@ pub struct AwaitMail<M> {
     pub returned: crate::Outbox<M>,
 }
 
-impl<M: crate::Message> AwaitMail<M> {
+impl<M: crate::Message + Sync> AwaitMail<M> {
     /// Wait for mail tagged `inbox` (no time limit); provide the newest as
     /// `latest`.
     pub fn new(inbox: Tag<M>, latest: Tag<Option<M>>) -> Self {
@@ -152,7 +152,7 @@ impl<M: crate::Message> AwaitMail<M> {
     }
 }
 
-impl<M: crate::Message> Ports for AwaitMail<M> {
+impl<M: crate::Message + Sync> Ports for AwaitMail<M> {
     fn register_ports(&mut self, r: &mut Registrar<'_>) {
         self.inbox = r.inbox("mail", crate::Delivery::Queue(self.capacity));
         r.provide(self.inbox, self.inbox_tag);
@@ -165,7 +165,7 @@ impl<M: crate::Message> Ports for AwaitMail<M> {
     }
 }
 
-impl<M: crate::Message> Block for AwaitMail<M> {
+impl<M: crate::Message + Sync> Block for AwaitMail<M> {
     fn process(&mut self, io: &crate::Io) {
         if io.wait(self.inbox, self.timeout) == crate::Waited::Interrupted {
             return;

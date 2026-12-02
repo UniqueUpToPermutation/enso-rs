@@ -22,6 +22,7 @@ composites. An execution engine runs the computation.
 3. **Blocks have no say in how they are executed.** A workstream is given a
    single root block and runs the whole computation from start to end.
    Start **single-threaded**; thread pools come later, inside the workstream.
+   *(Done 2026-12-01: decision 33.)*
 4. `In`/`Out` are synchronization primitives (execution order within a
    workstream). Blocks in different workstreams talk through **mailboxes**.
    An `In`/`Out` link across workstreams is an **error**.
@@ -96,8 +97,8 @@ composites. An execution engine runs the computation.
     removed (owner, 2026-11-30): `render(target, &world)`.
 28. **Every workstream has three phases: Begin, Work and End** (owner,
     2026-12-01). Its root has exactly these three children. Begin and End
-    run on the workstream's own thread; Work (and all its descendants) will
-    later be farmed out to a thread pool. See §3a.
+    run on the workstream's own thread; Work (and all its descendants) is
+    farmed out to a thread pool (decision 33). See §3a.
 29. **A workstream doesn't loop by default.** It steps again only if End
     exposes a `bool` output carrying the well-known tag `SHOULD_LOOP` and
     that output is `true` after the step. Without one, it runs once. The
@@ -120,6 +121,20 @@ composites. An execution engine runs the computation.
     from one phase to another without a copy. It must be the **only**
     input linked to its source output (a build error otherwise), so no
     other block finds the value gone. Every other input stays read-only.
+33. **One thread pool runs the Work phase of every workstream** (owner,
+    2026-12-01; rayon chosen by the owner; "as parallel as possible").
+    Each step, the workstream's thread runs Begin, hands Work to the
+    shared `WorkPool`, waits, then runs End. Within Work, a block runs as
+    soon as every Work block it reads from (its port links) has run, so
+    independent blocks and branches run at once. Not pooled: real-time
+    (audio) workstreams, workstreams without phases, and a Work phase with
+    at most one block that has ports (nothing to run alongside; the
+    hand-off would only add latency). Consequences (agent's, accepted
+    with the plan): port values must be `Send + Sync` (two blocks may
+    read one at once); slots are `AtomicRefCell`s; blocking in pooled
+    Work (`Io::wait`, `Io::sleep`) switches the block off; mail sent by
+    two Work blocks in one step may arrive in either order (decision 6
+    only promises arrival order).
 
 ## 0. Identity
 
@@ -158,7 +173,7 @@ questions for the owner.
 | **Leaf block** | A block with a core routine and its own ports. |
 | **Composite block** | A block made of children, which it links to each other. Its outside surface is the interfaces its children float up. |
 | **Engine** | The whole runtime in the process: its workstreams and the mailbox links between them. |
-| **Workstream** | A thread (later possibly with a pool) that owns one root block and runs its whole tree, step after step. |
+| **Workstream** | A thread that owns one root block and runs its whole tree, step after step; its Work phase runs on the engine's shared pool (decision 33). |
 | **Step** | One run of a workstream's computation: one audio buffer, one frame, one tick. |
 | **Port** | `In<T>` / `Out<T>`: synchronous data flow within one workstream and one step. Defines execution order. |
 | **Mailbox** | `Inbox<M>` / `Outbox<M>`: asynchronous messages, across steps and workstreams. |
@@ -201,11 +216,11 @@ engine.connect_mail(meter.level, visuals.level)?;   // typed: checked by the com
   common parent, so the engine links their mailboxes: by handle in code,
   or by `InterfaceId` for wiring that comes from data. Both ends must be
   exposed by their roots. A show can therefore be one file of IDs.
-- **Each workstream runs its tree, step by step.** Single-threaded at
-  first. Each step: drain inboxes → run core routines in port order →
-  publish outboxes. Later, inside the workstream only: a thread pool runs
-  blocks whose inputs are ready (port links are exactly the dependencies).
-  Blocks don't change.
+- **Each workstream runs its tree, step by step.** Each step: drain
+  inboxes → run core routines in port order → publish outboxes. Its Work
+  phase runs on a thread pool shared by every workstream (decision 33):
+  blocks whose inputs are ready run in parallel (port links are exactly
+  the dependencies). Blocks don't change.
 - **What triggers a step depends on the workstream.** The audio device
   callback steps `audio`, the render loop steps `render` once per frame, a
   fixed tick steps `sim`. The workstream type is the same in each case.
@@ -223,7 +238,7 @@ Decisions 28 and 29. A workstream's root is always the same shape:
  workstream root
  ├── begin   on the workstream's thread: waits / paces, drains inputs,
  │           provides per-step values by tag (dt, tick, the world to fill)
- ├── work    the computation; later run by a thread pool (blocks whose
+ ├── work    the computation, on the shared thread pool (blocks whose
  │           inputs are ready run in parallel; port links are the dependencies)
  └── end     on the workstream's thread: publishes results, and may
              provide SHOULD_LOOP: bool to ask for another step
@@ -263,7 +278,15 @@ Decisions 28 and 29. A workstream's root is always the same shape:
   guarantees). Begin and End still mark where input arrives and output
   leaves.
 - **Real-time and blocking rules** (§3) apply per phase: Begin may block
-  (except in audio), Work must not (it will share a pool).
+  (except in audio), Work must not: it shares the pool with every other
+  workstream, so `Io::wait`/`Io::sleep` there switch the block off.
+- **The pool** (decision 33, `WorkPool`, rayon): the runtime makes one
+  (`[engine] workers` threads; default one per core, less one) and gives
+  it to every workstream thread it starts (`Workstream::use_pool`). At
+  compile time each Work block gets the number of Work blocks it reads
+  from; each step, those with none go to the pool, and whichever block
+  finishes another's last dependency hands that one to the pool. The
+  workstream's thread waits for the phase, then runs End.
 
 ## 4. Mailboxes
 
@@ -593,7 +616,8 @@ No blocking questions remain for a first implementation. Deferred:
    time (§3).
 2. Per-component ECS merge rules beyond last-wins (§8).
 3. Asynchronous loading through a content-server workstream (§9).
-4. Thread pools inside workstreams (§3).
+4. ~~Thread pools inside workstreams~~ Done (2026-12-01): one pool for
+   every workstream's Work phase (decision 33, §3a).
 5. Timestamp-ordered mailbox delivery, e.g. for deterministic replay.
 6. ~~Stepping a workstream when mail arrives~~ Done (2026-12-01): Begin
    waits with `Io::wait(inbox, timeout)` (park/unpark, woken by senders),
@@ -634,5 +658,7 @@ No blocking questions remain for a first implementation. Deferred:
    render, content and pulse use it. ✅ Begin waits for mail (`Io::wait`,
    `AwaitMail`); render's Begin waits for worlds. Not yet: phases for the
    `ui` and audio workstreams.
-5c. Later: the thread pool for Work (open question 4).
+5c. ✅ The thread pool for Work (open question 4, decision 33):
+   `WorkPool` (rayon), `Workstream::use_pool`, the runtime's
+   `[engine] workers`.
 6. ✅ The patch editor becomes a block-tree editor (a data-defined `Patch`, under the empty `Audio` root; done with step 4).

@@ -569,6 +569,32 @@ Agent's choices, accepted with the plan:
 - The template has no example module any more; `tests/template.rs` runs
   a generated project's `sim` instead.
 
+**2026-12-01: one thread pool for every Work phase.** (Owner: a thread
+pool that executes all the blocks in the Work phase of each workstream,
+as parallel as possible; rayon.) blocks.md decision 33. Agent's choices,
+accepted with the plan:
+- **One `WorkPool` per runtime**, shared: workstream threads keep Begin
+  and End (pacing and waiting) and wait for Work. rayon with its own
+  pool, never the global one; `in_place_scope`, a task per block.
+- **Dependency-driven:** a block is handed to the pool the moment the
+  last Work block it reads from finishes (counters per step), not in
+  waves or in execution order.
+- **Not pooled:** real-time workstreams (audio), workstreams without
+  phases (startup, shutdown, ui), and a Work phase with at most one block
+  that has ports, which runs inline (render's and sim's today): nothing
+  to run alongside, and the hand-off would only add latency.
+- **`Send + Sync` port values** and **`AtomicRefCell` slots**
+  (`atomic_refcell`): the cheapest checked, lock-free way for several
+  threads to read one output. `Io::read` now returns `AtomicRef`
+  (no `Display`; deref it). Blocks themselves only need `Send`: each
+  step they move into a per-block `Mutex` for the phase and back.
+- **Blocking in pooled Work switches the block off** (`Io::wait`,
+  `Io::sleep` panic there).
+- **`[engine] workers`**, default one per core less one (the
+  workstream threads mostly wait on it).
+- Accepted: mail sent by two Work blocks in one step can arrive in either
+  order.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

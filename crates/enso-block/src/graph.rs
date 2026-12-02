@@ -8,10 +8,11 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::{Cell, RefCell},
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex, atomic::{AtomicU32, AtomicUsize}},
 };
+
+use atomic_refcell::AtomicRefCell;
 
 use crate::{
     AccessError, Block, BlockId, BuildError, Interface, InterfaceId, InterfaceKind, MergeMode, Phase, PortHandle,
@@ -21,6 +22,16 @@ use crate::{
     mail::{AnyMailbox, MailFns},
     merge::{ClearFn, MergeFn},
 };
+
+/// A port's value: shared by the threads of a pooled Work phase, so it
+/// must be `Sync` as well as `Send` (two blocks may read it at once).
+pub(crate) type Value = Box<dyn Any + Send + Sync>;
+
+/// A port value's storage. `AtomicRefCell` is `RefCell` with an atomic
+/// borrow flag: still checked, no locks, no allocation, and usable from
+/// whichever pool thread runs the block. Links order every access, so the
+/// check never actually trips.
+pub(crate) type Slot = AtomicRefCell<Value>;
 
 /// One input's fan-in, done before its block runs.
 pub(crate) struct MergeStep {
@@ -198,7 +209,7 @@ pub(crate) struct Graph {
     pub order: Vec<u32>,
     /// Per block: merges to run before it.
     pub merges: Vec<Vec<MergeStep>>,
-    pub slots: Vec<RefCell<Box<dyn Any + Send>>>,
+    pub slots: Vec<Slot>,
     /// Per port: the slot it reads or writes (`u32::MAX` for none).
     pub port_slot: Vec<u32>,
     /// Per port: its block (`u32::MAX` for holes).
@@ -208,9 +219,38 @@ pub(crate) struct Graph {
     /// Per port: the inbox's mailbox.
     pub mailbox: Vec<Option<AnyMailbox>>,
     /// Per port (inboxes): messages this step may still take.
-    pub budget: Vec<Cell<usize>>,
+    pub budget: Vec<AtomicUsize>,
     pub inboxes: Vec<u32>,
+    /// How the Work phase runs on a pool (phased workstreams only).
+    pub work: Option<WorkPlan>,
     pub layout: Arc<Layout>,
+}
+
+/// The Work phase as a dependency graph, for a thread pool (design §3a):
+/// a block may run once every Work block it reads from has run. Begin's
+/// blocks have all run by then, and End's wait for the whole phase.
+pub(crate) struct WorkPlan {
+    /// Work blocks run at `order[start..end]` (the phases are contiguous
+    /// in the execution order).
+    pub start: usize,
+    pub end: usize,
+    /// The Work blocks (block indices), in execution order.
+    pub blocks: Vec<u32>,
+    /// Per entry of `blocks`: how many other Work blocks it reads from.
+    pub deps: Vec<u32>,
+    /// Per entry: the entries that read from it.
+    pub dependents: Vec<Vec<u32>>,
+    /// Whether the pool is worth it: more than one Work block has ports
+    /// (composites have none; they only link). With one, the hand-off
+    /// would only add latency, so the phase runs on the workstream's
+    /// thread.
+    pub parallel: bool,
+    /// Per step: dependencies still to run, counted down by the pool.
+    pub remaining: Vec<AtomicU32>,
+    /// Per step: the blocks, moved here so each pool thread can take the
+    /// one it runs (a block runs on one thread at a time; `Mutex` only
+    /// needs `Block: Send`). Moved back after the phase.
+    pub cells: Vec<Mutex<Option<Box<dyn Block>>>>,
 }
 
 /// Compile a built tree. Inbox mailboxes of `previous` are reused for
@@ -230,8 +270,8 @@ pub(crate) fn compile(
     let mut port_slot = vec![u32::MAX; port_count];
     let mut owns_slot = vec![false; port_count];
     let mut knob = vec![false; port_count];
-    let mut new_slot = |value: Box<dyn Any + Send>| {
-        slots.push(RefCell::new(value));
+    let mut new_slot = |value: Value| {
+        slots.push(AtomicRefCell::new(value));
         (slots.len() - 1) as u32
     };
 
@@ -316,6 +356,7 @@ pub(crate) fn compile(
 
     let phase = phases_of(&build);
     let order = execution_order(&build, &phase)?;
+    let work = work_plan(&build, &phase, &order);
     let should_loop = should_loop_port(&build)?;
     let interfaces = std::mem::take(&mut build.block_mut(root_index).dictionary);
     let mut exposed = vec![false; port_count];
@@ -397,8 +438,9 @@ pub(crate) fn compile(
         slots,
         port_slot,
         mailbox,
-        budget: (0..port_count).map(|_| Cell::new(0)).collect(),
+        budget: (0..port_count).map(|_| AtomicUsize::new(0)).collect(),
         inboxes,
+        work,
         layout: Arc::new(layout),
     };
     Ok((graph, targets))
@@ -423,6 +465,43 @@ fn check_takes(build: &Build) -> Result<(), BuildError> {
         }
     }
     Ok(())
+}
+
+/// The Work phase's plan (see [`WorkPlan`]), if the workstream has phases.
+fn work_plan(build: &Build, phase: &HashMap<u32, Phase>, order: &[u32]) -> Option<WorkPlan> {
+    build.phases?;
+    let is_work = |b: &u32| phase.get(b) == Some(&Phase::Work);
+    let start = order.iter().position(is_work)?;
+    let end = start + order[start..].iter().take_while(|b| is_work(b)).count();
+    debug_assert!(!order[end..].iter().any(is_work), "the Work phase is contiguous in the execution order");
+    let blocks = order[start..end].to_vec();
+    let entry: HashMap<u32, u32> = blocks.iter().enumerate().map(|(i, &b)| (b, i as u32)).collect();
+
+    let mut edges: Vec<(u32, u32)> = build
+        .links
+        .iter()
+        .filter_map(|&(from, to)| Some((*entry.get(&build.port(from).owner)?, *entry.get(&build.port(to).owner)?)))
+        .filter(|(from, to)| from != to)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut deps = vec![0u32; blocks.len()];
+    let mut dependents = vec![Vec::new(); blocks.len()];
+    for (from, to) in edges {
+        deps[to as usize] += 1;
+        dependents[from as usize].push(to);
+    }
+    let with_ports = blocks.iter().filter(|&&b| !build.block(b).ports.is_empty()).count();
+    Some(WorkPlan {
+        start,
+        end,
+        remaining: deps.iter().map(|&d| AtomicU32::new(d)).collect(),
+        cells: blocks.iter().map(|_| Mutex::new(None)).collect(),
+        parallel: with_ports > 1,
+        blocks,
+        deps,
+        dependents,
+    })
 }
 
 /// Each block's phase, in a phased workstream: everything under the

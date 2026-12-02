@@ -57,7 +57,7 @@ fn project(modules: &[(&str, &str, &str)]) -> Project {
             settings: Settings::new(toml::from_str(settings).unwrap()),
         })
         .collect();
-    let config = EngineConfig { modules, vscode: None, update_rate: 30.0 };
+    let config = EngineConfig { modules, vscode: None, update_rate: 30.0, workers: None };
     Project::in_memory(std::env::temp_dir(), "test", config)
 }
 
@@ -101,6 +101,25 @@ fn scheduled_workstreams_step_on_their_own_threads() {
     let after = receiver.drain().count();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(receiver.drain().count(), 0, "still ticking after shutdown ({after} drained)");
+}
+
+#[test]
+fn workstream_threads_share_one_work_pool() {
+    let listener = Listener::default();
+    let mut config = project(&[("clock", "ticker", "rate = 200.0")]).engine().clone();
+    config.workers = Some(3);
+    let project = Project::in_memory(std::env::temp_dir(), "test", config);
+    let mut runtime = Runtime::start(project, &registry(&listener));
+    assert!(runtime.pool().is_none(), "made at startup");
+    assert!(runtime.startup());
+    assert_eq!(runtime.pool().map(|p| p.threads()), Some(3));
+}
+
+#[test]
+fn without_workstream_threads_there_is_no_pool() {
+    let mut runtime = Runtime::start(project(&[]), &registry(&Listener::default()));
+    assert!(runtime.startup());
+    assert!(runtime.pool().is_none());
 }
 
 #[test]
@@ -258,7 +277,7 @@ struct CloseAfterSave {
 
 impl Block for CloseAfterSave {
     fn process(&mut self, io: &Io) {
-        self.log.lock().unwrap().push(format!("close (saved: {})", io.read(self.saved)));
+        self.log.lock().unwrap().push(format!("close (saved: {})", *io.read(self.saved)));
     }
 }
 

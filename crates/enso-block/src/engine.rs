@@ -128,7 +128,7 @@ impl Engine {
 
     /// Set a knob (an unconnected input), from here, while the workstream
     /// runs anywhere. Applies at its next step.
-    pub fn set<T: Send + 'static>(&mut self, input: In<T>, value: T) -> Result<(), EngineError> {
+    pub fn set<T: Send + Sync + 'static>(&mut self, input: In<T>, value: T) -> Result<(), EngineError> {
         self.collect_garbage();
         let (index, port) = self.locate(&input)?;
         let control = &mut self.entries[index].control;
@@ -140,7 +140,7 @@ impl Engine {
 
     /// Like [`set`](Self::set), by ID: for tools working from data (the
     /// patch editor).
-    pub fn set_id<T: Send + 'static>(&mut self, input: InterfaceId, value: T) -> Result<(), EngineError> {
+    pub fn set_id<T: Send + Sync + 'static>(&mut self, input: InterfaceId, value: T) -> Result<(), EngineError> {
         self.collect_garbage();
         let (index, port) = self.find_id(input)?;
         let control = &mut self.entries[index].control;

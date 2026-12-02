@@ -1,9 +1,9 @@
 # enso-block
 
 Implementation of [design/blocks.md](../design/blocks.md), build-order
-steps 1–3 and 5a: blocks, ports, interfaces, linking, a single-threaded
-`Workstream`, `#[derive(Ports)]`, mailboxes, the `Engine`, rebuilding
-while running, and linking by tag. **Not yet:** delay blocks, the ECS, moving `enso-audio`
+steps 1–3, 5a–5c: blocks, ports, interfaces, linking, the `Workstream`,
+`#[derive(Ports)]`, mailboxes, the `Engine`, rebuilding while running,
+linking by tag, phases, and the work pool. **Not yet:** delay blocks, the ECS, moving `enso-audio`
 onto blocks.
 
 ## Files
@@ -18,8 +18,12 @@ onto blocks.
   `Stamped` is implemented for `enso_core::MidiEvent`.
 - `build.rs`: build state, `Registrar`, `LoadContext`, `Linker`,
   interface dictionaries, `LinkError`/`BuildError`.
-- `workstream.rs`: `compile` (storage slots, merge steps, execution order),
-  `Workstream::step`, `Io`, and the control API (`read`, `set`).
+- `graph.rs`: `compile` (storage slots, merge steps, execution order,
+  the `WorkPlan`), `Layout`.
+- `workstream.rs`: `Workstream::step` (inline, or with Work on the pool),
+  `Io`, and the control API (`read`, `set`).
+- `pool.rs`: `WorkPool` (a rayon `ThreadPool` of its own, threads
+  `enso:work#N`).
 
 ## How a build runs (`Workstream::build(root)`)
 
@@ -53,11 +57,34 @@ onto blocks.
 
 ## Running
 
-- Slots are `RefCell<Box<dyn Any + Send>>`. `Io::read` and `Io::write`
-  return `Ref`/`RefMut` guards, so a block can hold reads and writes of
-  *different* ports at once without `unsafe`. Borrow flags are plain
-  counters: no locks, no allocation. When thread pools arrive, this is the
-  part to replace with something `Sync`.
+- Slots are `AtomicRefCell<Box<dyn Any + Send + Sync>>` (crate
+  `atomic_refcell`: `RefCell` with an atomic borrow flag). `Io::read` and
+  `Io::write` return `AtomicRef`/`AtomicRefMut` guards (re-exported), so a
+  block can hold reads and writes of *different* ports at once without
+  `unsafe`, on any pool thread. No locks, no allocation (the no-alloc test
+  still passes). `AtomicRef` has no `Display`: format `*io.read(..)`.
+- **Port values are `Send + Sync`** (`Registrar::input`/`output`,
+  `Merge`, knob setters, `AwaitMail<M>`, importer `Params`): on the pool,
+  two blocks may read one output at once.
+- **The work pool** (decision 33): `Workstream::use_pool(&WorkPool)`;
+  `is_pooled()` says whether Work really runs there (not for real-time
+  workstreams, nor without phases, nor when `WorkPlan::parallel` is
+  false: at most one Work block has ports). `graph::work_plan` (at
+  compile time): the Work blocks (contiguous in the execution order:
+  `order[start..end]`), `deps` (how many Work blocks each reads from, by
+  port links, deduplicated), `dependents`, and per-step scratch
+  (`remaining: AtomicU32`, `cells: Mutex<Option<Box<dyn Block>>>`). A
+  pooled step: Begin inline (`run_inline`) → `run_pooled`: move the Work
+  blocks into `cells` (pointer moves), reset `remaining`, then
+  `in_place_scope`: spawn every block with no deps; each `Task::run`
+  merges its inputs, runs the block (`Shared::run`, panics caught), then
+  `fetch_sub(AcqRel)` on each dependent and spawns the one it brought to
+  zero; after the scope, blocks move back and failures are recorded →
+  End inline. The `Mutex` per block is uncontended (one task per block);
+  it only lets `Block: Send` cross threads safely. `Io` has `pooled`:
+  `Io::wait`/`sleep` panic there (the block is switched off). Tests:
+  `tests/pool.rs` (parallel meeting, diamond with a `Sum` merge, two
+  workstreams on one pool, failures, inline cases).
 - `Io` refuses ports of other blocks (panic → block disabled).
 - A panicking `process` is caught: the block is set to `None` and listed by
   `Workstream::disabled()`; the rest keep running. `Io::fail(message)`

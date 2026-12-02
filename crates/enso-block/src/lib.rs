@@ -60,6 +60,7 @@ mod ids;
 mod mail;
 mod merge;
 mod phases;
+mod pool;
 mod snapshot;
 mod wake;
 mod workstream;
@@ -82,6 +83,10 @@ pub use enso_block_derive::Describe;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar, UnresolvedTag};
 pub use merge::{Events, Merge, MergeMode, Stamped};
 pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
+pub use pool::WorkPool;
+/// What [`Io::read`]/[`Io::write`] and [`Workstream::read`] return: like
+/// `std::cell::Ref`/`RefMut`, usable from any thread of a [`WorkPool`].
+pub use atomic_refcell::{AtomicRef, AtomicRefMut};
 pub use snapshot::{
     BlockSnapshot, EngineMailLink, EngineSnapshot, InterfaceSnapshot, Link, TagSnapshot, WorkstreamSnapshot,
 };

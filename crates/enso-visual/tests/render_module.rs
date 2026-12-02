@@ -39,7 +39,7 @@ fn project(modules: &[(&str, &str)]) -> Project {
             settings: Settings::new(toml::from_str(settings).unwrap()),
         })
         .collect();
-    let config = EngineConfig { modules, vscode: None, update_rate: 100.0 };
+    let config = EngineConfig { modules, vscode: None, update_rate: 100.0, workers: None };
     Project::in_memory(std::env::temp_dir(), "test", config)
 }
 

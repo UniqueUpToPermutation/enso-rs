@@ -176,7 +176,7 @@ pub(crate) struct PortEntry {
     pub merge_fn: Option<MergeFn>,
     /// An output's initial value, or an input's default. Moved into the
     /// workstream's storage when compiled. `None` for mailboxes.
-    pub value: Option<Box<dyn Any + Send>>,
+    pub value: Option<crate::graph::Value>,
     /// For mailbox ends.
     pub mail: Option<MailFns>,
     pub delivery: Delivery,
@@ -554,7 +554,7 @@ impl Registrar<'_> {
 
     /// An input that accepts one link. `default` is its value while
     /// unconnected: an unconnected input is a knob.
-    pub fn input<T: Send + 'static>(&mut self, spec: impl Into<Spec>, default: T) -> In<T> {
+    pub fn input<T: Send + Sync + 'static>(&mut self, spec: impl Into<Spec>, default: T) -> In<T> {
         let entry = PortEntry { value: Some(Box::new(default)), ..PortEntry::new::<T>(InterfaceKind::In) };
         In::new(self.add(spec.into(), entry), self.build.tree)
     }
@@ -578,7 +578,7 @@ impl Registrar<'_> {
     }
 
     /// An output, holding `initial` until the block first writes it.
-    pub fn output<T: Send + 'static>(&mut self, spec: impl Into<Spec>, initial: T) -> Out<T> {
+    pub fn output<T: Send + Sync + 'static>(&mut self, spec: impl Into<Spec>, initial: T) -> Out<T> {
         let entry = PortEntry { value: Some(Box::new(initial)), ..PortEntry::new::<T>(InterfaceKind::Out) };
         Out::new(self.add(spec.into(), entry), self.build.tree)
     }

@@ -71,6 +71,9 @@ pub struct EngineConfig {
     pub vscode: Option<String>,
     /// How often the host thread runs module updates, in Hz.
     pub update_rate: f64,
+    /// Threads in the pool that runs every workstream's Work phase
+    /// (`None`: one per core, less one).
+    pub workers: Option<usize>,
 }
 
 /// One module instance to create.
@@ -132,11 +135,12 @@ struct EngineFile {
 struct EngineSection {
     modules: Vec<String>,
     update_rate: f64,
+    workers: Option<usize>,
 }
 
 impl Default for EngineSection {
     fn default() -> Self {
-        Self { modules: Vec::new(), update_rate: 30.0 }
+        Self { modules: Vec::new(), update_rate: 30.0, workers: None }
     }
 }
 
@@ -210,6 +214,9 @@ impl EngineConfig {
         if !(file.engine.update_rate.is_finite() && file.engine.update_rate > 0.0) {
             return Err(format!("engine.update_rate must be a positive number, not {}", file.engine.update_rate));
         }
+        if file.engine.workers == Some(0) {
+            return Err("engine.workers must be at least 1 (leave it out for one per core, less one)".to_owned());
+        }
         let mut modules = Vec::new();
         for name in &file.engine.modules {
             if modules.iter().any(|m: &ModuleConfig| &m.name == name) {
@@ -231,7 +238,7 @@ impl EngineConfig {
             Some("" | "off") => None,
             Some(address) => Some(address.to_owned()),
         };
-        Ok(Self { modules, vscode, update_rate: file.engine.update_rate })
+        Ok(Self { modules, vscode, update_rate: file.engine.update_rate, workers: file.engine.workers })
     }
 }
 
@@ -281,5 +288,14 @@ mod tests {
         assert!(EngineConfig::parse("[engine]\nupdate_rate = 0").unwrap_err().contains("positive"));
         assert_eq!(EngineConfig::parse("[vscode]\naddress = \"off\"").unwrap().vscode, None);
         assert!(EngineConfig::parse("").unwrap().modules.is_empty());
+        assert!(EngineConfig::parse("[engine]
+workers = 0").unwrap_err().contains("at least 1"));
+    }
+
+    #[test]
+    fn workers_default_to_automatic() {
+        assert_eq!(EngineConfig::parse("").unwrap().workers, None);
+        assert_eq!(EngineConfig::parse("[engine]
+workers = 3").unwrap().workers, Some(3));
     }
 }
