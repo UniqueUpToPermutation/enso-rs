@@ -22,8 +22,9 @@ use crate::{
     Outbox, PortHandle, PortValue, Spec, Tag,
     graph::Layout,
     ids::TagRef,
+    late::{AnyPort, LateScope, Mark, Marked, PortType, Unlinked},
     mail::{MailFns, mail_fns},
-    merge::{ClearFn, MergeFn, clear_erased, merge_erased},
+    merge::{ClearFn, DrainFn, MergeFn, clear_erased, drain_erased, merge_erased},
 };
 
 /// What an interface is: a port (same-step data flow) or a mailbox end
@@ -102,6 +103,8 @@ pub enum LinkError {
     Unregistered,
     #[error("a handle belongs to a different block tree")]
     ForeignHandle,
+    #[error("connect_late is only for late blocks, in register_late")]
+    NotLate,
 }
 
 /// Build failures. Paths in messages are display labels.
@@ -174,6 +177,9 @@ pub(crate) struct PortEntry {
     /// For merging inputs.
     pub clear: Option<ClearFn>,
     pub merge_fn: Option<MergeFn>,
+    pub drain_fn: Option<DrainFn>,
+    /// What its value type says about itself to late blocks.
+    pub mark: Option<Mark>,
     /// An output's initial value, or an input's default. Moved into the
     /// workstream's storage when compiled. `None` for mailboxes.
     pub value: Option<crate::graph::Value>,
@@ -207,6 +213,10 @@ pub(crate) struct Build {
     pub unresolved: Vec<u32>,
     /// The Begin, Work and End blocks, if the root is `Phased`.
     pub phases: Option<[u32; 3]>,
+    /// Late blocks (registered last) and where they look, in registration order.
+    late: Vec<(u32, LateScope)>,
+    /// A late block is registering (it may `connect_late`).
+    in_late: bool,
     pub errors: Vec<BuildError>,
     /// Indices from the previous build, by identity.
     previous_blocks: HashMap<BlockId, u32>,
@@ -234,6 +244,8 @@ impl Build {
             tag_links: Vec::new(),
             unresolved: Vec::new(),
             phases: None,
+            late: Vec::new(),
+            in_late: false,
             errors: Vec::new(),
             previous_blocks: previous.map(|p| p.block_index.clone()).unwrap_or_default(),
             previous_ports: previous.map(|p| p.port_index.clone()).unwrap_or_default(),
@@ -285,7 +297,84 @@ impl Build {
             }
         }
         build.resolve_tags()?;
+        build.register_late()?;
         Ok(build)
+    }
+
+    /// Late blocks, last (see [`crate::late`]): each gets the interfaces in
+    /// its scope that are still unlinked and marked, declares its ports,
+    /// links itself to them, and loads. Then dictionaries are rebuilt (late
+    /// ports float up like any), and requests a late block answered are no
+    /// longer unresolved.
+    fn register_late(&mut self) -> Result<(), BuildError> {
+        let late = std::mem::take(&mut self.late);
+        if late.is_empty() {
+            return Ok(());
+        }
+        let late_blocks: Vec<u32> = late.iter().map(|&(b, _)| b).collect();
+        for &(index, scope) in &late {
+            let scope_root = match (scope, self.phases) {
+                (LateScope::Work, Some([_, work, _])) => work,
+                (LateScope::Work, None) => {
+                    return Err(BuildError::Register {
+                        path: self.block(index).path.clone(),
+                        message: "a late block looking in the Work phase needs a phased root (Phased)".to_owned(),
+                    });
+                }
+                (LateScope::Tree, _) => self.order[0],
+            };
+            // In registration order, so what a late block makes is the same
+            // on every build.
+            let scope = self.subtree(scope_root);
+            let found: Vec<Unlinked> = self
+                .order
+                .iter()
+                .copied()
+                .filter(|b| scope.contains(b) && !late_blocks.contains(b))
+                .flat_map(|b| self.block(b).ports.clone())
+                .filter(|&p| !self.is_linked(p))
+                .filter_map(|p| {
+                    let port = self.port(p);
+                    Some(Unlinked {
+                        port: AnyPort { index: p, tree: self.tree },
+                        kind: port.kind,
+                        type_id: port.type_id,
+                        type_name: port.type_name,
+                        mark: port.mark.clone()?,
+                        path: self.port_path(p),
+                    })
+                })
+                .collect();
+
+            let mut block = self.block_mut(index).block.take().expect("present");
+            self.in_late = true;
+            block.register_late(&mut Registrar { build: self, block: index }, &found);
+            self.in_late = false;
+            let (path, id) = (self.block(index).path.clone(), self.block(index).id);
+            let loaded = block.load(&mut LoadContext { path: &path, id });
+            self.block_mut(index).block = Some(block);
+            loaded.map_err(|source| BuildError::Load { path, source })?;
+            self.check()?;
+        }
+        for i in (0..self.order.len()).rev() {
+            let index = self.order[i];
+            self.make_dictionary(index);
+        }
+        self.check()?;
+        let answered: Vec<u32> = self.unresolved.iter().copied().filter(|&p| self.is_linked(p)).collect();
+        self.unresolved.retain(|p| !answered.contains(p));
+        Ok(())
+    }
+
+    /// `block` and every block below it.
+    fn subtree(&self, block: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut stack = vec![block];
+        while let Some(b) = stack.pop() {
+            out.push(b);
+            stack.extend(self.block(b).children.iter().copied());
+        }
+        out
     }
 
     /// Link every interface that requests a tag and is still unlinked to
@@ -382,17 +471,23 @@ impl Build {
     /// Link `from` → `to` on behalf of `block`, checking kinds, visibility,
     /// types and merge modes.
     fn link(&mut self, block: u32, from: u32, to: u32) -> Result<(), LinkError> {
+        for port in [from, to] {
+            if !self.visible(block, port) {
+                return Err(LinkError::NotVisible(self.port_path(port)));
+            }
+        }
+        self.link_anywhere(from, to)
+    }
+
+    /// Link `from` → `to`, checking kinds, types and merge modes but not
+    /// visibility (late blocks reach into the whole tree).
+    fn link_anywhere(&mut self, from: u32, to: u32) -> Result<(), LinkError> {
         let (f, t) = (self.port(from), self.port(to));
         let mail = match (f.kind, t.kind) {
             (InterfaceKind::Out, InterfaceKind::In) => false,
             (InterfaceKind::Outbox, InterfaceKind::Inbox) => true,
             _ => return Err(LinkError::WrongDirection(self.port_path(from), self.port_path(to))),
         };
-        for port in [from, to] {
-            if !self.visible(block, port) {
-                return Err(LinkError::NotVisible(self.port_path(port)));
-            }
-        }
         if f.type_id != t.type_id {
             return Err(LinkError::TypeMismatch {
                 from: self.port_path(from),
@@ -572,6 +667,7 @@ impl Registrar<'_> {
             merge: mode,
             clear: Some(clear_erased::<T> as ClearFn),
             merge_fn: Some(merge_erased::<T> as MergeFn),
+            drain_fn: Some(drain_erased::<T> as DrainFn),
             ..PortEntry::new::<T>(InterfaceKind::In)
         };
         In::new(self.add(spec, entry), self.build.tree)
@@ -716,6 +812,92 @@ impl Registrar<'_> {
         }
     }
 
+    /// Add `block` as a **late** child (see [`crate::late`]): it registers
+    /// like any child now, and again, with
+    /// [`Block::register_late`](crate::Block::register_late), once the rest
+    /// of the tree has linked and resolved its tags, to declare ports for
+    /// the unlinked, marked interfaces in `scope`.
+    pub fn late_child<B: Block>(&mut self, spec: impl Into<Spec>, block: B, scope: LateScope) -> Child<B> {
+        let child = self.child(spec, block);
+        self.build.late.push((child.index, scope));
+        child
+    }
+
+    /// An output whose type is only known at run time (a late block's):
+    /// starts as the type's default.
+    pub fn output_of(&mut self, spec: impl Into<Spec>, ty: &PortType) -> AnyPort {
+        let entry = PortEntry {
+            value: Some((ty.make)()),
+            type_id: ty.type_id,
+            type_name: ty.type_name,
+            ..PortEntry::new::<()>(InterfaceKind::Out)
+        };
+        AnyPort { index: self.add(spec.into(), entry), tree: self.build.tree }
+    }
+
+    /// An input whose type is only known at run time, merging its links
+    /// with `mode` (`Single`, or a mode the type supports: see
+    /// [`PortType::merging`]).
+    pub fn input_of(&mut self, spec: impl Into<Spec>, ty: &PortType, mode: MergeMode) -> AnyPort {
+        let spec = spec.into();
+        let mut entry = PortEntry {
+            value: Some((ty.make)()),
+            type_id: ty.type_id,
+            type_name: ty.type_name,
+            ..PortEntry::new::<()>(InterfaceKind::In)
+        };
+        if mode != MergeMode::Single {
+            match ty.merging {
+                Some((supports, clear, merge, drain)) if supports(mode) => {
+                    entry = PortEntry {
+                        merge: mode,
+                        clear: Some(clear),
+                        merge_fn: Some(merge),
+                        drain_fn: Some(drain),
+                        ..entry
+                    };
+                }
+                _ => self.error(format!("input {:?}: {} doesn't support {mode:?}", spec.label, ty.type_name)),
+            }
+        }
+        AnyPort { index: self.add(spec, entry), tree: self.build.tree }
+    }
+
+    /// Link `from` → `to` (output → input, outbox → inbox) anywhere in the
+    /// tree, ignoring who sees what: only for a late block, in
+    /// [`Block::register_late`](crate::Block::register_late). Shown as
+    /// hidden wiring, like links made by tags.
+    pub fn connect_late(&mut self, from: impl PortHandle, to: impl PortHandle) -> Result<(), LinkError> {
+        if !self.build.in_late {
+            return Err(LinkError::NotLate);
+        }
+        let (from, to) = (from.port_index(), to.port_index());
+        for port in [from, to] {
+            if self.build.ports.get(port as usize).is_none_or(Option::is_none) {
+                return Err(LinkError::Unregistered);
+            }
+        }
+        self.build.link_anywhere(from, to)?;
+        self.build.tag_links.push((from, to));
+        Ok(())
+    }
+
+    /// Say what `port`'s value type tells late blocks ([`Marked`]).
+    /// `#[derive(Ports)]` does this for every port and mailbox.
+    pub fn mark<H: PortHandle + PortValue>(&mut self, port: H)
+    where
+        H::Value: Marked,
+    {
+        self.set_mark(port, Some(<H::Value as Marked>::mark()));
+    }
+
+    #[doc(hidden)]
+    pub fn set_mark(&mut self, port: impl PortHandle, mark: Option<Mark>) {
+        if let Some(Some(entry)) = self.build.ports.get_mut(port.port_index() as usize) {
+            entry.mark = mark;
+        }
+    }
+
     /// Mark `blocks` (this root's children) as the workstream's Begin, Work
     /// and End phases. Only `Phased` does this.
     pub(crate) fn mark_phases(&mut self, blocks: [u32; 3]) {
@@ -799,6 +981,8 @@ impl PortEntry {
             merge: MergeMode::Single,
             clear: None,
             merge_fn: None,
+            drain_fn: None,
+            mark: None,
             value: None,
             mail: None,
             delivery: Delivery::default(),

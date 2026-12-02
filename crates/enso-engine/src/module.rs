@@ -150,6 +150,26 @@ impl<'a> Configure<'a> {
         self.add_workstream(label, workstream, Schedule::Thread)
     }
 
+    /// Like [`add_paced`](Self::add_paced), **with an ECS**
+    /// (docs/design/ecs.md): ECS load runs at the end of Begin and ECS
+    /// store at the start of End, so query and store pins left unlinked in
+    /// `work` reach the world. Returns the world too, to set up (spawn the
+    /// first entities). A workstream built by hand gets one with
+    /// `enso_ecs::phased`.
+    pub fn add_paced_with_ecs<W: Block>(
+        &mut self,
+        label: &str,
+        work: W,
+        rate: f64,
+    ) -> Result<(WorkstreamId, enso_ecs::Ecs), ModuleError> {
+        let every = crate::Every::new(rate, self.context.clock)
+            .map_err(|err| -> ModuleError { format!("workstream {label:?}: {err}").into() })?;
+        let ecs = enso_ecs::Ecs::new();
+        let workstream = Workstream::build(enso_ecs::phased(&ecs, every, work, Repeat::default()))?;
+        Ok((self.add_workstream(label, workstream, Schedule::Thread)?, ecs))
+    }
+
+
     /// Add `block` to the **startup** workstream: it runs once, on the
     /// program's entry thread, after every module is configured and
     /// started and before any workstream thread starts. Every module's

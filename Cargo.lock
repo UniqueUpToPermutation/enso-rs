@@ -1346,12 +1346,21 @@ name = "enso-core"
 version = "0.1.0"
 
 [[package]]
+name = "enso-ecs"
+version = "0.1.0"
+dependencies = [
+ "atomic_refcell",
+ "enso-block",
+]
+
+[[package]]
 name = "enso-engine"
 version = "0.1.0"
 dependencies = [
  "enso-audio",
  "enso-block",
  "enso-core",
+ "enso-ecs",
  "enso-io",
  "enso-sim",
  "enso-visual",

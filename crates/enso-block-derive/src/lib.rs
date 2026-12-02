@@ -145,7 +145,19 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 }
             }
         });
-        quote! { #register #private #take #provides #requests #describe }
+        // What the value type tells late blocks (`enso_block::late`), the
+        // same way: `Marked` if implemented, else nothing.
+        let mark = (!matches!(port.kind, Kind::Child { .. })).then(|| {
+            quote_spanned! {*span=>
+                {
+                    #[allow(unused_imports)]
+                    use ::enso_block::late::{ViaMarked as _, ViaUnmarked as _};
+                    let mark = (&&::enso_block::late::mark_port(&self.#ident)).port_mark();
+                    r.set_mark(self.#ident, mark);
+                }
+            }
+        });
+        quote! { #register #private #take #provides #requests #describe #mark }
     });
 
     // On a rebuild, `#[state]` fields move over from the running instance.
@@ -221,8 +233,8 @@ fn parse_field(field: &Field) -> syn::Result<Option<PortField>> {
                     (w, "requests") if w != "child" => requests = Some(meta.value()?.parse::<Expr>()?),
                     ("input", "merge") => {
                         let mode: Ident = meta.value()?.parse()?;
-                        if !["Single", "Append", "Sum"].contains(&mode.to_string().as_str()) {
-                            return Err(meta.error("merge must be Single, Append or Sum"));
+                        if !["Single", "Append", "Sum", "Drain"].contains(&mode.to_string().as_str()) {
+                            return Err(meta.error("merge must be Single, Append, Sum or Drain"));
                         }
                         merge = Some(mode);
                     }

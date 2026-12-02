@@ -1,0 +1,210 @@
+//! Stores: staged changes, the values of store pins (`Out<Store<T>>`,
+//! `Out<Spawn>`, `Out<Despawn>`).
+
+use std::{any::Any, collections::HashMap, sync::Arc};
+
+use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
+
+use crate::{Component, Entity, World};
+
+/// Staged writes of component `T`, applied by ECS store at the end of the
+/// step: [`set`](Self::set) adds or replaces, [`remove`](Self::remove)
+/// takes it away. Blocks write it each step; ECS store empties it (it
+/// drains every writer), so it starts each step empty.
+pub struct Store<T> {
+    writes: Vec<(Entity, Option<T>)>,
+}
+
+impl<T> Default for Store<T> {
+    fn default() -> Self {
+        Self { writes: Vec::new() }
+    }
+}
+
+impl<T: Component> Store<T> {
+    /// Give `entity` this `T` (added, or replacing its value). `entity` may
+    /// be a placeholder spawned this step.
+    pub fn set(&mut self, entity: Entity, value: T) {
+        self.writes.push((entity, Some(value)));
+    }
+
+    /// Take `entity`'s `T` away.
+    pub fn remove(&mut self, entity: Entity) {
+        self.writes.push((entity, None));
+    }
+
+    /// Writes staged so far this step.
+    pub fn len(&self) -> usize {
+        self.writes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+}
+
+/// New entities, staged: [`spawn`](Self::spawn) returns a placeholder to
+/// use in stores this step; ECS store makes the real entities first, before
+/// any write.
+#[derive(Default)]
+pub struct Spawn {
+    spawned: Vec<Entity>,
+}
+
+impl Spawn {
+    /// A new entity (a placeholder until the end of the step).
+    pub fn spawn(&mut self) -> Entity {
+        let entity = Entity::placeholder();
+        self.spawned.push(entity);
+        entity
+    }
+
+    pub fn len(&self) -> usize {
+        self.spawned.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spawned.is_empty()
+    }
+}
+
+/// Entities to remove, staged. Applied last, so other changes to them this
+/// step are dropped.
+#[derive(Default)]
+pub struct Despawn {
+    entities: Vec<Entity>,
+}
+
+impl Despawn {
+    pub fn despawn(&mut self, entity: Entity) {
+        self.entities.push(entity);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+}
+
+// ---- merging: ECS store drains every writer -----------------------------------------
+
+/// Only `Single` and `Drain`: changes are taken, never copied.
+macro_rules! drained {
+    ($t:ty, $field:ident $(, $bound:ident)?) => {
+        impl$(<T: $bound>)? Merge for $t {
+            fn supports(mode: MergeMode) -> bool {
+                matches!(mode, MergeMode::Single | MergeMode::Drain)
+            }
+            fn clear(&mut self) {
+                self.$field.clear();
+            }
+            /// Never called: copying isn't supported (see `supports`).
+            fn merge(&mut self, _other: &Self, _mode: MergeMode) {}
+            fn drain(&mut self, other: &mut Self) {
+                self.$field.append(&mut other.$field);
+            }
+        }
+    };
+}
+drained!(Store<T>, writes, Component);
+drained!(Spawn, spawned);
+drained!(Despawn, entities);
+
+// ---- applying (ECS store) -----------------------------------------------------------
+
+/// The kind of [`Mark`] store pins carry.
+pub(crate) struct StoreKind;
+
+/// When a store applies, within ECS store's turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Stage {
+    Spawn,
+    Write,
+    Despawn,
+}
+
+/// Applies a store pin's (drained) buffer to the world, emptying it.
+pub(crate) type ApplyFn = fn(&mut dyn Any, &mut World, &mut Resolve);
+
+/// What a store pin's mark carries.
+pub(crate) struct StoreInfo {
+    pub port: PortType,
+    pub stage: Stage,
+    pub apply: ApplyFn,
+}
+
+/// This step's placeholders and the real entities they became.
+#[derive(Default)]
+pub(crate) struct Resolve(HashMap<Entity, Entity>);
+
+impl Resolve {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The entity a write is for (`None`: a placeholder not spawned this
+    /// step).
+    fn real(&self, entity: Entity) -> Option<Entity> {
+        if entity.is_placeholder() { self.0.get(&entity).copied() } else { Some(entity) }
+    }
+}
+
+fn apply_store<T: Component>(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
+    let Some(store) = buffer.downcast_mut::<Store<T>>() else { return };
+    for (entity, value) in store.writes.drain(..) {
+        let applied = match (resolve.real(entity), value) {
+            (Some(entity), Some(value)) => world.insert(entity, value),
+            (Some(entity), None) => {
+                world.remove::<T>(entity);
+                world.contains(entity)
+            }
+            (None, _) => false,
+        };
+        if !applied {
+            world.count_dropped();
+        }
+    }
+}
+
+fn apply_spawn(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
+    let Some(spawn) = buffer.downcast_mut::<Spawn>() else { return };
+    for placeholder in spawn.spawned.drain(..) {
+        let entity = world.spawn();
+        resolve.0.insert(placeholder, entity);
+    }
+}
+
+fn apply_despawn(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
+    let Some(despawn) = buffer.downcast_mut::<Despawn>() else { return };
+    for entity in despawn.entities.drain(..) {
+        let gone = resolve.real(entity).is_some_and(|entity| world.despawn(entity));
+        if !gone {
+            world.count_dropped();
+        }
+    }
+}
+
+fn mark(port: PortType, stage: Stage, apply: ApplyFn) -> Mark {
+    Mark { kind: std::any::TypeId::of::<StoreKind>(), info: Arc::new(StoreInfo { port, stage, apply }) }
+}
+
+impl<T: Component> Marked for Store<T> {
+    fn mark() -> Mark {
+        mark(PortType::merging::<Store<T>>(), Stage::Write, apply_store::<T>)
+    }
+}
+
+impl Marked for Spawn {
+    fn mark() -> Mark {
+        mark(PortType::merging::<Spawn>(), Stage::Spawn, apply_spawn)
+    }
+}
+
+impl Marked for Despawn {
+    fn mark() -> Mark {
+        mark(PortType::merging::<Despawn>(), Stage::Despawn, apply_despawn)
+    }
+}

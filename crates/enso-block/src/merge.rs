@@ -17,6 +17,12 @@ pub enum MergeMode {
     Append,
     /// Add the signals together.
     Sum,
+    /// Like `Append`, but **take** each source's content instead of
+    /// copying it: every source is left empty (its capacity kept), so a
+    /// writer starts each step with an empty buffer (the ECS's staged
+    /// writes). Its sources may have no other reader (checked when built),
+    /// since they find their value gone.
+    Drain,
 }
 
 /// Port types that can merge several sources into one input.
@@ -31,6 +37,12 @@ pub trait Merge: Send + Sync + 'static {
     fn clear(&mut self);
     /// Merge `other` in.
     fn merge(&mut self, other: &Self, mode: MergeMode);
+    /// Take `other`'s content ([`MergeMode::Drain`]), leaving it empty
+    /// (cleared, so its capacity stays). By default: append, then clear.
+    fn drain(&mut self, other: &mut Self) {
+        self.merge(other, MergeMode::Append);
+        other.clear();
+    }
 }
 
 macro_rules! summable {
@@ -51,10 +63,13 @@ macro_rules! summable {
 summable!(f32, f64, i32, i64);
 
 /// Plain lists append in link order. (Allocates if the input's capacity
-/// runs out; give its default value room.)
+/// runs out; give its default value room.) Draining moves the items.
 impl<T: Clone + Send + Sync + 'static> Merge for Vec<T> {
     fn supports(mode: MergeMode) -> bool {
-        matches!(mode, MergeMode::Single | MergeMode::Append)
+        matches!(mode, MergeMode::Single | MergeMode::Append | MergeMode::Drain)
+    }
+    fn drain(&mut self, other: &mut Self) {
+        self.append(other);
     }
     fn clear(&mut self) {
         Vec::clear(self);
@@ -150,6 +165,7 @@ impl<T: Stamped + Clone + Send + Sync + 'static> Merge for Events<T> {
 
 pub(crate) type ClearFn = fn(&mut dyn Any);
 pub(crate) type MergeFn = fn(&mut dyn Any, &dyn Any, MergeMode);
+pub(crate) type DrainFn = fn(&mut dyn Any, &mut dyn Any);
 
 pub(crate) fn clear_erased<T: Merge>(value: &mut dyn Any) {
     if let Some(value) = value.downcast_mut::<T>() {
@@ -160,5 +176,11 @@ pub(crate) fn clear_erased<T: Merge>(value: &mut dyn Any) {
 pub(crate) fn merge_erased<T: Merge>(into: &mut dyn Any, from: &dyn Any, mode: MergeMode) {
     if let (Some(into), Some(from)) = (into.downcast_mut::<T>(), from.downcast_ref::<T>()) {
         into.merge(from, mode);
+    }
+}
+
+pub(crate) fn drain_erased<T: Merge>(into: &mut dyn Any, from: &mut dyn Any) {
+    if let (Some(into), Some(from)) = (into.downcast_mut::<T>(), from.downcast_mut::<T>()) {
+        into.drain(from);
     }
 }

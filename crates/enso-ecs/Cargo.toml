@@ -1,0 +1,14 @@
+[package]
+name = "enso-ecs"
+description = "enso's ECS: entities, sparse-set components, queries and stores, run by a workstream's ECS load and ECS store blocks."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# ECS load and store are blocks built last (enso_block::late); queries and
+# stores are ports.
+enso-block.workspace = true
+# The world, shared by ECS load (reading, from any pool thread) and ECS
+# store (writing, at End): a checked borrow, no locks.
+atomic_refcell.workspace = true

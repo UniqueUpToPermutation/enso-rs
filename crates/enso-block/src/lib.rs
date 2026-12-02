@@ -57,6 +57,7 @@ mod control;
 mod engine;
 mod graph;
 mod ids;
+pub mod late;
 mod mail;
 mod merge;
 mod phases;
@@ -84,6 +85,7 @@ pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadCon
 pub use merge::{Events, Merge, MergeMode, Stamped};
 pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
 pub use pool::WorkPool;
+pub use late::{AnyPort, LateScope, Mark, Marked, PortType, Unlinked};
 /// What [`Io::read`]/[`Io::write`] and [`Workstream::read`] return: like
 /// `std::cell::Ref`/`RefMut`, usable from any thread of a [`WorkPool`].
 pub use atomic_refcell::{AtomicRef, AtomicRefMut};

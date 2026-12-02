@@ -60,6 +60,18 @@ pub trait Block: Ports + Any + Send {
         let _ = previous;
     }
 
+    /// A **late** block's second registration (see [`crate::late`]):
+    /// after the rest of the tree has linked and resolved its tags, with
+    /// the interfaces in its scope that are still unlinked and marked.
+    /// Declare ports for them ([`Registrar::output_of`],
+    /// [`Registrar::input_of`]) and link them
+    /// ([`Registrar::connect_late`]). Only ports: children added here are
+    /// never loaded or linked. Only called for blocks added with
+    /// [`Registrar::late_child`].
+    fn register_late(&mut self, r: &mut Registrar<'_>, unlinked: &[crate::Unlinked]) {
+        let _ = (r, unlinked);
+    }
+
     /// The core routine: read inputs, write outputs. Runs once per step,
     /// after every block it depends on. Follow the rules of the thread
     /// it runs on (the audio thread: no allocation, locks or I/O).

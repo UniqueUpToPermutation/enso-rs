@@ -483,7 +483,7 @@ order: decision 6.)
 
 Decision 11: blocks encode the simulation side of the ECS. **The ECS's
 own design (any workstream may have one; ECS load and ECS store blocks):
-[ecs.md](ecs.md)** (draft).
+[ecs.md](ecs.md)** (first slice built).
 
 ```
  sim step:   read ECS (snapshot) ──▶ blocks compute ──▶ staged changes ──▶ merge into ECS at end of step
@@ -648,7 +648,9 @@ No blocking questions remain for a first implementation. Deferred:
    back after drawing (decision 27).
    ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Work/End, n
    worlds circulating, `Io::take` (decision 32); Work is empty.
-   Next: the ECS, filling the world in Work.
+   ✅ The ECS (`enso-ecs`, 2026-12-01; design: [ecs.md](ecs.md)): any
+   workstream's, through ECS load/store blocks built last.
+   Next: ECS blocks in the sim's Work, and extracting the `RenderWorld`.
 5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
    the derive and `Registrar`, resolution after `link` (nearest
    enclosing provider, warnings, ambiguity errors), engine-scope mailbox

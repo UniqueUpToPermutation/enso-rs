@@ -1,0 +1,115 @@
+//! enso's ECS (design: `docs/design/ecs.md`).
+//!
+//! Any workstream may have one. Its blocks reach it through **ports**:
+//!
+//! - an input `In<Query<Q>>` reads the entities matching `Q`, as the world
+//!   was at the start of the step (`Q`: a tuple of component types, each
+//!   required, or `Option<T>`, `With<T>`, `Without<T>`);
+//! - an output `Out<Store<T>>` stages writes of component `T` (set or
+//!   remove), `Out<Spawn>` new entities, `Out<Despawn>` removals: applied
+//!   at the end of the step, the later writer winning.
+//!
+//! Nothing is linked by hand. Two blocks built last do it (`enso_block::late`):
+//! **ECS load** (at the end of Begin) gets one output per query type left
+//! unlinked in the Work phase, and refreshes them each step; **ECS store**
+//! (at the start of End) gets one input per store type, draining every
+//! writer, and applies them: spawns, then sets and removes, then despawns.
+//! [`phased`] builds a workstream root with both.
+//!
+//! ```
+//! use enso_block::{Block, In, Io, Out, Ports, Workstream, Nothing};
+//! use enso_ecs::{Component, Ecs, Query, Store};
+//!
+//! #[derive(Debug, Clone, Copy, PartialEq)]
+//! struct Position(f32);
+//! impl Component for Position {}
+//! #[derive(Debug, Clone, Copy, PartialEq)]
+//! struct Velocity(f32);
+//! impl Component for Velocity {}
+//!
+//! #[derive(Ports, Default)]
+//! struct Move {
+//!     #[input]
+//!     movers: In<Query<(Position, Velocity)>>,
+//!     #[output]
+//!     moved: Out<Store<Position>>,
+//! }
+//! impl Block for Move {
+//!     fn process(&mut self, io: &Io) {
+//!         let movers = io.read(self.movers);
+//!         let mut moved = io.write(self.moved);
+//!         for (entity, (position, velocity)) in movers.view().iter() {
+//!             moved.set(entity, Position(position.0 + velocity.0));
+//!         }
+//!     }
+//! }
+//!
+//! let ecs = Ecs::new();
+//! let thing = {
+//!     let mut world = ecs.world_mut();
+//!     let thing = world.spawn();
+//!     world.insert(thing, Position(0.0));
+//!     world.insert(thing, Velocity(2.0));
+//!     thing
+//! };
+//! let mut ws = Workstream::build(enso_ecs::phased(&ecs, Nothing, Move::default(), Nothing)).unwrap();
+//! ws.step();
+//! ws.step();
+//! assert_eq!(ecs.world().get::<Position>(thing), Some(&Position(4.0)));
+//! ```
+
+mod blocks;
+mod entity;
+mod query;
+mod storage;
+mod store;
+mod world;
+
+pub use blocks::{EcsBegin, EcsEnd, EcsLoad, EcsStore, phased};
+pub use entity::Entity;
+pub use query::{Query, QueryData, QueryView, Term, With, Without};
+pub use storage::SparseSet;
+pub use store::{Despawn, Spawn, Store};
+pub use world::World;
+
+use std::sync::Arc;
+
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+
+/// A component: any `Send + Sync + 'static` Rust type, marked with
+/// `impl Component for MyType {}` (the marker is what lets a query say
+/// `Option<T>` or `With<T>` next to plain types).
+pub trait Component: Send + Sync + 'static {}
+
+/// One workstream's ECS: its [`World`], shared by its ECS load (reading,
+/// from any pool thread) and ECS store (writing, at End, when nothing else
+/// runs). Cheap to clone (shared).
+#[derive(Clone, Default)]
+pub struct Ecs(Arc<AtomicRefCell<World>>);
+
+impl Ecs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Read the world. Panics if it's being written (only ECS store writes
+    /// it, at End; between steps, nothing does).
+    pub fn world(&self) -> AtomicRef<'_, World> {
+        self.0.borrow()
+    }
+
+    /// Change the world directly: for setting it up before the workstream
+    /// runs, or between steps. Blocks stage their changes instead.
+    pub fn world_mut(&self) -> AtomicRefMut<'_, World> {
+        self.0.borrow_mut()
+    }
+}
+
+impl std::fmt::Debug for Ecs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.try_borrow() {
+            Ok(world) => f.debug_struct("Ecs").field("entities", &world.len()).finish(),
+            Err(_) => f.write_str("Ecs { <being written> }"),
+        }
+    }
+}

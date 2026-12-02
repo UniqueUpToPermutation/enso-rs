@@ -508,7 +508,11 @@ impl Shared<'_> {
             let mut into = self.slots[merge.into].borrow_mut();
             (merge.clear)(&mut **into);
             for &source in &merge.sources {
-                (merge.merge)(&mut **into, &**self.slots[source].borrow(), merge.mode);
+                if merge.mode == crate::MergeMode::Drain {
+                    (merge.drain)(&mut **into, &mut **self.slots[source].borrow_mut());
+                } else {
+                    (merge.merge)(&mut **into, &**self.slots[source].borrow(), merge.mode);
+                }
             }
         }
     }
@@ -648,6 +652,20 @@ impl Io<'_> {
     pub fn write<T: 'static>(&self, output: Out<T>) -> AtomicRefMut<'_, T> {
         let slot = &self.slots[self.port_slot[self.own(output.index)] as usize];
         AtomicRefMut::map(slot.borrow_mut(), |v| (**v).downcast_mut::<T>().expect("port type"))
+    }
+
+    /// Read a port declared by type ID ([`crate::AnyPort`]: a late
+    /// block's), as `dyn Any` (downcast it, or hand it to type-erased code
+    /// that knows its type).
+    pub fn read_any(&self, port: crate::AnyPort) -> AtomicRef<'_, dyn Any + Send + Sync> {
+        let slot = &self.slots[self.port_slot[self.own(port.index)] as usize];
+        AtomicRef::map(slot.borrow(), |v| &**v)
+    }
+
+    /// Write a port declared by type ID (see [`read_any`](Self::read_any)).
+    pub fn write_any(&self, port: crate::AnyPort) -> AtomicRefMut<'_, dyn Any + Send + Sync> {
+        let slot = &self.slots[self.port_slot[self.own(port.index)] as usize];
+        AtomicRefMut::map(slot.borrow_mut(), |v| &mut **v)
     }
 
     /// Move an input's value out, leaving `T::default()` behind: for

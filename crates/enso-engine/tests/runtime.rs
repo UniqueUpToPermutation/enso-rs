@@ -122,6 +122,35 @@ fn without_workstream_threads_there_is_no_pool() {
     assert!(runtime.pool().is_none());
 }
 
+/// Asks for an ECS in code: a paced workstream with one, and a first
+/// entity in its world.
+struct EcsModule;
+
+impl Module for EcsModule {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        let (_, ecs) = cx.add_paced_with_ecs(cx.name(), Ticker::default(), 100.0)?;
+        ecs.world_mut().spawn();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_module_can_ask_for_an_ecs_in_code() {
+    let mut registry = registry(&Listener::default());
+    registry.add("with_ecs", |_| Ok(Box::new(EcsModule)));
+    let runtime = Runtime::start(project(&[("world", "with_ecs", ""), ("clock", "ticker", "")]), &registry);
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    let snapshot = runtime.engine().lock().unwrap().snapshot();
+    let paths = |label: &str| -> Vec<String> {
+        let ws = snapshot.workstreams.iter().find(|w| w.label == label).expect("the workstream");
+        ws.blocks.iter().map(|b| b.path.clone()).collect()
+    };
+    let with = paths("world");
+    assert!(with.iter().any(|p| p == "begin/ecs load") && with.iter().any(|p| p == "end/ecs store"), "{with:?}");
+    let without = paths("clock");
+    assert!(!without.iter().any(|p| p.contains("ecs")), "{without:?}");
+}
+
 #[test]
 fn any_failure_skips_the_main_loop() {
     let listener = Listener::default();

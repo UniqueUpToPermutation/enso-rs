@@ -67,6 +67,7 @@ fn merge(mode: MergeMode) -> &'static str {
     match mode {
         MergeMode::Single => "single",
         MergeMode::Append => "append",
+        MergeMode::Drain => "drain",
         MergeMode::Sum => "sum",
     }
 }

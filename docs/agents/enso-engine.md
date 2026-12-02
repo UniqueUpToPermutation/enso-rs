@@ -37,6 +37,10 @@ runtime and its threads, the project template.
   - `shut_down()` (also `Host::shut_down`, `Drop`): halt + join threads,
     step the shutdown workstream, `stop` modules in reverse. Once.
   - `Stage`: `Ready` → `Running` | `Failed` → `Down`.
+- **ECS:** `Configure::add_paced_with_ecs(label, work, rate)` is
+  `add_paced` with `enso_ecs::phased` (ECS load and store) and returns the
+  `Ecs`; any other workstream gets one with `enso_ecs::phased` itself
+  (docs/design/ecs.md §6: asked for in code).
 - `pace.rs`: `Every` (a Begin block: sleeps until the next tick, `rate`
   a second, skipping ahead when far behind; outputs a `Tick { index,
   period, time }` tagged `TICK`; keeps its beat across rebuilds).

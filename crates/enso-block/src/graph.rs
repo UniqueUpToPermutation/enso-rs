@@ -20,7 +20,7 @@ use crate::{
     build::Build,
     ids::TagRef,
     mail::{AnyMailbox, MailFns},
-    merge::{ClearFn, MergeFn},
+    merge::{ClearFn, DrainFn, MergeFn},
 };
 
 /// A port's value: shared by the threads of a pooled Work phase, so it
@@ -40,6 +40,7 @@ pub(crate) struct MergeStep {
     pub mode: MergeMode,
     pub clear: ClearFn,
     pub merge: MergeFn,
+    pub drain: DrainFn,
 }
 
 pub(crate) struct BlockInfo {
@@ -275,6 +276,11 @@ pub(crate) fn compile(
         (slots.len() - 1) as u32
     };
 
+    // The execution order first: draining inputs take their sources in it.
+    let phase = phases_of(&build);
+    let order = execution_order(&build, &phase)?;
+    let executes_at: HashMap<u32, usize> = order.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+
     // Outputs first: every output owns a slot.
     for (i, port) in build.ports.iter_mut().enumerate() {
         if let Some(port) = port.as_mut().filter(|p| p.kind == InterfaceKind::Out) {
@@ -287,13 +293,14 @@ pub(crate) fn compile(
     let mut merges: Vec<Vec<MergeStep>> = (0..block_count).map(|_| Vec::new()).collect();
     for i in 0..port_count {
         let Some(port) = build.ports[i].as_ref().filter(|p| p.kind == InterfaceKind::In) else { continue };
-        let sources: Vec<usize> = build
-            .links
-            .iter()
-            .filter(|&&(_, to)| to as usize == i)
-            .map(|&(from, _)| port_slot[from as usize] as usize)
-            .collect();
-        let (merge, owner, clear, merge_fn) = (port.merge, port.owner, port.clear, port.merge_fn);
+        let mut froms: Vec<u32> = build.links.iter().filter(|&&(_, to)| to as usize == i).map(|&(from, _)| from).collect();
+        if port.merge == MergeMode::Drain {
+            // Drained in the order the writers run (decision 16: the later
+            // writer wins), whatever order the links were made in.
+            froms.sort_by_key(|&from| executes_at.get(&build.port(from).owner).copied().unwrap_or(usize::MAX));
+        }
+        let sources: Vec<usize> = froms.iter().map(|&from| port_slot[from as usize] as usize).collect();
+        let (merge, owner, clear, merge_fn, drain_fn) = (port.merge, port.owner, port.clear, port.merge_fn, port.drain_fn);
         match (merge, sources.as_slice()) {
             (MergeMode::Single, [source]) => port_slot[i] = *source as u32,
             (_, []) => {
@@ -312,6 +319,7 @@ pub(crate) fn compile(
                     mode,
                     clear: clear.expect("merging inputs have merge functions"),
                     merge: merge_fn.expect("merging inputs have merge functions"),
+                    drain: drain_fn.expect("merging inputs have merge functions"),
                 });
             }
         }
@@ -354,8 +362,6 @@ pub(crate) fn compile(
         }
     }
 
-    let phase = phases_of(&build);
-    let order = execution_order(&build, &phase)?;
     let work = work_plan(&build, &phase, &order);
     let should_loop = should_loop_port(&build)?;
     let interfaces = std::mem::take(&mut build.block_mut(root_index).dictionary);
@@ -449,8 +455,27 @@ pub(crate) fn compile(
 /// An input whose block takes its value must be the only reader of the
 /// output it's linked to (with a single link the two share one slot, so
 /// another reader would find the value gone). A merged input has its own
-/// slot, so taking from it is always fine.
+/// slot, so taking from it is always fine. A **draining** input
+/// (`MergeMode::Drain`) empties every source, so each of them may have no
+/// other reader either.
 fn check_takes(build: &Build) -> Result<(), BuildError> {
+    for (input, _) in build.live_ports().filter(|(_, p)| p.merge == MergeMode::Drain) {
+        for &(output, _) in build.links.iter().filter(|&&(_, to)| to == input) {
+            let others: Vec<String> = build
+                .links
+                .iter()
+                .filter(|&&(from, to)| from == output && to != input)
+                .map(|&(_, to)| build.port_path(to))
+                .collect();
+            if !others.is_empty() {
+                return Err(BuildError::SharedTake {
+                    input: build.port_path(input),
+                    output: build.port_path(output),
+                    others,
+                });
+            }
+        }
+    }
     for (input, port) in build.live_ports().filter(|(_, p)| p.takes && p.merge == MergeMode::Single) {
         let Some(&(output, _)) = build.links.iter().find(|&&(_, to)| to == input) else { continue };
         let others: Vec<String> = build

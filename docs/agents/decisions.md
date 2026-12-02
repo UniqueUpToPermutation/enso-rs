@@ -608,6 +608,32 @@ audio `unmute`, render `device-camera-video`, sim `globe`, ui
 `record-keys`, content `library`, startup `rocket`, shutdown
 `debug-stop`, content builder `tools`.
 
+**2026-12-01: the ECS (`enso-ecs`) and late blocks.** (Owner's design:
+docs/design/ecs.md E1–E8: any workstream may have an ECS; ECS load and
+ECS store are built last from the Work phase's unlinked query and store
+pins, one port per type; sparse sets; Rust-typed components; first slice
+the core only; asked for **in code** (first a module setting, `ecs =
+true`, changed the same day; the setting was built and taken out).)
+Agent's choices, accepted with the plan:
+- **Generic machinery in enso-block**, the ECS on top (decision 1): port
+  **marks** found by the derive like `Describe`, **late blocks**
+  (`late_child`, `register_late`, `connect_late`), erased ports
+  (`PortType`, `AnyPort`, `Io::read_any`/`write_any`) and
+  **`MergeMode::Drain`** (fan-in that takes, in execution order).
+- **Queries are read-only views** of the start-of-step world
+  (`query.view().iter()`: the view holds the world's shared borrow, so it
+  can't be an iterator straight off the port value); components carry a
+  marker trait (`impl Component for X {}`) so `Option<T>`/`With<T>`/
+  `Without<T>` can sit beside plain types.
+- **Stores drain**: buffers start each step empty and are never copied;
+  ECS store applies spawns, then writes (later writer wins), then
+  despawns; writes to entities already gone are dropped and counted.
+- **Placeholders** use a reserved generation and a process-wide atomic
+  counter (parallel Work blocks spawn without coordinating).
+- **In code:** `enso_ecs::phased(&ecs, begin, work, end)`, and
+  `Configure::add_paced_with_ecs` for the paced case.
+- Open: an ECS on a real-time workstream isn't rejected yet.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

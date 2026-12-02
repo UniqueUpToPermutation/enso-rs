@@ -1,8 +1,9 @@
 # Design: the ECS
 
-**Status:** draft. The owner's model is recorded under *Decisions*;
-sections marked **Proposal** are the agent's, and **Open** marks questions
-for the owner. Builds on [blocks.md](blocks.md) §8 (decisions 11, 16–21),
+**Status:** first slice implemented (2026-12-01): `crates/enso-ecs`, on
+enso-block's late blocks (see [enso-ecs.md](../agents/enso-ecs.md)). The
+owner's model is recorded under *Decisions*; sections marked **Proposal**
+were the agent's, accepted with the build; **Open** marks questions left. Builds on [blocks.md](blocks.md) §8 (decisions 11, 16–21),
 which this refines; nothing there is reversed.
 
 **Owner's brief (2026-12-01):** Any workstream can ask for an ECS (many
@@ -30,8 +31,9 @@ E6. **One pin per type** (2026-12-01): ECS load has one output per
     distinct query type, shared by every pin asking for it (refreshed
     once); ECS store has one input per distinct store type, fanning in
     every writer.
-E7. **A workstream asks for an ECS by a module setting**, `ecs = true`
-    (2026-12-01), so a project switches it per workstream without code.
+E7. **A workstream asks for an ECS in code** (owner, 2026-12-01; first
+    decided as a module setting, `ecs = true`, then changed): the module
+    that builds the workstream decides.
 E8. **"Built last" means after explicit links and tags** (2026-12-01): a
     query or store pin that something links, by hand or by tag, is left
     alone; ECS load and store take only what is still unlinked.
@@ -80,7 +82,8 @@ impl Block for Move {
         let dt = *io.read(self.dt);
         let movers = io.read(self.movers);
         let mut moved = io.write(self.moved);
-        for (entity, (position, velocity)) in movers.iter() {
+        // `view()` borrows the world for reading (any pool thread may).
+        for (entity, (position, velocity)) in movers.view().iter() {
             moved.set(entity, Position(position.0 + velocity.0 * dt));
         }
     }
@@ -94,12 +97,15 @@ ones go to the ECS.
 
 ## 2. Pins
 
-**Proposal.** Queries are **read-only** (decision 20: everyone reads the
-start-of-step world), so a query names component *types*, not `&`/`&mut`.
+**Proposal** (built). Queries are **read-only** (decision 20: everyone
+reads the start-of-step world), so a query names component *types*, not
+`&`/`&mut`. A component is any `Send + Sync + 'static` type marked with
+`impl Component for X {}`: the marker is what lets `Option<T>`, `With<T>`
+and `Without<T>` sit next to plain types in a query.
 
 | Pin | Value | Use |
 |---|---|---|
-| `In<Query<Q>>` | the entities matching `Q`, as of the start of the step | `iter()` → `(Entity, (&A, &B, ...))`; `get(entity)`; `len()` |
+| `In<Query<Q>>` | the entities matching `Q`, as of the start of the step | `view().iter()` → `(Entity, (&A, &B, ...))`; `view().get(entity)`; `len()`, `entities()` |
 | `Out<Store<T>>` | staged writes of component `T` | `set(entity, value)` (add or replace), `remove(entity)` |
 | `Out<Spawn>` | staged new entities | `spawn() -> Entity` (a placeholder, usable in any `Store` this step) |
 | `Out<Despawn>` | staged removals | `despawn(entity)` |
@@ -183,26 +189,23 @@ VS Code later), never a panic (nothing on the live path may panic).
 
 ## 6. Asking for an ECS
 
-By a module setting (E7):
+In code (E7), by the module that builds the workstream:
 
-```toml
-[modules.sim]
-ecs = true        # this module's workstreams get an ECS (ECS load + store)
+```rust
+// The common case: a paced workstream (Every, work, Repeat) with an ECS.
+let (id, ecs) = cx.add_paced_with_ecs("life", Life::default(), 60.0)?;
+ecs.world_mut().spawn();          // set the world up before it runs
+
+// A workstream built by hand: ECS load at the end of Begin, ECS store
+// at the start of End.
+let ecs = Ecs::new();
+let root = enso_ecs::phased(&ecs, begin, work, end);
+cx.add_workstream("sim", Workstream::build(root)?, Schedule::Thread)?;
 ```
 
-**Proposal: enso-engine handles the key, not each module.**
-- `ecs` is taken out of a module's settings before the module sees them,
-  like `kind`, so every module accepts it and none has to read it (and
-  modules' `deny_unknown_fields` still catches typos in their own keys).
-- The ECS goes in where workstreams are built: a `Configure` helper,
-  `cx.phased(begin, work, end)`, returns the `Phased` root with ECS load
-  at the end of Begin and ECS store at the start of End when the module's
-  `ecs` is on, and plain otherwise. `add_paced` uses it, and modules that
-  build their own phased root (render, sim) switch to it.
-- `ecs = true` on a module whose workstream isn't phased, or is real-time
-  (audio), fails the module with a message saying so.
-- A module with several workstreams: all of them get one (**Open**, if
-  that ever matters: a per-workstream list).
+Each call makes a separate `Ecs`: every workstream has its own (E1).
+**Open:** an ECS on a real-time workstream isn't rejected yet (ECS load
+and store allocate); don't build one with `build_realtime`.
 
 ## 7. What it doesn't do yet
 
@@ -226,8 +229,6 @@ ecs = true        # this module's workstreams get an ECS (ECS load + store)
    world; parallel writers merge last-wins in execution order; placeholders
    resolve; despawn drops later sets; buffers drain; a query pin linked by
    hand is left alone.
-3. **enso-engine:** the `ecs` module key (taken out like `kind`),
-   `Configure::phased`, `add_paced` using it; render and sim build their
-   roots with it. Tests: `ecs = true` gives a module's workstream ECS load
-   and store; on a real-time or unphased workstream it fails the module.
+3. **enso-engine:** `Configure::add_paced_with_ecs` (E7: in code). Test: a
+   module asking for one gets ECS load and store; others don't.
 4. Docs: blocks.md §8 points here; a decision-log entry.

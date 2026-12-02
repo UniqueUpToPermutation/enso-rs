@@ -329,6 +329,38 @@ even with no annotated fields, because `Ports` is a supertrait.
   the ports; `Io::take` on any other input panics (block switched off).
   Tests: `tests/take.rs`.
 
+## Late blocks, marks and drain
+
+For the ECS (docs/design/ecs.md), but domain-agnostic (`late.rs`):
+
+- **Marks.** A port value type can implement `Marked` (`fn mark() ->
+  Mark { kind: TypeId, info: Arc<dyn Any> }`). The derive finds it on
+  every port and mailbox field by autoref specialization (`mark_port`,
+  `ViaMarked`/`ViaUnmarked`, as `Describe`), calling `r.set_mark`; by
+  hand: `r.mark(port)`. Stored in `PortEntry::mark`.
+- **Late blocks.** `r.late_child(spec, block, LateScope::{Work, Tree})`
+  registers the child normally and records it. In `Build::new`, after
+  `resolve_tags`, `register_late` gives each (in registration order) the
+  interfaces in its scope (not other late blocks') that are **still
+  unlinked and marked**, as `Unlinked { port: AnyPort, kind, type_id,
+  type_name, mark, path }`, in registration order, through
+  `Block::register_late(r, &unlinked)`. It declares ports by erased type
+  (`r.output_of(spec, &PortType)`, `r.input_of(spec, &PortType, mode)`;
+  `PortType::of::<T>()` / `merging::<T>()`, usually carried in the mark)
+  and links them with `r.connect_late(from, to)` (no visibility check;
+  recorded as a tag link, so it shows as hidden wiring; `LinkError::NotLate`
+  outside `register_late`). Then it loads, dictionaries are rebuilt, and
+  requests it answered leave `unresolved`. `LateScope::Work` without
+  phases is a build error. Only ports: children added late aren't loaded.
+  `Io::read_any`/`write_any(AnyPort)` reach erased ports as `dyn Any`.
+- **`MergeMode::Drain`:** fan-in that *takes* each source
+  (`Merge::drain`, default append-then-clear; `Vec` moves), so writers
+  start each step empty. `MergeStep::drain`; sources are sorted by their
+  owner's **execution order** at compile time (the later writer wins,
+  decision 16, whatever order the links were made in). `check_takes`
+  forbids any other reader of a drained output (`SharedTake`).
+- Tests: `tests/late.rs` (toy marks `Ask` and `Notes`).
+
 ## Inspection
 
 `Engine::snapshot()` → `EngineSnapshot` (`snapshot.rs`): workstreams,

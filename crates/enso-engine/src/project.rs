@@ -288,14 +288,12 @@ mod tests {
         assert!(EngineConfig::parse("[engine]\nupdate_rate = 0").unwrap_err().contains("positive"));
         assert_eq!(EngineConfig::parse("[vscode]\naddress = \"off\"").unwrap().vscode, None);
         assert!(EngineConfig::parse("").unwrap().modules.is_empty());
-        assert!(EngineConfig::parse("[engine]
-workers = 0").unwrap_err().contains("at least 1"));
+        assert!(EngineConfig::parse("[engine]\nworkers = 0").unwrap_err().contains("at least 1"));
     }
 
     #[test]
     fn workers_default_to_automatic() {
         assert_eq!(EngineConfig::parse("").unwrap().workers, None);
-        assert_eq!(EngineConfig::parse("[engine]
-workers = 3").unwrap().workers, Some(3));
+        assert_eq!(EngineConfig::parse("[engine]\nworkers = 3").unwrap().workers, Some(3));
     }
 }
