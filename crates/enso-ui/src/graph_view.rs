@@ -442,26 +442,43 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
         if !flags.is_empty() {
             text.append(&flags.join(", "), 10.0, weak);
         }
-        let row = match i.schema.as_ref().filter(|s| has_parts(s)) {
-            Some(schema) => {
-                let header = egui::CollapsingHeader::new(text).id_salt(("schema", &i.id)).show(ui, |ui| {
-                    schema_tree(ui, schema, &i.id);
-                });
-                header.header_response.clone().on_hover_text(interface_tooltip(i));
-                header.header_response.rect
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    // Line up with the headers' text, past their arrow.
-                    ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-                    ui.label(text).on_hover_text(interface_tooltip(i));
-                })
-                .response
-                .rect
+        let ends = links.ends.get(i.id.as_str());
+        let draw_links = |ui: &mut Ui, row: Rect, text_left: f32| {
+            if let Some(ends) = ends {
+                link_rows(ui, row, text_left, kind_symbol(&i.kind), is_input(&i.kind), &i.type_name, ends, links);
             }
         };
-        if let Some(ends) = links.ends.get(i.id.as_str()) {
-            link_rows(ui, row, kind_symbol(&i.kind), is_input(&i.kind), &i.type_name, ends, links);
+        match i.schema.as_ref().filter(|s| has_parts(s)) {
+            // A type with parts opens into them. Drawn by hand (not a
+            // `CollapsingHeader`) so the order is: the interface's line, its
+            // links, *then* the opened type: the links' arrow stays short
+            // and never runs through the fields.
+            Some(schema) => {
+                let id = ui.make_persistent_id(("schema", &i.id));
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                let header = ui.horizontal(|ui| {
+                    let spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.x = 0.0; // the button takes the whole indent
+                    state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+                    ui.spacing_mut().item_spacing = spacing;
+                    // The line itself opens and closes it too, like a header.
+                    let label = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(interface_tooltip(i));
+                    if label.clicked() {
+                        state.toggle(ui);
+                    }
+                    label.rect.left()
+                });
+                draw_links(ui, header.response.rect, header.inner);
+                state.show_body_indented(&header.response, ui, |ui| schema_tree(ui, schema, &i.id));
+            }
+            None => {
+                let row = ui.horizontal(|ui| {
+                    // Line up with the headers' text, past their arrow.
+                    ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+                    ui.label(text).on_hover_text(interface_tooltip(i)).rect.left()
+                });
+                draw_links(ui, row.response.rect, row.inner);
+            }
         }
     }
 }
@@ -471,23 +488,24 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
 /// goes **up** from each source into the icon; out of an output, it comes
 /// **down** from the icon to each target. Solid for ports,
 /// dashed for mail (as in the graph).
+#[allow(clippy::too_many_arguments)]
 fn link_rows(
     ui: &mut Ui,
     row: Rect,
+    text_left: f32,
     icon: char,
     input: bool,
     type_name: &str,
     ends: &[(EdgeKind, Option<&str>)],
     links: &Links<'_>,
 ) {
-    // The icon is the first thing in the row's text, which starts past the
-    // open/close arrow's column (rows without one leave it empty). The
-    // trunk hangs from the icon's middle, starting just under it; the
-    // branches reach past it to where the other end is written.
+    // The icon is the first thing in the row's text (which starts at
+    // `text_left`, past the open/close arrow's column). The trunk hangs
+    // from the icon's middle, starting just under it; the branches reach
+    // past it to where the other end is written.
     let body = egui::TextStyle::Body.resolve(ui.style());
     let glyph = ui.painter().layout_no_wrap(icon.to_string(), body, Color32::WHITE).size();
-    let text_left = ui.spacing().icon_width + ui.spacing().icon_spacing;
-    let trunk = row.left() + text_left + glyph.x * 0.5;
+    let trunk = text_left + glyph.x * 0.5;
     let top = row.center().y + glyph.y * 0.5 - 1.0;
     let gutter = trunk - row.left() + 16.0;
     let mut drawn = Vec::new();
@@ -737,8 +755,15 @@ fn draw_pin(
 /// is laid out at its *zoomed* size and placed through the scene's
 /// transform on a layer of its own, with no transform, drawn right above
 /// the scene's: the glyphs are rasterised for the pixels they cover.
+///
+/// Tiny text (zoomed far out) is still drawn, the old way: laid out at
+/// zoom 1 on the scene's own layer and shrunk with it. Sharpness doesn't
+/// matter at that size, and its proportions stay exact (rounding a
+/// one-pixel font size would make it much wider or narrower).
 struct CanvasText {
     painter: egui::Painter,
+    /// The scene's own painter (transformed with it), for tiny text.
+    scene: egui::Painter,
     /// Scene → screen (this frame's: the scene sets it before drawing).
     to_global: egui::emath::TSTransform,
 }
@@ -753,14 +778,15 @@ impl CanvasText {
         let layer = egui::LayerId::new(outer.order, scene.layer_id().id.with("enso-graph-text"));
         ctx.set_sublayer(outer, layer);
         let painter = egui::Painter::new(ctx.clone(), layer, to_global * scene.clip_rect());
-        Self { painter, to_global }
+        Self { painter, scene: scene.painter().clone(), to_global }
     }
 
     /// Like `Painter::text`, in scene coordinates.
     fn text(&self, pos: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) {
         let size = font.size * self.to_global.scaling;
-        if size < 4.0 {
-            return; // a few pixels tall: unreadable, and only noise
+        if size < 6.0 {
+            self.scene.text(pos, align, text, font, color);
+            return;
         }
         // Whole points (halves when small), so zooming doesn't fill the
         // font atlas with a size per frame.
@@ -1253,6 +1279,33 @@ mod tests {
         assert!(!sizes.is_empty(), "the canvas drew no text");
         // The smallest canvas text is 11 pt: doubled, 22.
         assert!(sizes.iter().all(|&size| size >= 22.0), "text laid out at zoom 1: {sizes:?}");
+    }
+
+    /// Zoomed far out, no text disappears: tiny text is shrunk with the
+    /// scene instead of laid out at a pixel or two.
+    #[test]
+    fn zoomed_far_out_every_text_is_still_drawn() {
+        let graph = graph();
+        let count_texts = |zoom: f32| {
+            let mut view = GraphView::new();
+            view.set_graph(graph.clone());
+            for ws in &graph.workstreams {
+                view.set_expanded(ws.id, true);
+            }
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+            view.scene_rect = Rect::from_center_size(view.layout.bounds.center(), screen.size() / zoom);
+            view.fit = false;
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| view.show(ui));
+            });
+            output.textures_delta.clear();
+            output.shapes.iter().filter(|c| matches!(c.shape, Shape::Text(_))).count()
+        };
+        let normal = count_texts(1.0);
+        assert!(normal > 0);
+        assert_eq!(count_texts(0.15), normal, "text went missing zoomed out");
     }
 
     #[test]

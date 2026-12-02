@@ -392,4 +392,56 @@ mod tests {
         let Shown::Block(view) = &app.shown else { panic!("not showing a block") };
         assert_eq!(view.selected(), Some("o"));
     }
+
+    /// An interface whose type is opened shows its links first, then the
+    /// type's fields: the links' arrow never runs through the fields.
+    #[test]
+    fn links_come_before_an_opened_type() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        let snapshot = r#"{"type":"block","block":"o","engine":{"revision":3,"mail_links":[],"workstreams":[
+            {"id":0,"label":"audio","realtime":true,"root":"r","links":[{"from":"o.out","to":"g.in"}],"mail_links":[],"blocks":[
+              {"id":"r","label":"","path":"","type_name":"x::Root","parent":null,"children":["o","g"],"order":0,"interfaces":[]},
+              {"id":"o","label":"osc","path":"osc","type_name":"x::Osc","parent":"r","children":[],"order":1,"interfaces":[
+                {"id":"o.out","label":"out","path":"osc/out","kind":"out","type_name":"x::Note","merge":"single","exposed":true,"knob":false,
+                 "schema":{"name":"Note","kind":"struct","fields":[{"name":"pitch","type":{"name":"u8","kind":"value"}}]}}]},
+              {"id":"g","label":"gain","path":"gain","type_name":"x::Gain","parent":"r","children":[],"order":2,"interfaces":[
+                {"id":"g.in","label":"level","path":"gain/level","kind":"in","type_name":"x::Note","merge":"single","exposed":true,"knob":false}]}]}]}}"#;
+        app.receive(snapshot);
+        let run = |app: &mut PropertiesApp, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        // Where a text is laid out (its middle).
+        let find = |shapes: &[egui::epaint::ClippedShape], wanted: &dyn Fn(&str) -> bool| {
+            shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if wanted(text.galley.text()) => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+
+        // Open the output's type by clicking its line.
+        let shapes = run(&mut app, Vec::new());
+        let line = find(&shapes, &|t| t.contains("out") && t.contains("Note")).expect("the output's line");
+        assert!(find(&shapes, &|t| t.starts_with("pitch")).is_none(), "starts closed");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: line,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(line), press(true)]);
+        run(&mut app, vec![press(false)]);
+        let mut shapes = Vec::new();
+        for _ in 0..30 {
+            shapes = run(&mut app, Vec::new()); // let the opening animation finish
+        }
+
+        let link = find(&shapes, &|t| t == "level").expect("the link's other end");
+        let field = find(&shapes, &|t| t.starts_with("pitch")).expect("the opened type's field");
+        assert!(link.y < field.y, "the link ({link:?}) should come before the fields ({field:?})");
+    }
 }

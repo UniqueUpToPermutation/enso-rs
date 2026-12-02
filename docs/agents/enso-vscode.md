@@ -184,9 +184,12 @@ execution order); rows by execution order. Drawing in an `egui::Scene`
 by scaling its layer's finished shapes, which stretches glyphs laid out
 at zoom 1 (blurry). So text is laid out at its zoomed size (rounded to
 whole points, halves below 8, so the font atlas doesn't fill with sizes;
-skipped below 4 px) and placed through the Scene's transform on its own
+below 6 px it's drawn the old way, laid out at zoom 1 on the scene's
+layer and shrunk with it, so nothing disappears zoomed out and its
+proportions stay exact) and placed through the Scene's transform on its own
 untransformed layer, registered as the next sublayer after the Scene's,
-so it's drawn on top. Test: `canvas_text_is_laid_out_at_the_zoomed_size`. Edge colours hash the type name, so equal types look alike.
+so it's drawn on top. Tests: `canvas_text_is_laid_out_at_the_zoomed_size`,
+`zoomed_far_out_every_text_is_still_drawn`. Edge colours hash the type name, so equal types look alike.
 **Icons** are VS Code's own (Codicons, `enso_ui::icons`, font vendored in
 `third_party/codicons`, CC BY 4.0): a workstream's own icon (`icon`,
 looked up by name with `icons::by_name` in the font's `codicon.csv`,
@@ -217,7 +220,11 @@ and brings it into view (`select`), and `take_jump()` hands it out once.
 The Properties view (a details-only copy) posts `select { block }`; the
 extension's graph source forwards it to the graph tab as `select`, which
 reports `selected` back, so the Properties view follows. With a schema open, the
-trunk runs alongside it (links come after the open row). An interface with a `schema` that has parts is a
+links come first and the opened type after them (the row is drawn by
+hand with `CollapsingState` rather than a `CollapsingHeader`, whose body
+always follows its line straight away), so the arrow stays short and
+never crosses the fields. Clicking the line opens and closes it, as a
+header would. Test: `links_come_before_an_opened_type` (enso-webview). An interface with a `schema` that has parts is a
 collapsible row (closed by default): struct fields as `name Type`, list
 items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
 type; all-unit enums, like `Key`, are one wrapped line), each opening
