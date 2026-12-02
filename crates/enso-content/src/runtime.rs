@@ -137,7 +137,8 @@ impl Module for ContentModule {
                 Err(err) => log::error!("content: build failed: {err}"),
             }
         }
-        cx.add_paced(WORKSTREAM, Content::new(out, self.importers.clone()), self.settings.rate)?;
+        let id = cx.add_paced(WORKSTREAM, Content::new(out, self.importers.clone()), self.settings.rate)?;
+        cx.engine().set_icon(id, "library")?;
         Ok(())
     }
 }

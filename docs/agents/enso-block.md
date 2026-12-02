@@ -335,7 +335,9 @@ even with no annotated fields, because `Ports` is a supertrait.
 block trees, interfaces, port/mail links and execution order, as plain
 data, built from the control side's `Layout` (which keeps tree, links and
 order for this). `Engine::revision()` counts structural changes (add,
-rebuild, connect, listen). Used by `enso-vscode`; see
+rebuild, connect, listen, `set_icon`). `Engine::set_icon(id, name)`
+gives a workstream a Codicon name for display (kept in the engine's
+entry, so it survives `take` and rebuilds; `WorkstreamSnapshot::icon`). Used by `enso-vscode`; see
 [enso-vscode.md](enso-vscode.md#the-snapshot-enso-blocksrcsnapshotrs).
 
 ## API notes

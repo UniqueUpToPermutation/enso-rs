@@ -126,6 +126,7 @@ impl BlockAudioEngine {
             Workstream::build_realtime(Audio::new(config, applied.clone())).expect("an empty patch always builds");
         let mut guard = lock(&engine);
         let id = guard.add(label, workstream);
+        guard.set_icon(id, "unmute").expect("just added");
         let root = guard.root::<Audio>(id).expect("just added");
         let (patch, output) = (root.patch, root.output);
         let source = guard.get(patch).expect("built").source;

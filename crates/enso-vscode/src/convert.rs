@@ -82,6 +82,7 @@ pub fn graph(s: &EngineSnapshot) -> EngineGraph {
             .map(|w| WorkstreamGraph {
                 id: w.id.get(),
                 label: w.label.clone(),
+                icon: w.icon.clone(),
                 realtime: w.realtime,
                 root: block_id(w.root),
                 blocks: w

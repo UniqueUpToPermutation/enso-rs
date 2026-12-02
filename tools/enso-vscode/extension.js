@@ -347,7 +347,8 @@ function workstreamItem(session, ws) {
   const item = new vscode.TreeItem(ws.label, vscode.TreeItemCollapsibleState.Collapsed);
   const type = root ? `${shortType(root.type_name)} · ` : "";
   item.description = `${type}${ws.realtime ? "real-time · " : ""}${ws.blocks.length} blocks`;
-  item.iconPath = new vscode.ThemeIcon(ws.realtime ? "pulse" : "server-process");
+  // The icon its module chose (a Codicon name), else a generic one.
+  item.iconPath = new vscode.ThemeIcon(ws.icon || (ws.realtime ? "pulse" : "server-process"));
   item.id = `${session.id}/${ws.id}/${graph.revision}`;
   item.command = {
     command: "enso.showWorkstream",

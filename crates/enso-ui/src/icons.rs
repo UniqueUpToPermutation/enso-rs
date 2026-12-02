@@ -7,6 +7,12 @@
 //! one of the characters below draws the icon, with no special font family
 //! (and nothing breaks if it isn't installed: the character is just
 //! missing). The font is vendored in `third_party/codicons` (CC BY 4.0).
+//!
+//! Icons named at run time (a workstream's, chosen by the module that adds
+//! it) are looked up with [`by_name`], from the font's own name table
+//! (`codicon.csv`, vendored with it).
+
+use std::{collections::HashMap, sync::OnceLock};
 
 use egui::{
     Context, FontFamily,
@@ -25,6 +31,36 @@ pub fn install(ctx: &Context) {
         data: FontData::from_static(CODICON_TTF),
         families: vec![fallback(FontFamily::Proportional), fallback(FontFamily::Monospace)],
     });
+}
+
+/// The font's name table: `short_name,character,unicode` per line
+/// (`third_party/codicons/codicon.csv`, from the same package as the font).
+const CODICON_CSV: &str = include_str!("../../../third_party/codicons/codicon.csv");
+
+/// The icon VS Code calls `name` (`"globe"`, `"server-process"`), if the
+/// font has it.
+pub fn by_name(name: &str) -> Option<char> {
+    static TABLE: OnceLock<HashMap<&'static str, char>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        CODICON_CSV
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut fields = line.split(',');
+                let name = fields.next()?;
+                let code = u32::from_str_radix(fields.next_back()?.trim(), 16).ok()?;
+                Some((name, char::from_u32(code)?))
+            })
+            .collect()
+    });
+    table.get(name).copied()
+}
+
+/// A workstream's icon: the one it was given (a Codicon name), else
+/// [`PULSE`] for a real-time one and [`SERVER_PROCESS`] for the rest (as
+/// the extension's sidebar does).
+pub fn workstream(icon: Option<&str>, realtime: bool) -> char {
+    icon.and_then(by_name).unwrap_or(if realtime { PULSE } else { SERVER_PROCESS })
 }
 
 // Codepoints from the package's `dist/codicon.csv`, named as VS Code names
@@ -134,5 +170,34 @@ mod tests {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);
         }
+    }
+
+    /// The name table matches the constants (copied by hand from it), and
+    /// every icon enso's own workstreams use is in it and in the font.
+    #[test]
+    fn icons_are_found_by_name() {
+        assert_eq!(by_name("server-process"), Some(SERVER_PROCESS));
+        assert_eq!(by_name("pulse"), Some(PULSE));
+        assert_eq!(by_name("chevron-right"), Some(CHEVRON_RIGHT));
+        assert_eq!(by_name("no-such-icon"), None);
+
+        let ctx = Context::default();
+        install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        let used = ["unmute", "device-camera-video", "globe", "record-keys", "library", "rocket", "debug-stop", "tools"];
+        for name in used {
+            let icon = by_name(name).unwrap_or_else(|| panic!("no icon named {name:?}"));
+            let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
+            assert!(has, "no glyph for {name:?}");
+        }
+    }
+
+    #[test]
+    fn workstreams_without_an_icon_get_the_generic_ones() {
+        assert_eq!(workstream(None, false), SERVER_PROCESS);
+        assert_eq!(workstream(None, true), PULSE);
+        assert_eq!(workstream(Some("no-such-icon"), false), SERVER_PROCESS);
+        assert_eq!(workstream(Some("globe"), false), by_name("globe").unwrap());
     }
 }

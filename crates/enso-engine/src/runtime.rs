@@ -261,6 +261,8 @@ impl Runtime {
         };
         let mut engine = lock(&self.engine);
         let id = engine.add(label, workstream);
+        let icon = if label == STARTUP { "rocket" } else { "debug-stop" };
+        engine.set_icon(id, icon).expect("just added");
         engine.take(id)
     }
 

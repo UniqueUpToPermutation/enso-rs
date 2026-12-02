@@ -147,3 +147,18 @@ fn revision_moves_on_rebuild_and_snapshot_follows() {
     // Unchanged engine: equal snapshots, so tools can skip resending.
     assert_eq!(second, engine.snapshot());
 }
+
+#[test]
+fn a_workstream_can_have_an_icon() {
+    let mut engine = Engine::new();
+    let ws = engine.add("main", Workstream::build(Chain::default()).unwrap());
+    assert_eq!(engine.snapshot().workstreams[0].icon, None);
+    let before = engine.revision();
+    engine.set_icon(ws, "globe").unwrap();
+    assert!(engine.revision() > before, "tools resend the graph");
+    assert_eq!(engine.snapshot().workstreams[0].icon.as_deref(), Some("globe"));
+    // Kept when the workstream moves to its thread, and across rebuilds.
+    let _runner = engine.take(ws).unwrap();
+    engine.rebuild(ws, Outer::default()).unwrap();
+    assert_eq!(engine.snapshot().workstreams[0].icon.as_deref(), Some("globe"));
+}

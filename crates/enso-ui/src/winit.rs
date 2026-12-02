@@ -288,6 +288,7 @@ impl Module for WinitModule {
         let workstream = Workstream::build(Ui::default())?;
         let mut engine = cx.engine();
         let id = engine.add(WORKSTREAM, workstream);
+        engine.set_icon(id, "record-keys")?;
         let window = engine.root::<Ui>(id)?.window;
         let input = engine.get(window)?.input;
         self.sender = Some(engine.sender(input)?);

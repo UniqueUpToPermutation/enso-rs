@@ -40,6 +40,9 @@ pub struct WorkstreamSnapshot {
     /// The label given to [`Engine::add`](crate::Engine::add); also the
     /// root block's label.
     pub label: String,
+    /// A Codicon name ([`Engine::set_icon`](crate::Engine::set_icon)), if
+    /// it has one.
+    pub icon: Option<String>,
     pub realtime: bool,
     pub root: BlockId,
     /// Every block, root first, parents before their children (registration
@@ -179,6 +182,7 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
     WorkstreamSnapshot {
         id,
         label: label.to_owned(),
+        icon: None,
         realtime: layout.realtime,
         root: layout.root_id,
         blocks,

@@ -57,7 +57,8 @@ impl SimModule {
 
 impl Module for SimModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        cx.add_workstream(WORKSTREAM, crate::workstream(&self.settings)?, Schedule::Thread)?;
+        let id = cx.add_workstream(WORKSTREAM, crate::workstream(&self.settings)?, Schedule::Thread)?;
+        cx.engine().set_icon(id, "globe")?;
         Ok(())
     }
 }

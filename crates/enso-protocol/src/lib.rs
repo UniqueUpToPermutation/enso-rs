@@ -69,6 +69,10 @@ pub struct EngineGraph {
 pub struct WorkstreamGraph {
     pub id: u32,
     pub label: String,
+    /// A Codicon name (`"globe"`), chosen by whoever added the workstream.
+    /// Missing: show a generic one. Missing from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub realtime: bool,
     pub root: String,
     /// Root first, parents before children.
@@ -212,5 +216,17 @@ mod tests {
         let json = serde_json::to_string(&note).unwrap();
         assert_eq!(json, r#"{"name":"Note","kind":"struct","fields":[{"name":"key","type":{"name":"u8","kind":"value"}}]}"#);
         assert_eq!(serde_json::from_str::<TypeSchema>(&json).unwrap(), note);
+    }
+
+    /// A workstream's icon is optional: older engines send none, and none
+    /// is left out.
+    #[test]
+    fn icons_are_optional() {
+        let old = r#"{"id":1,"label":"sim","realtime":false,"root":"r","blocks":[],"links":[],"mail_links":[]}"#;
+        let mut ws: WorkstreamGraph = serde_json::from_str(old).unwrap();
+        assert_eq!(ws.icon, None);
+        assert_eq!(serde_json::to_string(&ws).unwrap(), old);
+        ws.icon = Some("globe".into());
+        assert!(serde_json::to_string(&ws).unwrap().contains(r#""icon":"globe""#));
     }
 }

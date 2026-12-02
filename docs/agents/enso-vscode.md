@@ -86,7 +86,8 @@ enso → host:
 - `hello` first on every connection; then the latest `snapshot` (if any),
   then a snapshot whenever the engine's revision changes or the host asks.
 - `engine` is `EngineGraph`: `workstreams[]` each with `id`, `label`,
-  `realtime`, `root`, `blocks[]` (root first, parents before children;
+  `icon` (optional: a Codicon name the module chose; missing from older
+  engines), `realtime`, `root`, `blocks[]` (root first, parents before children;
   `id`, `label`, `path`, `type_name`, `parent`, `children`, `order` =
   position in execution order, `interfaces[]`), `links[]` (port links,
   `{from, to}` interface IDs) and `mail_links[]` (in-tree mailbox links);
@@ -181,21 +182,30 @@ appear only in the tree); column = depth along port links (one pass in
 execution order); rows by execution order. Drawing in an `egui::Scene`
 (pan/zoom). Edge colours hash the type name, so equal types look alike.
 **Icons** are VS Code's own (Codicons, `enso_ui::icons`, font vendored in
-`third_party/codicons`, CC BY 4.0): workstream `server-process` / `pulse`
-(real-time), composite `symbol-namespace`, leaf `symbol-class` (as the
+`third_party/codicons`, CC BY 4.0): a workstream's own icon (`icon`,
+looked up by name with `icons::by_name` in the font's `codicon.csv`,
+vendored with it), else `server-process` / `pulse` (real-time), the same
+in the sidebar (`ThemeIcon(ws.icon || ...)`). enso's own: audio `unmute`,
+render `device-camera-video`, sim `globe`, ui `record-keys`, content
+`library`, startup `rocket`, shutdown `debug-stop`, the content builder's
+graph `tools`. Composite `symbol-namespace`, leaf `symbol-class` (as the
 sidebar), ports `sign-in` / `sign-out`, mailboxes `mail` / `send`. The
 font is a lowest-priority fallback of the normal families (its glyphs are
 in the private use area), installed by every `show*` call (egui skips a
 font it has), so icons are just characters in strings.
-`show_details`: identity grid, then **Input Interfaces** and **Output
-Interfaces** (split by `is_input`), then **Input Links** (ending at this
-block) and **Output Links** (leaving it; a self-link counts as output),
-one line each:
-`<from> ──▶ <to>`, where the selected block's own end is just its pin's
-name and the other end its full place as boxes (workstream › blocks ›
-**interface**); a drawn arrow (solid = port, dashed = mailbox; colour as
-on the canvas: type for ports, weak for mail, accent between
-workstreams). An interface with a `schema` that has parts is a
+`show_details`: identity grid, then **Input** and **Output** (the
+block's interfaces, split by `is_input`). Each interface's links are
+listed right under it (`link_rows`; owner, 2026-12-01), one row per link
+showing only the **other end**, as boxes (blocks › **interface**, led by
+the workstream only when it's another one; "host listener" for a
+listener outside any block). A drawn arrow joins each row to the
+interface's line: for an input it runs **up** from the source into the
+line, for an output it comes **down** from the line to the target (a
+trunk under the row's open/close arrow, a branch per link; solid = port,
+dashed = mailbox; colour as on the canvas: type for ports, weak for
+mail, accent between workstreams; hover says which). A link from the
+block to itself shows under both its ends. With a schema open, the
+trunk runs alongside it (links come after the open row). An interface with a `schema` that has parts is a
 collapsible row (closed by default): struct fields as `name Type`, list
 items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
 type; all-unit enums, like `Key`, are one wrapped line), each opening

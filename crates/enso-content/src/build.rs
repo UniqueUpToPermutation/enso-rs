@@ -185,6 +185,7 @@ fn run(plan: &Plan, keep: &[bool], vscode: Option<&RemoteClient>) -> Result<Vec<
         .map_err(|err| ContentError::Invalid(format!("couldn't build the content graph: {err}")))?;
     let mut engine = Engine::new();
     let ws = engine.add(BUILD_WORKSTREAM, workstream);
+    engine.set_icon(ws, "tools").expect("just added");
     if let Some(vscode) = vscode {
         vscode.publish(&engine.snapshot()); // shown while it compiles
     }

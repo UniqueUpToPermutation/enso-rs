@@ -47,6 +47,8 @@ pub enum EngineError {
 
 struct Entry {
     label: String,
+    /// A Codicon name, for display (see [`Engine::set_icon`]).
+    icon: Option<String>,
     /// The control side: always here.
     control: Control,
     /// The stepping side, until it's taken to its own thread.
@@ -106,10 +108,20 @@ impl Engine {
     pub fn add(&mut self, label: &str, mut workstream: Workstream) -> WorkstreamId {
         let control = workstream.take_control().expect("a fresh workstream has its control side");
         let id = WorkstreamId(control.layout.tree);
-        self.entries.push(Entry { label: label.to_owned(), control, runner: Some(workstream) });
+        self.entries.push(Entry { label: label.to_owned(), icon: None, control, runner: Some(workstream) });
         self.revision += 1;
         self.resolve_tags();
         id
+    }
+
+    /// Give a workstream an icon for inspection tools: the name of a
+    /// [Codicon](https://microsoft.github.io/vscode-codicons/dist/codicon.html),
+    /// VS Code's icon set (`"globe"`, `"unmute"`). Display only, like the
+    /// label. Without one, tools show a generic workstream icon.
+    pub fn set_icon(&mut self, id: WorkstreamId, icon: &str) -> Result<(), EngineError> {
+        self.entry_mut(id)?.icon = Some(icon.to_owned());
+        self.revision += 1;
+        Ok(())
     }
 
     /// Replace a workstream's tree with one built from `root`, while it runs.
@@ -366,7 +378,11 @@ impl Engine {
             workstreams: self
                 .entries
                 .iter()
-                .map(|e| snapshot::workstream(WorkstreamId(e.control.layout.tree), &e.label, &e.control.layout))
+                .map(|e| {
+                    let mut ws = snapshot::workstream(WorkstreamId(e.control.layout.tree), &e.label, &e.control.layout);
+                    ws.icon = e.icon.clone();
+                    ws
+                })
                 .collect(),
             mail_links: snapshot::engine_mail_links(
                 layouts,

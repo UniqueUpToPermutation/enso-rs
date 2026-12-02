@@ -595,6 +595,19 @@ accepted with the plan:
 - Accepted: mail sent by two Work blocks in one step can arrive in either
   order.
 
+**2026-12-01: workstreams choose their icons.** (Owner asked for unique
+workstream icons in the VS Code extension; accepted the agent's icons.)
+Whoever adds a workstream names a Codicon (`Engine::set_icon`), carried
+by the snapshot and the protocol (`icon`, optional, so older engines and
+extensions still work); the sidebar uses it as a `ThemeIcon`, the graph
+view looks it up in the font's own `codicon.csv` (now vendored next to
+the font), so any Codicon works for a project's own workstreams too.
+Rejected: a label → icon map in the viewers (only knows enso's own
+workstreams). Without one: `server-process` / `pulse` as before. enso's:
+audio `unmute`, render `device-camera-video`, sim `globe`, ui
+`record-keys`, content `library`, startup `rocket`, shutdown
+`debug-stop`, content builder `tools`.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

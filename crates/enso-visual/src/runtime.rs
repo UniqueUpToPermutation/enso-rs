@@ -265,7 +265,8 @@ impl RenderModule {
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        cx.add_workstream(WORKSTREAM, workstream()?, Schedule::Thread)?;
+        let id = cx.add_workstream(WORKSTREAM, workstream()?, Schedule::Thread)?;
+        cx.engine().set_icon(id, "device-camera-video")?;
         cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
     }

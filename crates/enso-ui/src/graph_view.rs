@@ -26,7 +26,7 @@ use egui::{
     epaint::{CubicBezierShape, Hsva},
     pos2, vec2,
 };
-use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema};
+use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema, WorkstreamGraph};
 
 // Layout metrics, in scene units (pixels at zoom 1).
 const HEADER: f32 = 38.0;
@@ -257,7 +257,7 @@ impl GraphView {
                 painter.text(
                     node.rect.left_top() + vec2(PAD, 5.0),
                     Align2::LEFT_TOP,
-                    format!("{} {}", block_icon(block, false), title(block)),
+                    format!("{} {}", block_icon(block, None), title(block)),
                     FontId::proportional(14.0),
                     text,
                 );
@@ -305,7 +305,7 @@ impl GraphView {
         else {
             return;
         };
-        ui.heading(format!("{} {}", block_icon(block, ws.realtime), title(block)));
+        ui.heading(format!("{} {}", block_icon(block, Some(ws)), title(block)));
         egui::Grid::new("block").num_columns(2).striped(true).show(ui, |ui| {
             let mut row = |name: &str, value: String| {
                 ui.weak(name);
@@ -319,11 +319,6 @@ impl GraphView {
             row("children", block.children.len().to_string());
             row("id", block.id.clone());
         });
-        let (inputs, outputs): (Vec<&InterfaceNode>, Vec<&InterfaceNode>) =
-            block.interfaces.iter().partition(|i| is_input(&i.kind));
-        interface_table(ui, "Input Interfaces", &inputs);
-        interface_table(ui, "Output Interfaces", &outputs);
-
         // Interface ID → (workstream, path, type), across every workstream:
         // links may end in another one.
         let names: HashMap<&str, (&str, &str, &str)> = graph
@@ -334,69 +329,50 @@ impl GraphView {
             .map(|(w, i)| (i.id.as_str(), (w.label.as_str(), i.path.as_str(), i.type_name.as_str())))
             .collect();
         let own = |id: &str| block.interfaces.iter().any(|i| i.id == id);
-        let links: Vec<LinkRow<'_>> = ws
+        // Each link under the block's own end of it: an output (or outbox)
+        // lists where it goes, an input (or inbox) where it comes from. A
+        // link from the block to itself shows under both ends.
+        let mut ends: Ends<'_> = HashMap::new();
+        let all = ws
             .links
             .iter()
             .map(|l| (EdgeKind::Port, l.from.as_str(), Some(l.to.as_str())))
             .chain(ws.mail_links.iter().map(|l| (EdgeKind::Mail, l.from.as_str(), Some(l.to.as_str()))))
-            .chain(graph.mail_links.iter().map(|l| (EdgeKind::Engine, l.from.as_str(), l.to.as_deref())))
-            .filter(|(_, from, to)| own(from) || to.is_some_and(own))
-            .collect();
-        // Into this block (ending at one of its inputs or inboxes), then out
-        // of it. A link from the block to itself is an output link.
-        let (outgoing, incoming): (Vec<_>, Vec<_>) = links.into_iter().partition(|(_, from, _)| own(from));
-        link_list(ui, "Input Links", &incoming, &names, &own);
-        link_list(ui, "Output Links", &outgoing, &names, &own);
+            .chain(graph.mail_links.iter().map(|l| (EdgeKind::Engine, l.from.as_str(), l.to.as_deref())));
+        for (kind, from, to) in all {
+            if own(from) {
+                ends.entry(from).or_default().push((kind, to));
+            }
+            if let Some(to) = to.filter(|to| own(to)) {
+                ends.entry(to).or_default().push((kind, Some(from)));
+            }
+        }
+        let links = Links { ends: &ends, names: &names, workstream: &ws.label };
+
+        let (inputs, outputs): (Vec<&InterfaceNode>, Vec<&InterfaceNode>) =
+            block.interfaces.iter().partition(|i| is_input(&i.kind));
+        interface_table(ui, "Input", &inputs, &links);
+        interface_table(ui, "Output", &outputs, &links);
     }
 }
 
-/// (kind, from, to): `to` is `None` for a listener outside any block.
-type LinkRow<'a> = (EdgeKind, &'a str, Option<&'a str>);
+/// The links at each of the selected block's interfaces (by its ID): the
+/// kind, and the other end (`None`: a listener outside any block).
+type Ends<'a> = HashMap<&'a str, Vec<(EdgeKind, Option<&'a str>)>>;
 
-/// Links of one direction (nothing if none), one line each:
-/// `<from> ──▶ <to>`, where the selected block's own end is just its pin's
-/// name and the other end its full place.
-fn link_list(
-    ui: &mut Ui,
-    heading: &str,
-    links: &[LinkRow<'_>],
-    names: &HashMap<&str, (&str, &str, &str)>,
-    own: &dyn Fn(&str) -> bool,
-) {
-    if links.is_empty() {
-        return;
-    }
-    ui.add_space(8.0);
-    ui.strong(heading);
-    for &(kind, from_id, to) in links {
-        let from = names.get(from_id).copied();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            end_chips(ui, from, own(from_id));
-            let color = match kind {
-                EdgeKind::Port => type_color(from.map_or("", |(_, _, t)| t)),
-                EdgeKind::Mail => ui.visuals().weak_text_color(),
-                EdgeKind::Engine => ui.visuals().selection.stroke.color,
-            };
-            let tip = match kind {
-                EdgeKind::Port => "port link: same step, sets the order",
-                EdgeKind::Mail => "mailbox link: delivered next step",
-                EdgeKind::Engine => "mailbox link between workstreams",
-            };
-            arrow(ui, color, kind != EdgeKind::Port).on_hover_text(tip);
-            match to {
-                Some(to) => end_chips(ui, names.get(to).copied(), own(to)),
-                None => {
-                    ui.label(egui::RichText::new("host listener").italics().weak());
-                }
-            }
-        });
-    }
+/// What the details need to show links under their interfaces.
+struct Links<'a> {
+    ends: &'a Ends<'a>,
+    /// Interface ID → (workstream, path, type), every workstream's.
+    names: &'a HashMap<&'a str, (&'a str, &'a str, &'a str)>,
+    /// The selected block's workstream (left out of the other end's place
+    /// when it's the same).
+    workstream: &'a str,
 }
 
 /// A block's interfaces of one direction (nothing if none). One row each;
 /// a type that says what it's made of (`Describe`) opens into its fields.
-fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode]) {
+fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], links: &Links<'_>) {
     if interfaces.is_empty() {
         return;
     }
@@ -428,21 +404,109 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode]) {
         if !flags.is_empty() {
             text.append(&flags.join(", "), 10.0, weak);
         }
-        match i.schema.as_ref().filter(|s| has_parts(s)) {
+        let row = match i.schema.as_ref().filter(|s| has_parts(s)) {
             Some(schema) => {
                 let header = egui::CollapsingHeader::new(text).id_salt(("schema", &i.id)).show(ui, |ui| {
                     schema_tree(ui, schema, &i.id);
                 });
-                header.header_response.on_hover_text(interface_tooltip(i));
+                header.header_response.clone().on_hover_text(interface_tooltip(i));
+                header.header_response.rect
             }
             None => {
                 ui.horizontal(|ui| {
                     // Line up with the headers' text, past their arrow.
                     ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
                     ui.label(text).on_hover_text(interface_tooltip(i));
-                });
+                })
+                .response
+                .rect
             }
+        };
+        if let Some(ends) = links.ends.get(i.id.as_str()) {
+            link_rows(ui, row, is_input(&i.kind), &i.type_name, ends, links);
         }
+    }
+}
+
+/// An interface's links, one row each under its line: only the other end,
+/// joined to the interface's line by a drawn arrow. Into an input, it goes
+/// **up** from each source to the input's line; out of an output, it
+/// comes **down** from the output's line to each target. Solid for ports,
+/// dashed for mail (as in the graph).
+fn link_rows(
+    ui: &mut Ui,
+    row: Rect,
+    input: bool,
+    type_name: &str,
+    ends: &[(EdgeKind, Option<&str>)],
+    links: &Links<'_>,
+) {
+    // The trunk runs under the row's open/close arrow; the branches reach
+    // past it to where the row's text starts.
+    let gutter = ui.spacing().icon_width + ui.spacing().icon_spacing + 14.0;
+    let trunk = row.left() + ui.spacing().icon_width * 0.5;
+    let top = row.bottom() + 1.0;
+    let mut drawn = Vec::new();
+    for &(kind, other) in ends {
+        let rect = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(gutter, ui.spacing().interact_size.y), Sense::hover());
+                response.on_hover_text(match kind {
+                    EdgeKind::Port => "port link: same step, sets the order",
+                    EdgeKind::Mail => "mailbox link: delivered next step",
+                    EdgeKind::Engine => "mailbox link between workstreams",
+                });
+                match other {
+                    Some(id) => other_end(ui, links.names.get(id).copied(), links.workstream),
+                    None => {
+                        ui.label(egui::RichText::new("host listener").italics().weak());
+                    }
+                }
+                rect
+            })
+            .inner;
+        let color = match kind {
+            EdgeKind::Port => type_color(type_name),
+            EdgeKind::Mail => ui.visuals().weak_text_color(),
+            EdgeKind::Engine => ui.visuals().selection.stroke.color,
+        };
+        drawn.push((rect, color, kind != EdgeKind::Port));
+    }
+    // Farthest first, so the nearest link's colour is on top where they share the trunk.
+    let painter = ui.painter();
+    for &(rect, color, dashed) in drawn.iter().rev() {
+        let stroke = Stroke::new(2.0, color);
+        let (y, end) = (rect.center().y, rect.right() - 2.0);
+        if input {
+            // From the source, left along the branch, up the trunk, into the line.
+            let tip = pos2(trunk, top);
+            line(painter, &[pos2(end, y), pos2(trunk, y), tip + vec2(0.0, 7.0)], stroke, dashed);
+            painter.add(Shape::convex_polygon(
+                vec![tip, tip + vec2(-5.0, 9.0), tip + vec2(5.0, 9.0)],
+                color,
+                Stroke::NONE,
+            ));
+        } else {
+            // From the line, down the trunk, right along the branch, into the target.
+            let tip = pos2(end, y);
+            line(painter, &[pos2(trunk, top), pos2(trunk, y), tip - vec2(7.0, 0.0)], stroke, dashed);
+            painter.add(Shape::convex_polygon(
+                vec![tip, tip + vec2(-9.0, -5.0), tip + vec2(-9.0, 5.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// A polyline, solid or dashed.
+fn line(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
+    if dashed {
+        painter.extend(Shape::dashed_line(points, stroke, 4.0, 3.0));
+    } else {
+        painter.add(Shape::line(points.to_vec(), stroke));
     }
 }
 
@@ -575,34 +639,23 @@ fn chip(ui: &mut Ui, text: egui::RichText, pin: bool) {
         .show(ui, |ui| ui.label(text));
 }
 
-/// One end of a link: the selected block's own pin by name alone (it's
-/// the block in question), anything else by its full place.
-fn end_chips(ui: &mut Ui, interface: Option<(&str, &str, &str)>, own: bool) {
+/// The other end of a link: where it is (`block › port`), led by its
+/// workstream only when that isn't the selected block's.
+fn other_end(ui: &mut Ui, interface: Option<(&str, &str, &str)>, here: &str) {
     match interface {
-        Some((_, path, _)) if own => {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            chip(ui, egui::RichText::new(name).strong(), true);
+        Some((workstream, path, _)) if workstream == here => {
+            let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+            let last = segments.len().saturating_sub(1);
+            for (n, segment) in segments.into_iter().enumerate() {
+                if n > 0 {
+                    ui.weak("›");
+                }
+                let text = egui::RichText::new(segment);
+                chip(ui, if n == last { text.strong() } else { text }, n == last);
+            }
         }
         other => path_chips(ui, other),
     }
-}
-
-/// A drawn arrow from one end of a link to the other: solid for ports,
-/// dashed for mail.
-fn arrow(ui: &mut Ui, color: Color32, dashed: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(34.0, ui.spacing().interact_size.y), Sense::hover());
-    let y = rect.center().y;
-    let (start, tip) = (pos2(rect.left() + 3.0, y), pos2(rect.right() - 3.0, y));
-    let shaft_end = tip - vec2(7.0, 0.0);
-    let stroke = Stroke::new(2.0, color);
-    let painter = ui.painter();
-    if dashed {
-        painter.extend(Shape::dashed_line(&[start, shaft_end], stroke, 4.0, 3.0));
-    } else {
-        painter.line_segment([start, shaft_end], stroke);
-    }
-    painter.add(Shape::convex_polygon(vec![tip, tip + vec2(-9.0, -5.0), tip + vec2(-9.0, 5.0)], color, Stroke::NONE));
-    response
 }
 
 fn draw_pin(painter: &egui::Painter, pin: &PinBox, interface: &InterfaceNode, text: Color32, weak: Color32) {
@@ -668,12 +721,12 @@ fn kind_symbol(kind: &str) -> char {
     }
 }
 
-/// A block's icon, as VS Code's sidebar shows it: a workstream (its root),
-/// a composite, or a leaf.
-fn block_icon(block: &BlockNode, realtime: bool) -> char {
+/// A block's icon, as VS Code's sidebar shows it: a workstream (its root:
+/// the workstream's own icon), a composite, or a leaf.
+fn block_icon(block: &BlockNode, ws: Option<&WorkstreamGraph>) -> char {
     use crate::icons::*;
     if block.parent.is_none() {
-        if realtime { PULSE } else { SERVER_PROCESS }
+        ws.map_or(SERVER_PROCESS, |ws| workstream(ws.icon.as_deref(), ws.realtime))
     } else if !block.children.is_empty() {
         SYMBOL_NAMESPACE
     } else {
@@ -814,7 +867,7 @@ impl GraphLayout {
         for ws in &graph.workstreams {
             let open = expanded.contains(&ws.id);
             let phased = ws.blocks.iter().any(|b| b.phase.is_some());
-            let icon = if ws.realtime { crate::icons::PULSE } else { crate::icons::SERVER_PROCESS };
+            let icon = crate::icons::workstream(ws.icon.as_deref(), ws.realtime);
             let realtime = if ws.realtime { " · real-time" } else { "" };
             let phases = if phased { " · begin → work → end" } else { "" };
             let lane_title = format!("{icon} {}{realtime} · {} blocks{phases}", ws.label, ws.blocks.len());
@@ -1055,6 +1108,7 @@ mod tests {
         let lane = |id, label: &str, blocks, links| WorkstreamGraph {
             id,
             label: label.into(),
+            icon: None,
             realtime: false,
             root: "root".into(),
             blocks,
@@ -1144,6 +1198,7 @@ mod tests {
             workstreams: vec![WorkstreamGraph {
                 id: 7,
                 label: "render".into(),
+                icon: Some("device-camera-video".into()),
                 realtime: false,
                 root: "root".into(),
                 blocks: vec![root, begin, work, x, y, end],
