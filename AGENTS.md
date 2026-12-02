@@ -113,6 +113,8 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/blocks.md](docs/design/blocks.md): **the block compute platform** (blocks, ports,
   mailboxes, workstreams, engine, ECS). The planned foundation for audio, render, sim and UI;
   read it before structural work
+- [design/render-delta.md](docs/design/render-delta.md): **render frame deltas** (draft): the sim sends
+  only what changed; a retained renderer keeps everything, GPU objects included, in its own ECS
 - [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): ECS load/store blocks built last,
   query and store pins, sparse sets
 

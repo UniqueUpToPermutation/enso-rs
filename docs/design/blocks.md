@@ -83,7 +83,10 @@ composites. An execution engine runs the computation.
     links carry over automatically; handles stay valid (stable internal
     indices). Why: keeping the old instance (the first implementation)
     also kept its old configuration, so a rebuild's changes didn't apply.
-27. **The sim and the renderer are pipelined, one sim step per frame**
+27. *(Being changed: the sim will send only what changed each frame,
+    `RenderFrameDelta`, to a retained renderer with its own ECS; see
+    [render-delta.md](render-delta.md), draft.)*
+    **The sim and the renderer are pipelined, one sim step per frame**
     (owner, 2026-11-30). The sim workstream ends each step by mailing its
     `RenderWorld` to the render workstream, and starts its next step at
     once: sim step N+1 runs while frame N renders. Each frame draws the
