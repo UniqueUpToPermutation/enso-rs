@@ -205,12 +205,18 @@ listed right under it (`link_rows`; owner, 2026-12-01), one row per link
 showing only the **other end**, as boxes (blocks › **interface**, led by
 the workstream only when it's another one; "host listener" for a
 listener outside any block). A drawn arrow joins each row to the
-interface's line: for an input it runs **up** from the source into the
-line, for an output it comes **down** from the line to the target (a
-trunk under the row's open/close arrow, a branch per link; solid = port,
+interface's icon: for an input it runs **up** from the source into the
+icon, for an output it comes **down** from the icon to the target (a
+trunk hanging from the middle of the interface's icon, measured from the
+glyph, a branch per link; solid = port,
 dashed = mailbox; colour as on the canvas: type for ports, weak for
 mail, accent between workstreams; hover says which). A link from the
-block to itself shows under both its ends. With a schema open, the
+block to itself shows under both its ends. **Clicking the other end's
+bold box goes to its block** (owner, 2026-12-01): the view selects it
+and brings it into view (`select`), and `take_jump()` hands it out once.
+The Properties view (a details-only copy) posts `select { block }`; the
+extension's graph source forwards it to the graph tab as `select`, which
+reports `selected` back, so the Properties view follows. With a schema open, the
 trunk runs alongside it (links come after the open row). An interface with a `schema` that has parts is a
 collapsible row (closed by default): struct fields as `name Type`, list
 items as `each`, enum variants (`Key(KeyEvent)` opens straight into the

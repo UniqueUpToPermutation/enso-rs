@@ -19,7 +19,10 @@
 //! engine made between workstreams are drawn in the accent colour (to a
 //! collapsed lane's title bar when its end is hidden).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
@@ -60,6 +63,8 @@ pub struct GraphView {
     fit: bool,
     /// A block was clicked in the last `show` (even the selected one).
     clicked: bool,
+    /// A block to go to, asked for in the details (see `take_jump`).
+    jump: Option<String>,
     /// Workstreams (by ID) shown open; the rest are collapsed.
     expanded: HashSet<u32>,
 }
@@ -74,6 +79,7 @@ impl Default for GraphView {
             selected: None,
             fit: false,
             clicked: false,
+            jump: None,
             expanded: HashSet::new(),
         }
     }
@@ -321,14 +327,17 @@ impl GraphView {
             row("children", block.children.len().to_string());
             row("id", block.id.clone());
         });
-        // Interface ID → (workstream, path, type), across every workstream:
-        // links may end in another one.
-        let names: HashMap<&str, (&str, &str, &str)> = graph
+        // Every interface's place, across every workstream: links may end
+        // in another one.
+        let names: HashMap<&str, End<'_>> = graph
             .workstreams
             .iter()
             .flat_map(|w| w.blocks.iter().map(move |b| (w, b)))
-            .flat_map(|(w, b)| b.interfaces.iter().map(move |i| (w, i)))
-            .map(|(w, i)| (i.id.as_str(), (w.label.as_str(), i.path.as_str(), i.type_name.as_str())))
+            .flat_map(|(w, b)| b.interfaces.iter().map(move |i| (w, b, i)))
+            .map(|(w, b, i)| {
+                let end = End { workstream: &w.label, path: &i.path, block: &b.id, block_path: &b.path };
+                (i.id.as_str(), end)
+            })
             .collect();
         let own = |id: &str| block.interfaces.iter().any(|i| i.id == id);
         // Each link under the block's own end of it: an output (or outbox)
@@ -349,13 +358,38 @@ impl GraphView {
                 ends.entry(to).or_default().push((kind, Some(from)));
             }
         }
-        let links = Links { ends: &ends, names: &names, workstream: &ws.label };
+        let links = Links { ends: &ends, names: &names, workstream: &ws.label, jump: RefCell::new(None) };
 
         let (inputs, outputs): (Vec<&InterfaceNode>, Vec<&InterfaceNode>) =
             block.interfaces.iter().partition(|i| is_input(&i.kind));
         interface_table(ui, "Input", &inputs, &links);
         interface_table(ui, "Output", &outputs, &links);
+
+        // The other end of a link was clicked: go to its block.
+        if let Some(block) = links.jump.into_inner() {
+            self.select(&block);
+            self.jump = Some(block);
+        }
     }
+
+    /// A block the user asked to go to from the details (clicked the other
+    /// end of a link), once. This view has already selected it; a
+    /// details-only copy (VS Code's Properties view) passes it on to the
+    /// graph it follows.
+    pub fn take_jump(&mut self) -> Option<String> {
+        self.jump.take()
+    }
+}
+
+/// Where an interface is, for showing a link's other end.
+#[derive(Clone, Copy)]
+struct End<'a> {
+    workstream: &'a str,
+    /// The interface's path in its workstream (`patch/synth/out`).
+    path: &'a str,
+    /// Its block's ID and path.
+    block: &'a str,
+    block_path: &'a str,
 }
 
 /// The links at each of the selected block's interfaces (by its ID): the
@@ -365,11 +399,13 @@ type Ends<'a> = HashMap<&'a str, Vec<(EdgeKind, Option<&'a str>)>>;
 /// What the details need to show links under their interfaces.
 struct Links<'a> {
     ends: &'a Ends<'a>,
-    /// Interface ID → (workstream, path, type), every workstream's.
-    names: &'a HashMap<&'a str, (&'a str, &'a str, &'a str)>,
+    /// Every interface's place, by ID.
+    names: &'a HashMap<&'a str, End<'a>>,
     /// The selected block's workstream (left out of the other end's place
     /// when it's the same).
     workstream: &'a str,
+    /// The block to go to, if a link's other end was clicked.
+    jump: RefCell<Option<String>>,
 }
 
 /// A block's interfaces of one direction (nothing if none). One row each;
@@ -425,29 +461,35 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
             }
         };
         if let Some(ends) = links.ends.get(i.id.as_str()) {
-            link_rows(ui, row, is_input(&i.kind), &i.type_name, ends, links);
+            link_rows(ui, row, kind_symbol(&i.kind), is_input(&i.kind), &i.type_name, ends, links);
         }
     }
 }
 
 /// An interface's links, one row each under its line: only the other end,
-/// joined to the interface's line by a drawn arrow. Into an input, it goes
-/// **up** from each source to the input's line; out of an output, it
-/// comes **down** from the output's line to each target. Solid for ports,
+/// joined to the interface's **icon** by a drawn arrow. Into an input, it
+/// goes **up** from each source into the icon; out of an output, it comes
+/// **down** from the icon to each target. Solid for ports,
 /// dashed for mail (as in the graph).
 fn link_rows(
     ui: &mut Ui,
     row: Rect,
+    icon: char,
     input: bool,
     type_name: &str,
     ends: &[(EdgeKind, Option<&str>)],
     links: &Links<'_>,
 ) {
-    // The trunk runs under the row's open/close arrow; the branches reach
-    // past it to where the row's text starts.
-    let gutter = ui.spacing().icon_width + ui.spacing().icon_spacing + 14.0;
-    let trunk = row.left() + ui.spacing().icon_width * 0.5;
-    let top = row.bottom() + 1.0;
+    // The icon is the first thing in the row's text, which starts past the
+    // open/close arrow's column (rows without one leave it empty). The
+    // trunk hangs from the icon's middle, starting just under it; the
+    // branches reach past it to where the other end is written.
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let glyph = ui.painter().layout_no_wrap(icon.to_string(), body, Color32::WHITE).size();
+    let text_left = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let trunk = row.left() + text_left + glyph.x * 0.5;
+    let top = row.center().y + glyph.y * 0.5 - 1.0;
+    let gutter = trunk - row.left() + 16.0;
     let mut drawn = Vec::new();
     for &(kind, other) in ends {
         let rect = ui
@@ -461,7 +503,7 @@ fn link_rows(
                     EdgeKind::Engine => "mailbox link between workstreams",
                 });
                 match other {
-                    Some(id) => other_end(ui, links.names.get(id).copied(), links.workstream),
+                    Some(id) => other_end(ui, links.names.get(id).copied(), links.workstream, &links.jump),
                     None => {
                         ui.label(egui::RichText::new("host listener").italics().weak());
                     }
@@ -611,52 +653,48 @@ fn leaf_row(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     .inner
 }
 
-/// An interface's place as boxes, `audio › patch › synth › out`: the
-/// workstream, each block on the way, then the interface itself (bold).
-fn path_chips(ui: &mut Ui, interface: Option<(&str, &str, &str)>) {
-    let Some((workstream, path, _)) = interface else {
-        ui.weak("?");
-        return;
-    };
-    let segments: Vec<&str> = std::iter::once(workstream).chain(path.split('/').filter(|s| !s.is_empty())).collect();
-    let last = segments.len() - 1;
-    for (n, segment) in segments.into_iter().enumerate() {
-        if n > 0 {
-            ui.weak("›");
-        }
-        let text = egui::RichText::new(segment);
-        chip(ui, if n == last { text.strong() } else { text }, n == last);
-    }
-}
-
-/// A boxed word: the interface (`pin`) stands out, the places around it don't.
-fn chip(ui: &mut Ui, text: egui::RichText, pin: bool) {
+/// A boxed word: the interface (`pin`) stands out, the places around it
+/// don't. A pin can be clicked (see [`other_end`]).
+fn chip(ui: &mut Ui, text: egui::RichText, pin: bool) -> egui::Response {
     let visuals = ui.visuals();
     let fill = if pin { visuals.widgets.inactive.weak_bg_fill } else { visuals.faint_bg_color };
-    egui::Frame::new()
+    let response = egui::Frame::new()
         .fill(fill)
         .stroke(visuals.widgets.noninteractive.bg_stroke)
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.label(text));
+        .show(ui, |ui| ui.label(text))
+        .response;
+    if pin { response.interact(Sense::click()) } else { response }
 }
 
-/// The other end of a link: where it is (`block › port`), led by its
-/// workstream only when that isn't the selected block's.
-fn other_end(ui: &mut Ui, interface: Option<(&str, &str, &str)>, here: &str) {
-    match interface {
-        Some((workstream, path, _)) if workstream == here => {
-            let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-            let last = segments.len().saturating_sub(1);
-            for (n, segment) in segments.into_iter().enumerate() {
-                if n > 0 {
-                    ui.weak("›");
-                }
-                let text = egui::RichText::new(segment);
-                chip(ui, if n == last { text.strong() } else { text }, n == last);
-            }
+/// The other end of a link, as boxes: where it is (`block › port`), led by
+/// its workstream only when that isn't the selected block's (`here`).
+/// Clicking the port (the bold box) asks to go to its block (`jump`).
+fn other_end(ui: &mut Ui, end: Option<End<'_>>, here: &str, jump: &RefCell<Option<String>>) {
+    let Some(end) = end else {
+        ui.weak("?");
+        return;
+    };
+    let place = (end.workstream != here).then_some(end.workstream);
+    let segments: Vec<&str> = place.into_iter().chain(end.path.split('/').filter(|s| !s.is_empty())).collect();
+    let last = segments.len().saturating_sub(1);
+    for (n, segment) in segments.iter().enumerate() {
+        if n > 0 {
+            ui.weak("›");
         }
-        other => path_chips(ui, other),
+        let text = egui::RichText::new(*segment);
+        if n < last {
+            chip(ui, text, false);
+            continue;
+        }
+        let block = if end.block_path.is_empty() { "the workstream's root" } else { end.block_path };
+        let response = chip(ui, text.strong(), true)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("Go to {block}"));
+        if response.clicked() {
+            *jump.borrow_mut() = Some(end.block.to_owned());
+        }
     }
 }
 

@@ -210,7 +210,18 @@ async function showGraph(context, session, background = false) {
   // The Properties view follows this graph while it's the active tab: the
   // selected block's details (on the latest snapshot).
   /** @type {import("./propertiesView").Source & { block: string | null }} */
-  const source = { state: null, handle: () => {}, block: null };
+  const source = {
+    state: null,
+    // The Properties view asks to go to another block (the other end of a
+    // link was clicked): the graph selects it, brings it into view and
+    // reports it back (`selected`), which updates the Properties view.
+    handle: (/** @type {any} */ message) => {
+      if (message.type === "select" && typeof message.block === "string") {
+        post(id, { type: "select", block: message.block });
+      }
+    },
+    block: /** @type {string | null} */ (null),
+  };
   sources.set(id, source);
   properties.follow(source);
   panel.onDidChangeViewState((e) => {

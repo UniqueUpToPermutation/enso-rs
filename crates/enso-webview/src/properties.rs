@@ -14,6 +14,9 @@
 //!                    history { undo?, redo? }        (the shared undo history's labels)
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
 //!                    undo  ·  redo
+//!                    select { block }                (the other end of a link was clicked in a
+//!                                                     block's details: select that block in the
+//!                                                     graph this view follows)
 //! ```
 //!
 //! **Undo/Redo** (toolbar, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y) is the
@@ -73,6 +76,9 @@ pub enum PropertiesRequest {
     Read { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
+    /// Select `block` in the graph this view follows (a link's other end
+    /// was clicked).
+    Select { block: String },
 }
 
 enum Shown {
@@ -178,13 +184,20 @@ impl PropertiesApp {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            let mut jump = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
                     ui.weak("Select a file or folder in an enso content browser, or a block in a compute graph.");
                 }
-                Shown::Block(view) => view.show_details(ui),
+                Shown::Block(view) => {
+                    view.show_details(ui);
+                    jump = view.take_jump();
+                }
                 Shown::Content(..) => self.content(ui),
             });
+            if let Some(block) = jump {
+                self.post(&PropertiesRequest::Select { block });
+            }
         });
     }
 
@@ -329,5 +342,54 @@ mod tests {
         assert_eq!(view.selected(), Some("g"));
         app.receive("{");
         assert!(app.error.is_some());
+    }
+
+    /// Clicking a link's other end (its bold box) goes to that block: the
+    /// details show it, and the graph this view follows is asked to select it.
+    #[test]
+    fn clicking_a_links_other_end_selects_its_block() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        let iface = |id: &str, label: &str, path: &str, kind: &str| {
+            format!(r#"{{"id":"{id}","label":"{label}","path":"{path}","kind":"{kind}","type_name":"f32","merge":"single","exposed":true,"knob":false}}"#)
+        };
+        let snapshot = format!(
+            r#"{{"type":"block","block":"g","engine":{{"revision":3,"mail_links":[],"workstreams":[
+            {{"id":0,"label":"audio","realtime":true,"root":"r","links":[{{"from":"o.out","to":"g.in"}}],"mail_links":[],"blocks":[
+              {{"id":"r","label":"","path":"","type_name":"x::Root","parent":null,"children":["o","g"],"order":0,"interfaces":[]}},
+              {{"id":"o","label":"osc","path":"osc","type_name":"x::Osc","parent":"r","children":[],"order":1,"interfaces":[{}]}},
+              {{"id":"g","label":"gain","path":"gain","type_name":"x::Gain","parent":"r","children":[],"order":2,"interfaces":[{}]}}]}}]}}}}"#,
+            iface("o.out", "out", "osc/out", "out"),
+            iface("g.in", "in", "gain/in", "in"),
+        );
+        app.receive(&snapshot);
+
+        // Where the other end's bold box ("out", under gain's input) is drawn.
+        let run = |app: &mut PropertiesApp, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let shapes = run(&mut app, Vec::new());
+        let target = shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "out" => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .expect("the link's other end is shown");
+
+        let press = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(target), press(true)]);
+        run(&mut app, vec![press(false)]);
+
+        assert_eq!(app.take_outgoing(), [r#"{"type":"select","block":"o"}"#]);
+        let Shown::Block(view) = &app.shown else { panic!("not showing a block") };
+        assert_eq!(view.selected(), Some("o"));
     }
 }
