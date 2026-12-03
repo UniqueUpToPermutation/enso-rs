@@ -15,6 +15,7 @@ license = "MIT OR Apache-2.0"
 # `wgpu.workspace = true`. Keep wgpu/winit aligned with what egui-wgpu expects.
 [workspace.dependencies]
 enso-core = { path = "crates/enso-core" }
+enso-asset = { path = "crates/enso-asset" }
 enso-io = { path = "crates/enso-io" }
 enso-audio = { path = "crates/enso-audio" }
 enso-block = { path = "crates/enso-block" }

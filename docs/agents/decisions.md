@@ -750,3 +750,35 @@ flag.)
 - Text: kerning (GPOS via a shaper), cosmic-text layout (shaping,
   wrapping, fallback fonts), overlap removal before MSDF generation,
   caching atlases to disk, vertical alignment options.
+**2026-12-03: assets by path; `enso-asset`.** (Owner: identify assets by
+path, not entity; a front-end struct per kind (a texture's format, size,
+depth, mips) in a reference-counted `Resource<T>` from a global registry
+that any block can load from, given a port to content's loader; a loaded
+flag; failed loads announced, never retried; content mails a release when
+the last reference goes; the renderer's `GpuBridge` keeps backends in its
+ECS. design/assets.md A1–A14, replacing render-delta.md R5.)
+Agent's choices (step 1, the crate):
+- **A crate of its own, `enso-asset`**, so content and the renderer
+  share the types and find each other by tag (`Asset::LOAD`, `LOADED`,
+  `RELEASE`) without depending on each other.
+- **One lock per registry**, taken by `load`/`insert`/`get`, the last
+  drop of a resource, and draining releases; never by cloning or reading.
+  No `Resource` is ever dropped while it's held (that drop might be the
+  last, and take the lock). Poisoning is ignored (never panics).
+- **`AssetKey { id, generation }`:** a path keeps its number for the life
+  of the process; each new resource for it is the next generation. The
+  last drop only forgets the live entry if it's still its own (by
+  pointer), so a path revived meanwhile isn't lost; its release is queued
+  either way.
+- **Load requests carry a `WeakResource`**, so a request in flight keeps
+  nothing alive and the loader skips one whose resource is gone.
+- **`fulfil`/`fail` settle once** (an atomic Pending → Settling →
+  Loaded/Failed), so a loaded resource can't later fail; `load` on a
+  failed live resource returns it as it is (no retry).
+- **`insert` for generated assets**: loaded at once; its data goes through
+  the same port (`LoadRequest::Insert`), so content mails it on like a
+  load. The first insert of a path wins.
+- **Front ends:** `Texture` (own `TextureFormat`/`TextureDimension`, no
+  wgpu) with `TextureData` (one buffer per mip, checked by
+  `TextureData::check`); `Font` (atlas size, range, line height, glyphs)
+  with `FontData` (atlas texels), split from a `FontAtlas`.

@@ -1281,6 +1281,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "enso-asset"
+version = "0.1.0"
+dependencies = [
+ "enso-block",
+ "enso-core",
+]
+
+[[package]]
 name = "enso-audio"
 version = "0.1.0"
 dependencies = [

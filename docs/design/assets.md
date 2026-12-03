@@ -66,6 +66,17 @@ renderer can find its backend by it with no map. A content rebuild could
 replace an asset under the same path (hot reload), and content already
 speaks paths (`LoadRequest { path }`).
 
+## Built so far
+
+- **Step 1 (2026-12-03): `enso-asset`** (see
+  [enso-asset.md](../agents/enso-asset.md)): `Asset`, `Resource<T>`,
+  `WeakResource<T>`, `AssetKey`, `LoadState`, the registry (`load`,
+  `insert`, `get`, `is_alive`, `take_released`), `ContentPort`, the
+  messages and their tags, `Texture`/`Font` front ends with their data.
+  `ContentPort::from_engine` replaces §4's `enso_content::port`. Load
+  requests carry a `WeakResource`. Not wired to content or the renderer
+  yet.
+
 ## 1. The shape
 
 ```

@@ -1,0 +1,13 @@
+[package]
+name = "enso-asset"
+description = "Assets by path: reference-counted Resource<T> front ends from a global registry, and the messages that load and release them."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# MailSender (a port into content's loaders, from anywhere) and Tag (how
+# content and the renderer find each other without depending on each other).
+enso-block.workspace = true
+# Glyph metrics, part of a font's front end.
+enso-core.workspace = true
