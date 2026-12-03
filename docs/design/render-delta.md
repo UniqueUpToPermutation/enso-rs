@@ -21,7 +21,8 @@ R3. **The sim finds what changed through ECS change tracking**: the ECS
 R4. **Render applies a delta in its Begin, directly** into its world,
     before anything reads it: the frame drawn includes the delta it just
     received (no extra frame).
-R5. **GPU resources travel in deltas as front-end descriptions**: an
+R5. *(Replaced by [assets.md](assets.md), 2026-12-03: assets are identified by
+    path, not entity.)* **GPU resources travel in deltas as front-end descriptions**: an
     entity and its properties (a texture's width, height, format and
     pixels; a mesh's vertices; a shader's source; a material's shader,
     textures and parameters). The renderer creates the actual wgpu object

@@ -124,6 +124,8 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/render-delta.md](docs/design/render-delta.md): **render frame deltas**: the sim sends
   only what changed; the render workstream keeps the scene in its ECS and its blocks query it
   (first slice built; resources in deltas and a retained GPU side still to come)
+- [design/assets.md](docs/design/assets.md): **assets by path** (draft): front-end structs in
+  counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuBridge`
 - [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): ECS load/store blocks built last,
   query and store pins, sparse sets
 
