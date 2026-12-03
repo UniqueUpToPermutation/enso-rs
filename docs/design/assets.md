@@ -76,6 +76,15 @@ speaks paths (`LoadRequest { path }`).
   `ContentPort::from_engine` replaces §4's `enso_content::port`. Load
   requests carry a `WeakResource`. Not wired to content or the renderer
   yet.
+- **Step 2 (2026-12-03): the asset section in enso-ecs** (see
+  [enso-ecs.md](../agents/enso-ecs.md)): `AssetSet<T>`,
+  `World::set_asset`/`asset`/`asset_mut`/`remove_asset`, change tracking
+  and delta lists by key, `EcsDelta::set_asset`/`remove_asset`, pins
+  `In<Assets<T>>` (one type per pin, read by key: §7's
+  `AssetQuery<Q>` became this, as nothing needs several asset types
+  joined) and `Out<AssetStore<T>>`. A Begin block's
+  `Out<EcsDelta<S>>` with asset changes is applied before the step reads
+  them (tested: GpuBridge's pattern).
 
 ## 1. The shape
 

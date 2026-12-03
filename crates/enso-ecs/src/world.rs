@@ -1,14 +1,23 @@
 //! [`World`]: the entities and their components.
 
-use std::{any::TypeId, collections::HashMap};
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+};
+
+use enso_asset::AssetKey;
 
 use crate::{
-    Component, ComponentSet, EcsDelta, Entity, SparseSet,
+    AssetSet, Component, ComponentSet, EcsDelta, Entity, SparseSet,
+    delta::Logs,
     entity::Entities,
     storage::AnyStorage,
 };
 
-/// Every entity and component of one ECS. Blocks never change it
+/// Every entity and component of one ECS, and its **asset section**:
+/// components kept by [`AssetKey`] (a path) instead of by entity, with no
+/// spawning or despawning (an asset is there while it has a component).
+/// Blocks never change it
 /// directly: they read it through queries and stage changes through
 /// stores, which ECS store applies at the end of the step. Change it
 /// directly only to set it up, or between steps ([`Ecs::world_mut`]).
@@ -18,6 +27,8 @@ use crate::{
 pub struct World {
     entities: Entities,
     storages: HashMap<TypeId, Box<dyn AnyStorage>>,
+    /// The asset section: per type, an `AssetSet<T>`.
+    assets: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     /// Staged changes that came to nothing (their entity was gone).
     dropped: u64,
     /// Component sets whose changes are recorded, for [`EcsDelta`]s.
@@ -36,16 +47,19 @@ struct Watch {
     types: Vec<TypeId>,
     /// Per type, the entities set or removed on (repeats allowed).
     logs: Vec<Vec<Entity>>,
+    /// Per type, the asset keys set or removed on (repeats allowed).
+    asset_logs: Vec<Vec<AssetKey>>,
     despawned: Vec<Entity>,
     /// Not collected yet: the first delta holds every value.
     fresh: bool,
     /// Reused when removing repeats.
     scratch: Vec<(Entity, u32)>,
+    asset_scratch: Vec<(AssetKey, u32)>,
 }
 
 /// Remove repeats from `log`, keeping the first of each (so the order
 /// changes were first made in stays).
-fn dedup(log: &mut Vec<Entity>, scratch: &mut Vec<(Entity, u32)>) {
+fn dedup<K: Copy + Ord>(log: &mut Vec<K>, scratch: &mut Vec<(K, u32)>) {
     scratch.clear();
     scratch.extend(log.iter().enumerate().map(|(i, &e)| (e, i as u32)));
     scratch.sort_unstable();
@@ -147,6 +161,49 @@ impl World {
         self.entities.iter()
     }
 
+    // ---- the asset section ----------------------------------------------------------
+
+    /// Set the asset `key`'s `T` (replacing any it had). Any key may have
+    /// components: there's nothing to spawn.
+    pub fn set_asset<T: Component>(&mut self, key: AssetKey, value: T) {
+        self.asset_storage_mut::<T>().insert(key, value);
+        self.touch_asset::<T>(key);
+    }
+
+    /// Take the asset `key`'s `T` away.
+    pub fn remove_asset<T: Component>(&mut self, key: AssetKey) -> Option<T> {
+        let removed = self.assets.get_mut(&TypeId::of::<T>())?.downcast_mut::<AssetSet<T>>()?.remove(key)?;
+        self.touch_asset::<T>(key);
+        Some(removed)
+    }
+
+    pub fn asset<T: Component>(&self, key: AssetKey) -> Option<&T> {
+        self.asset_storage::<T>()?.get(key)
+    }
+
+    /// The asset `key`'s `T`, to change in place (directly; blocks stage
+    /// changes through `AssetStore`s). Counts as a change for watches.
+    pub fn asset_mut<T: Component>(&mut self, key: AssetKey) -> Option<&mut T> {
+        self.asset::<T>(key)?;
+        self.touch_asset::<T>(key);
+        self.assets.get_mut(&TypeId::of::<T>())?.downcast_mut::<AssetSet<T>>()?.get_mut(key)
+    }
+
+    /// Every asset's `T` (`None`: no asset ever had one).
+    pub fn asset_storage<T: Component>(&self) -> Option<&AssetSet<T>> {
+        self.assets.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    fn asset_storage_mut<T: Component>(&mut self) -> &mut AssetSet<T> {
+        self.assets
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(AssetSet::<T>::default()))
+            .downcast_mut()
+            .expect("asset storages are keyed by their type")
+    }
+
+    // ---- entities ---------------------------------------------------------------------
+
     /// All the `T`s (`None`: no entity ever had one).
     pub fn storage<T: Component>(&self) -> Option<&SparseSet<T>> {
         self.storages.get(&TypeId::of::<T>())?.as_any().downcast_ref()
@@ -182,7 +239,8 @@ impl World {
         if !self.watches.iter().any(|w| w.set == Some(set)) {
             let types = S::types();
             let logs = types.iter().map(|_| Vec::new()).collect();
-            self.watches.push(Watch { set: Some(set), types, logs, fresh: true, ..Watch::default() });
+            let asset_logs = types.iter().map(|_| Vec::new()).collect();
+            self.watches.push(Watch { set: Some(set), types, logs, asset_logs, fresh: true, ..Watch::default() });
         }
     }
 
@@ -199,7 +257,8 @@ impl World {
 
     /// Fill `delta` (cleared first) with what changed in `S` since the
     /// last `collect` of `S`: each value set (as it is now), each removed,
-    /// each entity that had one and was despawned. The first collect of a
+    /// each entity that had one and was despawned; the same for assets
+    /// (by key). The first collect of a
     /// set (watched now if it wasn't) holds **every** value instead, so it
     /// describes the whole set. Changes are recorded until collected:
     /// collect every step.
@@ -218,10 +277,16 @@ impl World {
             for log in &mut watch.logs {
                 dedup(log, &mut watch.scratch);
             }
-            S::collect(columns, self, Some(&watch.logs));
+            for log in &mut watch.asset_logs {
+                dedup(log, &mut watch.asset_scratch);
+            }
+            S::collect(columns, self, Some(Logs { entities: &watch.logs, assets: &watch.asset_logs }));
             despawned.append(&mut watch.despawned);
         }
         for log in &mut watch.logs {
+            log.clear();
+        }
+        for log in &mut watch.asset_logs {
             log.clear();
         }
         self.watches[index] = watch;
@@ -230,7 +295,8 @@ impl World {
     /// Bring this world up to date with `delta`, the next of its sender's
     /// deltas of `S`, emptying it. The sender's entities become entities
     /// of this world (made when first seen, kept per set: see
-    /// [`mirrored`](Self::mirrored)).
+    /// [`mirrored`](Self::mirrored)); assets keep their keys (a path means
+    /// the same in every world).
     pub fn apply_delta<S: ComponentSet>(&mut self, delta: &mut EcsDelta<S>) {
         let set = TypeId::of::<S>();
         let mut map = self.maps.remove(&set).unwrap_or_default();
@@ -248,6 +314,18 @@ impl World {
     /// `S` (`None`: none set it yet, or it was despawned).
     pub fn mirrored<S: ComponentSet>(&self, source: Entity) -> Option<Entity> {
         self.maps.get(&TypeId::of::<S>())?.local(source)
+    }
+
+    fn touch_asset<T: Component>(&mut self, key: AssetKey) {
+        let ty = TypeId::of::<T>();
+        for watch in &mut self.watches {
+            if watch.fresh {
+                continue;
+            }
+            if let Some(i) = watch.types.iter().position(|&t| t == ty) {
+                watch.asset_logs[i].push(key);
+            }
+        }
     }
 
     fn touch<T: Component>(&mut self, entity: Entity) {

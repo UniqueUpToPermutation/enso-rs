@@ -18,6 +18,12 @@
 //! draining every writer, and applies them: spawns, then sets and removes,
 //! then despawns. [`phased`] builds a workstream root with both.
 //!
+//! **The asset section** keeps components by [`AssetKey`](enso_asset::AssetKey)
+//! (a path) instead of by entity: [`World::set_asset`], `In<Assets<T>>`
+//! (read, fed by ECS load like a query), `Out<AssetStore<T>>` (staged,
+//! applied by ECS store). Deltas carry asset changes too, by key: a path
+//! means the same in every world, so they need no entity map.
+//!
 //! **Deltas** carry what changed in one world to another: an [`EcsDelta<S>`]
 //! holds the changes to a [`ComponentSet`] `S` (a tuple of component
 //! types). A pin `In<EcsDelta<S>>` left unlinked gets this step's changes
@@ -79,9 +85,9 @@ mod world;
 pub use blocks::{EcsLoad, EcsStore, EcsParallel, phased};
 pub use delta::{Changes, ComponentSet, EcsDelta};
 pub use entity::Entity;
-pub use query::{Query, QueryData, QueryView, Term, With, Without};
-pub use storage::SparseSet;
-pub use store::{Despawn, Spawn, Store};
+pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
+pub use storage::{AssetSet, SparseSet};
+pub use store::{AssetStore, Despawn, Spawn, Store};
 pub use world::World;
 
 use std::sync::Arc;

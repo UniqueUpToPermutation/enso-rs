@@ -3,6 +3,7 @@
 
 use std::{any::Any, collections::HashMap, sync::Arc};
 
+use enso_asset::AssetKey;
 use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
 
 use crate::{Component, Entity, World};
@@ -34,6 +35,39 @@ impl<T: Component> Store<T> {
     }
 
     /// Writes staged so far this step.
+    pub fn len(&self) -> usize {
+        self.writes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+}
+
+/// Staged writes of component `T` in the **asset section**, by key,
+/// applied by ECS store at the end of the step (with the entity writes).
+/// Never dropped: any key may have components.
+pub struct AssetStore<T> {
+    writes: Vec<(AssetKey, Option<T>)>,
+}
+
+impl<T> Default for AssetStore<T> {
+    fn default() -> Self {
+        Self { writes: Vec::new() }
+    }
+}
+
+impl<T: Component> AssetStore<T> {
+    /// Give the asset `key` this `T` (added, or replacing its value).
+    pub fn set(&mut self, key: AssetKey, value: T) {
+        self.writes.push((key, Some(value)));
+    }
+
+    /// Take the asset `key`'s `T` away.
+    pub fn remove(&mut self, key: AssetKey) {
+        self.writes.push((key, None));
+    }
+
     pub fn len(&self) -> usize {
         self.writes.len()
     }
@@ -110,6 +144,7 @@ macro_rules! drained {
     };
 }
 drained!(Store<T>, writes, Component);
+drained!(AssetStore<T>, writes, Component);
 drained!(Spawn, spawned);
 drained!(Despawn, entities);
 
@@ -169,6 +204,18 @@ fn apply_store<T: Component>(buffer: &mut dyn Any, world: &mut World, resolve: &
     }
 }
 
+fn apply_asset_store<T: Component>(buffer: &mut dyn Any, world: &mut World, _resolve: &mut Resolve) {
+    let Some(store) = buffer.downcast_mut::<AssetStore<T>>() else { return };
+    for (key, value) in store.writes.drain(..) {
+        match value {
+            Some(value) => world.set_asset(key, value),
+            None => {
+                world.remove_asset::<T>(key);
+            }
+        }
+    }
+}
+
 fn apply_spawn(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
     let Some(spawn) = buffer.downcast_mut::<Spawn>() else { return };
     for placeholder in spawn.spawned.drain(..) {
@@ -194,6 +241,12 @@ fn mark(port: PortType, stage: Stage, apply: ApplyFn) -> Mark {
 impl<T: Component> Marked for Store<T> {
     fn mark() -> Mark {
         mark(PortType::merging::<Store<T>>(), Stage::Write, apply_store::<T>)
+    }
+}
+
+impl<T: Component> Marked for AssetStore<T> {
+    fn mark() -> Mark {
+        mark(PortType::merging::<AssetStore<T>>(), Stage::Write, apply_asset_store::<T>)
     }
 }
 

@@ -16,6 +16,12 @@ pub struct AssetKey {
 }
 
 impl AssetKey {
+    /// A key by hand (tests, tools). Keys normally come from
+    /// [`Resource::key`](crate::Resource::key).
+    pub const fn new(id: u32, generation: u32) -> Self {
+        Self { id, generation }
+    }
+
     /// The path's number (the same in every generation).
     pub fn id(self) -> u32 {
         self.id

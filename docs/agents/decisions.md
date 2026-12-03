@@ -782,3 +782,15 @@ Agent's choices (step 1, the crate):
   wgpu) with `TextureData` (one buffer per mip, checked by
   `TextureData::check`); `Font` (atlas size, range, line height, glyphs)
   with `FontData` (atlas texels), split from a `FontAtlas`.
+
+Step 2, the asset section (enso-ecs):
+- **enso-ecs depends on enso-asset** for `AssetKey` (a generic key type
+  would have spread a parameter through `World`, deltas and pins).
+- **`In<Assets<T>>`, one type per pin**, instead of a tuple
+  `AssetQuery<Q>`: lookups are by key, and nothing joins several asset
+  types yet. It reuses the query mark (ECS load feeds it; ECS store runs
+  after its readers) and `AssetStore<T>` the store mark, so ECS load and
+  store needed no change.
+- **Asset changes apply before entity changes** of the same type in a
+  delta, by key; a delta's `len` still counts entity changes only
+  (`assets_len` for assets), so existing capacity checks hold.

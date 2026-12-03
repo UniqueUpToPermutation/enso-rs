@@ -3,6 +3,7 @@
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
 use atomic_refcell::AtomicRef;
+use enso_asset::AssetKey;
 use enso_block::{Mark, Marked, PortType};
 
 use crate::{Component, Ecs, Entity, World};
@@ -185,6 +186,88 @@ impl<Q: QueryData> QueryView<'_, Q> {
 
     pub fn is_empty(&self) -> bool {
         self.matches.is_empty()
+    }
+}
+
+// ---- the asset section ----------------------------------------------------------
+
+/// The value of an asset pin, `In<Assets<T>>`: the asset section's `T`s
+/// (by [`AssetKey`]), as the world was at the start of the step. Left
+/// unlinked in the Parallel phase, ECS load provides it, like a query.
+///
+/// ```ignore
+/// let textures = io.read(self.textures);
+/// let textures = textures.view();
+/// if let Some(backend) = textures.get(sprite.texture.key()) { ... }
+/// ```
+pub struct Assets<T> {
+    ecs: Option<Ecs>,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T> Default for Assets<T> {
+    fn default() -> Self {
+        Self { ecs: None, _type: PhantomData }
+    }
+}
+
+impl<T: Component> Assets<T> {
+    /// Borrow the world to read the assets. Empty if the pin isn't fed by
+    /// an ECS.
+    pub fn view(&self) -> AssetView<'_, T> {
+        AssetView { world: self.ecs.as_ref().map(Ecs::world), _type: PhantomData }
+    }
+
+    /// Read `ecs`'s assets (ECS load does it for pins; call it outside a
+    /// workstream).
+    pub fn refresh_from(&mut self, ecs: &Ecs) {
+        if self.ecs.as_ref().is_none_or(|own| !Arc::ptr_eq(&own.0, &ecs.0)) {
+            self.ecs = Some(ecs.clone());
+        }
+    }
+}
+
+/// An [`Assets`] pin's values, with the world borrowed to read them.
+pub struct AssetView<'a, T> {
+    world: Option<AtomicRef<'a, World>>,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T: Component> AssetView<'_, T> {
+    pub fn get(&self, key: AssetKey) -> Option<&T> {
+        self.world.as_deref()?.asset::<T>(key)
+    }
+
+    pub fn contains(&self, key: AssetKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Every asset with a `T`.
+    pub fn iter(&self) -> impl Iterator<Item = (AssetKey, &T)> + '_ {
+        self.world.as_deref().and_then(World::asset_storage::<T>).into_iter().flat_map(|set| set.iter())
+    }
+
+    pub fn len(&self) -> usize {
+        self.world.as_deref().and_then(World::asset_storage::<T>).map_or(0, |set| set.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn refresh_assets<T: Component>(value: &mut dyn Any, ecs: &Ecs, _world: &World) {
+    if let Some(assets) = value.downcast_mut::<Assets<T>>() {
+        assets.refresh_from(ecs);
+    }
+}
+
+/// The same kind of mark as queries: ECS load feeds it, ECS store runs
+/// after its readers.
+impl<T: Component> Marked for Assets<T> {
+    fn mark() -> Mark {
+        let info = QueryInfo { port: PortType::of::<Assets<T>>(), refresh: refresh_assets::<T> };
+        Mark { kind: std::any::TypeId::of::<QueryKind>(), info: Arc::new(info) }
     }
 }
 

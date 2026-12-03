@@ -20,7 +20,19 @@ blocks, port marks, order edges and `MergeMode::Drain`
   list; despawn bumps the generation, skipping `u32::MAX`).
 - `storage.rs`: `SparseSet<T>` (pages of 1024 sparse slots made on first
   use, dense `entities` and `values`, swap-remove keeps them dense),
-  `AnyStorage` (the world's type-erased map).
+  `AnyStorage` (the world's type-erased map); `AssetSet<T>` (the asset
+  section: `HashMap<AssetKey, slot>` into dense `keys` and `values`).
+- **The asset section** ([design/assets.md](../design/assets.md) §7):
+  components by `enso_asset::AssetKey` instead of entity.
+  `World::{set_asset, asset, asset_mut, remove_asset, asset_storage}`; no
+  spawn or despawn (despawning entities never touches it). Watches log
+  asset keys per type too (`touch_asset`); `collect` turns them into the
+  delta's asset lists; `apply_delta` applies them **before** the
+  entity changes of the same type, by key (no map). Pins: `In<Assets<T>>`
+  (`view().get(key)`, `iter()`; a `QueryKind` mark, so ECS load feeds it
+  and ECS store runs after its readers) and `Out<AssetStore<T>>`
+  (`set`/`remove` by key; a `StoreKind` mark, stage Write, never
+  dropped).
 - `world.rs`: `World` (spawn, despawn (removes from every storage), `get_mut` (direct changes),
   insert/remove/get, `storage::<T>()`, `entities()`, `dropped()`). **Change
   tracking**: `watch::<S>()` adds a `Watch` (per type of the set, a log of
@@ -34,8 +46,11 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `EntityMap` per set kept *in the world* (so a rebuilt workstream keeps
   it); `mirrored::<S>(source)` looks one up.
 - `delta.rs`: `ComponentSet` (tuples of 1–12 `Component + Clone`; `Columns`
-  = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...),
-  `Changes<T>` (ordered set/remove list), `EcsDelta<S>` (`changes::<T>()`,
+  = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...,
+  `Logs` = a watch's entity and asset-key logs),
+  `Changes<T>` (ordered set/remove lists: entities, and assets by key;
+  `len` counts entity changes, `assets_len` asset ones, `is_empty` both),
+  `EcsDelta::{set_asset, remove_asset}` by hand, `EcsDelta<S>` (`changes::<T>()`,
   `set`/`remove`/`despawn` by hand, `append` (later after earlier),
   `clear`, `is_empty`; `Clone`, so it can be mailed). `Merge` supports
   `Single`/`Drain` (drain = append). `Marked` carries `DeltaInfo { port,

@@ -1,6 +1,9 @@
-//! [`SparseSet`]: one component type's storage (design E3).
+//! [`SparseSet`]: one component type's storage (design E3); [`AssetSet`]:
+//! the same in the asset section.
 
-use std::any::Any;
+use std::{any::Any, collections::HashMap};
+
+use enso_asset::AssetKey;
 
 use crate::{Component, Entity};
 
@@ -127,5 +130,75 @@ impl<T: Component> AnyStorage for SparseSet<T> {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+/// One component type's values in the **asset section**: keyed by
+/// [`AssetKey`] (a path) instead of an entity. A hash index into dense
+/// arrays; insert, remove and lookup are O(1), iterating walks the arrays.
+pub struct AssetSet<T> {
+    index: HashMap<AssetKey, usize>,
+    keys: Vec<AssetKey>,
+    values: Vec<T>,
+}
+
+impl<T> Default for AssetSet<T> {
+    fn default() -> Self {
+        Self { index: HashMap::new(), keys: Vec::new(), values: Vec::new() }
+    }
+}
+
+impl<T> AssetSet<T> {
+    pub fn get(&self, key: AssetKey) -> Option<&T> {
+        self.index.get(&key).map(|&slot| &self.values[slot])
+    }
+
+    pub fn get_mut(&mut self, key: AssetKey) -> Option<&mut T> {
+        self.index.get(&key).map(|&slot| &mut self.values[slot])
+    }
+
+    pub fn contains(&self, key: AssetKey) -> bool {
+        self.index.contains_key(&key)
+    }
+
+    /// Set `key`'s value, returning the one it replaced.
+    pub fn insert(&mut self, key: AssetKey, value: T) -> Option<T> {
+        match self.index.get(&key) {
+            Some(&slot) => Some(std::mem::replace(&mut self.values[slot], value)),
+            None => {
+                self.index.insert(key, self.keys.len());
+                self.keys.push(key);
+                self.values.push(value);
+                None
+            }
+        }
+    }
+
+    /// Take `key`'s value away. The last value moves into its slot.
+    pub fn remove(&mut self, key: AssetKey) -> Option<T> {
+        let slot = self.index.remove(&key)?;
+        self.keys.swap_remove(slot);
+        let value = self.values.swap_remove(slot);
+        if let Some(&moved) = self.keys.get(slot) {
+            self.index.insert(moved, slot);
+        }
+        Some(value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The keys that have a value, in storage order.
+    pub fn keys(&self) -> &[AssetKey] {
+        &self.keys
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (AssetKey, &T)> {
+        self.keys.iter().copied().zip(&self.values)
     }
 }

@@ -6,21 +6,23 @@ use std::{
     sync::Arc,
 };
 
+use enso_asset::AssetKey;
 use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
 
 use crate::{Component, Entity, World};
 
 /// Changes to one component type, in the order they were made: `Some` sets
 /// the entity's value (adding it), `None` removes it. For one entity the
-/// later change wins.
+/// later change wins. The same, by key, for the asset section.
 #[derive(Debug, Clone)]
 pub struct Changes<T> {
     changes: Vec<(Entity, Option<T>)>,
+    assets: Vec<(AssetKey, Option<T>)>,
 }
 
 impl<T> Default for Changes<T> {
     fn default() -> Self {
-        Self { changes: Vec::new() }
+        Self { changes: Vec::new(), assets: Vec::new() }
     }
 }
 
@@ -33,20 +35,42 @@ impl<T> Changes<T> {
         self.changes.push((entity, None));
     }
 
-    /// Every change, in order: `None` is a removal.
+    /// Set the asset `key`'s value.
+    pub fn set_asset(&mut self, key: AssetKey, value: T) {
+        self.assets.push((key, Some(value)));
+    }
+
+    /// Remove the asset `key`'s value.
+    pub fn remove_asset(&mut self, key: AssetKey) {
+        self.assets.push((key, None));
+    }
+
+    /// Every change to entities, in order: `None` is a removal.
     pub fn iter(&self) -> impl Iterator<Item = (Entity, Option<&T>)> {
         self.changes.iter().map(|(entity, value)| (*entity, value.as_ref()))
     }
 
+    /// Every change to assets, in order: `None` is a removal.
+    pub fn iter_assets(&self) -> impl Iterator<Item = (AssetKey, Option<&T>)> {
+        self.assets.iter().map(|(key, value)| (*key, value.as_ref()))
+    }
+
+    /// Changes to entities.
     pub fn len(&self) -> usize {
         self.changes.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+    /// Changes to assets.
+    pub fn assets_len(&self) -> usize {
+        self.assets.len()
     }
 
-    /// How many changes fit before it allocates.
+    /// No change to entities or assets.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.assets.is_empty()
+    }
+
+    /// How many changes to entities fit before it allocates.
     pub fn capacity(&self) -> usize {
         self.changes.capacity()
     }
@@ -54,10 +78,12 @@ impl<T> Changes<T> {
     /// Forget every change, keeping the capacity.
     pub fn clear(&mut self) {
         self.changes.clear();
+        self.assets.clear();
     }
 
     fn append(&mut self, other: &mut Self) {
         self.changes.append(&mut other.changes);
+        self.assets.append(&mut other.assets);
     }
 }
 
@@ -85,34 +111,57 @@ pub trait ComponentSet: Send + Sync + 'static {
     #[doc(hidden)]
     fn column_mut<T: Component>(columns: &mut Self::Columns) -> Option<&mut Changes<T>>;
     /// Fill `columns` from `world`: every value (`logs` is `None`), or the
-    /// entities each log lists (one log per type, in order).
+    /// entities and asset keys each log lists (one log per type, in order).
     #[doc(hidden)]
-    fn collect(columns: &mut Self::Columns, world: &World, logs: Option<&[Vec<Entity>]>);
+    fn collect(columns: &mut Self::Columns, world: &World, logs: Option<Logs<'_>>);
     /// Apply `columns` to `world` (emptying them), `map` turning the
     /// sender's entities into `world`'s.
     #[doc(hidden)]
     fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap);
 }
 
-fn collect_column<T: Component + Clone>(out: &mut Changes<T>, world: &World, log: Option<&Vec<Entity>>) {
-    match log {
+/// A watch's logs, one per type of the set: entities, and asset keys.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Logs<'a> {
+    pub(crate) entities: &'a [Vec<Entity>],
+    pub(crate) assets: &'a [Vec<AssetKey>],
+}
+
+fn collect_column<T: Component + Clone>(out: &mut Changes<T>, world: &World, logs: Option<Logs<'_>>, i: usize) {
+    match logs {
         None => {
             if let Some(storage) = world.storage::<T>() {
                 out.changes.extend(storage.iter().map(|(entity, value)| (entity, Some(value.clone()))));
             }
+            if let Some(storage) = world.asset_storage::<T>() {
+                out.assets.extend(storage.iter().map(|(key, value)| (key, Some(value.clone()))));
+            }
         }
-        Some(log) => {
-            for &entity in log {
+        Some(logs) => {
+            for &entity in logs.entities.get(i).into_iter().flatten() {
                 // Despawned since: the delta's despawns say so.
                 if world.contains(entity) {
                     out.changes.push((entity, world.get::<T>(entity).cloned()));
                 }
+            }
+            for &key in logs.assets.get(i).into_iter().flatten() {
+                out.assets.push((key, world.asset::<T>(key).cloned()));
             }
         }
     }
 }
 
 fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World, map: &mut crate::world::EntityMap) {
+    // Assets first: no map (a key means the same in every world).
+    for (key, value) in changes.assets.drain(..) {
+        match value {
+            Some(value) => world.set_asset(key, value),
+            None => {
+                world.remove_asset::<T>(key);
+            }
+        }
+    }
     for (source, value) in changes.changes.drain(..) {
         match value {
             Some(value) => {
@@ -162,8 +211,8 @@ macro_rules! component_set {
                 })+
                 None
             }
-            fn collect(columns: &mut Self::Columns, world: &World, logs: Option<&[Vec<Entity>]>) {
-                $(collect_column(&mut columns.$i, world, logs.and_then(|logs| logs.get($i)));)+
+            fn collect(columns: &mut Self::Columns, world: &World, logs: Option<Logs<'_>>) {
+                $(collect_column(&mut columns.$i, world, logs, $i);)+
             }
             fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap) {
                 $(apply_column(&mut columns.$i, world, map);)+
@@ -187,7 +236,8 @@ component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 /// What changed in one world's components of the set `S`, to bring
 /// another world up to date: per type, the values set and removed, and
 /// the entities despawned. Plain data, keyed by the **sending** world's
-/// entities; `Send`, so it can be mailed between workstreams.
+/// entities, and by [`AssetKey`] for the asset section (applied first, as
+/// is: keys need no map); `Send`, so it can be mailed between workstreams.
 ///
 /// - **Made** by the sending world, which watches `S`
 ///   ([`World::collect`]). In a workstream, ECS store does it: a pin
@@ -253,6 +303,16 @@ impl<S: ComponentSet> EcsDelta<S> {
     /// Remove `entity`'s `T`. Ignored if `T` isn't in the set (`false`).
     pub fn remove<T: Component>(&mut self, entity: Entity) -> bool {
         self.changes_mut::<T>().map(|c| c.remove(entity)).is_some()
+    }
+
+    /// Set the asset `key`'s `T`. Ignored if `T` isn't in the set (`false`).
+    pub fn set_asset<T: Component>(&mut self, key: AssetKey, value: T) -> bool {
+        self.changes_mut::<T>().map(|c| c.set_asset(key, value)).is_some()
+    }
+
+    /// Remove the asset `key`'s `T`. Ignored if `T` isn't in the set (`false`).
+    pub fn remove_asset<T: Component>(&mut self, key: AssetKey) -> bool {
+        self.changes_mut::<T>().map(|c| c.remove_asset(key)).is_some()
     }
 
     /// Remove `entity` and everything it has (applied last).
