@@ -341,7 +341,9 @@ textures alive; hot reload will need a replaceable front end (e.g.
    changes in `EcsDelta`. Tests.
 3. **enso-content:** importers split front end and data; `Load` fills
    resources and mails `Loaded`; the `Release` block; `port::<T>()`.
-4. **enso-visual:** `GpuBridge`, `TextureBackend`/`FontBackend` (and the
+4. *(Now [render-blocks.md](render-blocks.md), 2026-12-03: the renderer
+   becomes blocks, every kind an asset, importers move to enso-asset.)*
+   **enso-visual:** `GpuBridge`, `TextureBackend`/`FontBackend` (and the
    default texture for failed loads), draw components holding `Resource`s,
    typed IDs and `create_*` removed for textures and fonts (meshes,
    shaders, materials keep theirs for now); every example ported, **golden images
