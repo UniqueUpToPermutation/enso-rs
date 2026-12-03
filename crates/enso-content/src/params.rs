@@ -4,7 +4,6 @@
 use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
 use enso_block::{Block, In, Io, Out, Ports};
-use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{ContentError, Importer};
 
@@ -24,25 +23,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// `params` with what `overrides` sets replaced, field by field (tables
-/// merge, everything else is replaced). Unknown or mistyped fields are
-/// errors, if `P` denies unknown fields.
-pub fn apply_overrides<P: Serialize + DeserializeOwned>(params: &P, overrides: &toml::Table) -> Result<P, String> {
-    let mut table = toml::Table::try_from(params).map_err(|err| err.to_string())?;
-    merge(&mut table, overrides);
-    toml::Value::Table(table).try_into().map_err(|err: toml::de::Error| err.message().to_owned())
-}
-
-fn merge(base: &mut toml::Table, overrides: &toml::Table) {
-    for (key, value) in overrides {
-        match (base.get_mut(key), value) {
-            (Some(toml::Value::Table(base)), toml::Value::Table(value)) => merge(base, value),
-            _ => {
-                base.insert(key.clone(), value.clone());
-            }
-        }
-    }
-}
+pub use enso_asset::import::apply_overrides;
 
 /// An importer's default parameters: the top of its chain.
 #[derive(Ports)]
@@ -153,55 +134,4 @@ pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(
     let temporary = PathBuf::from(temporary);
     std::fs::write(&temporary, bytes).map_err(ContentError::io(&temporary))?;
     std::fs::rename(&temporary, path).map_err(ContentError::io(path))
-}
-
-#[cfg(test)]
-mod tests {
-    use serde::Deserialize;
-
-    use super::*;
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    struct Params {
-        mips: bool,
-        size: u32,
-        filter: Filter,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    struct Filter {
-        kind: String,
-        radius: f64,
-    }
-
-    impl Default for Params {
-        fn default() -> Self {
-            Self { mips: true, size: 0, filter: Filter { kind: "box".into(), radius: 1.0 } }
-        }
-    }
-
-    impl Default for Filter {
-        fn default() -> Self {
-            Params::default().filter
-        }
-    }
-
-    #[test]
-    fn overrides_replace_only_what_they_set() {
-        let overrides: toml::Table = "size = 512\n[filter]\nradius = 2.5".parse().unwrap();
-        let params = apply_overrides(&Params::default(), &overrides).unwrap();
-        assert!(params.mips, "untouched");
-        assert_eq!(params.size, 512);
-        assert_eq!(params.filter, Filter { kind: "box".into(), radius: 2.5 }, "tables merge field by field");
-    }
-
-    #[test]
-    fn mistakes_are_errors() {
-        let typo: toml::Table = "mip = false".parse().unwrap();
-        assert!(apply_overrides(&Params::default(), &typo).unwrap_err().contains("mip"));
-        let wrong_type: toml::Table = "size = \"big\"".parse().unwrap();
-        assert!(apply_overrides(&Params::default(), &wrong_type).is_err());
-    }
 }

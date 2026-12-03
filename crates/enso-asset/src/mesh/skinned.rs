@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
 
-use super::skeleton::chain_segment;
+use crate::skeleton::chain_segment;
 
 /// One vertex of a skinned mesh. Matches `SkinnedVertexIn` in `prelude.wgsl`.
 ///
@@ -32,7 +32,7 @@ pub struct SkinnedMeshData {
 
 impl SkinnedMeshData {
     /// An open tube along +Y from y = 0 to y = `length`, skinned to a
-    /// [`SkeletonDesc::chain`](super::SkeletonDesc::chain) with the same
+    /// [`Skeleton::chain`](crate::Skeleton::chain) with the same
     /// `joints` and `length`. Each ring blends between its two nearest
     /// joints, so the tube bends smoothly. `around` = segments around the
     /// circumference, `along` = rings along the length.

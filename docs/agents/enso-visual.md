@@ -60,6 +60,10 @@ queries.refresh(&render_ecs);                    // SceneQueries (in the workstr
 renderer.render(RenderTarget, &queries.scene()) // Scene: &GlobalsQuery, &MeshQuery, ...
 ```
 
+**From enso-asset** (render-blocks.md step 2), re-exported under their
+old names until step 3: `Transform`, `BlendMode`, `MeshData`/`Vertex`,
+`SkinnedMeshData`/`SkinnedVertex`, `SkeletonDesc`.
+
 Crate-root types shared by subrenderers: `ShaderDesc`, `BlendMode`,
 `MaterialDesc`, `MaterialShader`, `MAX_TEXTURES`, `Transform`, `Camera`,
 `Param`, `ParamType`, `ParamKind`, `ParamInfo`; the scene components (`InstanceValues`, `MaterialValues`, `RenderSceneGlobals`, `Pose`, `TextString`), `RenderSet`, `RenderDelta`.
@@ -80,8 +84,7 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
 | `src/static_mesh/` | `MeshDraw`, `MeshData`/`Vertex`, `PRELUDE` (loc 0-2 vertex, 3-8 instance incl. `param_slot`, group 2 `instances`); private `StaticMeshRenderer` |
 | `src/skinned_mesh/mod.rs` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`) |
-| `src/skinned_mesh/skeleton.rs` | `SkeletonDesc` (public, `chain()`), `Skeleton` (validation, inverse binds, skinning matrices) + tests |
-| `src/skinned_mesh/geometry.rs` | `SkinnedVertex`, `SkinnedMeshData::tube` + tests |
+| `src/skinned_mesh/skeleton.rs` | `SkeletonDesc` (= `enso_asset::Skeleton`, re-exported), `Skeleton` (private: the asset plus its inverse binds; skinning matrices) + tests |
 | `src/skinned_mesh/renderer.rs` | Private `SkinnedMeshRenderer`: skinning matrices from poses, joint storage buffer, batching |
 | `src/sky/` | `SkyShaderDesc`, `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); private `SkyRenderer` (draws the scene's sky material) |
 | `src/text/mod.rs` | `FontDesc { label, atlas }`, `TextDraw`, `TextAlign`, `PRELUDE`; re-exports `enso_core::{FontAtlas, Glyph}` |

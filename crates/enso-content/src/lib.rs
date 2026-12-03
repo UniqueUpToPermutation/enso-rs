@@ -53,9 +53,10 @@ pub use importer::Importers;
 // The importers live in enso-asset (render-blocks.md V5); re-exported so
 // `enso_content::font::build_atlas` and the like keep working.
 pub use enso_asset::import::{
-    ContentError, FontImporter, FontParams, Importer, TextureImporter, TextureParams, font, ktx, texture,
+    ContentError, FontImporter, FontParams, Importer, ShaderImporter, ShaderParams, TextureImporter, TextureParams, font,
+    ktx, shader, texture,
 };
-pub use load::{Load, Releases, compiled_path, load};
+pub use load::{Inserts, Load, Releases, compiled_path, load};
 pub use params::{Compile, Defaults, Outcome, Override, Resolved, apply_overrides};
 pub use runtime::{Content, ContentModule, ContentSettings, register};
 

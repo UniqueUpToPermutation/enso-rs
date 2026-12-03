@@ -5,7 +5,10 @@
 use enso_protocol::content::{ContentKind, ContentSchema, PropertyEditor, PropertySchema, PropertyValue};
 use serde::Serialize;
 
-use enso_asset::import::{FontImporter, Importer, TextureImporter};
+use enso_asset::{
+    ShaderKind,
+    import::{FontImporter, Importer, ShaderImporter, TextureImporter},
+};
 
 use crate::Importers;
 
@@ -41,6 +44,22 @@ impl ImporterProperties for FontImporter {
             .editor("chars", PropertyEditor::Text { multiline: true })
             .editor("glyph_px", PropertyEditor::Float { min: Some(8.0), max: Some(256.0) })
             .editor("range_px", PropertyEditor::Float { min: Some(1.0), max: Some(32.0) })
+    }
+}
+
+impl ImporterProperties for ShaderImporter {
+    /// `kind` by hand: it has no default, so the inferred list (from the
+    /// defaults' TOML) leaves it out.
+    fn properties() -> Vec<PropertySchema> {
+        let mut options = vec![String::new()];
+        options.extend(ShaderKind::ALL.iter().map(|kind| kind.name().to_owned()));
+        vec![PropertySchema {
+            name: "kind".into(),
+            label: None,
+            doc: "What the shader draws: mesh, skinned, sky, sprite or text. Required.".into(),
+            editor: PropertyEditor::Choice { options },
+            default: PropertyValue::Text(String::new()),
+        }]
     }
 }
 
@@ -156,12 +175,15 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font"]);
+        assert_eq!(kinds, ["texture", "font", "shader"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);
             }
         }
         assert_eq!(schema.kind_for_extension("PNG").unwrap().config, "textures.toml");
+        // A shader's kind, though it has no default.
+        let shader = schema.kind_for_extension("wgsl").unwrap();
+        assert_eq!(shader.properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["kind"]);
     }
 }

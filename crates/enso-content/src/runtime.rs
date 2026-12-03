@@ -6,8 +6,11 @@
 //! content  Content                 the workstream's root (no phases); should_loop
 //! ├─ pace             Every            sleeps until the next step (`rate` a second)
 //! ├─ texture          Load<texture>    requests: LoadRequest<Texture> ──▶ loaded: Loaded<Texture>
-//! ├─ texture release  Releases<texture>                               ──▶ released: Release<Texture>
-//! └─ ...              a pair per importer
+//! ├─ texture release  Releases<Texture>                               ──▶ released: Release<Texture>
+//! ├─ ...              a pair per importer (shader, font, ...)
+//! ├─ mesh             Inserts<Mesh>    the kinds made in code: inserts passed on,
+//! ├─ mesh release     Releases<Mesh>   no files (mesh, skeleton, material)
+//! └─ ...
 //! ```
 //!
 //! **Loading** goes through the [registry](enso_asset::registry): any block
@@ -37,7 +40,9 @@ use enso_block::{Block, Child, Out, Ports, Registrar, SHOULD_LOOP, Spec};
 use enso_engine::{Configure, Every, Module, ModuleError, Registry, Schedule};
 use serde::Deserialize;
 
-use crate::{BuildOptions, Importer, Importers, Load, Releases, build};
+use enso_asset::{Asset, Material, Mesh, Skeleton};
+
+use crate::{BuildOptions, Importer, Importers, Inserts, Load, Releases, build};
 
 /// The label of the workstream the `content` module adds.
 pub const WORKSTREAM: &str = "content";
@@ -100,14 +105,26 @@ impl Block for Content {
         for importer in &self.importers.list {
             importer.add_online(r, self.out.clone(), self.registry.clone());
         }
+        add_made_in_code::<Mesh>(r, self.registry.clone());
+        add_made_in_code::<Skeleton>(r, self.registry.clone());
+        add_made_in_code::<Material>(r, self.registry.clone());
     }
+}
+
+fn add_releases<T: Asset>(r: &mut Registrar<'_>, registry: AssetRegistry) {
+    let release = format!("{} release", T::KIND);
+    let _: Child<Releases<T>> =
+        r.child(Spec::new(enso_block::Key::named(&release), release.clone()), Releases::<T>::new(registry));
+}
+
+fn add_made_in_code<T: Asset>(r: &mut Registrar<'_>, registry: AssetRegistry) {
+    let _: Child<Inserts<T>> = r.child(Spec::new(enso_block::Key::named(T::KIND), T::KIND), Inserts::<T>::new());
+    add_releases::<T>(r, registry);
 }
 
 pub(crate) fn add_online<I: Importer>(r: &mut Registrar<'_>, out: PathBuf, registry: AssetRegistry) {
     let _: Child<Load<I>> = r.child(Spec::new(enso_block::Key::named(I::KIND), I::KIND), Load::<I>::new(out));
-    let release = format!("{} release", I::KIND);
-    let _: Child<Releases<I>> =
-        r.child(Spec::new(enso_block::Key::named(&release), release.clone()), Releases::<I>::new(registry));
+    add_releases::<I::Asset>(r, registry);
 }
 
 /// `[modules.content]`.

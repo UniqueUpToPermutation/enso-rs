@@ -2,7 +2,7 @@
 
 use std::{
     marker::PhantomData,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -28,10 +28,7 @@ pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBu
 /// the folder (`..`, absolute) and generated ones (`gen:cube`: nothing to
 /// read).
 pub fn load<I: Importer>(out: &Path, source: &str) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
-    let escapes = Path::new(source).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
-    if escapes || source.is_empty() || source.contains(':') {
-        return Err(ContentError::Invalid(format!("{source:?} isn't a path in the content folder")));
-    }
+    enso_asset::import::check_path(source)?;
     let path = compiled_path(out, source, I::OUTPUT);
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;
     I::load(&bytes)
@@ -92,28 +89,71 @@ impl<I: Importer> Block for Load<I> {
     }
 }
 
-/// An importer's release block in the `content` workstream: each step,
-/// sends a [`Release<T>`] (tag [`Asset::RELEASE`]) for every resource of
-/// its kind whose last reference went, so backends (the renderer's
-/// `GpuBridge`) drop theirs.
+/// A kind's loader when it has no importer: assets made in code only
+/// (meshes, skeletons, materials: render-blocks.md §3). Passes inserts on
+/// (`requests`, tag [`Asset::LOAD`] → `loaded`, tag [`Asset::LOADED`]);
+/// a load from a file fails, and is announced like any failure.
 #[derive(Ports)]
-pub struct Releases<I: Importer> {
-    registry: Registry,
-    #[outbox(provides = <I::Asset as Asset>::RELEASE)]
-    pub released: Outbox<Release<I::Asset>>,
-    _importer: PhantomData<fn() -> I>,
+pub struct Inserts<T: Asset> {
+    #[inbox(provides = T::LOAD)]
+    pub requests: Inbox<LoadRequest<T>>,
+    #[outbox(provides = T::LOADED)]
+    pub loaded: Outbox<Loaded<T>>,
 }
 
-impl<I: Importer> Releases<I> {
-    /// Releases of `registry`'s resources (the global one, but in tests).
-    pub fn new(registry: Registry) -> Self {
-        Self { registry, released: Outbox::default(), _importer: PhantomData }
+impl<T: Asset> Inserts<T> {
+    pub fn new() -> Self {
+        Self { requests: Inbox::default(), loaded: Outbox::default() }
     }
 }
 
-impl<I: Importer> Block for Releases<I> {
+impl<T: Asset> Default for Inserts<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Asset> Block for Inserts<T> {
     fn process(&mut self, io: &Io) {
-        for release in self.registry.take_released::<I::Asset>() {
+        for request in io.receive(self.requests) {
+            let Some(resource) = request.resource().upgrade() else { continue };
+            let path = request.resource().path().clone();
+            let result = match request {
+                LoadRequest::Insert(_, data) => Ok(data),
+                LoadRequest::Load(_) => {
+                    let err: Arc<str> = format!("{} {path:?}: made in code, not loaded", T::KIND).into();
+                    log::error!("content: {err}");
+                    resource.fail(err.clone());
+                    Err(err)
+                }
+            };
+            io.send(self.loaded, Loaded { key: resource.key(), path, result });
+            drop(resource);
+        }
+    }
+}
+
+/// A kind's release block in the `content` workstream: each step, sends a
+/// [`Release<T>`] (tag [`Asset::RELEASE`]) for every resource of its kind
+/// whose last reference went, so backends (the renderer's `GpuBridge`)
+/// drop theirs.
+#[derive(Ports)]
+pub struct Releases<T: Asset> {
+    registry: Registry,
+    #[outbox(provides = T::RELEASE)]
+    pub released: Outbox<Release<T>>,
+}
+
+impl<T: Asset> Releases<T> {
+    /// Releases of `registry`'s resources (the global one, but in tests).
+    pub fn new(registry: Registry) -> Self {
+        Self { registry, released: Outbox::default() }
+    }
+}
+
+impl<T: Asset> Block for Releases<T> {
+    fn process(&mut self, io: &Io) {
+        for release in self.registry.take_released::<T>() {
             io.send(self.released, release);
         }
     }

@@ -6,15 +6,19 @@
 
 pub mod font;
 pub mod ktx;
+mod params;
+pub mod shader;
 pub mod texture;
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Asset;
 
 pub use font::{FontImporter, FontParams};
+pub use params::{apply_overrides, params_for};
+pub use shader::{ShaderImporter, ShaderParams};
 pub use texture::{TextureImporter, TextureParams};
 
 /// Anything that can go wrong compiling or loading content.
@@ -85,4 +89,15 @@ pub fn import<I: Importer>(
     params: &I::Params,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
     I::load(&I::compile(source, params)?)
+}
+
+/// `Ok` if `path` names a file in the content folder: relative, not
+/// empty, no `..`, no `:` (which marks paths of assets made in code,
+/// `gen:cube`, and drive letters).
+pub fn check_path(path: &str) -> Result<(), ContentError> {
+    let escapes = Path::new(path).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
+    if escapes || path.is_empty() || path.contains(':') {
+        return Err(ContentError::Invalid(format!("{path:?} isn't a path in the content folder")));
+    }
+    Ok(())
 }

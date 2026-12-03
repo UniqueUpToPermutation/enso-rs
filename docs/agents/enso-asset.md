@@ -1,8 +1,10 @@
 # enso-asset
 
-Implements step 1 of [design/assets.md](../design/assets.md): assets by
-path. What the engine sees of an asset is a **front end** (`Texture`,
-`Font`) in a reference-counted **`Resource<T>`**, from the global
+Implements [design/assets.md](../design/assets.md) (assets by path) and
+steps 1–2 of [design/render-blocks.md](../design/render-blocks.md) (the
+importers; the shader, mesh, skeleton and material kinds). What the
+engine sees of an asset is a **front end** (`Texture`, `Font`, `Shader`,
+`Mesh`, `Skeleton`, `Material`) in a reference-counted **`Resource<T>`**, from the global
 **`registry()`**. Content (loading) and the renderer (backends) both
 depend on this crate and find each other by its tags.
 
@@ -26,20 +28,49 @@ depend on this crate and find each other by its tags.
   (id → generation + `Weak`) and the release queue.
 - `message.rs`: `LoadRequest<T>` (`Load(weak)` / `Insert(weak, data)`),
   `Loaded<T> { key, path, result }` (sent for failures too), `Release<T>
-  { key, path }`, `ContentPort<T>` (a `MailSender<LoadRequest<T>>`;
-  `from_engine` finds the inbox providing `T::LOAD`; `dropped()`).
+  { key, path }`, `ContentPort<T>`: a `MailSender<LoadRequest<T>>`
+  (`new`, `from_engine` finds the inbox providing `T::LOAD`) or a function
+  (`from_fn`): `direct::<I>(root, loaded)` loads source files on the
+  caller's thread (`params_for`, `import`) and hands `Loaded` to
+  `loaded`; `made_in_code(loaded)` passes inserts on and fails loads.
 - `texture.rs`: `Texture` (format, dimension, width, height, depth,
   mips; `d2`, `level_size`, `level_bytes`), `TextureFormat`
   (`Rgba8Unorm`, `Rgba8UnormSrgb`), `TextureDimension`, `TextureData`
   (a buffer per mip; `check` against the front end).
 - `font.rs`: `Font` (atlas size, `px_range`, `line_height`, glyphs;
   `split(FontAtlas)`, `atlas()` as a `Texture`, `check`), `FontData`.
+- `shader.rs`: `ShaderKind` (`Mesh`, `Skinned`, `Sky`, `Sprite`, `Text`;
+  `ALL`, `name`, `FromStr`, serde lowercase), `Shader { kind }`,
+  `ShaderData { source }`.
+- `mesh/`: `mod.rs` (`Mesh { vertices, indices, skinned, min, max }`,
+  `MeshGeometry::{Static, Skinned}` with `front()` and `check()`,
+  `Mesh::insert`), `geometry.rs` (`Vertex`, `MeshData::{quad, cube,
+  uv_sphere}`, moved from enso-visual), `skinned.rs` (`SkinnedVertex`,
+  `SkinnedMeshData::tube`, moved).
+- `skeleton.rs`: `Skeleton { parents, rest_pose }` (was enso-visual's
+  `SkeletonDesc`; `chain`, `joint_count`, `check`, `model_space`,
+  `data`, `insert`), `SkeletonData { inverse_bind }`.
+- `material.rs`: `BlendMode` (moved from enso-visual), `ParamValue`
+  (`F32`/`Vec2`/`Vec3`/`Vec4`, `From` each), `Material { shader, textures,
+  blend, double_sided, defaults }` (`new`, `with_texture`, `with_blend`,
+  `with_double_sided`, `with_param` (replaces by name), `insert`); data
+  `()`.
+- `transform.rs`: `Transform` (moved from enso-visual; `Component` is
+  implemented in enso-ecs). `glam` is re-exported.
 - `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`
   (`Importer`: `Params`, `Asset`, `KIND`, `CONFIG`, `EXTENSIONS`,
   `OUTPUT`, `VERSION`, `compile`, `load` → `(front, data)`;
   `ContentError`; `import::<I>(source, params)` = compile + load in
-  memory, for loading without the content machinery). Editor
-  descriptions stay in enso-content (`ImporterProperties`).
+  memory, for loading without the content machinery; `check_path`:
+  relative, no `..`, no `:`). Editor descriptions stay in enso-content
+  (`ImporterProperties`).
+  - `params.rs`: `apply_overrides` (field by field, tables merge; used
+  by content's `Override` blocks too) and `params_for::<I>(root, file)`
+  (defaults, then `I::CONFIG` in `root` and each folder down, then
+  `<file>.toml`; a broken file is an error naming it).
+  - `shader.rs`: `ShaderImporter` (`wgsl` → `shader`, config
+  `shaders.toml`; `ShaderParams { kind: Option<ShaderKind> }`, required;
+  compiled = kind and source as TOML).
   - `ktx.rs`: KTX2 for 8-bit RGBA (`Rgba8`: width, height, srgb, levels).
   Reading, header/level-index serialisation and the data format
   descriptor (`dfd::Basic::from_format`) come from the `ktx2` crate; it
@@ -60,7 +91,9 @@ depend on this crate and find each other by its tags.
   / `read_with`). `load` checks the atlas (`FontAtlas::check`) and gives
   `Font::split(atlas)`: `(Font, FontData)`.
 - Tests: `tests/registry.rs` (a fake content loader in a one-block
-  engine).
+  engine), `tests/direct.rs` (the direct port: TOML kinds by folder and
+  file, failures, textures; meshes, skeletons, materials made in code; a
+  material keeping its shader alive).
 
 ## Gotchas
 
@@ -76,3 +109,7 @@ depend on this crate and find each other by its tags.
   allocate.
 - **Equality is identity:** two `Resource`s are equal if they're the same
   resource, so a path released and loaded again is a different one.
+- **A direct port runs inside `registry.load`**, on the caller's thread,
+  compiling every time: fine for examples and tests, never for a running
+  game. It runs after the registry's lock is released, so `loaded` may
+  load or drop resources.

@@ -13,13 +13,12 @@
 //! needs a material whose shader is a [`SkinnedShaderId`](crate::SkinnedShaderId).
 //! The shader side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
-mod geometry;
 mod renderer;
 mod skeleton;
 
 use glam::Vec4;
 
-pub use geometry::{SkinnedMeshData, SkinnedVertex};
+pub use enso_asset::mesh::{SkinnedMeshData, SkinnedVertex};
 pub(crate) use renderer::SkinnedMeshRenderer;
 pub use skeleton::SkeletonDesc;
 

@@ -1,11 +1,19 @@
 //! The messages between whoever loads, content, and whoever keeps
 //! backends; and [`ContentPort`].
 
-use std::{fmt, marker::PhantomData, sync::Arc};
+use std::{
+    fmt,
+    marker::PhantomData,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use enso_block::{Engine, EngineError, MailSender};
 
-use crate::{Asset, AssetKey, WeakResource};
+use crate::{
+    Asset, AssetKey, Resource, WeakResource,
+    import::{self, Importer},
+};
 
 /// To content's loader for `T` (its inbox provides [`Asset::LOAD`]). Sent
 /// by the [`Registry`](crate::Registry), not by hand. Carries a weak
@@ -108,13 +116,22 @@ impl<T: Asset> fmt::Debug for Release<T> {
 /// A port to content's loader for `T`: give it to
 /// [`Registry::load`](crate::Registry::load). Sends from any thread and
 /// never blocks. Clone it freely; keep one in a block's state.
+///
+/// Without content, [`direct`](Self::direct) (or
+/// [`made_in_code`](Self::made_in_code)) loads on the caller's thread
+/// instead, and the same `registry.load(&port, path)` works.
 pub struct ContentPort<T: Asset> {
-    sender: MailSender<LoadRequest<T>>,
+    route: Route<T>,
+}
+
+enum Route<T: Asset> {
+    Mail(MailSender<LoadRequest<T>>),
+    Call(Arc<dyn Fn(LoadRequest<T>) + Send + Sync>),
 }
 
 impl<T: Asset> ContentPort<T> {
     pub fn new(sender: MailSender<LoadRequest<T>>) -> Self {
-        Self { sender }
+        Self { route: Route::Mail(sender) }
     }
 
     /// The loader for `T` in `engine` (the inbox providing [`Asset::LOAD`]):
@@ -123,20 +140,108 @@ impl<T: Asset> ContentPort<T> {
         engine.sender_tag(T::LOAD).map(Self::new)
     }
 
+    /// Each request handed to `handle`, on the thread that loads. The
+    /// building block of [`direct`](Self::direct); for tests and tools.
+    pub fn from_fn(handle: impl Fn(LoadRequest<T>) + Send + Sync + 'static) -> Self {
+        Self { route: Route::Call(Arc::new(handle)) }
+    }
+
+    /// Loads without content: on the caller's thread, inside
+    /// `registry.load`, the **source** file at `root/<path>` is compiled
+    /// and loaded in memory by `I` (with its TOML settings, as content's
+    /// build would: [`import::params_for`]), the resource fulfilled (or
+    /// failed), and the [`Loaded`] handed to `loaded` (say, a backend
+    /// inbox's sender). Inserts are handed on as they are.
+    ///
+    /// Slow (it compiles every time) and blocking: for examples, tests and
+    /// tools, not a running game.
+    pub fn direct<I>(root: impl Into<PathBuf>, loaded: impl Fn(Loaded<T>) + Send + Sync + 'static) -> Self
+    where
+        I: Importer<Asset = T>,
+    {
+        let root = root.into();
+        Self::from_fn(move |request| match request {
+            LoadRequest::Insert(resource, data) => loaded(inserted(&resource, data)),
+            LoadRequest::Load(resource) => {
+                // Held until `loaded` has run, so a release can't overtake
+                // the load.
+                let Some(resource) = resource.upgrade() else { return };
+                let result = load_source::<I>(&root, resource.path()).map_err(|err| err.to_string());
+                loaded(settle(&resource, result));
+            }
+        })
+    }
+
+    /// For kinds made only in code (meshes, skeletons, materials), without
+    /// content: inserts are handed to `loaded` at once; a load from a file
+    /// fails (there's no importer).
+    pub fn made_in_code(loaded: impl Fn(Loaded<T>) + Send + Sync + 'static) -> Self {
+        Self::from_fn(move |request| match request {
+            LoadRequest::Insert(resource, data) => loaded(inserted(&resource, data)),
+            LoadRequest::Load(resource) => {
+                let Some(resource) = resource.upgrade() else { return };
+                let path = resource.path();
+                loaded(settle(&resource, Err(format!("{} {path:?}: made in code, not loaded", T::KIND))));
+            }
+        })
+    }
+
     pub(crate) fn send(&self, request: LoadRequest<T>) {
-        self.sender.send(request);
+        match &self.route {
+            Route::Mail(sender) => sender.send(request),
+            Route::Call(handle) => handle(request),
+        }
     }
 
     /// Requests lost because the loader's inbox was full. Always 0:
     /// mailboxes are lossless unless a real-time workstream is involved,
     /// and content's isn't.
     pub fn dropped(&self) -> u64 {
-        self.sender.dropped()
+        match &self.route {
+            Route::Mail(sender) => sender.dropped(),
+            Route::Call(_) => 0,
+        }
     }
+}
+
+/// The asset at `root/<path>`, from its source file.
+fn load_source<I: Importer>(
+    root: &Path,
+    path: &str,
+) -> Result<(I::Asset, <I::Asset as Asset>::Data), import::ContentError> {
+    import::check_path(path)?;
+    let params = import::params_for::<I>(root, path)?;
+    let file = root.join(path);
+    let source = std::fs::read(&file).map_err(import::ContentError::io(&file))?;
+    import::import::<I>(&source, &params)
+}
+
+/// Fulfil or fail `resource`; the message saying so.
+fn settle<T: Asset>(resource: &Resource<T>, result: Result<(T, T::Data), String>) -> Loaded<T> {
+    let result = match result {
+        Ok((front, data)) => {
+            resource.fulfil(front);
+            Ok(Arc::new(data))
+        }
+        Err(err) => {
+            let err: Arc<str> = err.into();
+            resource.fail(err.clone());
+            Err(err)
+        }
+    };
+    Loaded { key: resource.key(), path: resource.path().into(), result }
+}
+
+fn inserted<T: Asset>(resource: &WeakResource<T>, data: Arc<T::Data>) -> Loaded<T> {
+    Loaded { key: resource.key(), path: resource.path().clone(), result: Ok(data) }
 }
 
 impl<T: Asset> Clone for ContentPort<T> {
     fn clone(&self) -> Self {
-        Self { sender: self.sender.clone() }
+        let route = match &self.route {
+            Route::Mail(sender) => Route::Mail(sender.clone()),
+            Route::Call(handle) => Route::Call(handle.clone()),
+        };
+        Self { route }
     }
 }

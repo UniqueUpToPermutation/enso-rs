@@ -113,7 +113,11 @@ impl Importer for FontImporter {
             pixels: levels.swap_remove(0),
             px_range: metrics.px_range,
             line_height: metrics.line_height,
-            glyphs: metrics.glyphs.into_iter().map(|g| (g.char, Glyph { advance: g.advance, plane: g.plane, uv: g.uv })).collect(),
+            glyphs: metrics
+                .glyphs
+                .into_iter()
+                .map(|g| (g.char, Glyph { advance: g.advance, plane: g.plane, uv: g.uv }))
+                .collect(),
         };
         atlas.check().map_err(ContentError::Invalid)?;
         Ok(Font::split(atlas))
@@ -226,12 +230,8 @@ pub fn build_atlas(font: &[u8], params: &FontParams) -> Result<FontAtlas, Conten
             pixels[i + 3] = 255;
         }
         let (w, h) = (ATLAS_WIDTH as f32, height as f32);
-        glyphs.get_mut(c).expect("inserted above").uv = [
-            *px as f32 / w,
-            *py as f32 / h,
-            (px + bitmap.width()) as f32 / w,
-            (py + bitmap.height()) as f32 / h,
-        ];
+        glyphs.get_mut(c).expect("inserted above").uv =
+            [*px as f32 / w, *py as f32 / h, (px + bitmap.width()) as f32 / w, (py + bitmap.height()) as f32 / h];
     }
 
     let line_height = f64::from(face.ascender() - face.descender() + face.line_gap()) / units_per_em;

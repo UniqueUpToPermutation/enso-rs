@@ -34,17 +34,7 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 "#;
 
-/// How a shader's output combines with what is already on screen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BlendMode {
-    /// Overwrites; writes depth. Drawn first.
-    #[default]
-    Opaque,
-    /// Standard transparency using output alpha. No depth write.
-    Alpha,
-    /// Adds light: glows, particles, trails. No depth write.
-    Additive,
-}
+pub use enso_asset::BlendMode;
 
 /// A user shader for a mesh-like subrenderer (static or skinned meshes).
 #[derive(Debug, Clone)]

@@ -25,20 +25,46 @@
 //!   asset alive. A path loaded again after its release gets a new key (the
 //!   next generation), so late messages about the old one can't touch it.
 //!
+//! ## Kinds
+//!
+//! | Front end | Data | Made by |
+//! |---|---|---|
+//! | [`Texture`] | [`TextureData`]: texels per mip | `.png`/`.jpg` ([`import::TextureImporter`]) |
+//! | [`Font`] | [`FontData`]: the MSDF atlas | `.ttf`/`.otf` ([`import::FontImporter`]) |
+//! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | `.wgsl` + `kind` in TOML ([`import::ShaderImporter`]) |
+//! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | code ([`Mesh::insert`]) |
+//! | [`Skeleton`]: joints, rest pose | [`SkeletonData`]: inverse binds | code ([`Skeleton::insert`]) |
+//! | [`Material`]: shader, textures, blend, defaults | `()` | code ([`Material::insert`]) |
+//!
+//! Without content (enso-visual's examples, tools): [`ContentPort::direct`]
+//! loads on the caller's thread and hands each [`Loaded`] to a function.
+//!
 //! This crate is what content (which loads) and the renderer (which keeps
 //! backends) share; they find each other by the tags, not by name.
 
 mod font;
 pub mod import;
 mod key;
+mod material;
+pub mod mesh;
 mod message;
 mod registry;
 mod resource;
+mod shader;
+mod skeleton;
 mod texture;
+mod transform;
 
 pub use font::{Font, FontData};
 pub use key::AssetKey;
+pub use material::{BlendMode, Material, ParamValue};
+pub use mesh::{Mesh, MeshGeometry};
 pub use message::{ContentPort, LoadRequest, Loaded, Release};
 pub use registry::{Registry, registry};
 pub use resource::{Asset, LoadState, Resource, WeakResource};
+pub use shader::{Shader, ShaderData, ShaderKind};
+pub use skeleton::{Skeleton, SkeletonData};
 pub use texture::{Texture, TextureData, TextureDimension, TextureFormat};
+pub use transform::Transform;
+// The maths types in front ends (mesh bounds, rest poses, parameters).
+pub use glam;

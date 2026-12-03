@@ -52,7 +52,6 @@ pub mod static_mesh;
 mod subrenderer;
 pub mod text;
 mod texture;
-mod transform;
 
 // Re-exports: the crate's public API, flattened so users write
 // `enso_visual::WgpuRenderer` instead of `enso_visual::renderer::WgpuRenderer`.
@@ -67,9 +66,10 @@ pub use material::{MAX_TEXTURES, MaterialDesc, MaterialShader};
 pub use offscreen::OffscreenTarget;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use renderer::{DEPTH_FORMAT, RenderTarget, WgpuRenderer};
-pub use shader::{BlendMode, GLOBALS_WGSL, ShaderDesc};
+pub use enso_asset::BlendMode;
+pub use shader::{GLOBALS_WGSL, ShaderDesc};
 pub use texture::TextureDesc;
-pub use transform::Transform;
+pub use enso_asset::Transform;
 pub use scene::{
     GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSet, Scene, RenderSceneGlobals,
     SceneQueries, SkinnedQuery, SpriteQuery, TextQuery, TextString,

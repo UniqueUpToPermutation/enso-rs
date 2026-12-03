@@ -33,7 +33,6 @@ use crate::{
 
 // ---- components ------------------------------------------------------------------
 
-impl Component for Transform {}
 impl Component for MeshDraw {}
 impl Component for SkinnedDraw {}
 impl Component for SpriteDraw {}

@@ -10,6 +10,9 @@ bytemuck.workspace = true
 # The `render` engine module (src/runtime.rs): a workstream of blocks, and
 # the window as an engine service (never winit itself).
 enso-block.workspace = true
+# Assets: Transform, mesh geometry, skeletons and blend modes live there
+# (render-blocks.md V6); the blocks of step 3 load through it.
+enso-asset.workspace = true
 # Plain data shared with the rest of enso (font atlases).
 enso-core.workspace = true
 enso-engine.workspace = true

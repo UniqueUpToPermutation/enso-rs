@@ -31,6 +31,7 @@ impl Importers {
         let mut importers = Self::new();
         importers.add::<enso_asset::import::TextureImporter>();
         importers.add::<enso_asset::import::FontImporter>();
+        importers.add::<enso_asset::import::ShaderImporter>();
         importers
     }
 

@@ -9,12 +9,11 @@
 //!
 //! The shader side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
-mod geometry;
 mod renderer;
 
 use glam::Vec4;
 
-pub use geometry::{MeshData, Vertex};
+pub use enso_asset::mesh::{MeshData, Vertex};
 pub(crate) use renderer::StaticMeshRenderer;
 
 use crate::{MaterialId, MeshId};

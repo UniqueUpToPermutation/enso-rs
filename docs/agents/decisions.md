@@ -841,3 +841,28 @@ Step 1, the importers:
   (`enso_content::font::build_atlas`, `TextureImporter`) still work.
 - **`import::<I>(source, params)`**: compile and load in memory, for
   examples loading without the content machinery.
+
+**2026-12-03: render-blocks step 2, the new kinds.** (Owner: a shader's
+kind is a TOML setting; no TOML materials yet.)
+- **`Shader`, `Mesh`, `Skeleton`, `Material` in enso-asset**
+  (render-blocks.md §3). A shader without a kind doesn't compile (no
+  default: a forgotten kind would otherwise draw as the wrong pass). The
+  shader front end is only its kind; the path is its label.
+- **One `Mesh` kind for static and skinned** (`MeshGeometry` enum; the
+  front end says `skinned`), not two kinds: a draw names a mesh either way.
+- **`Transform`, the vertex types, the primitives, `SkeletonDesc` (now
+  `Skeleton`) and `BlendMode` moved to enso-asset** (`git mv` where
+  whole files moved); enso-visual re-exports them under the old names
+  until step 3. `impl Component for Transform` moved to enso-ecs (orphan
+  rule). Visual's private validated `Skeleton` now uses the asset's
+  `data()` and `model_space` instead of its own copy.
+- **`ContentPort` is a mail sender or a function** (`from_fn`): `direct`
+  and `made_in_code` are functions run inside `registry.load`/`insert`,
+  on the caller's thread, after the registry's lock is released.
+- **`apply_overrides` and the path check moved to enso-asset**
+  (`import::apply_overrides`, `check_path`), and `params_for` walks the
+  TOML chain in one call; content's blocks use the same code.
+- **`Releases<T>` is generic over the asset, not the importer**, so the
+  made-in-code kinds get one too; with `Inserts<T>`, their loader.
+- **The shader's editor property is written by hand**: `kind` has no
+  default, so the inferred list (from the defaults' TOML) leaves it out.

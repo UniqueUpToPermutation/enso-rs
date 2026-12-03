@@ -99,6 +99,11 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 /// `Option<T>` or `With<T>` next to plain types).
 pub trait Component: Send + Sync + 'static {}
 
+/// Here, not in enso-asset (which defines it, and which enso-ecs depends
+/// on): the orphan rule lets only the trait's crate or the type's crate
+/// write this impl.
+impl Component for enso_asset::Transform {}
+
 /// One workstream's ECS: its [`World`], shared by its ECS load (reading,
 /// from any pool thread) and ECS store (writing, at End, when nothing else
 /// runs). Cheap to clone (shared).

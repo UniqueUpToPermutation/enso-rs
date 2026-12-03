@@ -1284,9 +1284,11 @@ dependencies = [
 name = "enso-asset"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "enso-block",
  "enso-core",
  "fdsm",
+ "glam 0.34.2",
  "image",
  "ktx2",
  "serde",
@@ -1443,6 +1445,7 @@ name = "enso-visual"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "enso-asset",
  "enso-block",
  "enso-content",
  "enso-core",

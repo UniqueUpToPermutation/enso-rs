@@ -44,6 +44,14 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   `import::<I>()` (compile and load in memory). enso-content re-exports
   them and keeps `ImporterProperties` (editor descriptions) and its
   blocks.
+- **Step 2 (2026-12-03): the new kinds** (§3, §4): `Shader` (+
+  `ShaderImporter`, kind from TOML), `Mesh`, `Skeleton`, `Material` in
+  enso-asset, with `Transform`, the vertex types and primitives, and
+  `BlendMode` moved there from enso-visual (which re-exports them under
+  their old names until step 3). `ContentPort::direct` and
+  `made_in_code`; `import::params_for` (the TOML chain in one call). In
+  content: the shader importer is built in, and the made-in-code kinds get
+  an `Inserts<T>` loader and a `Releases<T>` block.
 
 ## 1. The render workstream (Proposal)
 
@@ -107,15 +115,31 @@ world's asset section, assets.md §6) and `Release<T>` into its removal:
 
 In enso-asset, beside `Texture` and `Font`:
 
-- **`Shader`**: front end = its kind (`mesh`, `skinned`, `sky`, `sprite`,
-  `text`) and label; data = the WGSL source. Importer: `.wgsl` files;
-  the kind from a TOML setting (`kind = "sprite"`, per file or folder,
-  like texture settings).
-- **`Mesh`**, **`Skeleton`**: front ends = counts and bounds, joint names
-  and rest pose; data = vertices and indices, inverse bind matrices.
-  Made in code for now (`gen:cube`, `gen:sphere`); no file importer yet.
+- **`Shader`**: front end = its `ShaderKind` (`mesh`, `skinned`, `sky`,
+  `sprite`, `text`); data = the WGSL source. Importer: `.wgsl` files
+  (`ShaderImporter`, compiled to `<file>.wgsl.shader`: kind and source as
+  TOML); the kind from a TOML setting (`kind = "sprite"` in
+  `shaders.toml` or `<file>.wgsl.toml`), **required**: no kind, no
+  shader. The WGSL is checked by the renderer, not the importer. (A label
+  is the path, from `Loaded`.)
+- **`Mesh`**: front end = vertex and index counts, `skinned`, bounds
+  (`min`, `max`); data = `MeshGeometry` (`Static(MeshData)` or
+  `Skinned(SkinnedMeshData)`, with `check`). `Mesh::insert(registry,
+  port, "gen:cube", MeshData::cube(1.0))`.
+- **`Skeleton`**: front end = parents and rest pose (what animation
+  needs; was `SkeletonDesc`), with `chain`, `check`, `model_space`;
+  data = `SkeletonData { inverse_bind }`. `skeleton.insert(..)` fails if
+  it doesn't check.
 - **`Material`**: front end = `Resource<Shader>`, `Resource<Texture>`s,
-  blend mode, parameter defaults; no data. Made in code (`insert`).
+  `BlendMode`, `double_sided`, defaults (`(name, ParamValue)`); data
+  `()`. Made in code (`Material::new(shader).with_..().insert(..)`).
+- Meshes, skeletons and materials have **no importer**: the content
+  workstream gives each an `Inserts<T>` loader (passes inserts on; a load
+  from a file fails) and a `Releases<T>` block.
+- **`Transform`** moved to enso-asset (a skeleton's rest pose is made of
+  them); enso-ecs implements `Component` for it (the orphan rule allows
+  only enso-ecs or enso-asset to, and enso-asset can't depend on
+  enso-ecs).
 
 ## 4. Loading without content (V5, V6, Proposal)
 
@@ -125,9 +149,14 @@ In enso-asset, beside `Texture` and `Font`:
   its blocks (`Defaults`, `Override`, `Compile`, `Load`, `Releases`) stay
   generic over it. Editor descriptions (`properties()`, which name
   `enso_protocol` types) stay in enso-content, as an extension trait.
-- **A direct port:** `ContentPort::direct(loaded)` loads on the caller's
-  thread (compile and load in memory, from a source file) and mails
-  `Loaded<T>` straight to the backends' inbox. `registry.load(&port, path)`
+- **A direct port:** `ContentPort::direct::<I>(root, loaded)` loads on the
+  caller's thread, inside `registry.load`: the source file at
+  `root/<path>`, with its TOML settings (`import::params_for`: the
+  importer's defaults, each folder's config from `root` down, the file's
+  own), compiled and loaded in memory; the resource is fulfilled (or
+  failed) and the `Loaded<T>` handed to `loaded` (any `Fn`, say a
+  backend inbox's sender). `ContentPort::made_in_code(loaded)` does the
+  same for meshes, skeletons, materials. `registry.load(&port, path)`
   then works the same in an example as in the engine. Releases: the
   example's harness forwards `registry.take_released()` each frame.
 
@@ -147,13 +176,11 @@ In enso-asset, beside `Texture` and `Font`:
   reproducible). Their images should match today's examples' images
   closely; differences are reviewed, not assumed.
 
-## 6. Open
+## 6. Answered (owner, 2026-12-03)
 
-- **A shader's kind:** a TOML setting (proposed), or a file-name
-  convention (`water.sprite.wgsl`)?
-- **Materials as files:** made in code for now; a TOML material format
-  (shader path, texture paths, defaults) would let content describe
-  them. Later?
+- **A shader's kind is a TOML setting** (`kind = "sprite"`, per file or
+  folder), not a file-name convention.
+- **No TOML materials yet:** materials are made in code.
 
 ## 7. Build order
 

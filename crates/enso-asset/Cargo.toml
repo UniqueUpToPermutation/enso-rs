@@ -6,6 +6,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Vertices are uploaded as they are (Pod: plain bytes, no padding).
+bytemuck.workspace = true
 # MailSender (a port into content's loaders, from anywhere) and Tag (how
 # content and the renderer find each other without depending on each other).
 enso-block.workspace = true
@@ -15,6 +17,9 @@ enso-core.workspace = true
 # (image) and written as KTX2 (ktx2), fonts turned into MSDF atlases
 # (ttf-parser outlines → fdsm), parameters and font metrics as TOML.
 fdsm.workspace = true
+# Maths in front ends: a skeleton's rest pose (Transform), mesh bounds,
+# material parameters.
+glam.workspace = true
 image.workspace = true
 ktx2.workspace = true
 serde.workspace = true

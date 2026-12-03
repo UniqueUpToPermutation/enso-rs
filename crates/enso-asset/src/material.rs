@@ -1,0 +1,121 @@
+//! [`Material`]: a shader plus its inputs. Made in code
+//! ([`Material::insert`]); no file format yet (render-blocks.md §6).
+
+use enso_block::Tag;
+use glam::{Vec2, Vec3, Vec4};
+
+use crate::{Asset, ContentPort, LoadRequest, Loaded, Registry, Release, Resource, Shader, Texture};
+
+/// How a shader's output combines with what is already on screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BlendMode {
+    /// Overwrites; writes depth. Drawn first.
+    #[default]
+    Opaque,
+    /// Standard transparency using output alpha. No depth write.
+    Alpha,
+    /// Adds light: glows, particles, trails. No depth write.
+    Additive,
+}
+
+/// A value for a field of the shader's `struct Material`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamValue {
+    F32(f32),
+    Vec2(Vec2),
+    Vec3(Vec3),
+    Vec4(Vec4),
+}
+
+impl From<f32> for ParamValue {
+    fn from(v: f32) -> Self {
+        Self::F32(v)
+    }
+}
+
+impl From<Vec2> for ParamValue {
+    fn from(v: Vec2) -> Self {
+        Self::Vec2(v)
+    }
+}
+
+impl From<Vec3> for ParamValue {
+    fn from(v: Vec3) -> Self {
+        Self::Vec3(v)
+    }
+}
+
+impl From<Vec4> for ParamValue {
+    fn from(v: Vec4) -> Self {
+        Self::Vec4(v)
+    }
+}
+
+/// A shader plus its inputs: the front end is all there is (its data is
+/// `()`). Holding a material keeps its shader and textures alive.
+///
+/// ```ignore
+/// let water = Material::new(shader)
+///     .with_texture(ripples)
+///     .with_blend(BlendMode::Alpha)
+///     .with_param("tint", Vec3::new(0.2, 0.5, 0.9))
+///     .insert(registry(), &port, "gen:water");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Material {
+    pub shader: Resource<Shader>,
+    /// Bound to `texture0`.. in order; the renderer fills missing slots.
+    pub textures: Vec<Resource<Texture>>,
+    pub blend: BlendMode,
+    /// Draw back faces too (no culling).
+    pub double_sided: bool,
+    /// Values for `struct Material` fields when a frame doesn't set them,
+    /// by name. Checked against the shader by the renderer.
+    pub defaults: Vec<(String, ParamValue)>,
+}
+
+impl Material {
+    /// Opaque, single-sided, no textures, no defaults.
+    pub fn new(shader: Resource<Shader>) -> Self {
+        Self { shader, textures: Vec::new(), blend: BlendMode::Opaque, double_sided: false, defaults: Vec::new() }
+    }
+
+    pub fn with_texture(mut self, texture: Resource<Texture>) -> Self {
+        self.textures.push(texture);
+        self
+    }
+
+    pub fn with_blend(mut self, blend: BlendMode) -> Self {
+        self.blend = blend;
+        self
+    }
+
+    pub fn with_double_sided(mut self, yes: bool) -> Self {
+        self.double_sided = yes;
+        self
+    }
+
+    /// Set a default (replacing an earlier one of the same name).
+    pub fn with_param(mut self, name: &str, value: impl Into<ParamValue>) -> Self {
+        let value = value.into();
+        match self.defaults.iter_mut().find(|(n, _)| n == name) {
+            Some((_, old)) => *old = value,
+            None => self.defaults.push((name.to_owned(), value)),
+        }
+        self
+    }
+
+    /// `self` as the material at `path` (`gen:water`). If `path` is live,
+    /// that material is returned (the first wins).
+    pub fn insert(self, registry: &Registry, port: &ContentPort<Material>, path: &str) -> Resource<Material> {
+        registry.insert(port, path, self, ())
+    }
+}
+
+impl Asset for Material {
+    type Data = ();
+    const KIND: &'static str = "material";
+    const LOAD: Tag<LoadRequest<Self>> = Tag::named("enso_asset::material::load");
+    const LOADED: Tag<Loaded<Self>> = Tag::named("enso_asset::material::loaded");
+    const RELEASE: Tag<Release<Self>> = Tag::named("enso_asset::material::release");
+}

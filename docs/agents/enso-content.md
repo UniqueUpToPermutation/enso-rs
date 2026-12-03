@@ -70,14 +70,19 @@ library and the `enso-content-builder` executable (`src/bin/`).
   the front end or `fail`s it (logged), and mails `Loaded { key, path,
   result }` either way (never retried); an `Insert` (generated) is passed
   on. It holds the resource until the message is sent, so a release always
-  follows its `Loaded`. `Releases<I>` (outbox `released: Release<I::Asset>`,
-  tag `RELEASE`): each step, `registry.take_released::<I::Asset>()`.
+  follows its `Loaded`. `Releases<T>` (per asset kind; outbox `released:
+  Release<T>`, tag `RELEASE`): each step, `registry.take_released::<T>()`.
+  `Inserts<T>`: the loader of a kind made only in code (mesh, skeleton,
+  material): passes inserts on, fails (and logs) a load from a file. The
+  path check is `enso_asset::import::check_path`.
 - `runtime.rs`: the `content` workstream, **not phased** (owner,
   2026-12-02: nothing in it runs in parallel): root `Content` with, when
   `paced(Every)`, a `pace` child registered first (no inputs, so it runs
   first each step and sleeps until the tick), then per importer a
   `Load<I>` child (key `Key::named(KIND)`, label the kind) and a
-  `Releases<I>` child (`"<kind> release"`). Its registry is the global
+  `Releases<I::Asset>` child (`"<kind> release"`), then the same pair
+  (`Inserts<T>`, `Releases<T>`) for `Mesh`, `Skeleton`, `Material`. Its
+  registry is the global
   one (`with_registry` for tests). Find a loader by tag:
   `ContentPort::<Texture>::from_engine(&engine)` (the old
   `runtime::find`/`Loader` are gone); listen to `Texture::LOADED` /

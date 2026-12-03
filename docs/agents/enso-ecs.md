@@ -12,7 +12,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
 ## Files
 
 - `lib.rs`: crate docs (a full example, run as a doctest), `Component`
-  (marker trait: `impl Component for X {}`), `Ecs` (`Arc<AtomicRefCell<World>>`:
+  (marker trait: `impl Component for X {}`; implemented here for
+  `enso_asset::Transform`, which the orphan rule allows only here or in
+  enso-asset), `Ecs` (`Arc<AtomicRefCell<World>>`:
   `world()`, `world_mut()`).
 - `entity.rs`: `Entity` (index + generation; generation `u32::MAX` marks a
   **placeholder**, numbered from a process-wide atomic counter so parallel

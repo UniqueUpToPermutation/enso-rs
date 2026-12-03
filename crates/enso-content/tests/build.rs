@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use enso_asset::{Asset, ContentPort, LoadState, Registry, Texture, TextureData, TextureFormat};
+use enso_asset::{
+    Asset, ContentPort, LoadState, Material, Mesh, Registry, Shader, ShaderKind, Texture, TextureData, TextureFormat,
+    mesh::MeshData,
+};
 use enso_block::{Delivery, Engine, Workstream};
 use enso_content::{BuildOptions, BuildReport, Content, FontImporter, Importers, MANIFEST, TextureImporter, build, load, runtime};
 
@@ -245,6 +248,61 @@ fn the_content_workstream_loads_and_releases_resources() {
     let released: Vec<_> = released.drain().collect();
     assert_eq!(released.iter().map(|r| (r.key, &*r.path)).collect::<Vec<_>>(), [(a_key, "art/a.png")]);
     assert!(!registry.is_alive::<Texture>(a_key));
+}
+
+#[test]
+fn shaders_build_with_their_kind_and_load() {
+    let root = scratch("shaders");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("shaders/shaders.toml"), "kind = \"sprite\"\n");
+    write(&content.join("shaders/glow.wgsl"), "// glow\n");
+    write(&content.join("shaders/sky.wgsl"), "// sky\n");
+    write(&content.join("shaders/sky.wgsl.toml"), "kind = \"sky\"\n");
+    write(&content.join("loose.wgsl"), "// no kind\n");
+
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["shaders/glow.wgsl", "shaders/sky.wgsl"]);
+    assert_eq!(report.failed.len(), 1, "loose.wgsl has no kind: {:?}", report.failed);
+
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let port = ContentPort::<Shader>::from_engine(&engine).expect("a shader loader");
+    let loaded = engine.listen_tag(Shader::LOADED, Delivery::Queue(8)).unwrap();
+    let glow = registry.load(&port, "shaders/glow.wgsl");
+    let sky = registry.load(&port, "shaders/sky.wgsl");
+    engine.step_all();
+    assert_eq!((glow.get().unwrap().kind, sky.get().unwrap().kind), (ShaderKind::Sprite, ShaderKind::Sky));
+    let sources: Vec<_> = loaded.drain().map(|l| l.result.unwrap().source.clone()).collect();
+    assert_eq!(sources, ["// glow\n", "// sky\n"]);
+}
+
+#[test]
+fn kinds_made_in_code_pass_through_the_content_workstream() {
+    let (_, out) = project("made_in_code");
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let meshes = ContentPort::<Mesh>::from_engine(&engine).expect("a mesh loader");
+    ContentPort::<Material>::from_engine(&engine).expect("a material loader");
+    let loaded = engine.listen_tag(Mesh::LOADED, Delivery::Queue(8)).unwrap();
+    let released = engine.listen_tag(Mesh::RELEASE, Delivery::Queue(8)).unwrap();
+
+    let cube = Mesh::insert(&registry, &meshes, "gen:cube", MeshData::cube(1.0));
+    let file = registry.load(&meshes, "meshes/a.obj");
+    engine.step_all();
+    let loaded: Vec<_> = loaded.drain().collect();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded[0].result.is_ok());
+    assert!(file.error().unwrap().contains("made in code"), "{:?}", file.error());
+
+    let key = cube.key();
+    drop(cube);
+    engine.step_all();
+    assert_eq!(released.drain().map(|r| r.key).collect::<Vec<_>>(), [key]);
 }
 
 #[test]

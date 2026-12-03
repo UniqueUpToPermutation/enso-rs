@@ -15,11 +15,7 @@ pub struct Vertex {
 
 impl Vertex {
     pub fn new(position: Vec3, normal: Vec3, uv: Vec2) -> Self {
-        Self {
-            position: position.to_array(),
-            normal: normal.to_array(),
-            uv: uv.to_array(),
-        }
+        Self { position: position.to_array(), normal: normal.to_array(), uv: uv.to_array() }
     }
 }
 
@@ -102,8 +98,7 @@ impl MeshData {
         for (offset, uv) in corners {
             self.vertices.push(Vertex::new(center + offset * half, normal, uv));
         }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 
