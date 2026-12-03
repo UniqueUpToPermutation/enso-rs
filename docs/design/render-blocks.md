@@ -52,6 +52,20 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   `made_in_code`; `import::params_for` (the TOML chain in one call). In
   content: the shader importer is built in, and the made-in-code kinds get
   an `Inserts<T>` loader and a `Releases<T>` block.
+- **Step 3 (2026-12-03): enso-visual as blocks** (§1, §2): `Target`,
+  `GpuBridge` and the backends, `Frame`, `SkyPass`, `MeshPass`,
+  `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`; `RenderBegin` and
+  `RenderParallel` (with `Passes`, to leave passes out); the render
+  workstream rebuilt on them. `Renderer`, `WgpuRenderer`, the IDs,
+  `create_*`, `SceneQueries` and the old descriptors are gone; draw
+  components hold `Resource`s. The six examples run on a hand-stepped
+  render workstream, their assets mailed to the bridge as content would
+  (`ContentPort::direct` for shaders, `made_in_code` for the rest): **all
+  six golden images pass unchanged.** Differences from the proposal
+  below: the GPU comes from `Target` (its `CONTEXT` output, made when the
+  window's surface arrives, or at once offscreen), not a `GPU` tag; and
+  `Target` is a Begin block, so the passes and `Compose` read one target
+  per frame.
 
 ## 1. The render workstream (Proposal)
 
@@ -59,6 +73,7 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
 render  (phased, with an ECS)
 ├─ begin     RenderBegin
 │   ├─ await deltas  AwaitDeltas    (as now)                          ──▶ Out<RenderDelta>
+│   ├─ target        Target         window surface or texture          ──▶ CONTEXT, TARGET  (as built)
 │   └─ gpu bridge    GpuBridge      Loaded<T>, Release<T> per kind     ──▶ Out<DatabaseDelta<Backends>>
 ├─ parallel  EcsParallel<RenderParallel>
 │   ├─ database load      applies both deltas, refreshes queries

@@ -10,7 +10,8 @@ use enso_engine::{
 };
 use enso_ecs::{Ecs, World};
 use enso_visual::{
-    MaterialId, MeshId, RenderDelta, RenderSet, RenderSceneGlobals, Transform,
+    RenderDelta, RenderSceneGlobals, RenderSet, Transform,
+    enso_asset::{ContentPort, Material, Mesh, Registry as AssetRegistry, Shader, ShaderData, ShaderKind, mesh::MeshData},
     glam::{Vec3, Vec4},
     static_mesh::MeshDraw,
 };
@@ -116,17 +117,24 @@ impl Block for Sim {
 
 #[test]
 fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
-    use enso_visual::runtime::{FRAME_DELTA, Render, workstream_with};
+    use enso_visual::{
+        RenderParallel,
+        runtime::{FRAME_DELTA, workstream_with},
+    };
     let scene = Ecs::new();
     let mut engine = Engine::new();
     let render = engine.add("render", workstream_with(&scene).unwrap());
     let sim = engine.add("sim", Workstream::build(Sim::default()).unwrap());
     engine.check_tags().unwrap();
-    assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
+    // Only the bridge's asset inboxes wait for a provider (content, in a
+    // real engine): no assets here.
+    let unresolved = engine.unresolved_tags();
+    assert!(unresolved.iter().all(|u| u.path.starts_with("render/begin/gpu bridge/")), "{unresolved:?}");
 
-    // The Parallel block reads the scene through query pins, fed by database load.
-    let meshes = engine.parallel::<Render>(render).unwrap().meshes;
-    let globals = engine.parallel::<Render>(render).unwrap().globals;
+    // The passes read the scene through query pins, fed by database load.
+    let parallel = engine.parallel::<RenderParallel>(render).unwrap();
+    let meshes = engine.get(parallel.meshes.unwrap()).unwrap().draws;
+    let globals = engine.get(parallel.frame).unwrap().globals;
     let sim_root = engine.root::<Sim>(sim).unwrap();
     let (returned, all_cleared) = (sim_root.returned, sim_root.all_cleared);
     let sender = engine.sender_tag(FRAME_DELTA).unwrap();
@@ -136,8 +144,17 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     let root = sim_world.spawn();
     sim_world.insert(root, RenderSceneGlobals { clear_color: Vec4::new(0.25, 0.0, 0.0, 1.0), ..Default::default() });
     let (a, b) = (sim_world.spawn(), sim_world.spawn());
-    let draw = MeshDraw::new(MeshId::next(), MaterialId::next());
-    sim_world.insert(a, draw);
+    let registry = AssetRegistry::new();
+    let shader = registry.insert(
+        &ContentPort::made_in_code(|_| {}),
+        "gen:shader",
+        Shader { kind: ShaderKind::Mesh },
+        ShaderData { source: String::new() },
+    );
+    let mesh = Mesh::insert(&registry, &ContentPort::made_in_code(|_| {}), "gen:cube", MeshData::cube(1.0));
+    let material = Material::new(shader).insert(&registry, &ContentPort::made_in_code(|_| {}), "gen:material");
+    let draw = MeshDraw::new(mesh, material);
+    sim_world.insert(a, draw.clone());
     sim_world.insert(b, draw);
     let collect = |world: &mut World| {
         let mut delta = RenderDelta::new();
@@ -153,7 +170,7 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     engine.step_all();
     let render_globals = |engine: &Engine| {
         let globals = engine.workstream(render).unwrap().read(globals).unwrap();
-        globals.view().iter().next().map(|(_, (g, _))| *g).unwrap()
+        globals.view().iter().next().map(|(_, (g, _))| g.clone()).unwrap()
     };
     assert_eq!(render_globals(&engine).clear_color.x, 0.25);
     assert_eq!(engine.workstream(render).unwrap().read(meshes).unwrap().len(), 2);

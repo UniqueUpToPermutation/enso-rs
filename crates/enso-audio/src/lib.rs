@@ -27,8 +27,7 @@
 //!   timestamp.
 //!
 //! Underneath, nodes are blocks of the block platform (`enso-block`;
-//! `docs/design/blocks.md`) in a real-time workstream. That's private, like
-//! `enso-visual`'s subrenderers.
+//! `docs/design/blocks.md`) in a real-time workstream. That's private.
 //!
 //! Audio is computed in small steps on a real-time thread that the sound
 //! card wakes every few milliseconds. If a step is late you hear a click, so

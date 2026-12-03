@@ -31,7 +31,8 @@ use enso_core::{Clock, MidiEvent, MidiMessage};
 use enso_io::midi::MidiInputs;
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, InstanceValues, MaterialDesc, MaterialId, MeshId, Param, Renderer, Transform,
+    BlendMode, Camera, InstanceValues, Param, Transform,
+    enso_asset::{Material, Mesh, Resource},
     glam::{Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -67,9 +68,9 @@ struct Spark {
 }
 
 struct Notes {
-    spark_mesh: MeshId,
-    key_material: MaterialId,
-    spark_material: MaterialId,
+    spark_mesh: Resource<Mesh>,
+    key_material: Resource<Material>,
+    spark_material: Resource<Material>,
 
     // Material fields of note_key.wgsl.
     glow_color: Param<Vec3>,
@@ -97,34 +98,24 @@ impl Example for Notes {
     const TITLE: &'static str = "notes";
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let key_shader = setup.mesh_shader("note_key.wgsl", BlendMode::Opaque);
-        let spark_shader = setup.mesh_shader("note_spark.wgsl", BlendMode::Additive);
+        let key_shader = setup.shader("note_key.wgsl");
+        let spark_shader = setup.shader("note_spark.wgsl");
 
-        let renderer = &mut *setup.renderer;
         // `with_param` sets defaults, used whenever a tick doesn't set the field.
-        let key_material = renderer
-            .create_material(&MaterialDesc::new(key_shader).with_param("base_color", Vec3::new(0.12, 0.12, 0.16)))
-            .unwrap();
-        let spark_material = renderer.create_material(&MaterialDesc::new(spark_shader)).unwrap();
-
-        // The renderer knows each shader's fields:
-        for (what, fields) in [
-            ("key material", renderer.material_params(key_material)),
-            ("key instance", renderer.instance_params(key_material)),
-            ("spark instance", renderer.instance_params(spark_material)),
-        ] {
-            log::info!("{what} params: {:?}", fields.unwrap_or_default());
-        }
+        let key_material =
+            setup.material("key", Material::new(key_shader).with_param("base_color", Vec3::new(0.12, 0.12, 0.16)));
+        let spark_material = setup.material("spark", Material::new(spark_shader).with_blend(BlendMode::Additive));
+        let spark_mesh = setup.mesh("spark", MeshData::uv_sphere(1.0, 16, 8));
 
         // The keyboard's keys never move; only their parameters change.
-        let key_mesh = renderer.create_mesh(&MeshData::cube(1.0));
+        let key_mesh = setup.mesh("key", MeshData::cube(1.0));
         let sim = &mut setup.sim;
         let keys = (0..KEYS)
             .map(|key| {
                 let placement = Transform::from_translation(Vec3::new(key_x(key), 0.0, 0.0))
                     .with_scale(Vec3::new(0.7, 0.3, 2.4));
                 let entity = sim.spawn();
-                sim.set(entity, MeshDraw::new(key_mesh, key_material));
+                sim.set(entity, MeshDraw::new(key_mesh.clone(), key_material.clone()));
                 sim.set(entity, placement);
                 sim.set(entity, InstanceValues::new());
                 entity
@@ -133,16 +124,16 @@ impl Example for Notes {
         sim.globals().clear_color = Vec4::new(0.015, 0.015, 0.03, 1.0);
 
         Self {
-            spark_mesh: renderer.create_mesh(&MeshData::uv_sphere(1.0, 16, 8)),
+            spark_mesh,
             key_material,
             spark_material,
-            // Checked handles: wrong names or types fail here, not silently later.
-            glow_color: renderer.material_param(key_material, "glow_color").unwrap(),
-            decay: renderer.material_param(key_material, "decay").unwrap(),
-            velocity: renderer.instance_param(key_material, "velocity").unwrap(),
-            age: renderer.instance_param(key_material, "age").unwrap(),
-            tint: renderer.instance_param(spark_material, "tint").unwrap(),
-            energy: renderer.instance_param(spark_material, "energy").unwrap(),
+            // By name: a field the shader lacks (or of another type) is ignored.
+            glow_color: Param::new("glow_color"),
+            decay: Param::new("decay"),
+            velocity: Param::new("velocity"),
+            age: Param::new("age"),
+            tint: Param::new("tint"),
+            energy: Param::new("energy"),
 
             // The golden test must not depend on what's plugged in.
             midi: if cfg!(test) { None } else { Some(LiveMidi::connect()) },
@@ -166,8 +157,8 @@ impl Example for Notes {
         // Shared knobs: the glow colour drifts, the decay breathes.
         let glow = hue(0.55 + t * 0.03).truncate();
         let materials = sim.materials();
-        materials.set(self.key_material, self.glow_color, glow);
-        materials.set(self.key_material, self.decay, 2.5 + 1.5 * (t * 0.4).sin());
+        materials.set(&self.key_material, self.glow_color, glow);
+        materials.set(&self.key_material, self.decay, 2.5 + 1.5 * (t * 0.4).sin());
 
         for (key, strike) in self.last_strike.iter().enumerate() {
             let (velocity, age) = match strike {
@@ -226,7 +217,7 @@ impl Notes {
         let strike = Strike { key, time, velocity };
         self.last_strike[key] = Some(strike);
         let spark = sim.spawn();
-        sim.set(spark, MeshDraw::new(self.spark_mesh, self.spark_material));
+        sim.set(spark, MeshDraw::new(self.spark_mesh.clone(), self.spark_material.clone()));
         sim.set(spark, InstanceValues::new().with(self.tint, hue(key as f32 / KEYS as f32).truncate()));
         self.sparks.push_back(Spark { strike, entity: spark });
     }

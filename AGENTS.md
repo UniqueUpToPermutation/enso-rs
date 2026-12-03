@@ -12,7 +12,7 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, the scene as plain-data ECS components (`RenderSet`), sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed) and drawn from ECS queries, examples (a sim world mirrored into a render world) with golden tests; `render` engine module (a `render` workstream with its own ECS: Begin waits for deltas, database load applies every one in order in Parallel, Parallel's `Render` block queries the scene and draws into the window) |
+| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuBridge`); database load applies both deltas in Parallel; then `Frame`, one pass per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each records a render bundle) and `Compose`. Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); examples (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
@@ -64,19 +64,19 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   only). Windows and event loops belong to the application; in an
   engine, the `render` module gets the window from the startup
   workstream, by the `enso_engine::window::WINDOW` tag.
-- **`Renderer` is a trait** (`lib.rs`) implemented by `WgpuRenderer`. New
-  renderer methods go on the trait first (with docs), then the impl, then
-  the fake in `tests/renderer_trait.rs`.
-- **Subrenderers are private.** Users interact through `Renderer` (resource
-  creation, `render`), the scene's plain-data components (`RenderSet`,
-  sent as `RenderDelta`s) and queries (`Scene`). Don't re-expose them.
+- **The renderer is blocks** (render-blocks.md): one block per job
+  (`Target`, `GpuBridge`, `Frame`, a pass per kind, `Compose`), linked by
+  tags, reading the scene and the backends through ECS pins. A new kind
+  is a new pass block (docs/agents/enso-visual.md, "Adding a kind").
+  Assets reach it only as mailed `Loaded<T>` / `Release<T>`; GPU handles
+  stay in backends, never in the scene.
 - **`AudioEngine` is a trait** (`enso-audio/src/lib.rs`) implemented by
-  `BlockAudioEngine`, the audio twin of `Renderer`: new methods go on the
+  `BlockAudioEngine` (modelled on the renderer's old `Renderer` trait): new methods go on the
   trait (with docs), then the impl, then the fake in
   `tests/audio_engine_trait.rs`. Blocks, `AudioDriver` and `enso_block`
   stay private; `AudioWorld` stays plain data.
-- **The scene's components (`RenderSet`) must stay plain data:** IDs,
-  numbers, glam types. No wgpu handles, no `Arc`s to GPU objects. They
+- **The scene's components (`RenderSet`) must stay plain data:**
+  `Resource`s, numbers, glam types. No wgpu handles, no `Arc`s to GPU objects. They
   live in the sim's ECS and travel in `RenderDelta`s.
 - **`DatabaseDelta` stays generic** (enso-ecs): nothing renderer- or
   audio-specific in it; a workstream picks its components with a
@@ -109,7 +109,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 ## Wiki (read the relevant page before working in that area)
 
 - [architecture.md](docs/agents/architecture.md): whole-system design, planned crates, threading
-- [enso-visual.md](docs/agents/enso-visual.md): renderer internals, frame flow, adding a subrenderer
+- [enso-visual.md](docs/agents/enso-visual.md): renderer internals (the blocks), frame flow, adding a kind
 - [enso-io.md](docs/agents/enso-io.md): enso-core types (clock, MIDI), MIDI devices, event-to-sim time
 - [enso-audio.md](docs/agents/enso-audio.md): engine/processor split, patches, real-time rules, timing
 - [enso-block.md](docs/agents/enso-block.md): how the block platform's build/compile/step is implemented

@@ -138,7 +138,7 @@ fn the_template_sim_runs() {
     std::thread::sleep(Duration::from_millis(50));
     deltas.extend(receiver.drain());
     assert_eq!(deltas.len(), 2);
-    let globals = deltas[0].changes::<enso_visual::RenderSceneGlobals>().and_then(|c| c.iter().next()).and_then(|(_, g)| g.copied());
+    let globals = deltas[0].changes::<enso_visual::RenderSceneGlobals>().and_then(|c| c.iter().next()).and_then(|(_, g)| g.cloned());
     let clear_color = globals.map(|g| g.clear_color.to_array());
     assert_eq!(clear_color, Some([0.02, 0.02, 0.04, 1.0]), "the template's clear colour, in the first delta");
     drop(runtime);

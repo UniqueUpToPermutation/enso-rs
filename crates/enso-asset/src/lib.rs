@@ -34,7 +34,7 @@
 //! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | `.wgsl` + `kind` in TOML ([`import::ShaderImporter`]) |
 //! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | code ([`Mesh::insert`]) |
 //! | [`Skeleton`]: joints, rest pose | [`SkeletonData`]: inverse binds | code ([`Skeleton::insert`]) |
-//! | [`Material`]: shader, textures, blend, defaults | `()` | code ([`Material::insert`]) |
+//! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | code ([`Material::insert`]) |
 //!
 //! Without content (enso-visual's examples, tools): [`ContentPort::direct`]
 //! loads on the caller's thread and hands each [`Loaded`] to a function.
@@ -57,9 +57,9 @@ mod transform;
 
 pub use font::{Font, FontData};
 pub use key::AssetKey;
-pub use material::{BlendMode, Material, ParamValue};
+pub use material::{BlendMode, Material, MaterialData, ParamValue};
 pub use mesh::{Mesh, MeshGeometry};
-pub use message::{ContentPort, LoadRequest, Loaded, Release};
+pub use message::{ContentPort, Contents, LoadRequest, Loaded, Release};
 pub use registry::{Registry, registry};
 pub use resource::{Asset, LoadState, Resource, WeakResource};
 pub use shader::{Shader, ShaderData, ShaderKind};

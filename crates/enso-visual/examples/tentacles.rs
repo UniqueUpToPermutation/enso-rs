@@ -11,9 +11,10 @@ mod common;
 use common::{Example, Setup, Sim, hue};
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, Pose, Renderer, Transform,
+    Camera, Pose, Transform,
+    enso_asset::{Material, Skeleton},
     glam::{Quat, Vec3, Vec4},
-    skinned_mesh::{SkeletonDesc, SkinnedDraw, SkinnedMeshData},
+    skinned_mesh::{SkinnedDraw, SkinnedMeshData},
 };
 
 fn main() {
@@ -25,8 +26,8 @@ const JOINTS: usize = 10;
 const LENGTH: f32 = 3.0;
 
 struct Tentacles {
-    /// Kept for its rest pose, which every tick's pose starts from.
-    skeleton_desc: SkeletonDesc,
+    /// The skeleton's rest pose, which every tick's pose starts from.
+    rest_pose: Vec<Transform>,
     /// The tentacles' entities.
     tentacles: Vec<Entity>,
 }
@@ -35,23 +36,22 @@ impl Example for Tentacles {
     const TITLE: &'static str = "tentacles";
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let shader = setup.skinned_shader("skinned_lit.wgsl", BlendMode::Opaque);
-        let sky_shader = setup.sky_shader("sky.wgsl");
+        let shader = setup.shader("skinned_lit.wgsl");
+        let sky_shader = setup.shader("sky.wgsl");
 
-        let renderer = &mut *setup.renderer;
         // A fixed sky: every knob is a default, nothing is set per tick.
-        let sky = renderer
-            .create_material(
-                &MaterialDesc::new(sky_shader)
-                    .with_param("sun_dir", Vec3::new(0.3, 0.35, -1.0).normalize())
-                    .with_param("horizon", Vec3::new(0.30, 0.45, 0.55))
-                    .with_param("zenith", Vec3::new(0.04, 0.08, 0.20)),
-            )
-            .unwrap();
-        let skeleton_desc = SkeletonDesc::chain(JOINTS, LENGTH);
-        let mesh = renderer.create_skinned_mesh(&SkinnedMeshData::tube(0.18, LENGTH, 16, 40, JOINTS));
-        let skeleton = renderer.create_skeleton(&skeleton_desc).unwrap();
-        let material = renderer.create_material(&MaterialDesc::new(shader)).unwrap();
+        let sky = setup.material(
+            "sky",
+            Material::new(sky_shader)
+                .with_param("sun_dir", Vec3::new(0.3, 0.35, -1.0).normalize())
+                .with_param("horizon", Vec3::new(0.30, 0.45, 0.55))
+                .with_param("zenith", Vec3::new(0.04, 0.08, 0.20)),
+        );
+        let chain = Skeleton::chain(JOINTS, LENGTH);
+        let rest_pose = chain.rest_pose.clone();
+        let mesh = setup.mesh("tube", SkinnedMeshData::tube(0.18, LENGTH, 16, 40, JOINTS));
+        let skeleton = setup.skeleton("chain", chain);
+        let material = setup.material("tentacle", Material::new(shader));
 
         // The sky, and where each tentacle stands, never change. Only poses
         // do (see `simulate`).
@@ -65,13 +65,13 @@ impl Example for Tentacles {
                 .with_rotation(Quat::from_rotation_y(-angle));
             let tentacle = sim.spawn();
             let color = hue(f) * 0.85 + Vec4::splat(0.15);
-            sim.set(tentacle, SkinnedDraw::new(mesh, skeleton, material).with_color(color));
+            sim.set(tentacle, SkinnedDraw::new(mesh.clone(), skeleton.clone(), material.clone()).with_color(color));
             sim.set(tentacle, placement);
             sim.set(tentacle, Pose::new(Vec::with_capacity(JOINTS)));
             tentacles.push(tentacle);
         }
 
-        Self { skeleton_desc, tentacles }
+        Self { rest_pose, tentacles }
     }
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
@@ -91,7 +91,7 @@ impl Example for Tentacles {
             // in place: no allocation.
             let pose = sim.get_mut::<Pose>(tentacle).joints_mut();
             pose.clear();
-            for (j, rest) in self.skeleton_desc.rest_pose.iter().enumerate() {
+            for (j, rest) in self.rest_pose.iter().enumerate() {
                 let j = j as f32;
                 // Rotations accumulate down the chain, so small angles per
                 // joint already make a big curve at the tip.

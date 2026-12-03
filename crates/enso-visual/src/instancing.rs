@@ -1,7 +1,7 @@
-//! Sorting draws into instanced batches, shared by the mesh-like
-//! subrenderers.
+//! Sorting draws into instanced batches, shared by the instanced passes
+//! (meshes, skinned meshes, sprites, text).
 //!
-//! Each frame a subrenderer pushes one `(key, instance, parameter block)`
+//! Each frame a pass pushes one `(key, instance, parameter block)`
 //! per draw. `upload` sorts them so that draws with the same shader,
 //! material and mesh are adjacent, merges each run into one batch (one
 //! instanced draw call), and writes two GPU buffers:
@@ -16,7 +16,9 @@
 
 use std::ops::Range;
 
-use crate::{Gpu, MaterialId};
+use enso_asset::AssetKey;
+
+use crate::Gpu;
 
 /// Draw order: opaque before blended (blended ones don't write depth), then
 /// grouped by shader -> material -> mesh to minimise GPU state changes.
@@ -25,7 +27,7 @@ use crate::{Gpu, MaterialId};
 pub(crate) struct BatchKey<S, M> {
     pub blended: bool,
     pub shader: S,
-    pub material: MaterialId,
+    pub material: AssetKey,
     pub mesh: M,
 }
 
@@ -48,7 +50,7 @@ struct Entry<S, M, I> {
     block: Range<usize>,
 }
 
-/// `S` = shader ID type, `M` = mesh ID type, `I` = GPU instance struct.
+/// `S` = shader key, `M` = mesh key (or `()`), `I` = GPU instance struct.
 pub(crate) struct InstanceBatches<S, M, I> {
     label: &'static str,
     entries: Vec<Entry<S, M, I>>,
@@ -70,20 +72,9 @@ pub(crate) struct InstanceBatches<S, M, I> {
 }
 
 impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
-    pub(crate) fn new(device: &wgpu::Device, label: &'static str) -> Self {
-        let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None, // differs per shader
-                },
-                count: None,
-            }],
-        });
+    /// `params_layout`: the context's `instance_params_layout` (the
+    /// pipelines are built against it).
+    pub(crate) fn new(device: &wgpu::Device, label: &'static str, params_layout: wgpu::BindGroupLayout) -> Self {
         let instance_capacity = 256;
         let param_capacity = 64 * 1024;
         Self {
@@ -102,11 +93,6 @@ impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
             params_layout,
             alignment: device.limits().min_storage_buffer_offset_alignment as usize,
         }
-    }
-
-    /// The layout of the per-shader parameter bind group.
-    pub(crate) fn params_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.params_layout
     }
 
     /// Start a new frame.

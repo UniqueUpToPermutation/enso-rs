@@ -67,6 +67,18 @@ pub(crate) struct ParamValue {
     pub data: [f32; 4],
 }
 
+impl From<enso_asset::ParamValue> for ParamValue {
+    fn from(value: enso_asset::ParamValue) -> Self {
+        use enso_asset::ParamValue as V;
+        match value {
+            V::F32(v) => Self { kind: ParamKind::F32, data: v.to_data() },
+            V::Vec2(v) => Self { kind: ParamKind::Vec2, data: v.to_data() },
+            V::Vec3(v) => Self { kind: ParamKind::Vec3, data: v.to_data() },
+            V::Vec4(v) => Self { kind: ParamKind::Vec4, data: v.to_data() },
+        }
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -97,16 +109,12 @@ param_type!(Vec4, Vec4, |v| v.to_array());
 
 // ---- handles ------------------------------------------------------------------
 
-/// A handle to a named shader parameter of type `T`.
-///
-/// Get a checked one from [`Renderer::material_param`] or
-/// [`Renderer::instance_param`] (which verify the field exists with this
-/// type), or an unchecked one with [`Param::new`]. Handles refer to the field
-/// by *name*, so they keep working when a shader is hot-reloaded and its
-/// struct changes; values for fields that no longer exist are ignored.
-///
-/// [`Renderer::material_param`]: crate::Renderer::material_param
-/// [`Renderer::instance_param`]: crate::Renderer::instance_param
+/// A handle to a named shader parameter of type `T`: [`Param::new`]. It
+/// refers to the field by *name*, so it keeps working when a shader is
+/// reloaded and its struct changes; values for fields the shader doesn't
+/// have (or of another type) are ignored. A shader's fields are listed by
+/// its backend ([`ShaderBackend::material_params`](crate::ShaderBackend::material_params),
+/// [`instance_params`](crate::ShaderBackend::instance_params)).
 pub struct Param<T> {
     pub(crate) name: ParamName,
     _type: PhantomData<fn() -> T>,
@@ -126,10 +134,25 @@ impl<T> std::fmt::Debug for Param<T> {
 }
 
 impl<T: ParamType> Param<T> {
-    /// A handle without checking any shader. Prefer the checked
-    /// constructors on [`Renderer`](crate::Renderer).
+    /// The field `name`.
     pub fn new(name: &str) -> Self {
         Self { name: ParamName::intern(name), _type: PhantomData }
+    }
+
+    /// The field `name` of `fields` (a shader's, from its backend),
+    /// checked to exist with type `T`.
+    pub fn checked(fields: &[ParamInfo], name: &str) -> Result<Self, crate::RenderError> {
+        use crate::RenderError;
+        match fields.iter().find(|f| f.name == name) {
+            Some(field) if field.kind == T::KIND => Ok(Self::new(name)),
+            Some(field) => {
+                Err(RenderError::ParamKindMismatch { name: name.to_owned(), expected: T::KIND, found: field.kind })
+            }
+            None => {
+                let available: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+                Err(RenderError::UnknownParam { name: name.to_owned(), available: available.join(", ") })
+            }
+        }
     }
 
     pub(crate) fn value(self, value: T) -> (ParamName, ParamValue) {
@@ -163,6 +186,11 @@ struct Field {
 }
 
 impl ParamLayout {
+    /// No fields (the sky has no `struct Instance`).
+    pub(crate) fn empty() -> Self {
+        Self { size: 0, fields: Vec::new(), infos: Vec::new() }
+    }
+
     pub(crate) fn infos(&self) -> &[ParamInfo] {
         &self.infos
     }

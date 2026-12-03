@@ -11,17 +11,19 @@
 //!  startup workstream (entry thread, once)          render thread
 //!  ───────────────────────────────────────          ─────────────
 //!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
-//!                                  surface, GPU ── mail, tag SURFACE ──▶ Parallel: Render
+//!                                  surface, GPU ── mail, tag SURFACE ──▶ Begin: Target
 //!
-//!  the sim (enso-sim) ── RenderDelta, FRAME_DELTA ──▶ Begin: AwaitDeltas (parks until one comes,
-//!                                                     but not on its first step):
-//!                         ◀── the previous delta, emptied, DRAWN ──  every delta that came, in order,
-//!                                                                     joined into one, for database load
-//!                                                     Parallel: database load: the delta, applied to the render
-//!                                                                     ECS; the queries, refreshed
-//!                                                           Render: resize if needed, draw the
-//!                                                                   scene from its queries, present
-//!                                                           (database store: nothing to store)
+//!  the sim (enso-sim) ── RenderDelta, FRAME_DELTA ──▶ Begin (RenderBegin), in order:
+//!                                                       AwaitDeltas: parks until a delta comes (not on
+//!                         ◀── the previous delta, emptied, DRAWN ──  its first step); joins every one
+//!                                                                    that came, for database load
+//!  content ── Loaded<T>, Release<T> ─────────────────▶  Target: the RenderContext; this frame's target
+//!                                                       GpuBridge: backends made and dropped (a delta)
+//!                                                     Parallel (RenderParallel): database load applies
+//!                                                       both deltas and refreshes the pins; then
+//!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPass
+//!                                                       (side by side, each records a bundle)
+//!                                                       ─▶ Compose: one render pass, submit, present
 //!                                                     End: Repeat
 //! ```
 //!
@@ -46,11 +48,16 @@
 //!   clear colour is the sim's to set, like everything in the
 //!   scene (`[modules.sim] clear_color`).
 //! - **The scene lives in the workstream's ECS**, a mirror of the sim's
-//!   (with entities of its own). **Database load applies the deltas, in Parallel**
-//!   (on the pool, not on the render thread's Begin), before it refreshes
-//!   the queries, so the frame drawn includes them; the Parallel block
-//!   ([`Render`]) reads the scene through query pins. Other Parallel blocks may
-//!   query it too.
+//!   (with entities of its own), **and so do the GPU backends** (its asset
+//!   section, by asset key). **Database load applies the deltas, in
+//!   Parallel** (on the pool, not on the render thread's Begin), before it
+//!   refreshes the pins, so the frame drawn includes them; the passes read
+//!   the scene and the backends through query and asset pins. Other
+//!   Parallel blocks may read them too.
+//! - **Assets arrive by mail** ([`GpuBridge`](crate::GpuBridge)): content
+//!   (or a game making them in code) announces each `Loaded<T>` and
+//!   `Release<T>`; the bridge turns them into backends. A draw whose
+//!   assets have no backend yet isn't drawn.
 //! - **Deltas circulate** (the sim's are reused, nothing allocates per
 //!   frame once warm, but for components owning memory): Begin keeps the
 //!   newest delta it received (emptied) and mails the one it held before
@@ -61,19 +68,17 @@
 //!   the last frame until the next delta comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
-use std::sync::Arc;
-
-use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Repeat, Tag, Waited, Workstream};
-use enso_ecs::Ecs;
+use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phased, Ports, Registrar, Repeat, Tag, Waited, Workstream};
+use enso_ecs::{Ecs, EcsParallel};
 use enso_engine::{
     Configure, Module, ModuleError, Registry, Schedule,
-    window::{NativeWindow, WINDOW, WindowPort},
+    window::{WINDOW, WindowPort},
 };
 use serde::Deserialize;
 
 use crate::{
-    GlobalsQuery, Gpu, MeshQuery, RenderDelta, RenderTarget, Renderer, Scene, SkinnedQuery, SpriteQuery, TextQuery,
-    WgpuRenderer,
+    Compose, Frame, GpuBridge, MeshPass, RenderDelta, SkinnedPass, SkyPass, SpritePass, Target, TextPass,
+    target::{SURFACE, WindowSurface},
 };
 
 /// The label of the workstream the `render` module adds.
@@ -112,21 +117,6 @@ impl Default for RenderSettings {
     }
 }
 
-/// The tag of the render workstream's inbox for [`WindowSurface`]s.
-pub const SURFACE: Tag<WindowSurface> = Tag::named("enso_visual::render::surface");
-
-/// A window's surface and the GPU that presents to it, made at startup
-/// and mailed to the render thread. `Clone` (a mailbox message must be):
-/// everything in it is shared.
-#[derive(Clone)]
-pub struct WindowSurface {
-    pub gpu: Gpu,
-    pub surface: Arc<wgpu::Surface<'static>>,
-    /// Already applied to the surface.
-    pub config: wgpu::SurfaceConfiguration,
-    pub window: Arc<dyn NativeWindow>,
-}
-
 /// The `render` module's startup block: takes the window (tag
 /// [`WINDOW`]), makes its surface, opens a GPU that can present to it and
 /// configures the surface, then mails it all to the render workstream (tag
@@ -152,37 +142,14 @@ impl Block for OpenGpu {
             io.fail("no window to draw into: add a window module (winit) to engine.modules");
             return;
         };
-        match open_surface(window, self.vsync) {
+        match WindowSurface::open(window, self.vsync) {
             Ok(surface) => io.send(self.surface, surface),
             Err(err) => io.fail(err),
         }
     }
 }
 
-/// Make `window`'s surface, open a GPU that can present to it (blocks
-/// once, at startup) and configure the surface.
-fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurface, String> {
-    let instance = Gpu::create_instance();
-    let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't make a surface for the window: {e}"))?;
-    let gpu = Gpu::new_blocking(instance, Some(&surface)).map_err(|e| e.to_string())?;
-    gpu.device.on_uncaptured_error(Arc::new(|err| log::error!("render: GPU error: {err}")));
-
-    let (width, height) = window.size();
-    let mut config = surface
-        .get_default_config(&gpu.adapter, width.max(1), height.max(1))
-        .ok_or("the GPU can't present to this window")?;
-    // Prefer an sRGB format so colours are gamma-correct.
-    let caps = surface.get_capabilities(&gpu.adapter);
-    if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
-        config.format = srgb;
-    }
-    config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-    surface.configure(&gpu.device, &config);
-    log::info!("render: drawing into the window ({width}x{height} px, {:?})", config.format);
-    Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
-}
-
-/// The `render` workstream's Begin phase: parks until a delta comes (but
+/// First in the `render` workstream's Begin phase: parks until a delta comes (but
 /// not on its first step, so the window gets a frame even without a sim),
 /// then joins every delta that came, in order, into its `delta` output,
 /// which database load applies to the scene (the workstream's ECS) in Parallel.
@@ -225,45 +192,119 @@ impl Block for AwaitDeltas {
     }
 }
 
-/// The `render` workstream's Parallel phase: owns the renderer and draws the
-/// scene, which it reads through query pins (fed by database load from the
-/// workstream's ECS, after it applied the deltas).
-#[derive(Ports, Default)]
-pub struct Render {
-    /// A window to draw into, from the startup workstream.
-    #[inbox(capacity = 2, provides = SURFACE)]
-    pub surface: Inbox<WindowSurface>,
-    #[input]
-    pub globals: In<GlobalsQuery>,
-    #[input]
-    pub meshes: In<MeshQuery>,
-    #[input]
-    pub skinned: In<SkinnedQuery>,
-    #[input]
-    pub sprites: In<SpriteQuery>,
-    #[input]
-    pub texts: In<TextQuery>,
-    /// The renderer and its window. Kept across rebuilds (its GPU
-    /// resources with it).
-    #[state]
-    output: Option<WindowOutput>,
+/// The `render` workstream's Begin phase: [`AwaitDeltas`], then the
+/// [`Target`] (once a delta came, so a window's texture is acquired just
+/// before it's drawn into), then [`GpuBridge`] (which needs the target's
+/// context).
+pub struct RenderBegin {
+    parts: Option<Target>,
+    pub deltas: Child<AwaitDeltas>,
+    pub target: Child<Target>,
+    pub bridge: Child<GpuBridge>,
 }
 
-impl Block for Render {
-    fn process(&mut self, io: &Io) {
-        for target in io.receive(self.surface) {
-            self.output = Some(WindowOutput::new(target));
-        }
-        let Some(output) = &mut self.output else { return };
-        let (globals, meshes, skinned) = (io.read(self.globals), io.read(self.meshes), io.read(self.skinned));
-        let (sprites, texts) = (io.read(self.sprites), io.read(self.texts));
-        output.frame(&Scene { globals: &globals, meshes: &meshes, skinned: &skinned, sprites: &sprites, texts: &texts });
+impl RenderBegin {
+    pub fn new(target: Target) -> Self {
+        Self { parts: Some(target), deltas: Child::default(), target: Child::default(), bridge: Child::default() }
     }
 }
 
-/// The render workstream, with a scene (an ECS) of its own: Begin parks
-/// until a delta arrives, Parallel applies it and draws, End keeps it looping
-/// (until the engine shuts down, which wakes it).
+impl Ports for RenderBegin {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+}
+
+impl Block for RenderBegin {
+    fn register(&mut self, r: &mut Registrar) {
+        // Registered once per build; a rebuild brings a fresh one.
+        let Some(target) = self.parts.take() else { return };
+        self.deltas = r.child("await deltas", AwaitDeltas::default());
+        self.target = r.child("target", target);
+        self.bridge = r.child("gpu bridge", GpuBridge::default());
+        r.order(self.deltas, self.target);
+    }
+}
+
+/// Which passes a [`RenderParallel`] has. A pass left out draws nothing
+/// (Compose's request for it stays unresolved: a warning, not an error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passes {
+    pub sky: bool,
+    pub meshes: bool,
+    pub skinned: bool,
+    pub sprites: bool,
+    pub texts: bool,
+}
+
+impl Passes {
+    /// Every pass.
+    pub const ALL: Self = Self { sky: true, meshes: true, skinned: true, sprites: true, texts: true };
+    /// None (add the ones wanted: `Passes { sky: true, ..Passes::NONE }`).
+    pub const NONE: Self = Self { sky: false, meshes: false, skinned: false, sprites: false, texts: false };
+}
+
+impl Default for Passes {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// The `render` workstream's Parallel phase: [`Frame`], the passes (each
+/// records its draws, side by side on the pool) and [`Compose`] (draws
+/// them in one render pass). Linked by tag, so each runs once what it reads
+/// is ready.
+pub struct RenderParallel {
+    passes: Option<Passes>,
+    pub frame: Child<Frame>,
+    pub sky: Option<Child<SkyPass>>,
+    pub meshes: Option<Child<MeshPass>>,
+    pub skinned: Option<Child<SkinnedPass>>,
+    pub sprites: Option<Child<SpritePass>>,
+    pub texts: Option<Child<TextPass>>,
+    pub compose: Child<Compose>,
+}
+
+impl RenderParallel {
+    pub fn new(passes: Passes) -> Self {
+        Self {
+            passes: Some(passes),
+            frame: Child::default(),
+            sky: None,
+            meshes: None,
+            skinned: None,
+            sprites: None,
+            texts: None,
+            compose: Child::default(),
+        }
+    }
+}
+
+impl Default for RenderParallel {
+    fn default() -> Self {
+        Self::new(Passes::ALL)
+    }
+}
+
+impl Ports for RenderParallel {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+}
+
+impl Block for RenderParallel {
+    fn register(&mut self, r: &mut Registrar) {
+        let Some(passes) = self.passes.take() else { return };
+        self.frame = r.child("frame", Frame::default());
+        self.sky = passes.sky.then(|| r.child("sky", SkyPass::default()));
+        self.meshes = passes.meshes.then(|| r.child("meshes", MeshPass::default()));
+        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPass::default()));
+        self.sprites = passes.sprites.then(|| r.child("sprites", SpritePass::default()));
+        self.texts = passes.texts.then(|| r.child("text", TextPass::default()));
+        self.compose = r.child("compose", Compose::default());
+    }
+}
+
+/// The render workstream, with a scene (an ECS) of its own, drawing into
+/// the window mailed to it: Begin parks until a delta arrives, Parallel
+/// applies it and draws, End keeps it looping (until the engine shuts
+/// down, which wakes it).
 pub fn workstream() -> Result<Workstream, ModuleError> {
     workstream_with(&Ecs::new())
 }
@@ -271,60 +312,17 @@ pub fn workstream() -> Result<Workstream, ModuleError> {
 /// The render workstream on `scene`, which becomes the workstream's ECS.
 /// Rebuilding with the same ECS keeps what the deltas so far described.
 pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
-    let root = enso_ecs::phased(scene, AwaitDeltas::default(), Render::default(), Repeat::default());
-    Ok(Workstream::build(root)?)
+    Ok(Workstream::build(root(scene, Target::window(), Passes::ALL))?)
 }
 
-/// The renderer and the window it presents to. Fields drop in order: the
-/// surface before the window it was made from.
-struct WindowOutput {
-    renderer: WgpuRenderer,
-    surface: Arc<wgpu::Surface<'static>>,
-    config: wgpu::SurfaceConfiguration,
-    window: Arc<dyn NativeWindow>,
-}
+/// A render workstream's root: its blocks are reached from it by handle
+/// (`root.begin` → [`RenderBegin::bridge`], ...).
+pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
 
-impl WindowOutput {
-    /// Take over what startup made (the renderer's pipelines are built
-    /// here, on the render thread).
-    fn new(target: WindowSurface) -> Self {
-        let WindowSurface { gpu, surface, config, window } = target;
-        let renderer = WgpuRenderer::new(gpu, config.format);
-        Self { renderer, surface, config, window }
-    }
-
-    fn frame(&mut self, scene: &Scene<'_>) {
-        let (width, height) = self.window.size();
-        if width == 0 || height == 0 {
-            return; // minimised
-        }
-        if (width, height) != (self.config.width, self.config.height) {
-            self.config.width = width;
-            self.config.height = height;
-            self.configure();
-        }
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                // Draw this one, reconfigure for the next.
-                self.configure();
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.configure();
-                return;
-            }
-            // Occluded, timed out, ...: skip this frame.
-            _ => return,
-        };
-        let view = texture.texture.create_view(&Default::default());
-        self.renderer.render(RenderTarget { view: &view, width, height }, scene);
-        self.renderer.gpu().queue.present(texture);
-    }
-
-    fn configure(&self) {
-        self.surface.configure(&self.renderer.gpu().device, &self.config);
-    }
+/// A render workstream's root, on `scene`, drawing into `target` with
+/// `passes`: for examples and tests (an offscreen target, one pass).
+pub fn root(scene: &Ecs, target: Target, passes: Passes) -> RenderRoot {
+    enso_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), Repeat::default())
 }
 
 /// The `render` module: see the [module docs](self).

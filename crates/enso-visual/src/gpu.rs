@@ -1,7 +1,7 @@
 //! Opening the GPU.
 //!
 //! Every wgpu handle (`Device`, `Queue`, ...) is a cheap, reference-counted
-//! `Clone`, so [`Gpu`] can be cloned freely and handed to every subrenderer.
+//! `Clone`, so [`Gpu`] can be cloned freely and handed to every render block.
 
 /// The opened GPU: instance, chosen adapter, logical device and its queue.
 #[derive(Debug, Clone)]

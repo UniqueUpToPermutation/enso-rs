@@ -230,7 +230,7 @@ fn the_content_workstream_loads_and_releases_resources() {
     assert_eq!(paths, ["art/a.png", "missing.png", "../escape.png", "gen:white"], "the released one skipped");
     assert_eq!(loaded[0].key, a.key());
     assert_eq!(a.get().map(|t| (t.width, t.mips)), Some((8, 4)));
-    assert_eq!(loaded[0].result.as_ref().unwrap().levels.len(), 4);
+    assert_eq!(loaded[0].result.as_ref().unwrap().data.levels.len(), 4);
     // Failures are sent too (backends stand in a default), and stay failed.
     assert!(missing.is_failed());
     assert!(loaded[1].result.is_err());
@@ -238,7 +238,7 @@ fn the_content_workstream_loads_and_releases_resources() {
     assert_eq!(loaded[2].result.as_ref().unwrap_err().as_ref(), escape.error().unwrap());
     // Generated: passed on as it is.
     assert!(generated.is_loaded());
-    assert_eq!(loaded[3].result.as_ref().unwrap().levels, [vec![255; 4]]);
+    assert_eq!(loaded[3].result.as_ref().unwrap().data.levels, [vec![255; 4]]);
 
     // Released: when the last reference goes, on the next step.
     assert_eq!(released.drain().map(|r| r.key).collect::<Vec<_>>(), [gone_key]);
@@ -275,7 +275,7 @@ fn shaders_build_with_their_kind_and_load() {
     let sky = registry.load(&port, "shaders/sky.wgsl");
     engine.step_all();
     assert_eq!((glow.get().unwrap().kind, sky.get().unwrap().kind), (ShaderKind::Sprite, ShaderKind::Sky));
-    let sources: Vec<_> = loaded.drain().map(|l| l.result.unwrap().source.clone()).collect();
+    let sources: Vec<_> = loaded.drain().map(|l| l.result.unwrap().data.source.clone()).collect();
     assert_eq!(sources, ["// glow\n", "// sky\n"]);
 }
 

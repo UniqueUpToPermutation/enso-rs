@@ -59,7 +59,7 @@ fn a_shader_s_kind_comes_from_its_folder_or_its_own_toml() {
 
     let inbox = inbox.lock().unwrap();
     assert_eq!(inbox.len(), 3, "one Loaded per load, at once");
-    assert_eq!(inbox[0].result.as_ref().unwrap().source, WGSL);
+    assert_eq!(inbox[0].result.as_ref().unwrap().data.source, WGSL);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn meshes_and_skeletons_are_made_in_code() {
     let skeleton_port = ContentPort::made_in_code(sink);
     let chain = Skeleton::chain(3, 2.0).insert(&registry, &skeleton_port, "gen:chain").unwrap();
     assert_eq!(chain.get().unwrap().joint_count(), 3);
-    assert_eq!(skeletons.lock().unwrap()[0].result.as_ref().unwrap().inverse_bind.len(), 3);
+    assert_eq!(skeletons.lock().unwrap()[0].result.as_ref().unwrap().data.inverse_bind.len(), 3);
     let broken = Skeleton { parents: vec![], rest_pose: vec![] };
     assert!(broken.insert(&registry, &skeleton_port, "gen:none").is_err());
 }
@@ -150,6 +150,7 @@ fn a_material_keeps_its_shader_alive() {
     assert_eq!(materials.lock().unwrap().len(), 1);
 
     assert!(registry.get::<Shader>("water.wgsl").is_some(), "held by the material");
+    materials.lock().unwrap().clear(); // its `Loaded` holds a copy of the front end, so the shader too
     drop(water);
     assert!(registry.get::<Shader>("water.wgsl").is_none(), "released with it");
     let released: Vec<_> = registry.take_released::<Shader>().into_iter().map(|r| r.path).collect();

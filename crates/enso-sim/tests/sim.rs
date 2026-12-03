@@ -13,7 +13,8 @@ use enso_block::{Block, Delivery, Engine, In, Interrupter, Io, MailReceiver, Pha
 use enso_ecs::{EcsParallel, Entity, Query};
 use enso_sim::{Publish, SimBegin, SimSettings, SimWork};
 use enso_visual::{
-    MaterialId, MaterialValues, MeshId, RenderDelta, RenderSceneGlobals, Transform,
+    MaterialValues, RenderDelta, RenderSceneGlobals, Transform,
+    enso_asset::{ContentPort, Material, Mesh, Registry, Shader, ShaderData, ShaderKind, mesh::MeshData},
     runtime::{AwaitDeltas, DRAWN},
     static_mesh::MeshDraw,
 };
@@ -97,7 +98,7 @@ fn the_first_steps_go_at_once_then_the_sim_waits_for_a_delta() {
     nothing_more(&deltas);
     // Only what changed: the whole scene first (its globals, with the
     // clear colour, and its material values), then the time every step.
-    let globals = got[0].changes::<RenderSceneGlobals>().unwrap().iter().next().unwrap().1.copied().unwrap();
+    let globals = got[0].changes::<RenderSceneGlobals>().unwrap().iter().next().unwrap().1.cloned().unwrap();
     assert_eq!(globals.clear_color.to_array(), [0.25, 0.5, 0.75, 1.0]);
     assert_eq!(got[0].changes::<MaterialValues>().unwrap().len(), 1);
     assert_eq!(time(&got[0]), Some(0.0), "the first step has no time before it");
@@ -120,10 +121,19 @@ fn drawn_deltas_are_emptied_and_reused() {
 
     let mut delta = got.remove(0);
     // A mark: its memory comes back.
-    let draw = MeshDraw::new(MeshId::next(), MaterialId::next());
+    let registry = Registry::new();
+    let shader = registry.insert(
+        &ContentPort::made_in_code(|_| {}),
+        "gen:shader",
+        Shader { kind: ShaderKind::Mesh },
+        ShaderData { source: String::new() },
+    );
+    let mesh = Mesh::insert(&registry, &ContentPort::made_in_code(|_| {}), "gen:cube", MeshData::cube(1.0));
+    let material = Material::new(shader).insert(&registry, &ContentPort::made_in_code(|_| {}), "gen:material");
+    let draw = MeshDraw::new(mesh, material);
     let fake: Entity = enso_ecs::World::new().spawn();
     for _ in 0..1000 {
-        delta.set(fake, draw);
+        delta.set(fake, draw.clone());
     }
     drawn.send(delta);
     // Database store fills a returned delta in the step after it comes back.

@@ -2,113 +2,87 @@
 
 ## Public API shape
 
-`Renderer` is a **trait** (in `lib.rs`); `WgpuRenderer` implements it.
-Callers need `use enso_visual::Renderer;` to call the methods. Code that
-only builds scenes should take `&mut impl Renderer`; it then runs against
-the GPU-free fake in `tests/renderer_trait.rs` too. The trait has an
-associated `Target<'a>` (`RenderTarget` for wgpu, `()` for the fake), so
-`render` doesn't name wgpu types. `TextureDesc::format` still does (a
-`wgpu::TextureFormat`); replace it with an own enum before moving the
-trait to `enso-core`.
+The renderer is **blocks** of the `render` workstream (render-blocks.md,
+step 3); there is no `Renderer` trait any more. Assets are
+`enso_asset::Resource`s, named by path; the scene names them in its
+components; `GpuBridge` turns what content mails into GPU backends.
 
 ```rust
-let mut renderer = WgpuRenderer::new(gpu, surface_format);   // inherent: new, gpu, color_format
-
-// Resources (trait methods): created up front, referred to by Copy IDs (never reused)
-renderer.create_texture(&TextureDesc) -> Result<TextureId>
-renderer.create_mesh(&MeshData) -> MeshId
-renderer.create_mesh_shader(&ShaderDesc) -> Result<MeshShaderId>
-renderer.update_mesh_shader(id, &ShaderDesc) -> Result<()>       // hot reload, same id
-renderer.create_skinned_mesh(&SkinnedMeshData) -> SkinnedMeshId
-renderer.create_skeleton(&SkeletonDesc) -> Result<SkeletonId>
-renderer.create_skinned_shader(&ShaderDesc) -> Result<SkinnedShaderId>
-renderer.update_skinned_shader(id, &ShaderDesc) -> Result<()>
-renderer.create_material(&MaterialDesc::new(mesh_or_skinned_shader)) -> Result<MaterialId>
-    // .with_param("base_color", Vec3::ONE) sets a `struct Material` default
-renderer.create_font(&FontDesc::new("Noto Sans", &atlas)) -> Result<FontId>   // uploads a prebuilt MSDF atlas (enso-content)
-renderer.create_text_shader(&ShaderDesc) -> Result<TextShaderId>
-renderer.create_sprite_shader(&ShaderDesc) -> Result<SpriteShaderId>
-renderer.update_sprite_shader(id, &ShaderDesc) -> Result<()>
-renderer.update_text_shader(id, &ShaderDesc) -> Result<()>
-renderer.create_sky_shader(&SkyShaderDesc) -> Result<SkyShaderId>
-renderer.update_sky_shader(id, &SkyShaderDesc) -> Result<()>
-renderer.destroy_*(id)
-
-// Named parameters (see "Named parameters" below)
-renderer.material_params(material) -> Option<&[ParamInfo]>       // list fields (GUI)
-renderer.instance_params(material) -> Option<&[ParamInfo]>
-renderer.material_param::<f32>(material, "decay") -> Result<Param<f32>>   // checked handle
-renderer.instance_param::<f32>(material, "velocity") -> Result<Param<f32>>
+// Assets: loaded by content (or made in code), mailed as Loaded<T> / Release<T>
+let lit: Resource<Shader> = registry.load(&shader_port, "shaders/lit.wgsl");  // kind: TOML setting
+let cube = Mesh::insert(&registry, &mesh_port, "gen:cube", MeshData::cube(1.0));
+let material = Material::new(lit).with_texture(checker).with_blend(BlendMode::Alpha)
+    .with_param("base_color", Vec3::ONE)              // a `struct Material` default
+    .insert(&registry, &material_port, "gen:water");
+// Fonts: Font::split(FontAtlas) → registry.insert(&font_port, path, font, data)
 
 // The scene: components on entities of an ECS world (the sim's)
 world.insert(scene, RenderSceneGlobals { time, camera, clear_color, sky: Some(sky_material) })  // one entity
-world.insert(e, MeshDraw::new(mesh, material).with_color(c))   // world.remove::<MeshDraw>(e) takes it away
+world.insert(e, MeshDraw::new(cube.clone(), material.clone()).with_color(c))
 world.insert(e, transform)                       // own component; none = identity
 world.insert(e, SkinnedDraw::new(mesh, skeleton, material)); world.insert(e, Pose::new(joints))
 world.insert(e, TextDraw::new(font, material).with_size(0.5)); world.insert(e, TextString::new("C#"))
 world.insert(e, SpriteDraw::new(material).with_billboard(Billboard::Upright))
-world.insert(e, InstanceValues::new().with(velocity, 0.8).with(age, 0.1))  // .set(p, v) merges
-world.get_mut::<MaterialValues>(scene).unwrap().set(material, decay, 2.5)  // persists; .reset(..)
-world.despawn(e)
+world.insert(e, InstanceValues::new().with(velocity, 0.8))   // Param::new("velocity"); .set(p, v) merges
+world.get_mut::<MaterialValues>(scene).unwrap().set(&material, decay, 2.5)  // persists; .reset(..)
 
-// Per simulation tick: what changed (database store does this in a workstream)
+// Per simulation tick: what changed, mailed to the render workstream (tag FRAME_DELTA)
 world.collect(&mut delta);                       // RenderDelta = DatabaseDelta<RenderSet>; the first: everything
 
-// Per display frame: apply every delta, in order, then draw the scene through queries
-render_ecs.world_mut().apply_delta(&mut delta);  // database load does this in the render workstream
-queries.refresh(&render_ecs);                    // SceneQueries (in the workstream: database load does this)
-renderer.render(RenderTarget, &queries.scene()) // Scene: &GlobalsQuery, &MeshQuery, ...
+// A render workstream: runtime::workstream() (window) or runtime::root(&ecs, target, passes)
+let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes::ALL);
 ```
 
-**From enso-asset** (render-blocks.md step 2), re-exported under their
-old names until step 3: `Transform`, `BlendMode`, `MeshData`/`Vertex`,
-`SkinnedMeshData`/`SkinnedVertex`, `SkeletonDesc`.
-
-Crate-root types shared by subrenderers: `ShaderDesc`, `BlendMode`,
-`MaterialDesc`, `MaterialShader`, `MAX_TEXTURES`, `Transform`, `Camera`,
-`Param`, `ParamType`, `ParamKind`, `ParamInfo`; the scene components (`InstanceValues`, `MaterialValues`, `RenderSceneGlobals`, `Pose`, `TextString`), `RenderSet`, `RenderDelta`.
-Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::`.
+- **Draw components hold `Resource`s** (counted: a draw keeps its assets
+  alive; the render ECS's copies too). Backends are keyed by `AssetKey`.
+  A draw whose assets have no backend yet (or a material of another
+  kind) isn't drawn.
+- **Parameters are by name**: `Param::<T>::new("name")`. Checked handles:
+  `Param::checked(backend.material_params(), "name")` where a
+  `ShaderBackend` is at hand (render side). Unknown names are ignored.
+- **Crate root**: the blocks (`Target`, `GpuBridge`, `Frame`, `SkyPass`,
+  `MeshPass`, `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`,
+  `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
+  `TARGET`, `SURFACE`, `FRAME`, `*_PASS`), the backends
+  (`TextureBackend`, ..., `Backends`, `BackendDelta`), `RenderContext`,
+  `FrameInfo`, `Pass`, `FrameTarget`, `OffscreenTarget`,
+  `WindowSurface`, `Camera`, the scene components, `RenderSet`,
+  `RenderDelta`, the query aliases, `Param`/`ParamType`/`ParamKind`/
+  `ParamInfo`, `RenderError`, `Gpu`; `BlendMode` and `Transform` from
+  enso-asset; `enso_asset`, `glam`, `wgpu` re-exported.
+- Per-kind contract types live in `static_mesh::`, `skinned_mesh::`,
+  `sky::`, `sprite::`, `text::` (draw components, `PRELUDE`, the pass).
 
 ## Files
 
 | File | Role |
 |---|---|
-| `src/lib.rs` | Module list + `pub use` re-exports + **`pub trait Renderer`** (the interface, with its docs) |
-| `src/renderer.rs` | `WgpuRenderer` (implements `Renderer`): globals, depth buffer, textures, materials, owns subrenderers, `render()`; inherent `new`/`gpu`/`color_format` |
-| `src/subrenderer.rs` | `pub(crate)` `SubRenderer` trait (`prepare`, `draw`), `RenderContext`, `FrameData` (the `Scene`, sky, materials), `DrawData` |
-| `src/scene.rs` | The scene as components (`Transform`, draws, `Pose`, `TextString`, `InstanceValues` (`with`/`set` by name), `RenderSceneGlobals`, `MaterialValues` (`set`/`reset`)), `RenderSet` (what a sim watches) and `RenderDelta` (`DatabaseDelta<RenderSet>`), query aliases, `Scene` (refs), `SceneQueries` (owned, `refresh(&Ecs)`) |
-| `src/ids.rs` | `define_id!` macro: all resource ID types |
-| `src/params.rs` | `Param<T>`/`ParamType`/`ParamKind`/`ParamInfo` (public); `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`), `declares_struct` + tests |
-| `src/shader.rs` | `GLOBALS_WGSL`, `ShaderDesc`, `BlendMode`, `compose()`, `compose_mesh()` (placeholder structs), `reflect_params()`, `capture_errors()`, `mesh_pipeline()` |
-| `src/material.rs` + `material.wgsl` | `MaterialDesc` (`with_param` defaults)/`MaterialShader` (public), `MaterialStore` (per-material layout, packing, `relayout` on hot reload), group-1 WGSL |
+| `src/lib.rs` | Module list + `pub use` re-exports + crate docs |
+| `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform`; `bundle_encoder` |
+| `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
+| `src/bridge.rs` | `GpuBridge` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
+| `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta` |
+| `src/frame.rs` | `Frame` block (Parallel): globals uniform, material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
+| `src/compose.rs` | `Compose` block (Parallel, last): one render pass, bundles in draw order, depth buffer (state), submit, present |
+| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
+| `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases |
+| `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
+| `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
-| `src/static_mesh/` | `MeshDraw`, `MeshData`/`Vertex`, `PRELUDE` (loc 0-2 vertex, 3-8 instance incl. `param_slot`, group 2 `instances`); private `StaticMeshRenderer` |
-| `src/skinned_mesh/mod.rs` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`) |
-| `src/skinned_mesh/skeleton.rs` | `SkeletonDesc` (= `enso_asset::Skeleton`, re-exported), `Skeleton` (private: the asset plus its inverse binds; skinning matrices) + tests |
-| `src/skinned_mesh/renderer.rs` | Private `SkinnedMeshRenderer`: skinning matrices from poses, joint storage buffer, batching |
-| `src/sky/` | `SkyShaderDesc`, `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); private `SkyRenderer` (draws the scene's sky material) |
-| `src/text/mod.rs` | `FontDesc { label, atlas }`, `TextDraw`, `TextAlign`, `PRELUDE`; re-exports `enso_core::{FontAtlas, Glyph}` |
-| `src/text/font.rs` | `FontLayout` (glyph metrics + line height, from a `FontAtlas`): `layout()` (lines, alignment, `?` fallback) + tests on a made-up font |
-| `src/text/prelude.wgsl` | Text contract: `GlyphIn` (loc 0-8), `glyph_corner()`, `text_screen_distance/coverage/max_reach_px()`, groups 2 (font) and 3 (instances) |
-| `src/text/renderer.rs` | Private `TextRenderer`: fonts (atlas texture + bind group), shaders, one instance per glyph, `draw(0..6, ..)` per batch |
-| `src/sprite/mod.rs` | `SpriteDraw`, `Billboard { Fixed, Camera, Upright }`, `PRELUDE` |
-| `src/sprite/prelude.wgsl` | Sprite contract: `SpriteIn` (loc 0-9), `sprite_corner()` (billboard maths), `camera_right/up/back()`, group 2 `instances` |
-| `src/sprite/renderer.rs` | Private `SpriteRenderer`: one instance per sprite, batch key mesh slot `()`, `draw(0..6, ..)` |
-| `src/offscreen.rs` | `OffscreenTarget`: render into a texture, `read_pixels` back to the CPU |
-| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream (`workstream()` / `workstream_with(&ecs)`: `enso_ecs::phased`, Begin `AwaitDeltas` on tag `FRAME_DELTA` with an unlinked `Out<RenderDelta>` for database load, Parallel `Render` with query pins and the `surface` inbox, tag `SURFACE`), `DELTA_CAPACITY`, private `WindowOutput` (renderer + surface + present) |
-| `tests/render_module.rs` | The module without a real window: startup fails without a window module or an open window, settings checked; the workstream applies every delta in order, feeds `Render`'s query pins, returns deltas emptied |
-| `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU: kept state, only changes sent, parts removed, despawns, instance values merge by name, material values persist |
-| `examples/common/mod.rs` | Example harness: `Example` trait, `Setup`, `Simulation`, shader hot reload, helpers |
-| `examples/common/window.rs` | Interactive winit window + real-time loop (`common::run`) |
+| `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `pass.rs`: `MeshPass`, `VERTEX_BUFFERS` |
+| `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `pass.rs`: `SkinnedPass` (joint storage buffer) |
+| `src/sky/` | `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); `pass.rs`: `SkyPass` |
+| `src/text/` | `TextDraw`, `TextAlign`, `PRELUDE`; `font.rs`: `FontLayout` (`new(glyphs, line_height)`, `layout()`) + tests; `pass.rs`: `TextPass` |
+| `src/sprite/` | `SpriteDraw`, `Billboard`, `PRELUDE`; `pass.rs`: `SpritePass` |
+| `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the passes' query pins, returns deltas emptied |
+| `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
+| `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
+| `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
+| `examples/shaders/*.wgsl` + `*.wgsl.toml` | Example shaders; each TOML sets its `kind` |
 | `examples/golden/*.png` | Committed golden images, one per example |
-| `examples/static_mesh.rs` | Cubes + wobbling sphere at a 20 Hz sim |
-| `examples/sky.rs` | Gradient sky with a moving sun behind a ring of cubes |
-| `examples/tentacles.rs` | Skinned tubes on joint chains, swaying with travelling waves |
-| `examples/notes.rs` | Named parameters: keys struck by a melody (material + instance structs) and sparks (a second shader with a different `Instance` stride) |
-| `examples/text.rs` | MSDF text: waving outlined title, subtitle, ring of note names lit by a playhead, over a sky |
-| `examples/sprites.rs` | All three sprite modes from above: upright cut-out trees, camera-facing glowing orbs, a fixed ground decal (procedural textures) |
-| `examples/fonts/` | Noto Sans Regular + its OFL licence (used by the text example and font tests) |
+| `examples/*.rs` | static_mesh, sky, tentacles, notes, text, sprites (see each file's docs) |
+| `examples/fonts/` | Noto Sans Regular + its OFL licence |
 | `tests/examples_have_golden_tests.rs` | Guard: every example is registered as a golden test |
 
 ## The `render` engine module
@@ -118,80 +92,84 @@ Settings: `vsync` (`AutoVsync` / `AutoNoVsync`). No `rate`: it draws
 when a delta comes. No `clear_color`: that's the sim's (`[modules.sim]`,
 see [enso-sim.md](enso-sim.md)), like everything in the scene.
 
-- **configure:** builds the workstream (`Render`'s `surface` inbox
+- **configure:** builds the workstream (`Target`'s `surface` inbox
   provides the `SURFACE` tag) and adds the startup block `OpenGpu`.
 - **`OpenGpu` (startup workstream, entry thread, once):** requests the
   `WINDOW` tag (enso-engine's `window.rs`; the `winit` module provides
-  it). `None` → `io.fail("no window to draw into ...")`. Otherwise makes
-  the surface from the window's raw handles (on the main thread, which
-  macOS requires), opens the GPU (`Gpu::new_blocking`, compatible with
-  the surface; blocks once; no GPU → `io.fail`), sets
-  `on_uncaptured_error` to log (wgpu's default panics), configures the
-  surface (sRGB format preferred), and mails a `WindowSurface { gpu,
-  surface: Arc, config, window }` through an outbox requesting
-  `SURFACE`. (It used to mail a first, empty delta too, to wake the
-  render thread; owner, 2026-12-02: the first step doesn't wait instead.)
-- **The workstream** (`runtime::workstream()`, or `workstream_with(&ecs)`
-  to share the ECS; render thread, started after startup) is
-  `enso_ecs::phased(ecs, AwaitDeltas, Render, Repeat)`: **the scene lives
-  in the workstream's ECS**, a mirror of the sim's.
-  - **Begin, `AwaitDeltas`:** waits for a delta mailed to tag
-    `FRAME_DELTA` (a sim's outbox requests it), **with no timeout: the
-    thread parks until one comes** (owner, 2026-12-01: no redrawing
-    unchanged frames; a resize shows the last frame until the next
-    delta). **Except its first step** (`#[state] started`, so a rebuild
-    doesn't): it doesn't wait, so the window gets one frame (black: the
-    clear colour's default) even without a sim; the surface mailed at
-    startup is already in `Render`'s inbox. Then **appends every** delta that came, in order, into its
-    `delta` output (moves the values; the mailed deltas keep their
-    memory), keeps the newest (emptied) and mails the one it held before
-    to whoever provides `DRAWN`. Holding one keeps decision 27's pacing.
-    The inbox never drops a delta (lossless; `DELTA_CAPACITY` only sizes
-    it if it were fixed). Interrupted at shutdown.
-  - **Parallel, database load** (owner, 2026-12-02: applying happens in Parallel, on
-    the pool): drains `delta`, applies it to the ECS
-    (`World::apply_delta`), then refreshes the query pins: this frame
-    includes the deltas.
-  - **Parallel, `Render::process`:** on a `WindowSurface`, builds the
-    `WgpuRenderer` (`#[state]`: kept across rebuilds). Every step: reads
-    its query pins (`globals`, `meshes`, `skinned`, `sprites`, `texts`)
-    into a `Scene`, reconfigures if `window.size()` changed, skips if 0×0
-    (minimised), acquires, `render`s the scene, presents. Other Parallel
-    blocks can query the same ECS.
-  - **Parallel, database store:** after `Render`; nothing writes the render ECS
-    through stores yet.
-- `WindowOutput` fields drop surface before window. The window outlives
-  the render thread anyway: the startup workstream's `WINDOW` port holds
-  it until the runtime is dropped, after the threads are joined.
-- Tested headless (`tests/render_module.rs`); drawing into a real window
-  is checked by running a project (the template lists `render`) and
-  looking at it: the clear colour fills the window.
+  it). `None` → `io.fail("no window to draw into ...")`. Otherwise
+  `WindowSurface::open`: makes the surface from the window's raw handles
+  (on the main thread, which macOS requires), opens the GPU
+  (`Gpu::new_blocking`; no GPU → `io.fail`), sets `on_uncaptured_error`
+  to log (wgpu's default panics), configures the surface (sRGB
+  preferred), and mails it through an outbox requesting `SURFACE`.
+- **The workstream** (`runtime::workstream()`, `workstream_with(&ecs)`,
+  or `root(&ecs, target, passes)` for examples and tests) is
+  `enso_ecs::phased(ecs, RenderBegin, RenderParallel, Repeat)`: **the
+  scene and the backends live in the workstream's ECS** (the scene a
+  mirror of the sim's; the backends in its asset section, by key).
+  - **Begin, `RenderBegin`:** `AwaitDeltas` → `Target` (ordered with
+    `r.order`) → `GpuBridge` (linked by the `CONTEXT` tag).
+    - `AwaitDeltas` waits for a delta mailed to `FRAME_DELTA`, **with no
+      timeout: the thread parks until one comes** (owner, 2026-12-01: no
+      redrawing unchanged frames; a resize shows the last frame until the
+      next delta), **except on its first step** (`#[state] started`), so a
+      window gets one frame even without a sim. Then **appends every**
+      delta that came, in order, into its `delta` output, keeps the
+      newest (emptied) and mails the one it held before to `DRAWN`
+      (decision 27's pacing). Lossless inbox. Interrupted at shutdown.
+    - `Target` makes the `RenderContext` when the GPU arrives (window:
+      the `WindowSurface` mail; offscreen: at construction) and outputs
+      this frame's target; `None` (no window yet, minimised, surface
+      lost) skips the frame.
+    - `GpuBridge` turns this step's `Loaded`/`Release` mail into its
+      `BackendDelta`. Without a context, mail waits.
+  - **Parallel, database load** (on the pool): applies both deltas
+    (`BackendDelta`, `RenderDelta`) and refreshes every query and asset
+    pin: this frame includes them.
+  - **Parallel, `RenderParallel`:** `Frame` → the passes (side by side,
+    each records a `wgpu::RenderBundle`) → `Compose` (one render pass,
+    submit, present). Linked by tags only. A `Passes` set leaves passes
+    out (examples testing one): Compose's request for a missing pass is
+    an unresolved tag (a warning) and reads an empty `Pass`.
+- `Target`'s window output drops the surface before the window.
+- Tested headless (`tests/render_module.rs`); the window path by running
+  an example or a project.
 
 ## Example harness
 
 `examples/common/` is included by each example with `mod common;`.
 Cargo doesn't build it as an example because it is neither `examples/*.rs`
-nor `examples/*/main.rs`. It owns logging, the winit window/surface, the
-per-frame loop, quit (Esc), and shader hot reload. `Simulation` keeps the
-example's scene in a **sim ECS** (with a scene entity holding
-`RenderSceneGlobals` + `MaterialValues`) and mirrors it into a **render ECS**,
-as a sim's database store and the render workstream's database load would:
-`step(time)` = `simulate(time, &mut Sim)` (the example changes the world
-directly), set the scene's time, `world.collect(&mut delta)`,
-`render.apply_delta(&mut delta)`; `render` = `SceneQueries::refresh`,
-then `renderer.render(target, &queries.scene())`. Time = wall clock, a
-stall counts as at most 0.25 s. `Sim` wraps the world: `spawn`, `set`,
-`get_mut`, `despawn`, `globals()`, `materials()`.
+nor `examples/*/main.rs`. It owns logging, the winit window, the per-frame
+loop, quit (Esc), and shader hot reload.
+
+- **`Simulation`** builds an `Engine` with one render workstream
+  (`runtime::root`, all passes) and steps it by hand: `step(time)` =
+  `simulate(time, &mut Sim)`, set the scene's time, `world.collect` into
+  a fresh delta, mail it (`engine.sender_tag(FRAME_DELTA)`), mail
+  `Release`s of dropped assets; `draw()` = `engine.step_all()`.
+- **Assets**, as content would: `Setup::shader(file)` loads
+  `examples/shaders/<file>` with `ContentPort::direct::<ShaderImporter>`
+  (kind from `<file>.toml`); `texture`, `material`, `mesh`, `skeleton`,
+  `font` insert made-in-code assets as `gen:<name>`. Every port's
+  callback mails `Loaded<T>` straight into `GpuBridge`'s inbox, reached
+  by handle (`engine.root::<RenderRoot>` → `begin` → `bridge` →
+  `engine.sender(inbox)`).
+- **Hot reload:** a saved shader is mailed again as a `Loaded<Shader>`
+  with the same key; the bridge rebuilds it and its materials.
+- **Window:** `ExampleWindow` (a winit `Window` as a `NativeWindow`),
+  `WindowSurface::open`, mailed to `SURFACE`; resizes are the `Target`'s.
+  Time = wall clock, a stall counts as at most 0.25 s.
 
 ## Adding an example
 
 1. `examples/<name>.rs`: implement `common::Example` (`TITLE`, optional
-   `GOLDEN_TIME`, `init(&mut Setup)`: resources, and the scene's
+   `GOLDEN_TIME`, `init(&mut Setup)`: assets, and the scene's
    entities into `setup.sim` (keep their `Entity`s); `simulate(time,
    &mut Sim)`: change what moves; the rest stays), and call `common::run::<MyExample>()` from `main`. Load
-   shaders from `examples/shaders/` with `setup.mesh_shader(file, blend)`,
-   `setup.skinned_shader(file, blend)` or `setup.sky_shader(file)` to get
-   hot reload. Helpers: `checkerboard`, `hue`.
+   shaders from `examples/shaders/` with `setup.shader(file)` (add a
+   `<file>.toml` with its `kind`) to get hot reload; make the rest with
+   `setup.texture/material/mesh/skeleton/font`. Helpers: `checkerboard`,
+   `hue`.
 2. At the end of the file:
    ```rust
    #[cfg(test)]
@@ -215,9 +193,11 @@ window, build it with `cargo build -p enso-visual --example <name>` first.
 
 * `assert_golden` initialises the example exactly as the window does,
   simulates frames at `GOLDEN_FPS` (60) from 0 up to `GOLDEN_TIME` (time =
-  `frame / GOLDEN_FPS`, exact), applying each frame's delta, renders the scene at 640x360 into an
-  `Rgba8UnormSrgb` `OffscreenTarget`, and compares with
-  `examples/golden/<name>.png`.
+  `frame / GOLDEN_FPS`, exact), mailing each frame's delta, then steps
+  the render workstream once (every delta applied, in order) into a
+  640x360 `Rgba8UnormSrgb` `OffscreenTarget` (`Target::offscreen`), and
+  compares with `examples/golden/<name>.png`. The goldens made with the
+  old `WgpuRenderer` still pass unchanged on the blocks (2026-12-03).
 * Tolerance: a pixel differs if any channel is off by more than 3; the
   test fails if more than 0.1% of pixels differ. Constants are at the top
   of `golden.rs`. Goldens were made on an RTX 5080 / Vulkan; another GPU
@@ -237,19 +217,23 @@ window, build it with `cargo build -p enso-visual --example <name>` first.
 
 ## Shader composition
 
-The final WGSL is `GLOBALS_WGSL` + shared parts + subrenderer `PRELUDE` +
-user source (`shader::compose(parts, source)`; mesh-like subrenderers use
-`compose_mesh`, which also appends `struct Material { _unused: vec4<f32> }`
-/ `struct Instance { .. }` placeholders when the user source doesn't
-declare them, since the preludes bind both):
+A shader's kind (`enso_asset::ShaderKind`: mesh, skinned, sky, sprite,
+text) is its TOML setting. `shader::build_shader` composes
+`GLOBALS_WGSL` + `MATERIAL_WGSL` + the kind's `PRELUDE` + the user source
+(`compose_with_structs`, which appends empty `struct Material` / `struct
+Instance` placeholders when the user source doesn't declare them, since
+the preludes bind both), reflects the parameter structs, makes the
+module, and builds one opaque pipeline to check it links. Pipelines are
+per material (`shader::pipeline`: blend and culling are the material's),
+cached by the bridge per (shader, blend, double-sided).
 
-| Subrenderer | Parts | User writes |
-|---|---|---|
-| static mesh | `MATERIAL_WGSL`, `static_mesh::PRELUDE` | `vs_main(VertexIn, InstanceIn)`, `fs_main`; optional `struct Material`, `struct Instance` |
-| skinned mesh | `MATERIAL_WGSL`, `skinned_mesh::PRELUDE` | `vs_main(SkinnedVertexIn, InstanceIn)`, `fs_main`; optional structs |
-| sky | `MATERIAL_WGSL`, `sky::PRELUDE` (contains `sky_vs_main`) | `fs_main(SkyIn)`; optional `struct Material` |
-| text | `MATERIAL_WGSL`, `text::PRELUDE` | `vs_main(@builtin(vertex_index) u32, GlyphIn)`, `fs_main`; optional structs |
-| sprite | `MATERIAL_WGSL`, `sprite::PRELUDE` | `vs_main(@builtin(vertex_index) u32, SpriteIn)`, `fs_main`; optional structs |
+| Kind | User writes |
+|---|---|
+| mesh | `vs_main(VertexIn, InstanceIn)`, `fs_main`; optional `struct Material`, `struct Instance` |
+| skinned | `vs_main(SkinnedVertexIn, InstanceIn)`, `fs_main`; optional structs |
+| sky | `fs_main(SkyIn)` (the prelude has `sky_vs_main`); optional `struct Material` |
+| text | `vs_main(@builtin(vertex_index) u32, GlyphIn)`, `fs_main`; optional structs |
+| sprite | `vs_main(@builtin(vertex_index) u32, SpriteIn)`, `fs_main`; optional structs |
 
 Bind groups:
 
@@ -265,52 +249,58 @@ in world space), `camera_position`, `resolution`, `time`, `delta_time`.
 
 (Default `max_bind_groups` is 4: a new group needs care.)
 Rust ↔ WGSL layouts must match byte for byte: `GlobalsUniform` ↔ `Globals`,
-each `InstanceRaw` ↔ its `InstanceIn`, `Vertex`/`SkinnedVertex` ↔ vertex inputs.
+each pass's `InstanceRaw`/`SpriteRaw`/`GlyphRaw` ↔ its `*In`, `Vertex`/`SkinnedVertex` ↔ vertex inputs.
 
-Static and skinned shaders share `shader::mesh_pipeline` (triangle list,
-CCW front faces, depth `Less`, blending per `BlendMode`, depth write only
-when opaque).
+Pipelines (`shader::pipeline`): triangle list, CCW front faces, depth
+`Less`, blending per `BlendMode`, depth write only when opaque; sprites
+and text always double-sided; the sky: no vertex buffers, depth
+`Always`, no depth write, `REPLACE`.
 
 Compile error line numbers refer to the *composed* source, offset by the
 globals + parts length. Mapping them back to the user file is a known TODO.
 
-## Frame flow (`WgpuRenderer::render`)
+## Frame flow (one step of the render workstream)
 
-1. Camera, time, clear colour and sky from the scene's `RenderSceneGlobals`
-   (the `globals` query's one match; defaults if none); `delta_time` =
-   the scene's time minus the last rendered one's; write the globals
-   uniform.
-2. `MaterialStore::update_params`: per material, start from its default
-   bytes, write each value in the scene's `MaterialValues` at its
-   reflected offset, upload if the bytes changed.
-3. `prepare()` on each subrenderer, in draw order, iterating its query
-   (`frame.scene.meshes.view().iter()`, ...; order = the draw
-   component's storage order, i.e. when each object first got it):
-   - **sky**: pick the scene's sky material if its shader is a sky shader
-     (its knobs were already uploaded in step 2).
-   - **static mesh**: skip objects whose material is missing or not a
-     `Mesh` shader; model matrix from its `Transform` (identity if none);
-     pack its `InstanceValues` into the `struct Instance` block
-     (`ParamLayout::pack`, by name); push into `InstanceBatches`.
-     `upload` sorts by `(blended, shader, material, mesh)`, merges batches,
-     assigns each instance a `param_slot` within its shader's segment,
-     lays segments out at `min_storage_buffer_offset_alignment`, uploads
-     both buffers and creates one bind group per segment.
-   - **skinned mesh**: as static, plus for each draw: run
-     `Skeleton::skinning_matrices` on its pose (walk parents → model space → times
-     inverse bind), append to one frame-wide `Vec<Mat4>`, and store its
-     start index as the instance's `joint_offset`. Upload to the storage
-     buffer (grows to the next power of two; bind group rebuilt).
-4. Colour load op: if `SkyRenderer::covers_target()` (a valid sky is set
-   and its shader source has no `discard`), `LoadOp::DontCare` (unsafe
-   token; sound because the sky REPLACE-writes every pixel first);
-   otherwise `Clear(clear_color)`. Depth is always cleared to 1.0.
-   One render pass; `draw()` on each subrenderer in
-   order: **sky first** (depth `Always`, no depth write), then static,
-   then skinned meshes, then sprites, then **text** (blended, so last). Drawing the sky
-   last at depth 1.0 would save overdraw but would paint over blended
-   meshes (they don't write depth).
-5. Submit. The caller presents.
+1. **Begin:** deltas joined (`AwaitDeltas`), target acquired (`Target`),
+   backends made (`GpuBridge`): textures uploaded (all mips; a failure →
+   the checker, `failed: true`), fonts (atlas `Rgba8Unorm` + info buffer
+   + bind group, `FontLayout`), shaders built (an error keeps the
+   previous backend), meshes, skeletons; materials (re)built once their
+   shader and first 4 textures are known: cached pipeline, views padded
+   with white, defaults checked against the shader's layout (warnings),
+   uniform buffer.
+2. **Database load:** both deltas applied; pins refreshed.
+3. **`Frame`:** camera, time, clear colour and sky from the scene's
+   `RenderSceneGlobals` (the `globals` query's one match; defaults if
+   none); `delta_time` = the scene's time minus the last drawn one's;
+   globals uniform written. Per material backend: its default bytes,
+   then the scene's `MaterialValues` for it, uploaded if the bytes
+   changed.
+4. **The passes** (side by side), each iterating its query (order = the
+   draw component's storage order) and skipping draws without backends
+   or with a material of another kind:
+   - **sky**: the scene's sky material, if of kind sky: 3 vertices;
+     `covers_target` unless its shader mentions `discard`.
+   - **mesh / sprite / text**: model matrix from the `Transform`
+     (identity if none); `InstanceValues` packed into the shader's
+     `struct Instance` (by name); pushed into `InstanceBatches`, whose
+     `upload` sorts by `(blended, shader, material, mesh)`, assigns
+     `param_slot`s per shader segment, uploads. Text lays each string out
+     (one instance per glyph).
+   - **skinned**: as mesh, plus per draw `Skeleton::skinning_matrices`
+     on its pose into one frame-wide `Vec<Mat4>`, its start as the
+     instance's `joint_offset`; uploaded to the joint storage buffer
+     (grows to the next power of two; bind group rebuilt).
+   - Each records a render bundle: globals at 0, then per batch the
+     params segment (on a shader change), pipeline + material bind group
+     (on a material change), mesh buffers / font bind group (on a change),
+     one instanced draw.
+5. **`Compose`:** colour load op `DontCare` if the sky pass covers the
+   target (unsafe token; sound because the sky REPLACE-writes every pixel
+   first), else `Clear(clear_color)`; depth cleared to 1.0. One render
+   pass executing the bundles in draw order: **sky first** (depth
+   `Always`, no depth write), meshes, skinned meshes, sprites, **text**
+   (blended, so last). Submit; present a window's texture.
 
 ## Frame semantics
 
@@ -330,7 +320,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 - Material parameters: **persist** (changed 2026-12-02; they used to be
   per frame): a value set in `MaterialValues` stays until set again or
   `reset`; else the
-  default from `MaterialDesc::with_param` (or 0).
+  default from `Material::with_param` (or 0).
 - The camera, clear colour and sky (`RenderSceneGlobals`) persist until the
   sim changes them;
   switching to another sky material is a cut (no crossfade).
@@ -359,16 +349,15 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   instance group is read: names, kinds, byte offsets (naga applies WGSL's
   uniform/storage layout rules, e.g. `vec3` aligns to 16), and the struct
   size, which becomes the uniform buffer size or the storage array stride.
-- `Param<T>` is an interned *name* + type marker, not an offset. Hot reload
-  re-reflects; `MaterialStore::relayout` rebuilds buffers/bind groups if the
-  size changed; handles keep working; values for vanished fields or a
-  changed kind are ignored silently.
-- `Renderer::material_param` / `instance_param` are provided trait methods
-  built on `material_params` / `instance_params` (the field lists), so every
-  implementation gets checked handles for free.
-- The sky uses the same mechanism: `MaterialShader::Sky`, `struct Material`
-  in the sky shader, `MaterialValues::set(sky_material, ..)`.
-  `instance_params` of a sky material is an empty list.
+- `Param<T>` is an interned *name* + type marker, not an offset. Hot
+  reload re-reflects (a new `ShaderBackend`); the bridge rebuilds the
+  shader's materials (new buffers sized to the new struct); handles keep
+  working; values for vanished fields or a changed kind are ignored
+  silently.
+- Field lists: `ShaderBackend::material_params()` / `instance_params()`;
+  `Param::checked(fields, name)` for a checked handle.
+- The sky uses the same mechanism: `struct Material` in the sky shader,
+  `MaterialValues::set(&sky_material, ..)`; no `struct Instance`.
 
 ## Sprites and billboards
 
@@ -391,18 +380,18 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   Soft sprites: Alpha/Additive. **Blended sprites are not depth-sorted**
   (batches sort by shader/material; within a batch, submission order), so
   overlapping alpha sprites can composite out of order. Additive doesn't care.
-- One shader file loaded with several blend modes gives several
-  `SpriteShaderId`s (blend is per pipeline); the example does this.
+- One shader with several materials of different blend modes: blend is
+  the material's (a pipeline each); the sprites example does this.
 
 ## Text (MSDF)
 
 - **The atlas is built ahead of time**, by enso-content's font importer
   (`enso_content::font`, see [enso-content.md](enso-content.md)): a
   `.ttf`/`.otf` in a project's `content/` compiles to a KTX2 atlas, loaded
-  as an `enso_core::FontAtlas`. `create_font` only checks it
-  (`FontAtlas::check` → `InvalidFont`) and uploads the pixels as
-  `Rgba8Unorm` (linear, not sRGB); the renderer keeps the metrics for
-  layout. Glyph metrics are in ems; `TextDraw::size` = world units per em.
+  as an `enso_asset::Font` (metrics, the front end) plus `FontData`
+  (pixels). The bridge checks it (`Font::check`) and uploads the pixels
+  as `Rgba8Unorm` (linear, not sRGB); `FontBackend` keeps the metrics
+  for layout. Glyph metrics are in ems; `TextDraw::size` = world units per em.
   The `text` example builds its atlas at startup with
   `enso_content::font::build_atlas` (a dev-dependency), so its golden
   image checks the builder too.
@@ -422,7 +411,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 ## Skinning model
 
-- `SkeletonDesc { parents, rest_pose }`: parents must precede children;
+- `enso_asset::Skeleton { parents, rest_pose }`: parents must precede children;
   the rest pose is local transforms. Inverse bind matrices are computed
   from it (`inverse(model_space(rest_pose))`), so drawing the rest pose
   yields identity skinning matrices (tested).
@@ -430,25 +419,22 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 - Shader: `instance_model(i) * skin_matrix(v, i) * position`; normals the
   same with w = 0 (fine for rotations and uniform scale).
 - A future glTF loader (enso-io) supplies explicit inverse bind matrices.
-  `SkeletonDesc` may need an optional override field for them then.
+  `Skeleton` may need an optional override field for them then.
 
-## Adding a subrenderer
+## Adding a kind (a pass)
 
-1. Create `src/<kind>/` with public contract types in `mod.rs`, a private
-   `renderer.rs`, and `prelude.wgsl`.
-2. Implement `SubRenderer` for it; bind globals at group 0 in `draw`.
-   Mesh-like? Reuse `MATERIAL_WGSL` + `ctx.material_layout` (group 1),
-   `shader::mesh_pipeline`, and `InstanceBatches`, and add a variant to
-   `MaterialShader` (plus a check in `Renderer::create_material`).
-3. Add a field to `WgpuRenderer`, construct it in `WgpuRenderer::new`, and
-   add it to **both** subrenderer arrays in `render()` (prepare and draw),
-   in draw order.
-4. Add its draw type as a component (`impl Component`, `scene.rs`) and to
-   `RenderSet` (at most 12 types; the order is the apply order), add a
-   query alias + a field to `Scene`/`SceneQueries` and a query pin to
-   `runtime::Render`. Declare its `create_*`/`update_*`/`destroy_*` methods (with
-   docs) on the `Renderer` trait in `lib.rs`, implement them in
-   `impl Renderer for WgpuRenderer`, and add stubs to the fake in
-   `tests/renderer_trait.rs`.
-5. Add ID types in `ids.rs` and error variants in `error.rs` as needed.
+1. Add the kind to `enso_asset::ShaderKind` (and its TOML name), its
+   pipeline layout in `RenderContext::new`, `shader::instance_group`,
+   and its `VERTEX_BUFFERS` in `shader::pipeline`.
+2. Create `src/<kind>/` with the draw component and `PRELUDE` in
+   `mod.rs`, `prelude.wgsl`, and `pass.rs`: a block reading `FRAME`,
+   its query and the backends it needs (`In<Assets<..>>`), recording a
+   bundle into a `Pass` output that provides a new tag in `frame.rs`.
+   Mesh-like? Reuse `InstanceBatches`.
+3. Add the draw component (`impl Component`, `scene.rs`) to `RenderSet`
+   (at most 12 types; the order is the apply order) and a query alias.
+4. Add the pass to `RenderParallel`, `Passes`, and `Compose` (an input
+   requesting its tag, in draw order).
+5. New asset kinds: a backend in `backend.rs` (and `Backends`), inboxes
+   in `GpuBridge`.
 6. Add an example (with golden test) that exercises it.

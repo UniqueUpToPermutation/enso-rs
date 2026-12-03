@@ -40,7 +40,7 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
         │ (lock-free ring buffer, lowest latency)  │ commands (rtrb)  │ RenderDelta per tick
         ▼                                          ▼                  ▼
    audio thread (cpal callback)  ◀───────────  enso-audio        render thread (paced by vsync)
-   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     render ECS ── queries ──▶ Renderer
+   never allocates/locks/blocks   analysis ──▶ (meters, FFT)     render ECS ── pins ──▶ pass blocks
 ```
 
 - Notes go straight from MIDI to audio for latency, and are copied to the

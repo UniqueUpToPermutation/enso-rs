@@ -1,0 +1,274 @@
+//! Where frames are drawn: the [`Target`] block (a window's surface, or
+//! an [`OffscreenTarget`] whose pixels can be read back, for golden-image
+//! tests, recording or thumbnails).
+
+use std::sync::{Arc, Mutex, mpsc};
+
+use enso_block::{Block, Inbox, Io, Out, Ports, Tag};
+use enso_engine::window::NativeWindow;
+
+use crate::{Gpu, RenderContext, RenderError};
+
+/// The tag of [`Target`]'s `context` output: every render block that
+/// touches the GPU requests it.
+pub const CONTEXT: Tag<Option<RenderContext>> = Tag::named("enso_visual::render::context");
+
+/// The tag of [`Target`]'s `target` output (this frame's), requested by
+/// [`Frame`](crate::Frame) and [`Compose`](crate::Compose).
+pub const TARGET: Tag<Option<FrameTarget>> = Tag::named("enso_visual::render::target");
+
+/// The tag of the render workstream's inbox for [`WindowSurface`]s.
+pub const SURFACE: Tag<WindowSurface> = Tag::named("enso_visual::render::surface");
+
+/// A window's surface and the GPU that presents to it, made at startup
+/// and mailed to the render thread. `Clone` (a mailbox message must be):
+/// everything in it is shared.
+#[derive(Clone)]
+pub struct WindowSurface {
+    pub gpu: Gpu,
+    pub surface: Arc<wgpu::Surface<'static>>,
+    /// Already applied to the surface.
+    pub config: wgpu::SurfaceConfiguration,
+    pub window: Arc<dyn NativeWindow>,
+}
+
+impl WindowSurface {
+    /// Make `window`'s surface, open a GPU that can present to it (blocks:
+    /// once, at startup) and configure the surface: sRGB if it can be,
+    /// waiting for the display if `vsync`.
+    pub fn open(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<Self, String> {
+        let instance = Gpu::create_instance();
+        let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't make a surface for the window: {e}"))?;
+        let gpu = Gpu::new_blocking(instance, Some(&surface)).map_err(|e| e.to_string())?;
+        gpu.device.on_uncaptured_error(Arc::new(|err| log::error!("render: GPU error: {err}")));
+
+        let (width, height) = window.size();
+        let mut config = surface
+            .get_default_config(&gpu.adapter, width.max(1), height.max(1))
+            .ok_or("the GPU can't present to this window")?;
+        // Prefer an sRGB format so colours are gamma-correct.
+        let caps = surface.get_capabilities(&gpu.adapter);
+        if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
+            config.format = srgb;
+        }
+        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        surface.configure(&gpu.device, &config);
+        log::info!("render: drawing into the window ({width}x{height} px, {:?})", config.format);
+        Ok(WindowSurface { gpu, surface: Arc::new(surface), config, window })
+    }
+}
+
+/// This frame's target: a view to draw into and its size. A window's
+/// surface texture rides along, for [`Compose`](crate::Compose) to present.
+pub struct FrameTarget {
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+    /// Taken (and presented) by Compose.
+    pub(crate) present: Mutex<Option<wgpu::SurfaceTexture>>,
+}
+
+/// Where the render workstream draws, in its Begin phase: makes the
+/// [`RenderContext`] once the GPU is there (output `context`, tag
+/// [`CONTEXT`]) and, each step, this frame's target (`target`, tag
+/// [`TARGET`]): a window's next surface texture (resized as the window is),
+/// or an offscreen texture. `None` while there's nothing to draw into
+/// (no window yet, minimised, a surface lost): the frame is skipped.
+#[derive(Ports, Default)]
+pub struct Target {
+    /// A window to draw into, from the startup workstream.
+    #[inbox(capacity = 2, provides = SURFACE)]
+    pub surface: Inbox<WindowSurface>,
+    #[output(provides = CONTEXT)]
+    pub context: Out<Option<RenderContext>>,
+    #[output(provides = TARGET)]
+    pub target: Out<Option<FrameTarget>>,
+    /// Kept across rebuilds (the window, the GPU resources).
+    #[state]
+    output: Option<Output>,
+    /// A context made before the first step, to output on it.
+    #[state]
+    pending: Option<RenderContext>,
+}
+
+enum Output {
+    /// Fields drop in order: the surface before the window it was made from.
+    Window { surface: Arc<wgpu::Surface<'static>>, config: wgpu::SurfaceConfiguration, window: Arc<dyn NativeWindow>, gpu: Gpu },
+    Offscreen(Arc<OffscreenTarget>),
+}
+
+impl Target {
+    /// Draws into the window mailed to it ([`SURFACE`]).
+    pub fn window() -> Self {
+        Self::default()
+    }
+
+    /// Draws into `texture`, on `gpu`.
+    pub fn offscreen(gpu: Gpu, texture: Arc<OffscreenTarget>) -> Self {
+        let mut target = Self::default();
+        let context = RenderContext::new(gpu, texture.format());
+        target.pending = Some(context);
+        target.output = Some(Output::Offscreen(texture));
+        target
+    }
+}
+
+impl Block for Target {
+    fn process(&mut self, io: &Io) {
+        for surface in io.receive(self.surface) {
+            let WindowSurface { gpu, surface, config, window } = surface;
+            *io.write(self.context) = Some(RenderContext::new(gpu.clone(), config.format));
+            self.output = Some(Output::Window { surface, config, window, gpu });
+        }
+        if let Some(context) = self.pending.take() {
+            *io.write(self.context) = Some(context);
+        }
+        let frame = match &mut self.output {
+            None => None,
+            Some(Output::Offscreen(texture)) => {
+                let (width, height) = texture.size();
+                Some(FrameTarget { view: texture.view.clone(), width, height, present: Mutex::new(None) })
+            }
+            Some(Output::Window { surface, config, window, gpu }) => next_surface_texture(surface, config, &**window, gpu),
+        };
+        *io.write(self.target) = frame;
+    }
+}
+
+/// The window's next texture to draw into, the surface reconfigured first
+/// if the window was resized. `None`: skip this frame.
+fn next_surface_texture(
+    surface: &wgpu::Surface<'static>,
+    config: &mut wgpu::SurfaceConfiguration,
+    window: &dyn NativeWindow,
+    gpu: &Gpu,
+) -> Option<FrameTarget> {
+    let (width, height) = window.size();
+    if width == 0 || height == 0 {
+        return None; // minimised
+    }
+    if (width, height) != (config.width, config.height) {
+        config.width = width;
+        config.height = height;
+        surface.configure(&gpu.device, config);
+    }
+    let texture = match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(t) => t,
+        wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+            // Draw this one, reconfigure for the next.
+            surface.configure(&gpu.device, config);
+            t
+        }
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            surface.configure(&gpu.device, config);
+            return None;
+        }
+        // Occluded, timed out, ...: skip this frame.
+        _ => return None,
+    };
+    let view = texture.texture.create_view(&Default::default());
+    Some(FrameTarget { view, width, height, present: Mutex::new(Some(texture)) })
+}
+
+/// A texture to render into instead of a window surface: give it to
+/// [`Target::offscreen`], step the workstream, read the frame back.
+///
+/// ```ignore
+/// let offscreen = Arc::new(OffscreenTarget::new(&gpu, 640, 360, wgpu::TextureFormat::Rgba8UnormSrgb));
+/// let begin = RenderBegin::new(Target::offscreen(gpu.clone(), offscreen.clone()));
+/// // ... step the render workstream ...
+/// let rgba = offscreen.read_pixels(&gpu)?;
+/// ```
+#[derive(Debug)]
+pub struct OffscreenTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl OffscreenTarget {
+    /// `format` must have a fixed pixel size (e.g. `Rgba8UnormSrgb`).
+    pub fn new(gpu: &Gpu, width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("enso offscreen target"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            // COPY_SRC so read_pixels can copy it into a buffer.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Self { texture, view }
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.texture.format()
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.texture.width(), self.texture.height())
+    }
+
+    /// Copy the pixels back to the CPU as tightly packed rows. Blocks until
+    /// the GPU has finished all submitted work.
+    pub fn read_pixels(&self, gpu: &Gpu) -> Result<Vec<u8>, RenderError> {
+        let (width, height) = self.size();
+        let bytes_per_pixel = self
+            .format()
+            .block_copy_size(None)
+            .expect("offscreen format has no fixed pixel size");
+        // GPU copies need each row to start on a 256-byte boundary, so rows
+        // in the buffer are padded; the padding is stripped below.
+        let unpadded_row = width * bytes_per_pixel;
+        let padded_row = unpadded_row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("enso offscreen readback"),
+            size: u64::from(padded_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enso readback") });
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            self.texture.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+
+        // Mapping is asynchronous: the callback fires during `poll`.
+        let (tx, rx) = mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = tx.send(result);
+        });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        rx.recv()
+            .map_err(|e| RenderError::Readback(e.to_string()))?
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+
+        let mapped = buffer
+            .get_mapped_range(..)
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        let mut pixels = Vec::with_capacity((unpadded_row * height) as usize);
+        for row in mapped.chunks(padded_row as usize) {
+            pixels.extend_from_slice(&row[..unpadded_row as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(pixels)
+    }
+}

@@ -10,13 +10,13 @@
 //! The texture is the material's `texture0`; sprite shaders are written
 //! against [`PRELUDE`], whose `sprite_corner()` does the billboard maths.
 
-mod renderer;
+mod pass;
 
+use enso_asset::{Material, Resource};
 use glam::{Vec2, Vec4};
 
-pub(crate) use renderer::SpriteRenderer;
-
-use crate::MaterialId;
+pub(crate) use pass::VERTEX_BUFFERS;
+pub use pass::SpritePass;
 
 /// The WGSL contract prepended to every sprite shader (after the globals
 /// and material declarations).
@@ -45,14 +45,15 @@ impl Billboard {
     }
 }
 
-/// An object's sprite (a component of the scene).
+/// An object's sprite (a component of the scene), drawn once its material
+/// has a backend.
 /// Placed by the object's transform: its position and scale (and, for
 /// [`Billboard::Fixed`], rotation). Its fields reach the shader as
 /// `SpriteIn` (see [`PRELUDE`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SpriteDraw {
-    /// Must use a sprite shader ([`SpriteShaderId`](crate::SpriteShaderId)).
-    pub material: MaterialId,
+    /// Its shader must be of kind `sprite`.
+    pub material: Resource<Material>,
     /// Width and height, in world units (before the transform's scale).
     pub size: Vec2,
     /// The point of the quad placed at the transform's position: (0, 0) =
@@ -69,7 +70,7 @@ pub struct SpriteDraw {
 }
 
 impl SpriteDraw {
-    pub fn new(material: MaterialId) -> Self {
+    pub fn new(material: Resource<Material>) -> Self {
         Self {
             material,
             size: Vec2::ONE,

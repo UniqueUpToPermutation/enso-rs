@@ -1,0 +1,100 @@
+//! [`Compose`]: the frame's one render pass.
+
+use enso_block::{Block, In, Io, Ports};
+
+use crate::{
+    frame::{FRAME, FrameInfo, MESH_PASS, Pass, SKINNED_PASS, SKY_PASS, SPRITE_PASS, TEXT_PASS},
+    target::{FrameTarget, TARGET},
+};
+
+/// Draws the frame, last in Parallel: one render pass into the target that
+/// plays back each pass's recorded draws in draw order (sky, meshes,
+/// skinned meshes, sprites, text: blended ones land on top), then submits
+/// and, for a window, presents. Passes not linked (an example testing one)
+/// draw nothing.
+///
+/// When the sky covers the target, its pixels replace whatever was there,
+/// so the target isn't cleared first (the fastest load op on every GPU).
+#[derive(Ports, Default)]
+pub struct Compose {
+    #[input(requests = FRAME)]
+    pub frame: In<Option<FrameInfo>>,
+    #[input(requests = TARGET)]
+    pub target: In<Option<FrameTarget>>,
+    #[input(requests = SKY_PASS)]
+    pub sky: In<Pass>,
+    #[input(requests = MESH_PASS)]
+    pub meshes: In<Pass>,
+    #[input(requests = SKINNED_PASS)]
+    pub skinned: In<Pass>,
+    #[input(requests = SPRITE_PASS)]
+    pub sprites: In<Pass>,
+    #[input(requests = TEXT_PASS)]
+    pub texts: In<Pass>,
+    /// The shared depth buffer, remade when the target's size changes.
+    #[state]
+    depth: Option<((u32, u32), wgpu::TextureView)>,
+}
+
+impl Block for Compose {
+    fn process(&mut self, io: &Io) {
+        let (frame, target) = (io.read(self.frame), io.read(self.target));
+        let (Some(frame), Some(target)) = (&*frame, &*target) else { return };
+        let gpu = frame.context.gpu();
+
+        let size = (target.width.max(1), target.height.max(1));
+        if self.depth.as_ref().is_none_or(|(s, _)| *s != size) {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("enso depth"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: frame.context.depth_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            self.depth = Some((size, texture.create_view(&Default::default())));
+        }
+        let depth = &self.depth.as_ref().expect("made above").1;
+
+        let passes = [self.sky, self.meshes, self.skinned, self.sprites, self.texts].map(|pass| io.read(pass));
+        let color_load = if passes[0].covers_target {
+            // SAFETY: the sky draws first, as a fullscreen triangle with
+            // REPLACE blending, from a shader without `discard`, so every
+            // pixel is written before anything reads, blends with or stores it.
+            wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+        } else {
+            let c = frame.clear_color.as_dvec4();
+            wgpu::LoadOp::Clear(wgpu::Color { r: c.x, g: c.y, b: c.z, a: c.w })
+        };
+
+        let mut encoder =
+            gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enso frame") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("enso main pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: color_load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.execute_bundles(passes.iter().filter_map(|p| p.bundle.as_ref()));
+        }
+        gpu.queue.submit([encoder.finish()]);
+
+        if let Some(texture) = target.present.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            gpu.queue.present(texture);
+        }
+    }
+}

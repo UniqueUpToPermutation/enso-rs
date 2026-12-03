@@ -4,14 +4,36 @@
 
 use enso_ecs::{Ecs, World};
 use enso_visual::{
-    InstanceValues, MaterialId, MaterialValues, MeshId, Param, Pose, RenderDelta, RenderSet, RenderSceneGlobals,
-    SceneQueries, TextString, Transform,
+    GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Param, Pose, RenderDelta, RenderSceneGlobals, RenderSet,
+    TextString, Transform,
+    enso_asset::{ContentPort, Material, Mesh, Registry, Resource, Shader, ShaderData, ShaderKind, mesh::MeshData},
     glam::{Vec3, Vec4},
     static_mesh::MeshDraw,
 };
 
+/// A cube and a material, made in code (no backends: nothing is drawn here).
+fn assets(registry: &Registry) -> (Resource<Mesh>, Resource<Material>) {
+    let shader = registry.insert(
+        &ContentPort::made_in_code(|_| {}),
+        "gen:shader",
+        Shader { kind: ShaderKind::Mesh },
+        ShaderData { source: String::new() },
+    );
+    let mesh = Mesh::insert(registry, &ContentPort::made_in_code(|_| {}), "gen:cube", MeshData::cube(1.0));
+    let material = Material::new(shader).insert(registry, &ContentPort::made_in_code(|_| {}), "gen:material");
+    (mesh, material)
+}
+
 fn draw() -> MeshDraw {
-    MeshDraw::new(MeshId::next(), MaterialId::next())
+    let (mesh, material) = assets(&Registry::new());
+    MeshDraw::new(mesh, material)
+}
+
+/// The queries the passes read, refreshed by hand.
+#[derive(Default)]
+struct Queries {
+    globals: GlobalsQuery,
+    meshes: MeshQuery,
 }
 
 /// A sim world and the render ECS it sends its changes to.
@@ -19,12 +41,12 @@ struct Pair {
     sim: World,
     render: Ecs,
     delta: RenderDelta,
-    queries: SceneQueries,
+    queries: Queries,
 }
 
 impl Pair {
     fn new() -> Self {
-        Self { sim: World::new(), render: Ecs::new(), delta: RenderDelta::new(), queries: SceneQueries::default() }
+        Self { sim: World::new(), render: Ecs::new(), delta: RenderDelta::new(), queries: Queries::default() }
     }
 
     /// Send what changed; returns how many changes the delta carried.
@@ -39,7 +61,8 @@ impl Pair {
             + self.delta.changes::<TextString>().unwrap().len()
             + self.delta.despawned().len();
         self.render.world_mut().apply_delta(&mut self.delta);
-        self.queries.refresh(&self.render);
+        self.queries.globals.refresh_from(&self.render);
+        self.queries.meshes.refresh_from(&self.render);
         changes
     }
 }
@@ -65,7 +88,8 @@ fn objects_keep_what_earlier_deltas_set() {
     assert_eq!(mesh.color, Vec4::X);
     assert_eq!(transform.unwrap().translation, Vec3::Z);
     drop(view);
-    let globals = pair.queries.scene().globals();
+    let view = pair.queries.globals.view();
+    let (_, (globals, _)) = view.iter().next().unwrap();
     assert_eq!((globals.clear_color.x, globals.time), (0.5, 1.0));
 }
 
@@ -99,7 +123,8 @@ fn removing_a_part_keeps_the_object_and_despawning_removes_it() {
 fn instance_values_merge_by_name_and_material_values_persist() {
     let (velocity, age) = (Param::<f32>::new("velocity"), Param::<f32>::new("age"));
     let glow = Param::<Vec3>::new("glow");
-    let material = MaterialId::next();
+    let registry = Registry::new();
+    let (_, material) = assets(&registry);
 
     let mut values = InstanceValues::new().with(velocity, 1.0).with(age, 2.0);
     values.set(velocity, 3.0); // replaced, not added
@@ -111,7 +136,7 @@ fn instance_values_merge_by_name_and_material_values_persist() {
     let root = pair.sim.spawn();
     pair.sim.insert(root, RenderSceneGlobals::default());
     let mut materials = MaterialValues::new();
-    materials.set(material, glow, Vec3::ONE);
+    materials.set(&material, glow, Vec3::ONE);
     pair.sim.insert(root, materials);
     pair.send();
     pair.send(); // nothing changed: the value stays
@@ -120,7 +145,7 @@ fn instance_values_merge_by_name_and_material_values_persist() {
     assert_eq!(materials.unwrap().len(), 1);
     drop(view);
 
-    pair.sim.get_mut::<MaterialValues>(root).unwrap().reset(material, glow);
+    pair.sim.get_mut::<MaterialValues>(root).unwrap().reset(&material, glow);
     pair.send();
     let view = pair.queries.globals.view();
     assert!(view.iter().next().unwrap().1.1.unwrap().is_empty());

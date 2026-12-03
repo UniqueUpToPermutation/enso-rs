@@ -320,6 +320,8 @@ impl World {
 - enso-visual's typed IDs (`TextureId`, `FontId`, ...),
   `Renderer::create_*` and `destroy_*`. The `Renderer` trait keeps
   `render(target, &Scene)`; `Scene` gains the asset queries it needs.
+  (Superseded: render-blocks.md V4 retired the trait altogether; built
+  2026-12-03.)
 - `MaterialValues` moves onto the material, once materials are assets.
 - Examples load from content or `insert` generated assets. **Golden
   images must not change.**

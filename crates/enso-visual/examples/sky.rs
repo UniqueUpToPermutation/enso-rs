@@ -11,7 +11,8 @@ mod common;
 use common::{Example, Setup, Sim, hue};
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, MaterialId, Param, Renderer, Transform,
+    Camera, Param, Transform,
+    enso_asset::{Material, Resource},
     glam::{Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -22,7 +23,7 @@ fn main() {
 
 struct SkyExample {
     /// A material of sky.wgsl: the sky is a material like any other.
-    sky: MaterialId,
+    sky: Resource<Material>,
     sun_dir: Param<Vec3>,
     cubes: Vec<Entity>,
 }
@@ -33,36 +34,34 @@ impl Example for SkyExample {
     const TITLE: &'static str = "sky";
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let sky_shader = setup.sky_shader("sky.wgsl");
-        let lit = setup.mesh_shader("lit.wgsl", BlendMode::Opaque);
-        let renderer = &mut *setup.renderer;
+        let sky_shader = setup.shader("sky.wgsl");
+        let lit = setup.shader("lit.wgsl");
 
         // Colours are defaults: they stay unless a tick sets them.
-        let sky = renderer
-            .create_material(
-                &MaterialDesc::new(sky_shader)
-                    .with_param("horizon", Vec3::new(0.85, 0.55, 0.45))
-                    .with_param("zenith", Vec3::new(0.10, 0.20, 0.45)),
-            )
-            .unwrap();
+        let sky = setup.material(
+            "sky",
+            Material::new(sky_shader)
+                .with_param("horizon", Vec3::new(0.85, 0.55, 0.45))
+                .with_param("zenith", Vec3::new(0.10, 0.20, 0.45)),
+        );
 
-        let cube = renderer.create_mesh(&MeshData::cube(0.8));
+        let cube = setup.mesh("cube", MeshData::cube(0.8));
         // No textures: lit.wgsl samples texture0, which defaults to white.
-        let material = renderer.create_material(&MaterialDesc::new(lit)).unwrap();
+        let material = setup.material("cube", Material::new(lit));
 
         // The sky and the cubes (their colours) never change.
         let sim = &mut setup.sim;
-        sim.globals().sky = Some(sky);
+        sim.globals().sky = Some(sky.clone());
         let cubes = (0..CUBE_COUNT)
             .map(|i| {
                 let f = i as f32 / CUBE_COUNT as f32;
                 let cube_entity = sim.spawn();
-                sim.set(cube_entity, MeshDraw::new(cube, material).with_color(hue(f) * 0.8 + Vec4::splat(0.2)));
+                sim.set(cube_entity, MeshDraw::new(cube.clone(), material.clone()).with_color(hue(f) * 0.8 + Vec4::splat(0.2)));
                 cube_entity
             })
             .collect();
 
-        Self { sky, sun_dir: renderer.material_param(sky, "sun_dir").unwrap(), cubes }
+        Self { sky, sun_dir: Param::new("sun_dir"), cubes }
     }
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
@@ -76,7 +75,7 @@ impl Example for SkyExample {
         // The sun circles slowly, low over the horizon.
         let azimuth = -1.4 + t * 0.15;
         let sun = Vec3::new(azimuth.cos(), 0.25, azimuth.sin()).normalize();
-        sim.materials().set(self.sky, self.sun_dir, sun);
+        sim.materials().set(&self.sky, self.sun_dir, sun);
 
         for (i, &cube) in self.cubes.iter().enumerate() {
             let f = i as f32 / CUBE_COUNT as f32;

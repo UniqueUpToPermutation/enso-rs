@@ -14,8 +14,9 @@ use enso_block::Tag;
 use crate::{AssetKey, LoadRequest, Loaded, Release, registry::Shared};
 
 /// A kind of asset: its front end (`Self`, what everyone sees) and its
-/// data (what loading hands the backends, once).
-pub trait Asset: Send + Sync + Sized + 'static {
+/// data (what loading hands the backends, once). Front ends are `Clone`:
+/// [`Loaded`] hands backends a copy, beside the data.
+pub trait Asset: Clone + Send + Sync + Sized + 'static {
     /// A texture's pixels, a font's atlas: mailed once, in [`Loaded`].
     type Data: Send + Sync + 'static;
     /// For messages and logs: `"texture"`.

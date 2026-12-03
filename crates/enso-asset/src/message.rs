@@ -58,9 +58,61 @@ impl<T: Asset> fmt::Debug for LoadRequest<T> {
 pub struct Loaded<T: Asset> {
     pub key: AssetKey,
     pub path: Arc<str>,
-    /// The data (shared: one load may go to several inboxes), or why it
-    /// failed.
-    pub result: Result<Arc<T::Data>, Arc<str>>,
+    /// The front end and data (shared: one load may go to several
+    /// inboxes), or why it failed.
+    pub result: Result<Contents<T>, Arc<str>>,
+}
+
+/// What a load gave: the front end (as the resource has it) and the data.
+///
+/// The front end is a copy, and counts: a material's keeps its shader and
+/// textures alive for as long as the message lives. Backends keep what
+/// they need from it, never the message.
+pub struct Contents<T: Asset> {
+    pub front: Arc<T>,
+    pub data: Arc<T::Data>,
+}
+
+impl<T: Asset> Clone for Contents<T> {
+    fn clone(&self) -> Self {
+        Self { front: self.front.clone(), data: self.data.clone() }
+    }
+}
+
+impl<T: Asset> fmt::Debug for Contents<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contents").field("kind", &T::KIND).finish_non_exhaustive()
+    }
+}
+
+impl<T: Asset> Loaded<T> {
+    /// **For loaders:** fulfil `resource` with `front` (or fail it), and
+    /// the message saying so.
+    pub fn settle(resource: &Resource<T>, result: Result<(T, T::Data), String>) -> Self {
+        let result = match result {
+            Ok((front, data)) => {
+                let contents = Contents { front: Arc::new(front.clone()), data: Arc::new(data) };
+                resource.fulfil(front);
+                Ok(contents)
+            }
+            Err(err) => {
+                let err: Arc<str> = err.into();
+                resource.fail(err.clone());
+                Err(err)
+            }
+        };
+        Self { key: resource.key(), path: resource.path().into(), result }
+    }
+
+    /// **For loaders:** an inserted resource (already fulfilled) and its
+    /// data, passed on.
+    pub fn inserted(resource: &Resource<T>, data: Arc<T::Data>) -> Self {
+        let result = match resource.get() {
+            Some(front) => Ok(Contents { front: Arc::new(front.clone()), data }),
+            None => Err(resource.error().unwrap_or("inserted, yet not loaded").into()),
+        };
+        Self { key: resource.key(), path: resource.path().into(), result }
+    }
 }
 
 impl<T: Asset> Clone for Loaded<T> {
@@ -161,13 +213,17 @@ impl<T: Asset> ContentPort<T> {
     {
         let root = root.into();
         Self::from_fn(move |request| match request {
-            LoadRequest::Insert(resource, data) => loaded(inserted(&resource, data)),
+            LoadRequest::Insert(resource, data) => {
+                if let Some(resource) = resource.upgrade() {
+                    loaded(Loaded::inserted(&resource, data));
+                }
+            }
             LoadRequest::Load(resource) => {
                 // Held until `loaded` has run, so a release can't overtake
                 // the load.
                 let Some(resource) = resource.upgrade() else { return };
                 let result = load_source::<I>(&root, resource.path()).map_err(|err| err.to_string());
-                loaded(settle(&resource, result));
+                loaded(Loaded::settle(&resource, result));
             }
         })
     }
@@ -177,11 +233,15 @@ impl<T: Asset> ContentPort<T> {
     /// fails (there's no importer).
     pub fn made_in_code(loaded: impl Fn(Loaded<T>) + Send + Sync + 'static) -> Self {
         Self::from_fn(move |request| match request {
-            LoadRequest::Insert(resource, data) => loaded(inserted(&resource, data)),
+            LoadRequest::Insert(resource, data) => {
+                if let Some(resource) = resource.upgrade() {
+                    loaded(Loaded::inserted(&resource, data));
+                }
+            }
             LoadRequest::Load(resource) => {
                 let Some(resource) = resource.upgrade() else { return };
                 let path = resource.path();
-                loaded(settle(&resource, Err(format!("{} {path:?}: made in code, not loaded", T::KIND))));
+                loaded(Loaded::settle(&resource, Err(format!("{} {path:?}: made in code, not loaded", T::KIND))));
             }
         })
     }
@@ -214,26 +274,6 @@ fn load_source<I: Importer>(
     let file = root.join(path);
     let source = std::fs::read(&file).map_err(import::ContentError::io(&file))?;
     import::import::<I>(&source, &params)
-}
-
-/// Fulfil or fail `resource`; the message saying so.
-fn settle<T: Asset>(resource: &Resource<T>, result: Result<(T, T::Data), String>) -> Loaded<T> {
-    let result = match result {
-        Ok((front, data)) => {
-            resource.fulfil(front);
-            Ok(Arc::new(data))
-        }
-        Err(err) => {
-            let err: Arc<str> = err.into();
-            resource.fail(err.clone());
-            Err(err)
-        }
-    };
-    Loaded { key: resource.key(), path: resource.path().into(), result }
-}
-
-fn inserted<T: Asset>(resource: &WeakResource<T>, data: Arc<T::Data>) -> Loaded<T> {
-    Loaded { key: resource.key(), path: resource.path().clone(), result: Ok(data) }
 }
 
 impl<T: Asset> Clone for ContentPort<T> {

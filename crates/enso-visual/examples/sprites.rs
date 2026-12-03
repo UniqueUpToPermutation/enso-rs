@@ -7,14 +7,16 @@
 //! Run with:   cargo run -p enso-visual --example sprites
 //!
 //! All textures are generated in code. `examples/shaders/sprite.wgsl` is
-//! used three times with different blend modes; it reloads when saved.
+//! used by three materials with different blend modes; it reloads when
+//! saved.
 
 mod common;
 
 use common::{Example, Setup, Sim, hue};
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, MaterialDesc, MaterialId, Renderer, TextureDesc, Transform,
+    BlendMode, Camera, Transform,
+    enso_asset::{Material, Resource},
     glam::{Quat, Vec2, Vec3, Vec4},
     sprite::{Billboard, SpriteDraw},
 };
@@ -28,9 +30,9 @@ const ORBS: u64 = 14;
 
 struct Sprites {
     /// Additive glow with the soft-dot texture.
-    orb: MaterialId,
+    orb: Resource<Material>,
     /// Alpha-blended ring lying on the ground.
-    decal: MaterialId,
+    decal: Resource<Material>,
     /// The ring's entity, and the orbs'.
     ring: Entity,
     orbs: Vec<Entity>,
@@ -40,27 +42,27 @@ impl Example for Sprites {
     const TITLE: &'static str = "sprites";
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        // One shader file, three pipelines: blending is fixed per pipeline.
-        let cutout = setup.sprite_shader("sprite.wgsl", BlendMode::Opaque);
-        let glow = setup.sprite_shader("sprite.wgsl", BlendMode::Additive);
-        let blended = setup.sprite_shader("sprite.wgsl", BlendMode::Alpha);
-        let renderer = &mut *setup.renderer;
-
-        let mut texture = |label: &str, (w, h, pixels): (u32, u32, Vec<u8>)| {
-            renderer.create_texture(&TextureDesc::rgba8(w, h, Some(&pixels)).with_label(label)).unwrap()
-        };
+        // One shader, three materials: blending is the material's.
+        let sprite = setup.shader("sprite.wgsl");
+        let mut texture = |name: &str, (w, h, pixels): (u32, u32, Vec<u8>)| setup.texture(name, w, h, pixels);
         let tree_texture = texture("tree", tree_pixels(64, 128));
         let dot_texture = texture("soft dot", soft_dot_pixels(64));
         let ring_texture = texture("ring", ring_pixels(256));
 
         // Cut-out (alpha-tested, opaque) material with the tree texture.
-        let tree_material = renderer
-            .create_material(&MaterialDesc::new(cutout).with_textures(&[tree_texture]).with_param("cutoff", 0.5f32))
-            .unwrap();
-        let orb = renderer
-            .create_material(&MaterialDesc::new(glow).with_textures(&[dot_texture]).with_param("emissive", 0.5f32))
-            .unwrap();
-        let decal = renderer.create_material(&MaterialDesc::new(blended).with_textures(&[ring_texture])).unwrap();
+        let tree_material = setup.material(
+            "tree",
+            Material::new(sprite.clone()).with_texture(tree_texture).with_param("cutoff", 0.5f32),
+        );
+        let orb = setup.material(
+            "orb",
+            Material::new(sprite.clone())
+                .with_blend(BlendMode::Additive)
+                .with_texture(dot_texture)
+                .with_param("emissive", 0.5f32),
+        );
+        let decal =
+            setup.material("decal", Material::new(sprite).with_blend(BlendMode::Alpha).with_texture(ring_texture));
 
         // What never changes: the clear colour, where the ring lies, and
         // the trees.
@@ -77,7 +79,7 @@ impl Example for Sprites {
             let height = 1.6 + 0.5 * ((i * 7 % 5) as f32 / 4.0);
             sim.set(
                 tree,
-                SpriteDraw::new(tree_material)
+                SpriteDraw::new(tree_material.clone())
                     .with_billboard(Billboard::Upright)
                     .with_anchor(Vec2::new(0.5, 0.0))
                     .with_size(Vec2::new(height * 0.5, height)),
@@ -101,7 +103,7 @@ impl Example for Sprites {
         // changes (and is sent again).
         sim.set(
             self.ring,
-            SpriteDraw::new(self.decal)
+            SpriteDraw::new(self.decal.clone())
                 .with_size(Vec2::splat(6.5))
                 .with_spin(t * 0.3)
                 .with_color(Vec4::new(0.4, 0.8, 1.0, 0.8)),
@@ -117,7 +119,7 @@ impl Example for Sprites {
             let position = Vec3::new(angle.cos() * radius, 1.2 + (t * 1.5 + f * 9.0).sin() * 0.5, angle.sin() * radius);
             sim.set(
                 orb,
-                SpriteDraw::new(self.orb)
+                SpriteDraw::new(self.orb.clone())
                     .with_billboard(Billboard::Camera)
                     .with_size(Vec2::splat(0.45 + 0.15 * (t * 3.0 + f * 5.0).sin()))
                     .with_color(hue(f)),

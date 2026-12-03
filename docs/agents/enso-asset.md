@@ -27,7 +27,11 @@ depend on this crate and find each other by its tags.
   path entries and, per kind (`TypeId` → `Kind<T>`), the live map
   (id → generation + `Weak`) and the release queue.
 - `message.rs`: `LoadRequest<T>` (`Load(weak)` / `Insert(weak, data)`),
-  `Loaded<T> { key, path, result }` (sent for failures too), `Release<T>
+  `Loaded<T> { key, path, result }` (sent for failures too; `result` is
+  `Contents { front: Arc<T>, data: Arc<T::Data> }` or the error;
+  `Loaded::settle` / `inserted` make one; a kept `Loaded` holds a copy of
+  the front end, so its resources too: backends keep only data),
+  `Release<T>
   { key, path }`, `ContentPort<T>`: a `MailSender<LoadRequest<T>>`
   (`new`, `from_engine` finds the inbox providing `T::LOAD`) or a function
   (`from_fn`): `direct::<I>(root, loaded)` loads source files on the
@@ -53,8 +57,9 @@ depend on this crate and find each other by its tags.
 - `material.rs`: `BlendMode` (moved from enso-visual), `ParamValue`
   (`F32`/`Vec2`/`Vec3`/`Vec4`, `From` each), `Material { shader, textures,
   blend, double_sided, defaults }` (`new`, `with_texture`, `with_blend`,
-  `with_double_sided`, `with_param` (replaces by name), `insert`); data
-  `()`.
+  `with_double_sided`, `with_param` (replaces by name), `data`,
+  `insert`); data `MaterialData` (the shader and textures by key, the
+  rest as is).
 - `transform.rs`: `Transform` (moved from enso-visual; `Component` is
   implemented in enso-ecs). `glam` is re-exported.
 - `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`

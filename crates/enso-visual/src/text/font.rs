@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use enso_core::{FontAtlas, Glyph};
+use enso_core::Glyph;
 
 use super::TextAlign;
 
@@ -29,8 +29,8 @@ pub(crate) struct PlacedGlyph {
 }
 
 impl FontLayout {
-    pub(crate) fn new(atlas: &FontAtlas) -> Self {
-        Self { glyphs: atlas.glyphs.clone(), line_height: atlas.line_height }
+    pub(crate) fn new(glyphs: BTreeMap<char, Glyph>, line_height: f32) -> Self {
+        Self { glyphs, line_height }
     }
 
     /// Lay `text` out in ems: lines split on `\n`, each aligned around x = 0

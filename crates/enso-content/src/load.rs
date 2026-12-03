@@ -3,7 +3,6 @@
 use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use enso_asset::{Asset, LoadRequest, Loaded, Registry, Release};
@@ -67,23 +66,17 @@ impl<I: Importer> Block for Load<I> {
             // Held until its message is sent: if this was the last
             // reference, its release comes after its `Loaded`.
             let Some(resource) = request.resource().upgrade() else { continue };
-            let path = request.resource().path().clone();
-            let result = match request {
-                LoadRequest::Insert(_, data) => Ok(data),
-                LoadRequest::Load(_) => match load::<I>(&self.out, resource.path()) {
-                    Ok((front, data)) => {
-                        resource.fulfil(front);
-                        Ok(Arc::new(data))
-                    }
-                    Err(err) => {
-                        let err: Arc<str> = err.to_string().into();
+            let message = match request {
+                LoadRequest::Insert(_, data) => Loaded::inserted(&resource, data),
+                LoadRequest::Load(_) => {
+                    let result = load::<I>(&self.out, resource.path()).map_err(|err| err.to_string());
+                    if let Err(err) = &result {
                         log::error!("content: {} {}: {err}", I::KIND, resource.path());
-                        resource.fail(err.clone());
-                        Err(err)
                     }
-                },
+                    Loaded::settle(&resource, result)
+                }
             };
-            io.send(self.loaded, Loaded { key: resource.key(), path, result });
+            io.send(self.loaded, message);
             drop(resource);
         }
     }
@@ -117,17 +110,15 @@ impl<T: Asset> Block for Inserts<T> {
     fn process(&mut self, io: &Io) {
         for request in io.receive(self.requests) {
             let Some(resource) = request.resource().upgrade() else { continue };
-            let path = request.resource().path().clone();
-            let result = match request {
-                LoadRequest::Insert(_, data) => Ok(data),
+            let message = match request {
+                LoadRequest::Insert(_, data) => Loaded::inserted(&resource, data),
                 LoadRequest::Load(_) => {
-                    let err: Arc<str> = format!("{} {path:?}: made in code, not loaded", T::KIND).into();
+                    let err = format!("{} {:?}: made in code, not loaded", T::KIND, resource.path());
                     log::error!("content: {err}");
-                    resource.fail(err.clone());
-                    Err(err)
+                    Loaded::settle(&resource, Err(err))
                 }
             };
-            io.send(self.loaded, Loaded { key: resource.key(), path, result });
+            io.send(self.loaded, message);
             drop(resource);
         }
     }

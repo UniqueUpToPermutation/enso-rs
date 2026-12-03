@@ -4,7 +4,7 @@
 use enso_block::Tag;
 use glam::{Vec2, Vec3, Vec4};
 
-use crate::{Asset, ContentPort, LoadRequest, Loaded, Registry, Release, Resource, Shader, Texture};
+use crate::{Asset, AssetKey, ContentPort, LoadRequest, Loaded, Registry, Release, Resource, Shader, Texture};
 
 /// How a shader's output combines with what is already on screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -51,8 +51,9 @@ impl From<Vec4> for ParamValue {
     }
 }
 
-/// A shader plus its inputs: the front end is all there is (its data is
-/// `()`). Holding a material keeps its shader and textures alive.
+/// A shader plus its inputs. Holding a material keeps its shader and
+/// textures alive; its data ([`MaterialData`]) names them by key, for the
+/// backends.
 ///
 /// ```ignore
 /// let water = Material::new(shader)
@@ -105,15 +106,39 @@ impl Material {
         self
     }
 
+    /// What the backends need: the same, by key.
+    pub fn data(&self) -> MaterialData {
+        MaterialData {
+            shader: self.shader.key(),
+            textures: self.textures.iter().map(Resource::key).collect(),
+            blend: self.blend,
+            double_sided: self.double_sided,
+            defaults: self.defaults.clone(),
+        }
+    }
+
     /// `self` as the material at `path` (`gen:water`). If `path` is live,
     /// that material is returned (the first wins).
     pub fn insert(self, registry: &Registry, port: &ContentPort<Material>, path: &str) -> Resource<Material> {
-        registry.insert(port, path, self, ())
+        let data = self.data();
+        registry.insert(port, path, self, data)
     }
 }
 
+/// A [`Material`] as backends see it, mailed once in
+/// [`Loaded<Material>`](crate::Loaded): its shader and textures by key
+/// (uncounted: the front end keeps them alive), and the rest as is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialData {
+    pub shader: AssetKey,
+    pub textures: Vec<AssetKey>,
+    pub blend: BlendMode,
+    pub double_sided: bool,
+    pub defaults: Vec<(String, ParamValue)>,
+}
+
 impl Asset for Material {
-    type Data = ();
+    type Data = MaterialData;
     const KIND: &'static str = "material";
     const LOAD: Tag<LoadRequest<Self>> = Tag::named("enso_asset::material::load");
     const LOADED: Tag<Loaded<Self>> = Tag::named("enso_asset::material::loaded");

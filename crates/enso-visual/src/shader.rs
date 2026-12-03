@@ -1,25 +1,31 @@
 //! Shader descriptions, composition and error-tolerant compilation.
 //!
-//! A user shader is never compiled on its own. It is glued together as:
+//! A user shader (an [`enso_asset::Shader`], its kind saying which pass it
+//! is for) is never compiled on its own. It is glued together as:
 //!
 //! ```text
-//!   GLOBALS_WGSL           (shared by all subrenderers: group 0)
-//! + <shared parts>         (e.g. MATERIAL_WGSL for mesh-like subrenderers: group 1)
-//! + <subrenderer prelude>  (that subrenderer's contract: vertex inputs, helpers)
+//!   GLOBALS_WGSL           (shared by every kind: group 0)
+//! + MATERIAL_WGSL          (the material: group 1)
+//! + <the kind's prelude>   (its pass's contract: vertex inputs, helpers)
 //! + <user source>          (your vs_main / fs_main)
 //! ```
 //!
-//! Compilation errors are *returned*, not panicked on, so a typo in a shader
-//! during a live set leaves the previous shader running instead of crashing.
+//! Compilation errors are *returned*, not panicked on: GpuBridge logs them
+//! and a shader replaced by a broken one keeps its previous backend.
+
+use std::sync::Arc;
+
+use enso_asset::{BlendMode, ShaderKind};
 
 use crate::{
-    RenderError,
+    RenderContext, RenderError,
+    backend::ShaderBackend,
     params::{ParamLayout, declares_struct},
-    subrenderer::RenderContext,
+    skinned_mesh, sky, sprite, static_mesh, text,
 };
 
-/// Frame-wide uniforms, bound at `@group(0)` for every subrenderer.
-/// Must match `GlobalsUniform` in `renderer.rs` byte for byte.
+/// Frame-wide uniforms, bound at `@group(0)` for every kind of shader.
+/// Must match `GlobalsUniform` in `context.rs` byte for byte.
 pub const GLOBALS_WGSL: &str = r#"
 // ---- enso globals (group 0) ----
 struct Globals {
@@ -34,33 +40,8 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 "#;
 
-pub use enso_asset::BlendMode;
-
-/// A user shader for a mesh-like subrenderer (static or skinned meshes).
-#[derive(Debug, Clone)]
-pub struct ShaderDesc<'a> {
-    pub label: &'a str,
-    /// Your WGSL: must define `vs_main` and `fs_main` (see the
-    /// subrenderer's `PRELUDE`).
-    pub source: &'a str,
-    pub blend: BlendMode,
-    /// Draw back faces too (disables culling).
-    pub double_sided: bool,
-}
-
-impl<'a> ShaderDesc<'a> {
-    pub fn new(label: &'a str, source: &'a str) -> Self {
-        Self { label, source, blend: BlendMode::Opaque, double_sided: false }
-    }
-    pub fn blend(mut self, blend: BlendMode) -> Self {
-        self.blend = blend;
-        self
-    }
-    pub fn double_sided(mut self, yes: bool) -> Self {
-        self.double_sided = yes;
-        self
-    }
-}
+/// The material WGSL contract, included in every shader (`@group(1)`).
+pub(crate) const MATERIAL_WGSL: &str = include_str!("material.wgsl");
 
 /// `GLOBALS_WGSL` + each of `parts` + the user's source.
 pub(crate) fn compose(parts: &[&str], user_source: &str) -> String {
@@ -73,19 +54,15 @@ pub(crate) fn compose(parts: &[&str], user_source: &str) -> String {
     out
 }
 
-/// [`compose`], plus empty `Material` / `Instance` structs for whichever the
-/// user's shader doesn't declare (mesh-like preludes refer to both).
-pub(crate) fn compose_mesh(parts: &[&str], user_source: &str) -> String {
-    compose_with_structs(parts, user_source, &["Material", "Instance"])
-}
-
 /// [`compose`], plus an empty placeholder for each struct in `structs` the
-/// user's shader doesn't declare.
+/// user's shader doesn't declare (preludes refer to them).
 pub(crate) fn compose_with_structs(parts: &[&str], user_source: &str, structs: &[&str]) -> String {
     let mut out = compose(parts, user_source);
     for &name in structs {
         if !declares_struct(user_source, name) {
-            out.push_str(&format!("\n// (no `struct {name}` declared: empty placeholder)\nstruct {name} {{ _unused: vec4<f32> }};\n"));
+            out.push_str(&format!(
+                "\n// (no `struct {name}` declared: empty placeholder)\nstruct {name} {{ _unused: vec4<f32> }};\n"
+            ));
         }
     }
     out
@@ -109,36 +86,134 @@ pub(crate) fn reflect_params(label: &str, source: &str, group: u32) -> Result<Pa
 
 /// Run `build` while capturing wgpu validation errors, returning them as a
 /// [`RenderError::ShaderCompile`] instead of letting wgpu's default handler
-/// panic. Use around `create_shader_module` + `create_render_pipeline`.
-pub(crate) fn capture_errors<T>(
-    device: &wgpu::Device,
-    label: &str,
-    build: impl FnOnce() -> T,
-) -> Result<T, RenderError> {
+/// panic.
+pub(crate) fn capture_errors<T>(device: &wgpu::Device, label: &str, build: impl FnOnce() -> T) -> Result<T, RenderError> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let value = build();
     match pollster::block_on(scope.pop()) {
         None => Ok(value),
-        Some(err) => Err(RenderError::ShaderCompile {
-            label: label.to_owned(),
-            message: err.to_string(),
-        }),
+        Some(err) => Err(RenderError::ShaderCompile { label: label.to_owned(), message: err.to_string() }),
     }
 }
 
-/// Build the pipeline for a mesh-like shader from its composed `source`:
-/// user `vs_main`/`fs_main`, triangle list, depth test, blending per
-/// [`BlendMode`].
-pub(crate) fn mesh_pipeline(
+/// The bind group of `struct Instance` blocks for `kind` (none for the sky).
+pub(crate) fn instance_group(kind: ShaderKind) -> Option<u32> {
+    match kind {
+        ShaderKind::Sky => None,
+        ShaderKind::Mesh | ShaderKind::Sprite => Some(2),
+        ShaderKind::Skinned | ShaderKind::Text => Some(3),
+    }
+}
+
+/// Compile the user's WGSL `source` as a shader of `kind`: glued to the
+/// globals, the material contract and the kind's prelude, its parameter
+/// structs reflected, its module made, and one pipeline built to check
+/// it links (entry points, inputs). Errors are returned, never panicked on.
+pub(crate) fn build_shader(
     ctx: &RenderContext,
-    layout: &wgpu::PipelineLayout,
+    kind: ShaderKind,
+    label: &str,
     source: &str,
-    desc: &ShaderDesc<'_>,
-    vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> Result<ShaderBackend, RenderError> {
+    let composed = match kind {
+        ShaderKind::Sky => compose_with_structs(&[MATERIAL_WGSL, sky::PRELUDE], source, &["Material"]),
+        _ => {
+            let prelude = match kind {
+                ShaderKind::Mesh => static_mesh::PRELUDE,
+                ShaderKind::Skinned => skinned_mesh::PRELUDE,
+                ShaderKind::Sprite => sprite::PRELUDE,
+                _ => text::PRELUDE,
+            };
+            compose_with_structs(&[MATERIAL_WGSL, prelude], source, &["Material", "Instance"])
+        }
+    };
+    let material_layout = Arc::new(reflect_params(label, &composed, crate::context::MATERIAL_GROUP)?);
+    let instance_layout = Arc::new(match instance_group(kind) {
+        Some(group) => reflect_params(label, &composed, group)?,
+        None => ParamLayout::empty(),
+    });
+    let device = &ctx.gpu.device;
+    let module = capture_errors(device, label, || {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(composed.as_str().into()),
+        })
+    })?;
+    let backend = ShaderBackend {
+        kind,
+        label: label.into(),
+        module,
+        material_layout,
+        instance_layout,
+        discards: mentions(source, "discard"),
+    };
+    pipeline(ctx, &backend, BlendMode::Opaque, false)?;
+    Ok(backend)
+}
+
+/// The pipeline drawing `shader` with `blend` (and back faces too, if
+/// `double_sided`; sprites and text always are, the sky ignores both).
+pub(crate) fn pipeline(
+    ctx: &RenderContext,
+    shader: &ShaderBackend,
+    blend: BlendMode,
+    double_sided: bool,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
     let device = &ctx.gpu.device;
+    let layout = ctx.pipeline_layout(shader.kind);
+    let label = &*shader.label;
+    if shader.kind == ShaderKind::Sky {
+        return capture_errors(device, label, || {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader.module,
+                    entry_point: Some("sky_vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[], // positions come from @builtin(vertex_index)
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                // The pass has a depth buffer, so the pipeline must declare
+                // it, but the sky neither tests against nor writes depth:
+                // it is drawn first and everything else lands on top.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: ctx.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader.module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: ctx.color_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
 
-    let blend = match desc.blend {
+    let (buffers, double_sided): (&[Option<wgpu::VertexBufferLayout<'static>>], bool) = match shader.kind {
+        ShaderKind::Mesh => (&static_mesh::VERTEX_BUFFERS, double_sided),
+        ShaderKind::Skinned => (&skinned_mesh::VERTEX_BUFFERS, double_sided),
+        // Fixed sprites can be seen from behind; billboards never need culling.
+        ShaderKind::Sprite => (&sprite::VERTEX_BUFFERS, true),
+        // Glyph quads must be visible from behind too (text spinning in 3D).
+        _ => (&text::VERTEX_BUFFERS, true),
+    };
+    let blend_state = match blend {
         BlendMode::Opaque => wgpu::BlendState::REPLACE,
         BlendMode::Alpha => wgpu::BlendState::ALPHA_BLENDING,
         BlendMode::Additive => {
@@ -150,43 +225,37 @@ pub(crate) fn mesh_pipeline(
             wgpu::BlendState { color: add, alpha: add }
         }
     };
-
-    capture_errors(device, desc.label, || {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(desc.label),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-
+    capture_errors(device, label, || {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(desc.label),
+            label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &module,
+                module: &shader.module,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: vertex_buffers,
+                buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: (!desc.double_sided).then_some(wgpu::Face::Back),
+                cull_mode: (!double_sided).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: ctx.depth_format,
-                depth_write_enabled: Some(desc.blend == BlendMode::Opaque),
+                depth_write_enabled: Some(blend == BlendMode::Opaque),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &module,
+                module: &shader.module,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: ctx.color_format,
-                    blend: Some(blend),
+                    blend: Some(blend_state),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),

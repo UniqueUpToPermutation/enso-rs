@@ -2,11 +2,9 @@
 
 use glam::Mat4;
 
-use crate::{RenderError, Transform};
+use crate::Transform;
 
-/// The asset's front end, by its old name (until step 3 of
-/// render-blocks.md retires the descriptors).
-pub use enso_asset::Skeleton as SkeletonDesc;
+use enso_asset::Skeleton as SkeletonDesc;
 
 /// A validated skeleton with its inverse bind matrices (the asset's front
 /// end and data, together).
@@ -19,13 +17,9 @@ pub(crate) struct Skeleton {
 }
 
 impl Skeleton {
-    pub(crate) fn new(desc: &SkeletonDesc) -> Result<Self, RenderError> {
-        let data = desc.data().map_err(RenderError::InvalidSkeleton)?;
+    pub(crate) fn new(desc: &SkeletonDesc) -> Result<Self, String> {
+        let data = desc.data()?;
         Ok(Self { desc: desc.clone(), inverse_bind: data.inverse_bind })
-    }
-
-    pub(crate) fn joint_count(&self) -> usize {
-        self.desc.joint_count()
     }
 
     /// Append one skinning matrix per joint to `out`:

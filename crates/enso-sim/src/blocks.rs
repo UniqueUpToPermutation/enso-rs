@@ -157,7 +157,7 @@ impl Block for SimWork {
         let globals = io.read(self.globals);
         let mut set = io.write(self.set_globals);
         for (entity, (globals,)) in globals.view().iter() {
-            set.set(entity, RenderSceneGlobals { time, ..*globals });
+            set.set(entity, RenderSceneGlobals { time, ..globals.clone() });
         }
     }
 }

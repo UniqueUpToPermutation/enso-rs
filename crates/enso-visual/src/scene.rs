@@ -12,18 +12,17 @@
 //! The render workstream's database load applies each delta to the render ECS,
 //! so the render ECS mirrors the sim's (with entities of its own).
 //!
-//! The renderer reads the scene through **queries**, one per kind of thing
-//! it draws ([`Scene`]). In the `render` workstream these are the query
-//! pins of its Parallel block, fed by database load; outside one, [`SceneQueries`]
-//! refreshes them by hand.
+//! The passes read the scene through **queries**, one per kind of thing
+//! drawn ([`MeshQuery`], ..): their query pins, fed by database load.
 
 use std::collections::HashMap;
 
-use enso_ecs::{Component, Ecs, DatabaseDelta, Query};
+use enso_asset::{AssetKey, Material, Resource};
+use enso_ecs::{Component, DatabaseDelta, Query};
 use glam::Vec4;
 
 use crate::{
-    Camera, MaterialId, Param, ParamType, Transform,
+    Camera, Param, ParamType, Transform,
     params::{ParamName, ParamValue},
     skinned_mesh::SkinnedDraw,
     sprite::SpriteDraw,
@@ -140,7 +139,7 @@ impl Component for InstanceValues {}
 
 /// What belongs to the whole scene: one entity has it (a scene without one
 /// draws with the defaults).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderSceneGlobals {
     /// Simulation time, in seconds (`globals.time` in shaders).
     pub time: f64,
@@ -148,9 +147,9 @@ pub struct RenderSceneGlobals {
     /// Linear RGBA, visible wherever nothing is drawn. Unused while a sky
     /// covers the screen.
     pub clear_color: Vec4,
-    /// A material of a sky shader ([`SkyShaderId`](crate::SkyShaderId)),
-    /// drawn behind everything.
-    pub sky: Option<MaterialId>,
+    /// A material whose shader is of kind `sky`, drawn behind everything
+    /// (once it has a backend).
+    pub sky: Option<Resource<Material>>,
 }
 
 impl Default for RenderSceneGlobals {
@@ -164,7 +163,7 @@ impl Component for RenderSceneGlobals {}
 /// Values set for materials' `struct Material` fields, by name (the rest
 /// use the materials' defaults). On the entity with [`RenderSceneGlobals`].
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct MaterialValues(pub(crate) HashMap<(MaterialId, ParamName), ParamValue>);
+pub struct MaterialValues(pub(crate) HashMap<(AssetKey, ParamName), ParamValue>);
 
 impl MaterialValues {
     pub fn new() -> Self {
@@ -172,14 +171,14 @@ impl MaterialValues {
     }
 
     /// Set a field of `material`'s `struct Material`, until changed again.
-    pub fn set<T: ParamType>(&mut self, material: MaterialId, param: Param<T>, value: T) {
+    pub fn set<T: ParamType>(&mut self, material: &Resource<Material>, param: Param<T>, value: T) {
         let (name, value) = param.value(value);
-        self.0.insert((material, name), value);
+        self.0.insert((material.key(), name), value);
     }
 
     /// Back to the material's default.
-    pub fn reset<T: ParamType>(&mut self, material: MaterialId, param: Param<T>) {
-        self.0.remove(&(material, param.name));
+    pub fn reset<T: ParamType>(&mut self, material: &Resource<Material>, param: Param<T>) {
+        self.0.remove(&(material.key(), param.name));
     }
 
     pub fn len(&self) -> usize {
@@ -227,53 +226,3 @@ pub type SkinnedQuery = Query<(SkinnedDraw, Option<Transform>, Option<Pose>, Opt
 pub type SpriteQuery = Query<(SpriteDraw, Option<Transform>, Option<InstanceValues>)>;
 /// Texts (those that have a string).
 pub type TextQuery = Query<(TextDraw, TextString, Option<Transform>, Option<InstanceValues>)>;
-
-/// What [`Renderer::render`](crate::Renderer::render) draws: the scene,
-/// through one query per kind of thing.
-#[derive(Clone, Copy)]
-pub struct Scene<'a> {
-    pub globals: &'a GlobalsQuery,
-    pub meshes: &'a MeshQuery,
-    pub skinned: &'a SkinnedQuery,
-    pub sprites: &'a SpriteQuery,
-    pub texts: &'a TextQuery,
-}
-
-impl Scene<'_> {
-    /// The scene-wide values (defaults if the queries aren't fed).
-    pub fn globals(&self) -> RenderSceneGlobals {
-        self.globals.view().iter().next().map_or_else(RenderSceneGlobals::default, |(_, (globals, _))| *globals)
-    }
-}
-
-/// A [`Scene`]'s queries, owned and refreshed by hand: for drawing a
-/// scene outside a workstream (examples, tests).
-#[derive(Default)]
-pub struct SceneQueries {
-    pub globals: GlobalsQuery,
-    pub meshes: MeshQuery,
-    pub skinned: SkinnedQuery,
-    pub sprites: SpriteQuery,
-    pub texts: TextQuery,
-}
-
-impl SceneQueries {
-    /// Read the scene in `ecs` as it is now (after the deltas applied so far).
-    pub fn refresh(&mut self, ecs: &Ecs) {
-        self.globals.refresh_from(ecs);
-        self.meshes.refresh_from(ecs);
-        self.skinned.refresh_from(ecs);
-        self.sprites.refresh_from(ecs);
-        self.texts.refresh_from(ecs);
-    }
-
-    pub fn scene(&self) -> Scene<'_> {
-        Scene {
-            globals: &self.globals,
-            meshes: &self.meshes,
-            skinned: &self.skinned,
-            sprites: &self.sprites,
-            texts: &self.texts,
-        }
-    }
-}

@@ -12,7 +12,10 @@ ALSA/PipeWire). Nothing in the engine is OS-specific; keep it that way.
 
 ## The interface (what users see)
 
-| enso-visual | enso-audio |
+Modelled on enso-visual's old `Renderer` trait (retired 2026-12-03:
+the renderer is blocks now, render-blocks.md).
+
+| enso-visual (before blocks) | enso-audio |
 |---|---|
 | `Renderer` trait / `WgpuRenderer` | `AudioEngine` trait / `BlockAudioEngine` |
 | `create_mesh`, `create_material`… → `Copy` IDs | `create_node(&NodeDesc)` / `update_node` / `destroy_node` → `NodeId` |

@@ -6,10 +6,9 @@
 //! distance into coverage, so text stays crisp at any size and angle, and
 //! outlines, glows and weights are shader maths.
 //!
-//! * A font's atlas ([`FontAtlas`]) is built ahead of time by
+//! * A font ([`enso_asset::Font`]) is an atlas built ahead of time by
 //!   `enso-content` (its font importer, or `enso_content::font::build_atlas`);
-//!   [`FontDesc`] → [`Renderer::create_font`](crate::Renderer::create_font)
-//!   uploads it.
+//!   [`GpuBridge`](crate::GpuBridge) uploads it when it loads.
 //! * Text shaders are written against [`PRELUDE`]; materials and named
 //!   parameters work as for meshes.
 //! * An object's text is a [`TextDraw`] (how it looks,
@@ -20,32 +19,19 @@
 //! kerning or complex-script shaping (yet).
 
 mod font;
-mod renderer;
+mod pass;
 
+use enso_asset::{Font, Material, Resource};
 use glam::Vec4;
 
 pub use enso_core::{FontAtlas, Glyph};
 pub(crate) use font::FontLayout;
-pub(crate) use renderer::TextRenderer;
-
-use crate::{FontId, MaterialId};
+pub(crate) use pass::VERTEX_BUFFERS;
+pub use pass::TextPass;
 
 /// The WGSL contract prepended to every text shader (after the globals and
 /// material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
-
-/// A font to upload: its (prebuilt) MSDF atlas.
-#[derive(Debug, Clone, Copy)]
-pub struct FontDesc<'a> {
-    pub label: &'a str,
-    pub atlas: &'a FontAtlas,
-}
-
-impl<'a> FontDesc<'a> {
-    pub fn new(label: &'a str, atlas: &'a FontAtlas) -> Self {
-        Self { label, atlas }
-    }
-}
 
 /// Horizontal alignment of each line around the text's origin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,12 +46,13 @@ pub enum TextAlign {
 /// its [`TextString`](crate::TextString).
 /// The object's transform places it: the origin is the first line's
 /// baseline, at the alignment point; text runs along +X with +Y up. Its
-/// glyphs reach the shader as `GlyphIn` (see [`PRELUDE`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// glyphs reach the shader as `GlyphIn` (see [`PRELUDE`]). Drawn once its
+/// font and material have backends.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextDraw {
-    pub font: FontId,
-    /// Must use a text shader ([`TextShaderId`](crate::TextShaderId)).
-    pub material: MaterialId,
+    pub font: Resource<Font>,
+    /// Its shader must be of kind `text`.
+    pub material: Resource<Material>,
     pub color: Vec4,
     /// Height of one em, in world units.
     pub size: f32,
@@ -73,7 +60,7 @@ pub struct TextDraw {
 }
 
 impl TextDraw {
-    pub fn new(font: FontId, material: MaterialId) -> Self {
+    pub fn new(font: Resource<Font>, material: Resource<Material>) -> Self {
         Self { font, material, color: Vec4::ONE, size: 1.0, align: TextAlign::Left }
     }
     pub fn with_color(mut self, color: Vec4) -> Self {

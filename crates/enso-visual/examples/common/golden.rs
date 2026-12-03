@@ -5,12 +5,12 @@
 //! `<example>.actual.png` and `<example>.diff.png` next to the golden and
 //! fails, pointing at `cargo xtask golden` to review and accept.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use enso_visual::{Gpu, OffscreenTarget, WgpuRenderer, wgpu};
+use enso_visual::{Gpu, OffscreenTarget, Target, wgpu};
 use image::{Rgba, RgbaImage};
 
-use super::{Example, GOLDEN_FPS, ShaderWatcher, Simulation};
+use super::{Example, GOLDEN_FPS, Simulation};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -85,21 +85,19 @@ fn render_headless<E: Example>() -> RgbaImage {
     let gpu = Gpu::new_blocking(Gpu::create_instance(), None)
         .expect("golden-image tests need a GPU adapter, and none was found");
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = WgpuRenderer::new(gpu.clone(), format);
+    let offscreen = Arc::new(OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format));
+    let mut sim = Simulation::<E>::new(Target::offscreen(gpu.clone(), offscreen.clone()));
 
-    let mut shaders = ShaderWatcher::default();
-
-    // Frames at a steady rate, as a window would see them, up to GOLDEN_TIME,
-    // each frame's delta applied in turn. Multiplying (rather than summing
-    // frame lengths) keeps time exact.
-    let mut sim = Simulation::<E>::new(&mut renderer, &mut shaders);
+    // Frames at a steady rate, as a window would see them, up to
+    // GOLDEN_TIME, each frame's delta mailed in turn; then one frame drawn,
+    // with all of them applied. Multiplying (rather than summing frame
+    // lengths) keeps time exact.
     let frames = (E::GOLDEN_TIME * GOLDEN_FPS).round() as u64;
     for frame in 0..=frames {
         sim.step(frame as f64 / GOLDEN_FPS);
     }
+    sim.draw();
 
-    let offscreen = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format);
-    sim.render(&mut renderer, offscreen.target());
     let pixels = offscreen.read_pixels(&gpu).expect("failed to read back the rendered image");
     RgbaImage::from_raw(WIDTH, HEIGHT, pixels).expect("pixel buffer has the wrong size")
 }

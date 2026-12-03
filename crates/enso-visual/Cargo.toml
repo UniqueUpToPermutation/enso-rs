@@ -1,6 +1,6 @@
 [package]
 name = "enso-visual"
-description = "GPU renderer for enso: shared resources plus pluggable subrenderers."
+description = "GPU renderer for enso, as blocks: a GPU bridge for assets, one pass per kind, and a compositor."
 edition.workspace = true
 version.workspace = true
 license.workspace = true

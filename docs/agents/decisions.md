@@ -729,6 +729,29 @@ flag.)
   (`Engine::set_heavy_thread`, like `set_icon`; only audio does, for the
   sound card's callback). At least 1.
 
+**2026-12-03: the renderer is blocks** (owner: render-blocks.md V1, V4;
+"Go." for step 3).
+- `Target` → `GpuBridge` in Begin (after `AwaitDeltas`); `Frame`, a pass
+  per kind and `Compose` in Parallel, linked by tags; backends in the
+  render ECS's asset section, by `AssetKey`. Each pass records a render
+  bundle; `Compose` plays them back in one render pass.
+- **Retired:** the `Renderer` trait, `WgpuRenderer`, typed IDs,
+  `create_*`/`update_*`/`destroy_*`, `MaterialDesc`, `TextureDesc`,
+  `FontDesc`, `ShaderDesc`, `SceneQueries`/`Scene`, and their fake
+  (`tests/renderer_trait.rs`). AGENTS.md's "Renderer is a trait" and
+  "Subrenderers are private" rules are replaced by "The renderer is
+  blocks".
+- **Blend is the material's** (a pipeline per shader, blend and
+  culling, cached by the bridge), not the shader's.
+- **Parameter handles are unchecked by default** (`Param::new`):
+  checking needs the shader's backend, which lives on the render side
+  (`Param::checked`). Unknown names were already ignored at runtime.
+- **Unresolved tags:** a render workstream without content leaves the
+  bridge's inboxes unresolved, and one without some passes leaves
+  `Compose`'s requests unresolved: warnings, by design.
+- The examples' golden images pass unchanged: the blocks draw what the
+  trait drew.
+
 ## Open proposals (not decided)
 
 - Inspection: live values in the graph (knob settings, `Latest` outbox

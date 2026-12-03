@@ -1,41 +1,38 @@
 //! Static meshes: indexed triangle geometry drawn with per-instance
-//! transforms and user-written shaders.
+//! transforms and user-written shaders (kind `mesh`).
 //!
-//! This module holds the *public contract* of the static mesh subrenderer:
-//! the data you create resources from, and the scene component
-//! ([`MeshDraw`]). The subrenderer itself is private.
-//! Shaders ([`ShaderDesc`](crate::ShaderDesc)) and materials
-//! ([`MaterialDesc`](crate::MaterialDesc)) are shared with skinned meshes.
-//!
-//! The shader side of the contract is [`PRELUDE`] (`prelude.wgsl`).
+//! The scene component is [`MeshDraw`] (a [`Mesh`] asset, a material whose
+//! shader is of kind `mesh`, a colour); [`MeshPass`] draws them. The shader
+//! side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
-mod renderer;
+mod pass;
 
+use enso_asset::{Material, Mesh, Resource};
 use glam::Vec4;
 
 pub use enso_asset::mesh::{MeshData, Vertex};
-pub(crate) use renderer::StaticMeshRenderer;
+pub use pass::MeshPass;
+pub(crate) use pass::VERTEX_BUFFERS;
 
-use crate::{MaterialId, MeshId};
-
-/// The WGSL contract prepended to every static mesh shader (after the
-/// globals and material declarations).
+/// The WGSL contract prepended to every `mesh` shader (after the globals
+/// and material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
 /// An object's static mesh (a component of the scene), drawn where its
 /// [`Transform`](crate::Transform) puts it. Its fields reach the shader as
 /// `InstanceIn` (see [`PRELUDE`]); its shader's `struct Instance` values
-/// are the object's [`InstanceValues`](crate::InstanceValues).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// are the object's [`InstanceValues`](crate::InstanceValues). Not drawn
+/// until its mesh and material have backends.
+#[derive(Debug, Clone, PartialEq)]
 pub struct MeshDraw {
-    pub mesh: MeshId,
-    /// Must use a mesh shader ([`MeshShaderId`](crate::MeshShaderId)).
-    pub material: MaterialId,
+    pub mesh: Resource<Mesh>,
+    /// Its shader must be of kind `mesh`.
+    pub material: Resource<Material>,
     pub color: Vec4,
 }
 
 impl MeshDraw {
-    pub fn new(mesh: MeshId, material: MaterialId) -> Self {
+    pub fn new(mesh: Resource<Mesh>, material: Resource<Material>) -> Self {
         Self { mesh, material, color: Vec4::ONE }
     }
     pub fn with_color(mut self, color: Vec4) -> Self {

@@ -5,12 +5,14 @@
 //! includes it with `mod common;`.
 //!
 //! An example implements [`Example`] and gets, for free:
-//! * a window that simulates and renders once per frame ([`run`]): the
-//!   example keeps its scene in a sim ECS world, as a sim workstream
-//!   would; each frame, what changed in it ([`RenderDelta`]) is applied to
-//!   a second ECS (the render ECS), which is then drawn through its queries;
-//!   **Esc** quits;
-//! * shader hot reload via [`Setup::mesh_shader`];
+//! * the renderer's blocks, in a render workstream stepped once per frame
+//!   ([`run`]): the example keeps its scene in a sim ECS world, as a sim
+//!   workstream would; each frame, what changed in it ([`RenderDelta`]) is
+//!   mailed to the render workstream, which draws it; **Esc** quits;
+//! * its assets made and mailed to the renderer's `GpuBridge`, as content
+//!   would ([`Setup::shader`], [`Setup::texture`], ...), and released
+//!   when dropped;
+//! * shader hot reload: a saved shader is mailed again;
 //! * a headless golden-image test ([`assert_golden`], test builds only).
 
 // Each example uses a different subset of this module; don't warn about the rest.
@@ -22,15 +24,21 @@ mod window;
 
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
+use enso_block::{Engine, MailSender, Workstream};
 use enso_ecs::{Component, Ecs, Entity, World};
 use enso_visual::{
-    BlendMode, MaterialValues, MeshShaderId, RenderDelta, RenderError, RenderTarget, Renderer, RenderSceneGlobals,
-    SceneQueries, ShaderDesc, SkinnedShaderId, SkyShaderId, SpriteShaderId, TextShaderId, WgpuRenderer,
+    MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Target,
+    enso_asset::{
+        Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, ShaderData,
+        Skeleton, Texture, TextureData, TextureFormat, import::ShaderImporter, mesh::MeshGeometry,
+    },
     glam::Vec4,
-    sky::SkyShaderDesc,
+    runtime::{FRAME_DELTA, RenderRoot},
+    text::FontAtlas,
 };
 
 #[cfg(test)]
@@ -47,8 +55,8 @@ pub trait Example: 'static {
     /// simulates frames at a steady [`GOLDEN_FPS`] up to it.
     const GOLDEN_TIME: f64 = 1.0;
 
-    /// Create GPU resources, and put in [`Setup::sim`] what the scene
-    /// starts with. Called once, after the GPU exists.
+    /// Make the assets, and put in [`Setup::sim`] what the scene starts
+    /// with. Called once.
     fn init(setup: &mut Setup<'_>) -> Self;
 
     /// Change the scene for `time` (seconds). Called once per frame. Only
@@ -58,10 +66,9 @@ pub trait Example: 'static {
 
 /// Handed to [`Example::init`].
 pub struct Setup<'a> {
-    pub renderer: &'a mut WgpuRenderer,
     /// The scene, to fill.
     pub sim: Sim<'a>,
-    shaders: &'a mut ShaderWatcher,
+    assets: &'a mut Assets,
 }
 
 /// The example's scene: its sim ECS world (changed directly: no sim
@@ -104,66 +111,171 @@ impl Sim<'_> {
 }
 
 impl Setup<'_> {
-    /// Load `examples/shaders/<file>` as a static mesh shader. In the window
-    /// it is recompiled whenever the file is saved; a broken edit logs the
-    /// error and keeps the previous version running.
-    pub fn mesh_shader(&mut self, file: &str, blend: BlendMode) -> MeshShaderId {
-        let source = ShaderWatcher::read(file);
-        let id = self
-            .renderer
-            .create_mesh_shader(&ShaderDesc::new(file, &source).blend(blend))
-            .unwrap_or_else(|err| panic!("initial shader must compile: {err}"));
-        self.shaders.watch(file, ShaderKind::Mesh { id, blend });
-        id
+    /// Load `examples/shaders/<file>`; its kind is in `<file>.toml`. In the
+    /// window it is mailed again whenever the file is saved; a broken edit
+    /// logs the error and keeps the previous version running.
+    pub fn shader(&mut self, file: &str) -> Resource<Shader> {
+        let shader = self.assets.registry.load(&self.assets.shaders, file);
+        if let Some(err) = shader.error() {
+            panic!("{file}: {err}");
+        }
+        self.assets.watched.push(WatchedShader::new(shader.clone()));
+        shader
     }
 
-    /// Load `examples/shaders/<file>` as a skinned mesh shader, with the
-    /// same hot reload behaviour as [`mesh_shader`](Self::mesh_shader).
-    pub fn skinned_shader(&mut self, file: &str, blend: BlendMode) -> SkinnedShaderId {
-        let source = ShaderWatcher::read(file);
-        let id = self
-            .renderer
-            .create_skinned_shader(&ShaderDesc::new(file, &source).blend(blend))
-            .unwrap_or_else(|err| panic!("initial shader must compile: {err}"));
-        self.shaders.watch(file, ShaderKind::Skinned { id, blend });
-        id
+    /// An sRGB RGBA8 texture of `pixels` (rows top-down), made in code.
+    pub fn texture(&mut self, name: &str, width: u32, height: u32, pixels: Vec<u8>) -> Resource<Texture> {
+        let texture = Texture::d2(TextureFormat::Rgba8UnormSrgb, width, height, 1);
+        let path = format!("gen:{name}");
+        self.assets.registry.insert(&self.assets.textures, &path, texture, TextureData { levels: vec![pixels] })
     }
 
-    /// Load `examples/shaders/<file>` as a sprite shader, with the same hot
-    /// reload behaviour as [`mesh_shader`](Self::mesh_shader).
-    pub fn sprite_shader(&mut self, file: &str, blend: BlendMode) -> SpriteShaderId {
-        let source = ShaderWatcher::read(file);
-        let id = self
-            .renderer
-            .create_sprite_shader(&ShaderDesc::new(file, &source).blend(blend))
-            .unwrap_or_else(|err| panic!("initial shader must compile: {err}"));
-        self.shaders.watch(file, ShaderKind::Sprite { id, blend });
-        id
+    pub fn material(&mut self, name: &str, material: Material) -> Resource<Material> {
+        material.insert(&self.assets.registry, &self.assets.materials, &format!("gen:{name}"))
     }
 
-    /// Load `examples/shaders/<file>` as a text shader, with the same hot
-    /// reload behaviour as [`mesh_shader`](Self::mesh_shader).
-    pub fn text_shader(&mut self, file: &str, blend: BlendMode) -> TextShaderId {
-        let source = ShaderWatcher::read(file);
-        let id = self
-            .renderer
-            .create_text_shader(&ShaderDesc::new(file, &source).blend(blend))
-            .unwrap_or_else(|err| panic!("initial shader must compile: {err}"));
-        self.shaders.watch(file, ShaderKind::Text { id, blend });
-        id
+    pub fn mesh(&mut self, name: &str, geometry: impl Into<MeshGeometry>) -> Resource<Mesh> {
+        Mesh::insert(&self.assets.registry, &self.assets.meshes, &format!("gen:{name}"), geometry)
     }
 
-    /// Load `examples/shaders/<file>` as a sky shader, with the same hot
-    /// reload behaviour as [`mesh_shader`](Self::mesh_shader).
-    pub fn sky_shader(&mut self, file: &str) -> SkyShaderId {
-        let source = ShaderWatcher::read(file);
-        let id = self
-            .renderer
-            .create_sky_shader(&SkyShaderDesc::new(file, &source))
-            .unwrap_or_else(|err| panic!("initial shader must compile: {err}"));
-        self.shaders.watch(file, ShaderKind::Sky { id });
-        id
+    pub fn skeleton(&mut self, name: &str, skeleton: Skeleton) -> Resource<Skeleton> {
+        skeleton.insert(&self.assets.registry, &self.assets.skeletons, &format!("gen:{name}")).unwrap()
     }
+
+    pub fn font(&mut self, name: &str, atlas: FontAtlas) -> Resource<Font> {
+        let (font, data) = Font::split(atlas);
+        self.assets.registry.insert(&self.assets.fonts, &format!("gen:{name}"), font, data)
+    }
+}
+
+// ---- assets, mailed to the renderer ----------------------------------------------
+
+/// What content would do in an engine: assets loaded (shaders, from
+/// `examples/shaders/`) or made in code, their `Loaded` mailed to the
+/// bridge at once, and their `Release` once dropped.
+struct Assets {
+    registry: Registry,
+    shaders: ContentPort<Shader>,
+    textures: ContentPort<Texture>,
+    fonts: ContentPort<Font>,
+    meshes: ContentPort<Mesh>,
+    skeletons: ContentPort<Skeleton>,
+    materials: ContentPort<Material>,
+    /// For hot reload.
+    shader_mail: MailSender<Loaded<Shader>>,
+    releases: Releases,
+    watched: Vec<WatchedShader>,
+    last_check: Option<Instant>,
+}
+
+struct Releases {
+    textures: MailSender<Release<Texture>>,
+    fonts: MailSender<Release<Font>>,
+    shaders: MailSender<Release<Shader>>,
+    meshes: MailSender<Release<Mesh>>,
+    skeletons: MailSender<Release<Skeleton>>,
+    materials: MailSender<Release<Material>>,
+}
+
+/// A port of kind `T` whose `Loaded`s go straight into `mail`.
+fn mailing<T: Asset>(mail: MailSender<Loaded<T>>) -> impl Fn(Loaded<T>) + Send + Sync + 'static {
+    move |loaded| mail.send(loaded)
+}
+
+impl Assets {
+    /// Mailing to the bridge of the render workstream in `engine`.
+    fn new(engine: &Engine, render: enso_block::WorkstreamId) -> Self {
+        let root = engine.root::<RenderRoot>(render).unwrap();
+        let begin = engine.get(root.begin).unwrap();
+        let bridge = engine.get(begin.bridge).unwrap();
+        let shader_mail = engine.sender(bridge.shaders).unwrap();
+        Self {
+            registry: Registry::new(),
+            shaders: ContentPort::direct::<ShaderImporter>(&shaders_dir(), mailing(shader_mail.clone())),
+            textures: ContentPort::made_in_code(mailing(engine.sender(bridge.textures).unwrap())),
+            fonts: ContentPort::made_in_code(mailing(engine.sender(bridge.fonts).unwrap())),
+            meshes: ContentPort::made_in_code(mailing(engine.sender(bridge.meshes).unwrap())),
+            skeletons: ContentPort::made_in_code(mailing(engine.sender(bridge.skeletons).unwrap())),
+            materials: ContentPort::made_in_code(mailing(engine.sender(bridge.materials).unwrap())),
+            shader_mail,
+            releases: Releases {
+                textures: engine.sender(bridge.texture_releases).unwrap(),
+                fonts: engine.sender(bridge.font_releases).unwrap(),
+                shaders: engine.sender(bridge.shader_releases).unwrap(),
+                meshes: engine.sender(bridge.mesh_releases).unwrap(),
+                skeletons: engine.sender(bridge.skeleton_releases).unwrap(),
+                materials: engine.sender(bridge.material_releases).unwrap(),
+            },
+            watched: Vec::new(),
+            last_check: None,
+        }
+    }
+
+    /// Announce what was dropped since the last call.
+    fn release_dropped(&self) {
+        fn mail<T: Asset>(registry: &Registry, sender: &MailSender<Release<T>>) {
+            for release in registry.take_released::<T>() {
+                sender.send(release);
+            }
+        }
+        let (r, s) = (&self.registry, &self.releases);
+        mail(r, &s.materials);
+        mail(r, &s.textures);
+        mail(r, &s.fonts);
+        mail(r, &s.shaders);
+        mail(r, &s.meshes);
+        mail(r, &s.skeletons);
+    }
+
+    /// Check (at most 4 times a second) for edited shader files, and mail
+    /// each again: the bridge rebuilds it, and the materials using it.
+    fn reload_changed(&mut self) {
+        if self.last_check.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.last_check = Some(Instant::now());
+        for watched in &mut self.watched {
+            let path = shaders_dir().join(watched.shader.path());
+            let modified = modified_time(&path);
+            if modified == watched.modified {
+                continue;
+            }
+            watched.modified = modified;
+            let label = watched.shader.path();
+            match std::fs::read_to_string(&path) {
+                Ok(source) => {
+                    let front = *watched.shader.get().expect("loaded at setup");
+                    self.shader_mail.send(Loaded {
+                        key: watched.shader.key(),
+                        path: label.into(),
+                        result: Ok(Contents { front: Arc::new(front), data: Arc::new(ShaderData { source }) }),
+                    });
+                    log::info!("reloading {label}");
+                }
+                Err(err) => log::error!("{label}: {err}"),
+            }
+        }
+    }
+}
+
+struct WatchedShader {
+    shader: Resource<Shader>,
+    modified: Option<SystemTime>,
+}
+
+impl WatchedShader {
+    fn new(shader: Resource<Shader>) -> Self {
+        let modified = modified_time(&shaders_dir().join(shader.path()));
+        Self { shader, modified }
+    }
+}
+
+fn shaders_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shaders")
+}
+
+fn modified_time(path: &PathBuf) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 // ---- one sim step per frame (shared by window and golden test) ------------
@@ -171,146 +283,63 @@ impl Setup<'_> {
 /// Frames per second the golden-image test simulates at.
 pub const GOLDEN_FPS: f64 = 60.0;
 
-/// An example, its scene (the sim ECS) and the render ECS that mirrors it
-/// through deltas (as the render workstream does, but driven by hand).
+/// An example, its scene (the sim ECS), and a render workstream drawing
+/// what the sim's deltas describe (as in an engine, but stepped by hand).
 struct Simulation<E> {
     example: E,
     sim: Ecs,
     /// The sim's entity with `RenderSceneGlobals` and `MaterialValues`.
     scene: Entity,
-    delta: RenderDelta,
-    render: Ecs,
-    queries: SceneQueries,
+    engine: Engine,
+    frames: MailSender<RenderDelta>,
+    assets: Assets,
 }
 
 impl<E: Example> Simulation<E> {
-    /// The example, set up by `init`.
-    fn new(renderer: &mut WgpuRenderer, shaders: &mut ShaderWatcher) -> Self {
+    /// The example, set up by `init`, drawing into `target`.
+    fn new(target: Target) -> Self {
+        let mut engine = Engine::new();
+        let root = enso_visual::runtime::root(&Ecs::new(), target, Passes::ALL);
+        let render = engine.add("render", Workstream::build(root).expect("the render workstream builds"));
+        let frames = engine.sender_tag(FRAME_DELTA).unwrap();
+        let mut assets = Assets::new(&engine, render);
+
         let sim = Ecs::new();
         let (example, scene) = {
             let mut world = sim.world_mut();
             let scene = world.spawn();
             world.insert(scene, RenderSceneGlobals::default());
             world.insert(scene, MaterialValues::default());
-            let setup = &mut Setup { renderer, sim: Sim { world: &mut world, scene }, shaders };
+            let setup = &mut Setup { sim: Sim { world: &mut world, scene }, assets: &mut assets };
             (E::init(setup), scene)
         };
-        Self { example, sim, scene, delta: RenderDelta::default(), render: Ecs::new(), queries: SceneQueries::default() }
+        Self { example, sim, scene, engine, frames, assets }
     }
 
     /// Step to `time` (seconds): the example changes its scene, and what
-    /// changed goes to the render ECS (a sim's database store and the render
-    /// workstream's database load do this in an engine). The first delta holds
-    /// the whole scene. The delta is reused, so it doesn't allocate.
+    /// changed is mailed to the render workstream (a sim's database store
+    /// does this in an engine). The first delta holds the whole scene.
     fn step(&mut self, time: f64) {
         let mut world = self.sim.world_mut();
         let mut sim = Sim { world: &mut world, scene: self.scene };
         self.example.simulate(time, &mut sim);
         sim.globals().time = time;
-        world.collect(&mut self.delta);
-        self.render.world_mut().apply_delta(&mut self.delta);
+        let mut delta = RenderDelta::default();
+        world.collect(&mut delta);
+        self.frames.send(delta);
+        self.assets.release_dropped();
     }
 
-    /// Draw the scene as the deltas so far left it.
-    fn render(&mut self, renderer: &mut WgpuRenderer, target: RenderTarget<'_>) {
-        self.queries.refresh(&self.render);
-        renderer.render(target, &self.queries.scene());
+    /// Draw the scene as the deltas so far left it: one step of the render
+    /// workstream (every delta mailed since the last one is applied).
+    fn draw(&mut self) {
+        self.engine.step_all();
     }
-}
-
-// ---- shader hot reload ------------------------------------------------------------
-
-#[derive(Default)]
-struct ShaderWatcher {
-    shaders: Vec<WatchedShader>,
-    last_check: Option<Instant>,
-}
-
-struct WatchedShader {
-    kind: ShaderKind,
-    path: PathBuf,
-    modified: Option<SystemTime>,
-}
-
-/// Which renderer entry point recompiles this shader.
-enum ShaderKind {
-    Mesh { id: MeshShaderId, blend: BlendMode },
-    Skinned { id: SkinnedShaderId, blend: BlendMode },
-    Sky { id: SkyShaderId },
-    Text { id: TextShaderId, blend: BlendMode },
-    Sprite { id: SpriteShaderId, blend: BlendMode },
-}
-
-impl ShaderKind {
-    /// Written against the `Renderer` trait: it works with any implementation.
-    fn update(&self, renderer: &mut impl Renderer, label: &str, source: &str) -> Result<(), RenderError> {
-        match *self {
-            Self::Mesh { id, blend } => renderer.update_mesh_shader(id, &ShaderDesc::new(label, source).blend(blend)),
-            Self::Skinned { id, blend } => {
-                renderer.update_skinned_shader(id, &ShaderDesc::new(label, source).blend(blend))
-            }
-            Self::Sky { id } => renderer.update_sky_shader(id, &SkyShaderDesc::new(label, source)),
-            Self::Text { id, blend } => renderer.update_text_shader(id, &ShaderDesc::new(label, source).blend(blend)),
-            Self::Sprite { id, blend } => {
-                renderer.update_sprite_shader(id, &ShaderDesc::new(label, source).blend(blend))
-            }
-        }
-    }
-}
-
-impl ShaderWatcher {
-    fn path(file: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shaders").join(file)
-    }
-
-    /// Read `examples/shaders/<file>`, panicking if it's missing (setup only).
-    fn read(file: &str) -> String {
-        let path = Self::path(file);
-        std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
-    }
-
-    fn watch(&mut self, file: &str, kind: ShaderKind) {
-        let path = Self::path(file);
-        self.shaders.push(WatchedShader { kind, modified: modified_time(&path), path });
-    }
-
-    /// Check (at most 4 times a second) for edited shader files.
-    fn reload_changed(&mut self, renderer: &mut impl Renderer) {
-        if self.last_check.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
-            return;
-        }
-        self.last_check = Some(Instant::now());
-
-        for shader in &mut self.shaders {
-            let modified = modified_time(&shader.path);
-            if modified == shader.modified {
-                continue;
-            }
-            shader.modified = modified;
-
-            let label = shader.path.file_name().unwrap().to_string_lossy();
-            let source = match std::fs::read_to_string(&shader.path) {
-                Ok(source) => source,
-                Err(err) => {
-                    log::error!("{label}: {err}");
-                    continue;
-                }
-            };
-            match shader.kind.update(renderer, &label, &source) {
-                Ok(()) => log::info!("reloaded {label}"),
-                Err(err) => log::error!("{err}\n(keeping the previous shader)"),
-            }
-        }
-    }
-}
-
-fn modified_time(path: &PathBuf) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 // ---- small helpers for scenes ---------------------------------------------------
 
-/// RGBA pixels of a procedural checkerboard (image loading will live in enso-io).
+/// RGBA pixels of a procedural checkerboard.
 pub fn checkerboard(size: u32, cells: u32) -> Vec<u8> {
     let cell = size / cells;
     (0..size * size)

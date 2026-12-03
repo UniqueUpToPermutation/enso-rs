@@ -1,18 +1,20 @@
-//! The interactive window: winit + surface + one sim step and one render
-//! per frame.
+//! The interactive window: winit, and one sim step and one render
+//! workstream step per frame.
 
 use std::{sync::Arc, time::Instant};
 
-use enso_visual::{Gpu, RenderTarget, WgpuRenderer, wgpu};
+use enso_engine::window::NativeWindow;
+use enso_visual::{SURFACE, Target, WindowSurface};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, NamedKey},
+    raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle},
     window::{Window, WindowId},
 };
 
-use super::{Example, ShaderWatcher, Simulation};
+use super::{Example, Simulation};
 
 /// Open a window and run `E` until it is closed.
 pub fn run<E: Example>() {
@@ -25,16 +27,35 @@ pub fn run<E: Example>() {
     event_loop.run_app(&mut app).expect("event loop failed");
 }
 
+/// The window as the render blocks see it. Everything runs on this
+/// thread here, so its size is asked of winit directly.
+struct ExampleWindow(Window);
+
+impl HasWindowHandle for ExampleWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl HasDisplayHandle for ExampleWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.0.display_handle()
+    }
+}
+
+impl NativeWindow for ExampleWindow {
+    fn size(&self) -> (u32, u32) {
+        let size = self.0.inner_size();
+        (size.width, size.height)
+    }
+}
+
 struct App<E> {
     state: Option<State<E>>,
 }
 
 struct State<E> {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    renderer: WgpuRenderer,
-    shaders: ShaderWatcher,
+    window: Arc<ExampleWindow>,
     sim: Simulation<E>,
     /// Simulation time, seconds: the wall clock, minus stalls.
     time: f64,
@@ -53,7 +74,6 @@ impl<E: Example> ApplicationHandler for App<E> {
         let Some(state) = self.state.as_mut() else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => state.resize(size.width, size.height),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
@@ -61,8 +81,9 @@ impl<E: Example> ApplicationHandler for App<E> {
             }
             WindowEvent::RedrawRequested => {
                 state.frame();
-                state.window.request_redraw(); // render continuously
+                state.window.0.request_redraw(); // render continuously
             }
+            // Resizes: the Target block follows the window's size.
             _ => {}
         }
     }
@@ -70,51 +91,16 @@ impl<E: Example> ApplicationHandler for App<E> {
 
 impl<E: Example> State<E> {
     fn new(event_loop: &ActiveEventLoop) -> Self {
-        let window = Arc::new(
-            event_loop
-                .create_window(Window::default_attributes())
-                .expect("failed to create window"),
-        );
+        let window = event_loop.create_window(Window::default_attributes()).expect("failed to create window");
+        window.set_title(&format!("enso · {}", E::TITLE));
+        let window = Arc::new(ExampleWindow(window));
+        let surface = WindowSurface::open(window.clone(), true).expect("failed to open the GPU");
 
-        let instance = Gpu::create_instance();
-        let surface = instance.create_surface(window.clone()).expect("failed to create surface");
-        let gpu = Gpu::new_blocking(instance, Some(&surface)).expect("failed to open GPU");
-
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .expect("surface not supported by adapter");
-        // Prefer an sRGB format so colours are gamma-correct.
-        let caps = surface.get_capabilities(&gpu.adapter);
-        if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
-            config.format = srgb;
-        }
-        surface.configure(&gpu.device, &config);
-
-        let mut renderer = WgpuRenderer::new(gpu, config.format);
-        let mut shaders = ShaderWatcher::default();
-        let sim = Simulation::new(&mut renderer, &mut shaders);
-
-        let state = Self {
-            window,
-            surface,
-            config,
-            renderer,
-            shaders,
-            sim,
-            time: 0.0,
-            last_frame: Instant::now(),
-        };
-        state.window.set_title(&format!("enso · {}", E::TITLE));
-        state
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(&self.renderer.gpu().device, &self.config);
-        }
+        // The window reaches the render workstream as an engine's startup
+        // would mail it.
+        let sim = Simulation::new(Target::window());
+        sim.engine.sender_tag(SURFACE).unwrap().send(surface);
+        Self { window, sim, time: 0.0, last_frame: Instant::now() }
     }
 
     fn frame(&mut self) {
@@ -126,32 +112,10 @@ impl<E: Example> State<E> {
         self.last_frame = now;
         self.sim.step(self.time);
 
-        // 2. Live coding: pick up edited shaders.
-        self.shaders.reload_changed(&mut self.renderer);
+        // 2. Live coding: mail edited shaders again.
+        self.sim.assets.reload_changed();
 
-        // 3. Render what this step produced.
-        let surface_texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                // Draw this one, reconfigure for the next.
-                self.surface.configure(&self.renderer.gpu().device, &self.config);
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.renderer.gpu().device, &self.config);
-                return;
-            }
-            // Minimised, timed out, etc.: skip this frame.
-            _ => return,
-        };
-        let view = surface_texture.texture.create_view(&Default::default());
-
-        self.sim.render(
-            &mut self.renderer,
-            RenderTarget { view: &view, width: self.config.width, height: self.config.height },
-        );
-
-        self.window.pre_present_notify();
-        self.renderer.gpu().queue.present(surface_texture);
+        // 3. Render what this step produced (and present it).
+        self.sim.draw();
     }
 }
