@@ -9,16 +9,14 @@
 //! max_size = 0      # scale down so neither side exceeds this; 0: no limit
 //! ```
 
-use enso_asset::{Texture, TextureData, TextureFormat};
 use image::{RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
-use enso_protocol::content::{PropertyEditor, PropertySchema};
-
-use crate::{
-    ContentError, Importer, PropertiesExt, infer_properties,
+use super::{
+    ContentError, Importer,
     ktx::{self, Rgba8},
 };
+use crate::{Texture, TextureData, TextureFormat};
 
 /// Textures: see the [module docs](self).
 pub struct TextureImporter;
@@ -52,15 +50,6 @@ impl Importer for TextureImporter {
     const EXTENSIONS: &'static [&'static str] = &["png", "jpg", "jpeg"];
     const OUTPUT: &'static str = "ktx2";
     const VERSION: u32 = 1;
-
-    fn properties() -> Vec<PropertySchema> {
-        infer_properties(&TextureParams::default())
-            .doc("mips", "Generate smaller copies, down to 1×1, for when the texture is drawn small.")
-            .doc("srgb", "The pixels are sRGB colour. Turn off for data: normal maps, masks, noise.")
-            .doc("max_size", "Scale down, keeping the aspect ratio, so neither side exceeds this. 0: no limit.")
-            .label("srgb", "sRGB")
-            .editor("max_size", PropertyEditor::Int { min: Some(0), max: Some(16384) })
-    }
 
     fn compile(source: &[u8], params: &TextureParams) -> Result<Vec<u8>, ContentError> {
         let decoded = image::load_from_memory(source).map_err(|err| ContentError::Invalid(err.to_string()))?;

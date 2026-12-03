@@ -37,6 +37,14 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
     no IDs left): textures and fonts (done), and now shaders, meshes,
     skeletons and materials (assets.md A12, pulled forward).
 
+## Built so far
+
+- **Step 1 (2026-12-03): importers in enso-asset** (`enso_asset::import`):
+  `Importer`, `ContentError`, `ktx`, the texture and font importers, and
+  `import::<I>()` (compile and load in memory). enso-content re-exports
+  them and keeps `ImporterProperties` (editor descriptions) and its
+  blocks.
+
 ## 1. The render workstream (Proposal)
 
 ```

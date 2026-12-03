@@ -40,24 +40,24 @@
 
 mod build;
 pub mod describe;
-pub mod font;
 mod importer;
-pub mod ktx;
 mod load;
 mod manifest;
 mod params;
 mod plan;
 pub mod runtime;
-pub mod texture;
 
 pub use build::{BuildOptions, BuildReport, BUILD_WORKSTREAM, Inspect, build};
-pub use describe::{PropertiesExt, infer_properties};
-pub use font::{FontImporter, FontParams};
-pub use importer::{ContentError, Importer, Importers};
+pub use describe::{ImporterProperties, PropertiesExt, infer_properties};
+pub use importer::Importers;
+// The importers live in enso-asset (render-blocks.md V5); re-exported so
+// `enso_content::font::build_atlas` and the like keep working.
+pub use enso_asset::import::{
+    ContentError, FontImporter, FontParams, Importer, TextureImporter, TextureParams, font, ktx, texture,
+};
 pub use load::{Load, Releases, compiled_path, load};
 pub use params::{Compile, Defaults, Outcome, Override, Resolved, apply_overrides};
 pub use runtime::{Content, ContentModule, ContentSettings, register};
-pub use texture::{TextureImporter, TextureParams};
 
 /// The file in the output folder recording what each output was built from.
 pub const MANIFEST: &str = "content-manifest.toml";

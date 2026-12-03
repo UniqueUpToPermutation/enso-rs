@@ -1,80 +1,16 @@
-//! [`Importer`]: one kind of content (textures, fonts, ...), and
-//! [`Importers`], the kinds a build knows.
+//! [`Importers`]: the kinds of content a build knows. Each is an
+//! [`Importer`] (enso-asset: compiling and loading) that is also
+//! [`ImporterProperties`] (described for editors).
 
 use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
-use enso_asset::{Asset, Registry};
+use enso_asset::{Registry, import::Importer};
 use enso_block::{BlockId, Registrar};
-use serde::{Serialize, de::DeserializeOwned};
 
-use crate::params::{Compile, Defaults, Override};
-
-/// Anything that can go wrong compiling or loading content.
-#[derive(Debug, thiserror::Error)]
-pub enum ContentError {
-    #[error("{path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    /// A file that couldn't be decoded, encoded or understood.
-    #[error("{0}")]
-    Invalid(String),
-}
-
-impl ContentError {
-    pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
-        let path = path.into();
-        move |source| ContentError::Io { path, source }
-    }
-}
-
-/// A kind of content: which source files it takes, its parameters, how it
-/// compiles them (offline, at build time) and loads the result (online, in
-/// a running engine).
-///
-/// Implementing this gives the kind its blocks for free: [`Defaults`],
-/// [`Override`] and [`Compile`] in the build graph, [`Load`](crate::Load)
-/// at run time.
-pub trait Importer: Send + Sync + 'static {
-    /// The settings a file is compiled with. `Default` is the importer's
-    /// defaults; TOML files override fields by name (so use
-    /// `#[serde(default, deny_unknown_fields)]`: a missing field keeps its
-    /// value, a misspelt one is an error).
-    type Params: Serialize + DeserializeOwned + Default + Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
-    /// What loading a compiled file gives: the asset's front end (what
-    /// everyone sees, in a [`Resource`](enso_asset::Resource)), whose data
-    /// goes to the backends once, in [`Loaded`](enso_asset::Loaded).
-    type Asset: Asset;
-
-    /// For messages and the manifest: `"texture"`.
-    const KIND: &'static str;
-    /// A folder's override file for this kind: `"textures.toml"`.
-    const CONFIG: &'static str;
-    /// Source file extensions, lowercase, without the dot: `["png", "jpg"]`.
-    const EXTENSIONS: &'static [&'static str];
-    /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`).
-    const OUTPUT: &'static str;
-    /// Bump when `compile`'s output changes, to rebuild everything of this
-    /// kind.
-    const VERSION: u32;
-
-    /// Offline: the compiled file's bytes, from the source file's.
-    fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
-
-    /// Online: the asset's front end and its data, from the compiled
-    /// file's bytes.
-    fn load(compiled: &[u8]) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
-
-    /// The parameters, described for editors (the content browser).
-    /// Defaults to the fields of `Params::default()` without docs; override
-    /// to add docs and ranges:
-    /// `infer_properties(&Self::Params::default()).doc("mips", "...")`.
-    fn properties() -> Vec<enso_protocol::content::PropertySchema> {
-        crate::describe::infer_properties(&Self::Params::default())
-    }
-}
+use crate::{
+    ImporterProperties,
+    params::{Compile, Defaults, Override},
+};
 
 /// The importers a build uses. [`Importers::builtin`] has enso's; a
 /// project with kinds of its own adds them and calls
@@ -93,13 +29,13 @@ impl Importers {
     /// `otf`).
     pub fn builtin() -> Self {
         let mut importers = Self::new();
-        importers.add::<crate::TextureImporter>();
-        importers.add::<crate::FontImporter>();
+        importers.add::<enso_asset::import::TextureImporter>();
+        importers.add::<enso_asset::import::FontImporter>();
         importers
     }
 
     /// Add (or replace, by [`Importer::KIND`]) an importer.
-    pub fn add<I: Importer>(&mut self) -> &mut Self {
+    pub fn add<I: Importer + ImporterProperties>(&mut self) -> &mut Self {
         self.list.retain(|i| i.kind() != I::KIND);
         self.list.push(Arc::new(Erased::<I>(PhantomData)));
         self
@@ -135,7 +71,7 @@ pub(crate) trait AnyImporter: Send + Sync {
 
 struct Erased<I>(PhantomData<fn() -> I>);
 
-impl<I: Importer> AnyImporter for Erased<I> {
+impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
     fn kind(&self) -> &'static str {
         I::KIND
     }

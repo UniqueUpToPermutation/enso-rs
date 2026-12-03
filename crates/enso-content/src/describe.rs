@@ -5,7 +5,44 @@
 use enso_protocol::content::{ContentKind, ContentSchema, PropertyEditor, PropertySchema, PropertyValue};
 use serde::Serialize;
 
-use crate::{Importer, Importers};
+use enso_asset::import::{FontImporter, Importer, TextureImporter};
+
+use crate::Importers;
+
+/// An [`Importer`]'s parameters, described for editors (the content
+/// browser): kept here, not in enso-asset, since they're protocol types.
+/// `impl ImporterProperties for MyImporter {}` takes the default: the
+/// fields of `Params::default()`, without docs.
+pub trait ImporterProperties: Importer {
+    /// Override to add docs and ranges:
+    /// `infer_properties(&Self::Params::default()).doc("mips", "...")`.
+    fn properties() -> Vec<PropertySchema> {
+        infer_properties(&Self::Params::default())
+    }
+}
+
+impl ImporterProperties for TextureImporter {
+    fn properties() -> Vec<PropertySchema> {
+        infer_properties(&<Self as Importer>::Params::default())
+            .doc("mips", "Generate smaller copies, down to 1×1, for when the texture is drawn small.")
+            .doc("srgb", "The pixels are sRGB colour. Turn off for data: normal maps, masks, noise.")
+            .doc("max_size", "Scale down, keeping the aspect ratio, so neither side exceeds this. 0: no limit.")
+            .label("srgb", "sRGB")
+            .editor("max_size", PropertyEditor::Int { min: Some(0), max: Some(16384) })
+    }
+}
+
+impl ImporterProperties for FontImporter {
+    fn properties() -> Vec<PropertySchema> {
+        infer_properties(&<Self as Importer>::Params::default())
+            .doc("chars", "Characters to put in the atlas. Characters the font lacks are skipped.")
+            .doc("glyph_px", "Atlas pixels per em. Higher: sharper corners up close, bigger atlas.")
+            .doc("range_px", "Distance range around each outline, in atlas pixels: how far outlines and glows can reach.")
+            .editor("chars", PropertyEditor::Text { multiline: true })
+            .editor("glyph_px", PropertyEditor::Float { min: Some(8.0), max: Some(256.0) })
+            .editor("range_px", PropertyEditor::Float { min: Some(1.0), max: Some(32.0) })
+    }
+}
 
 /// `params`' top-level fields as properties, in declaration order: name,
 /// type and default from its TOML form, plain editors, no docs. Fields
@@ -74,7 +111,7 @@ impl PropertiesExt for Vec<PropertySchema> {
 }
 
 /// One importer, described.
-pub(crate) fn describe<I: Importer>() -> ContentKind {
+pub(crate) fn describe<I: ImporterProperties>() -> ContentKind {
     ContentKind {
         kind: I::KIND.to_owned(),
         config: I::CONFIG.to_owned(),

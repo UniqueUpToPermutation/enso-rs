@@ -6,7 +6,12 @@ library and the `enso-content-builder` executable (`src/bin/`).
 
 ## Files
 
-- `importer.rs`: `Importer` (`Params`, `Asset`, `KIND`, `CONFIG` = the
+- **The importers are in enso-asset** (`enso_asset::import`, owner
+  2026-12-03, render-blocks.md V5): `Importer`, `ContentError`, `ktx`,
+  `TextureImporter`, `FontImporter`, `import::<I>()`; re-exported here
+  (`enso_content::font::build_atlas` still works). See
+  [enso-asset.md](enso-asset.md).
+- `importer.rs`: `Importers` around enso-asset's `Importer` (`Params`, `Asset`, `KIND`, `CONFIG` = the
   folder override file name, `EXTENSIONS`, `OUTPUT` extension, `VERSION`,
   `compile(bytes, params) -> bytes`, `load(bytes) -> (Asset, Asset::Data)`:
   `Asset` is an `enso_asset::Asset` front end, `enso_asset::Texture` or
@@ -40,7 +45,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
   A panicking importer leaves `Outcome::NotRun` (the block is disabled):
   reported as a crash. Failed files get **no manifest entry**, so they're
   retried. Outputs of sources that are gone are deleted.
-- `describe.rs`: parameters described for editors.
+- `describe.rs`: parameters described for editors: `ImporterProperties`
+  (an `Importer` extension trait, since the schema is protocol types;
+  `Importers::add` needs it; implemented here for the built-in importers).
   `Importer::properties()` (default: `infer_properties(&Params::default())`
   = the top-level TOML values in declaration order, read through
   `toml_edit` since `toml::Table` sorts; tables/arrays left out);
@@ -52,23 +59,6 @@ library and the `enso-content-builder` executable (`src/bin/`).
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
   version and serialised defaults) and `outputs` (source → output path).
   Unreadable → empty (rebuild everything).
-- `ktx.rs`: KTX2 for 8-bit RGBA (`Rgba8`: width, height, srgb, levels).
-  Reading, header/level-index serialisation and the data format
-  descriptor (`dfd::Basic::from_format`) come from the `ktx2` crate; it
-  has no whole-file writer, so `write` lays out header, level index, DFD
-  (prefixed with its total size), then levels smallest first, 4-byte
-  aligned. Tests validate output through `ktx2::Reader`.
-- `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` → `ktx2`;
-  `TextureParams { mips, srgb, max_size }`), `Texture = Rgba8`. Mips by
-  halving with a triangle filter, in sRGB values (not linear light).
-- `font.rs`: `FontImporter` (`ttf`/`otf` → `ktx2`; `FontParams { chars
-  (default DEFAULT_CHARS), glyph_px 48, range_px 6 }`, folder file
-  `fonts.toml`), `build_atlas(bytes, params) -> enso_core::FontAtlas`
-  (moved from enso-visual unchanged; the text example's golden image
-  proves the output identical). The atlas is a linear RGBA8 KTX2 (any
-  texture viewer, or the texture loader, shows it); the glyph metrics are
-  TOML in the KTX2 key/value data under `enso.font` (`ktx::write_with`
-  / `read_with`). `load` checks the atlas (`FontAtlas::check`).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
   (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>`
   → `(front, data)` (refuses `..`, absolute paths and anything with a
@@ -111,6 +101,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   project: `ENSO_VSCODE`, else the default, as `enso content`).
 
 ## Fonts
+
+(The font importer is in enso-asset now; kept here for its notes.)
 
 - How the atlas is made: per character in `chars`, an fdsm shape from the
   ttf-parser outline (font y-up, offset into bitmap pixels), edges

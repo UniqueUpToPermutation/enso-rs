@@ -34,6 +34,31 @@ depend on this crate and find each other by its tags.
   (a buffer per mip; `check` against the front end).
 - `font.rs`: `Font` (atlas size, `px_range`, `line_height`, glyphs;
   `split(FontAtlas)`, `atlas()` as a `Texture`, `check`), `FontData`.
+- `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`
+  (`Importer`: `Params`, `Asset`, `KIND`, `CONFIG`, `EXTENSIONS`,
+  `OUTPUT`, `VERSION`, `compile`, `load` → `(front, data)`;
+  `ContentError`; `import::<I>(source, params)` = compile + load in
+  memory, for loading without the content machinery). Editor
+  descriptions stay in enso-content (`ImporterProperties`).
+  - `ktx.rs`: KTX2 for 8-bit RGBA (`Rgba8`: width, height, srgb, levels).
+  Reading, header/level-index serialisation and the data format
+  descriptor (`dfd::Basic::from_format`) come from the `ktx2` crate; it
+  has no whole-file writer, so `write` lays out header, level index, DFD
+  (prefixed with its total size), then levels smallest first, 4-byte
+  aligned. Tests validate output through `ktx2::Reader`.
+  - `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` → `ktx2`;
+  `TextureParams { mips, srgb, max_size }`); loads `(Texture, TextureData)`
+  (format from `srgb`, a buffer per mip, checked). Mips by
+  halving with a triangle filter, in sRGB values (not linear light).
+  - `font.rs`: `FontImporter` (`ttf`/`otf` → `ktx2`; `FontParams { chars
+  (default DEFAULT_CHARS), glyph_px 48, range_px 6 }`, folder file
+  `fonts.toml`), `build_atlas(bytes, params) -> enso_core::FontAtlas`
+  (moved from enso-visual unchanged; the text example's golden image
+  proves the output identical). The atlas is a linear RGBA8 KTX2 (any
+  texture viewer, or the texture loader, shows it); the glyph metrics are
+  TOML in the KTX2 key/value data under `enso.font` (`ktx::write_with`
+  / `read_with`). `load` checks the atlas (`FontAtlas::check`) and gives
+  `Font::split(atlas)`: `(Font, FontData)`.
 - Tests: `tests/registry.rs` (a fake content loader in a one-block
   engine).
 

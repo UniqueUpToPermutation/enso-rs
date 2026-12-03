@@ -1,0 +1,88 @@
+//! Importers: how each kind of asset is compiled from its source file
+//! (offline, at build time) and loaded from the compiled file (online).
+//! enso-content runs them in its build graph and its `content` workstream;
+//! anything else (enso-visual's examples) can call them directly
+//! ([`import`]).
+
+pub mod font;
+pub mod ktx;
+pub mod texture;
+
+use std::path::PathBuf;
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::Asset;
+
+pub use font::{FontImporter, FontParams};
+pub use texture::{TextureImporter, TextureParams};
+
+/// Anything that can go wrong compiling or loading content.
+#[derive(Debug, thiserror::Error)]
+pub enum ContentError {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// A file that couldn't be decoded, encoded or understood.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl ContentError {
+    /// For `map_err` on file operations: the error, naming `path`.
+    pub fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
+        let path = path.into();
+        move |source| ContentError::Io { path, source }
+    }
+}
+
+/// A kind of content: which source files it takes, its parameters, how it
+/// compiles them (offline, at build time) and loads the result (online, in
+/// a running engine).
+///
+/// enso-content gives an importer its blocks for free (the build graph's
+/// `Defaults`, `Override` and `Compile`; the `content` workstream's `Load`
+/// and `Releases`), and describes its parameters for editors.
+pub trait Importer: Send + Sync + 'static {
+    /// The settings a file is compiled with. `Default` is the importer's
+    /// defaults; TOML files override fields by name (so use
+    /// `#[serde(default, deny_unknown_fields)]`: a missing field keeps its
+    /// value, a misspelt one is an error).
+    type Params: Serialize + DeserializeOwned + Default + Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
+    /// What loading a compiled file gives: the asset's front end (what
+    /// everyone sees, in a [`Resource`](crate::Resource)), whose data goes
+    /// to the backends once, in [`Loaded`](crate::Loaded).
+    type Asset: Asset;
+
+    /// For messages and the manifest: `"texture"`.
+    const KIND: &'static str;
+    /// A folder's override file for this kind: `"textures.toml"`.
+    const CONFIG: &'static str;
+    /// Source file extensions, lowercase, without the dot: `["png", "jpg"]`.
+    const EXTENSIONS: &'static [&'static str];
+    /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`).
+    const OUTPUT: &'static str;
+    /// Bump when `compile`'s output changes, to rebuild everything of this
+    /// kind.
+    const VERSION: u32;
+
+    /// Offline: the compiled file's bytes, from the source file's.
+    fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
+
+    /// Online: the asset's front end and its data, from the compiled
+    /// file's bytes.
+    fn load(compiled: &[u8]) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
+}
+
+/// Compile `source` (a source file's bytes) with `params` and load the
+/// result, in memory: an asset without the content machinery (no build
+/// folder, no `content` workstream).
+pub fn import<I: Importer>(
+    source: &[u8],
+    params: &I::Params,
+) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    I::load(&I::compile(source, params)?)
+}

@@ -822,3 +822,22 @@ Step 3 of assets (enso-content), after merging lossless mailboxes:
   file system.
 - **Failed loads are logged** (error level) where they fail, in the
   loader, besides being mailed.
+
+**2026-12-03: the renderer as blocks; importers in enso-asset.** (Owner:
+subrenderers become blocks; enso-visual's examples test one block each,
+new golden images; today's scenes move to a new `enso-examples` crate as
+golden-tested engine examples; the `Renderer` trait retires; loading code
+moves to enso-asset and enso-content keeps the blocks around it.
+design/render-blocks.md V1–V7.)
+Step 1, the importers:
+- **`enso_asset::import`** holds `Importer`, `ContentError`, `ktx`,
+  `TextureImporter`, `FontImporter`; files moved with `git mv`, behaviour
+  unchanged; their unit tests moved with them.
+- **Editor descriptions stay in enso-content** as `ImporterProperties`,
+  so enso-asset doesn't depend on enso-protocol. `Importers::add` needs
+  `Importer + ImporterProperties` (`impl ImporterProperties for X {}`
+  takes the inferred default).
+- **enso-content re-exports** the moved modules, so existing paths
+  (`enso_content::font::build_atlas`, `TextureImporter`) still work.
+- **`import::<I>(source, params)`**: compile and load in memory, for
+  examples loading without the content machinery.

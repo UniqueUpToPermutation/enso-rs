@@ -1286,6 +1286,13 @@ version = "0.1.0"
 dependencies = [
  "enso-block",
  "enso-core",
+ "fdsm",
+ "image",
+ "ktx2",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -1336,17 +1343,13 @@ dependencies = [
  "enso-engine",
  "enso-protocol",
  "enso-vscode",
- "fdsm",
  "image",
- "ktx2",
  "log",
  "md-5",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "toml",
  "toml_edit",
- "ttf-parser",
  "walkdir",
 ]
 
