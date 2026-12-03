@@ -26,7 +26,10 @@ composites. An execution engine runs the computation.
 4. `In`/`Out` are synchronization primitives (execution order within a
    workstream). Blocks in different workstreams talk through **mailboxes**.
    An `In`/`Out` link across workstreams is an **error**.
-5. A full mailbox queue **drops the oldest** message.
+5. ~~A full mailbox queue **drops the oldest** message.~~ **Mailboxes
+   never drop** (owner, 2026-12-03): queues grow as needed. Only
+   mailboxes a real-time thread reads or writes are fixed-size, and drop
+   their oldest when full, since growing would allocate there.
 6. Everything runs **in one process** for now; messages arrive in
    **arrival order**.
 7. **The owner of a mailbox is responsible for freeing memory** in the
@@ -320,7 +323,7 @@ Messages are `Send + 'static` and carry a `Timestamp` from the shared
 
 | Policy | Semantics | Use | Implementation |
 |---|---|---|---|
-| **Queue** | Every message, in arrival order; when full, **the oldest is dropped** and counted | Notes, commands, requests | Bounded lock-free queue: `crossbeam_queue::ArrayQueue::force_push` replaces the oldest without locking |
+| **Queue** | Every message, in arrival order, **never dropped** (decision 5, 2026-12-03). Fixed-size only where a real-time thread reads or writes it: then, when full, the oldest is dropped and counted | Notes, commands, requests | Lock-free `crossbeam_queue::SegQueue` that grows; fixed: `ArrayQueue::force_push` replaces the oldest without locking |
 | **Latest** | Only the newest value | Meter levels → visuals | Triple buffer / atomic snapshot: never full |
 | **Request / reply** | Ask now, answer later | "Load texture X" → content server (once it's a workstream) | A queue there, a reply mailbox back, matched by request ID |
 
@@ -335,7 +338,7 @@ For a block in a real-time workstream this means one of:
 Proposal: a `Disposal` helper block in the standard library, so this is
 one link and not something each block writes.
 
-**Dropped by a full queue:** dropping the oldest happens on the *sender's*
+**Dropped by a full (fixed, real-time) queue:** dropping the oldest happens on the *sender's*
 side (`force_push` hands back the evicted message), so the sender frees it.
 Decision 13 makes that safe: mailboxes sent *from* real-time workstreams
 carry only non-allocating message types (levels, notes, telemetry). It is

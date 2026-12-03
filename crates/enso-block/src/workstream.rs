@@ -367,7 +367,8 @@ impl Workstream {
         self.set_port(port, value)
     }
 
-    /// Messages an inbox (exposed by the root) lost to a full queue.
+    /// Messages an inbox (exposed by the root) lost to a full queue: only
+    /// ever more than 0 for a fixed-size (real-time) mailbox.
     pub fn dropped<M>(&self, inbox: Inbox<M>) -> Result<u64, AccessError> {
         let layout = &self.graph.layout;
         let port = layout.handle(&inbox)?;
@@ -706,7 +707,8 @@ impl Io<'_> {
     }
 
     /// Send `message` to every inbox linked to `outbox` (cloned for all but
-    /// the last). Never blocks: a full queue drops its oldest message.
+    /// the last). Never blocks, never drops, except into a fixed-size
+    /// (real-time) mailbox, which drops its oldest when full.
     pub fn send<M: Message>(&self, outbox: Outbox<M>, message: M) {
         let port = self.own(outbox.index);
         let targets = self.targets.get(port).and_then(Option::as_deref);

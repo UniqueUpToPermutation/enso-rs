@@ -534,7 +534,15 @@ impl Engine {
 
     fn connect_ports(&mut self, from_ws: usize, from_port: usize, to_ws: usize, to_port: usize) -> Result<(), EngineError> {
         self.check_realtime(from_ws, from_port)?;
-        let mailbox = self.layout(to_ws).port(to_port).mailbox.clone().expect("inboxes have mailboxes");
+        let inbox = self.layout(to_ws).port(to_port);
+        let mailbox = inbox.mailbox.clone().expect("inboxes have mailboxes");
+        if self.layout(from_ws).realtime
+            && let Some(fns) = inbox.mail
+        {
+            // The real-time thread will send to it: fixed-size from now on
+            // (allocated here, on the control thread), so sending never grows it.
+            (fns.make_fixed)(&*mailbox);
+        }
         self.entries[from_ws].control.add_target(from_port, mailbox)?;
         self.revision += 1;
         Ok(())
@@ -549,7 +557,7 @@ impl Engine {
 
     fn listen_port<M: Message>(&mut self, ws: usize, port: usize, delivery: Delivery) -> Result<MailReceiver<M>, EngineError> {
         self.check_realtime(ws, port)?;
-        let (receiver, mailbox) = receiver::<M>(delivery);
+        let (receiver, mailbox) = receiver::<M>(delivery, self.layout(ws).realtime);
         self.entries[ws].control.add_target(port, mailbox)?;
         self.revision += 1;
         Ok(receiver)

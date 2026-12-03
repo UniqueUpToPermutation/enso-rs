@@ -12,9 +12,9 @@ use crate::WORKSTREAM;
 pub struct SimSettings {
     /// How many `RenderDelta`s circulate between sim and renderer:
     /// the sim runs at most `deltas − 1` steps ahead. At least 2, because
-    /// the renderer keeps one (the newest it applied) until the next comes;
-    /// at most the render inbox's capacity, because a delta it dropped would
-    /// lose its changes. `worlds`, its old name, still works.
+    /// the renderer keeps one (the newest it applied) until the next comes.
+    /// (No upper bound: the render inbox never drops a delta.) `worlds`,
+    /// its old name, still works.
     #[serde(alias = "worlds")]
     pub deltas: usize,
     /// The longest step, in seconds: a stall (a debugger, a slow frame)
@@ -38,10 +38,6 @@ impl SimSettings {
                 "deltas must be at least 2 (the renderer keeps one until the next comes), not {}",
                 self.deltas
             ));
-        }
-        let most = enso_visual::runtime::DELTA_CAPACITY;
-        if self.deltas > most {
-            return Err(format!("deltas must be at most {most} (the render inbox holds no more), not {}", self.deltas));
         }
         if !(self.max_dt.is_finite() && self.max_dt > 0.0) {
             return Err(format!("max_dt must be a positive number of seconds, not {}", self.max_dt));

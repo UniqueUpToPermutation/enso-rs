@@ -150,11 +150,20 @@ even with no annotated fields, because `Ports` is a supertrait.
 
 ## Mailboxes and the engine (step 2)
 
-- `mail.rs`: `Mailbox<M>` wraps a `crossbeam_queue::ArrayQueue`. Senders
-  use `force_push`, which evicts the **oldest** message when full; the
-  evicted one is freed on the sender's thread and counted (`dropped`).
-  `Delivery::Latest` is the same queue with capacity 1 (replacing isn't
-  counted). `Delivery::Queue(n)` defaults to 64.
+- `mail.rs`: `Mailbox<M>` is **lossless** (owner, 2026-12-03): a
+  `crossbeam_queue::SegQueue` that grows as needed. It becomes
+  **fixed-size** (a `OnceLock<ArrayQueue>` of the delivery's capacity,
+  set once and never unset) when a real-time thread is involved: an inbox
+  of a real-time workstream (fixed when built), an inbox a real-time
+  outbox is connected to (`Engine::connect_ports`, via
+  `MailFns::make_fixed`, on the control thread), a listener on a
+  real-time outbox (`receiver(delivery, realtime)`). Fixed queues
+  `force_push`, evicting the **oldest** when full; the evicted one is
+  freed on the sender's thread and counted (`dropped`). `take` drains the
+  lossless queue first, so what was queued before the switch still comes
+  first. `Delivery::Latest` is always fixed with capacity 1 (replacing
+  isn't counted). `Delivery::Queue(n)` defaults to 64 (only used when
+  fixed).
 - Interfaces now have an `InterfaceKind`: `In`, `Out`, `Inbox`, `Outbox`.
   Mailbox ends are stored as "ports" internally (same handles, names,
   visibility and `private`), with `MailFns` (type-specific function

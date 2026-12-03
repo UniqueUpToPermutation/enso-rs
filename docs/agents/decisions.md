@@ -750,3 +750,17 @@ flag.)
 - Text: kerning (GPOS via a shaper), cosmic-text layout (shaping,
   wrapping, fallback fonts), overlap removal before MSDF generation,
   caching atlases to disk, vertical alignment options.
+**2026-12-03: mailboxes never drop.** (Owner: make mailboxes never drop
+anything; a real-time workstream's mailboxes may still (growing would
+allocate on the audio thread), and `Latest` still replaces its unread
+value. Replaces blocks.md decision 5's drop-oldest.)
+- **Lossless by default:** a `SegQueue` per mailbox, growing as needed.
+- **Fixed-size where a real-time thread reads or writes:** an inbox of a
+  real-time workstream (fixed when built), an inbox a real-time outbox
+  is connected to, a listener on a real-time outbox. The switch is a
+  `OnceLock<ArrayQueue>` set on the control thread when connecting, never
+  undone; messages queued before it are still delivered first.
+- **The sim's `deltas` lost its upper bound** (`DELTA_CAPACITY` was there
+  only because a full render inbox dropped deltas).
+- A `MailSender` used on a real-time thread into a lossless inbox would
+  allocate: not checked (the engine can't see which thread sends).

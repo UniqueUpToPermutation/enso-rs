@@ -43,10 +43,11 @@ fn fewer_than_two_deltas_is_an_error() {
 }
 
 #[test]
-fn more_deltas_than_the_render_inbox_holds_is_an_error() {
-    let runtime = Runtime::start(project("deltas = 1000"), &registry());
-    assert_eq!(runtime.failed().len(), 1);
-    assert!(runtime.failed()[0].error.contains("at most"), "{:?}", runtime.failed());
+fn any_number_of_deltas_above_two_is_fine() {
+    // The render inbox never drops a delta, so there's no upper bound.
+    let mut runtime = Runtime::start(project("deltas = 1000"), &registry());
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    runtime.shut_down();
 }
 
 #[test]

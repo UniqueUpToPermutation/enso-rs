@@ -689,8 +689,9 @@ impl Registrar<'_> {
     }
 
     /// An inbox: receives messages from any number of outboxes, in this
-    /// workstream or others. `delivery`: keep every message (up to a
-    /// capacity, dropping the oldest) or only the latest.
+    /// workstream or others. `delivery`: keep every message (never
+    /// dropped; a real-time workstream's inboxes are fixed at the capacity
+    /// and drop the oldest when full) or only the latest.
     pub fn inbox<M: Message>(&mut self, spec: impl Into<Spec>, delivery: Delivery) -> Inbox<M> {
         let entry = PortEntry { mail: Some(mail_fns::<M>()), delivery, ..PortEntry::new::<M>(InterfaceKind::Inbox) };
         Inbox::new(self.add(spec.into(), entry), self.build.tree)

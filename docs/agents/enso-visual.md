@@ -143,8 +143,8 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
     `delta` output (moves the values; the mailed deltas keep their
     memory), keeps the newest (emptied) and mails the one it held before
     to whoever provides `DRAWN`. Holding one keeps decision 27's pacing.
-    Inbox capacity `DELTA_CAPACITY` (64): a full inbox evicts the oldest,
-    which would lose changes. Interrupted at shutdown.
+    The inbox never drops a delta (lossless; `DELTA_CAPACITY` only sizes
+    it if it were fixed). Interrupted at shutdown.
   - **Parallel, ECS load** (owner, 2026-12-02: applying happens in Parallel, on
     the pool): drains `delta`, applies it to the ECS
     (`World::apply_delta`), then refreshes the query pins: this frame

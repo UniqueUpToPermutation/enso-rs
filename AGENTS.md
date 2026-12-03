@@ -82,13 +82,18 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   `ComponentSet`.
 - **Deltas are never skipped.** A delta carries only what changed, so
   dropping one loses changes: the render workstream applies every delta
-  that arrived, in order, and no more than `runtime::DELTA_CAPACITY` may be in
-  flight (a full inbox evicts its oldest).
+  that arrived, in order. Mailboxes never drop (see below), so any number
+  may be in flight.
 - **Every example is a golden-image test** (`test = true` in the crate's
   `Cargo.toml` + a `#[test]` calling `common::assert_golden`). A guard test
   fails if one is missing. Never accept a golden image you haven't looked at.
 - **Nothing on the live path may panic on user input.** Shader compile
   errors return `RenderError`; missing resources are skipped silently.
+- **Mailboxes never drop a message**, except fixed-size ones: a real-time
+  workstream's inboxes, and any inbox (or listener) a real-time outbox
+  sends to, which drop their oldest when full (growing would allocate on
+  the audio thread). Don't send into a lossless inbox from a real-time
+  thread outside the engine (a `MailSender` used there).
 - **The audio thread must never allocate, lock, block or log.**
   `enso-audio/tests/no_alloc.rs` aborts if it does; extend it when adding
   to the audio path.
