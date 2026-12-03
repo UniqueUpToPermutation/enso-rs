@@ -81,6 +81,7 @@ mod entity;
 mod hierarchy;
 mod query;
 mod registry;
+mod scene;
 mod storage;
 mod store;
 mod world;
@@ -92,8 +93,9 @@ pub use entity::Entity;
 pub use hierarchy::{Children, Name, Parent, Propagate, WorldTransform};
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
 pub use registry::{ComponentError, ComponentRegistry};
+pub use scene::{MAX_SCENE_DEPTH, Prefab, Scene, SceneBackend, SceneBridge, SceneEntity, SceneImporter, SceneParams};
 pub use storage::{AssetSet, SparseSet};
-pub use store::{AssetStore, Despawn, Spawn, Store};
+pub use store::{AssetStore, Despawn, Instantiate, Spawn, Store};
 pub use world::World;
 
 use std::sync::Arc;

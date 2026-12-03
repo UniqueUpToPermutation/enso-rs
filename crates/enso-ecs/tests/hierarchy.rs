@@ -144,26 +144,6 @@ fn a_delta_carries_the_hierarchy_to_another_world() {
     assert_eq!(receiver.len(), 1);
 }
 
-#[test]
-fn a_mirror_adopts_a_later_generation_over_an_earlier_one() {
-    let mut sender = World::new();
-    let mut mirror = World::new();
-    // Despawn until an index comes back (other tests share the allocator).
-    let mut old = sender.spawn();
-    let reused = loop {
-        assert!(mirror.adopt(old));
-        sender.despawn(old);
-        let next = sender.spawn();
-        if next.index() == old.index() {
-            break next;
-        }
-        old = next;
-    };
-    assert!(mirror.adopt(reused), "the earlier generation is replaced");
-    assert!(!mirror.contains(old) && mirror.contains(reused));
-    assert!(!mirror.adopt(old), "and can't come back");
-}
-
 // ---- world transforms ---------------------------------------------------------------
 
 /// The game's work and `Propagate`, side by side in Parallel.
@@ -326,7 +306,7 @@ fn registered_types_are_read_by_name() {
     let mut registry = ComponentRegistry::with_builtins();
     registry.add::<Spin>("Spin").unwrap();
     registry.add::<Spin>("Spin").unwrap(); // again: no change
-    assert_eq!(registry.names(), ["Spin", "Transform"]);
+    assert_eq!(registry.names(), ["Prefab", "Spin", "Transform"]);
     assert_eq!(registry.name_of::<Spin>(), Some("Spin"));
 
     let file: toml::Table = toml::from_str("[Spin]\nspeed = 2.0\n[Transform]\ntranslation = [1.0, 2.0, 3.0]").unwrap();

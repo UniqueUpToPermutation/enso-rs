@@ -6,7 +6,8 @@ use std::{any::Any, collections::HashMap, sync::Arc};
 use enso_asset::AssetKey;
 use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
 
-use crate::{Component, Entity, World};
+use crate::{Component, Entity, Parent, Prefab, Scene, World};
+use enso_asset::Resource;
 
 /// Staged writes of component `T`, applied by database store at the end of the
 /// step: [`set`](Self::set) adds or replaces, [`remove`](Self::remove)
@@ -102,6 +103,36 @@ impl Spawn {
     }
 }
 
+/// Instances of scenes, staged:
+/// [`instantiate`](Self::instantiate) returns a placeholder for the
+/// instance's entity, to use in stores this step (give it a `Transform`).
+/// Database store makes the entity after the step's spawns and before its
+/// writes, gives it a [`Prefab`] (and its `parent`'s [`Parent`]), and
+/// expands the scene under it at the end of the step, or of the step its
+/// data arrives ([`SceneBackend`](crate::SceneBackend)).
+#[derive(Default)]
+pub struct Instantiate {
+    instances: Vec<(Entity, Resource<Scene>, Option<Entity>)>,
+}
+
+impl Instantiate {
+    /// An instance of `scene`, under `parent` if given (a placeholder
+    /// until the end of the step).
+    pub fn instantiate(&mut self, scene: &Resource<Scene>, parent: Option<Entity>) -> Entity {
+        let entity = Entity::placeholder();
+        self.instances.push((entity, scene.clone(), parent));
+        entity
+    }
+
+    pub fn len(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+}
+
 /// Entities to remove, staged. Applied last, so other changes to them this
 /// step are dropped.
 #[derive(Default)]
@@ -146,6 +177,7 @@ macro_rules! drained {
 drained!(Store<T>, writes, Component);
 drained!(AssetStore<T>, writes, Component);
 drained!(Spawn, spawned);
+drained!(Instantiate, instances);
 drained!(Despawn, entities);
 
 // ---- applying (database store) -----------------------------------------------------------
@@ -157,6 +189,7 @@ pub(crate) struct StoreKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Stage {
     Spawn,
+    Instantiate,
     Write,
     Despawn,
 }
@@ -228,6 +261,24 @@ fn apply_spawn(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
     }
 }
 
+fn apply_instantiate(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
+    let Some(instantiate) = buffer.downcast_mut::<Instantiate>() else { return };
+    // Every instance's entity first: one may be another's parent.
+    for (placeholder, ..) in &instantiate.instances {
+        let entity = world.spawn();
+        resolve.0.insert(*placeholder, entity);
+    }
+    for (placeholder, scene, parent) in instantiate.instances.drain(..) {
+        let entity = resolve.0[&placeholder];
+        world.insert(entity, Prefab::new(scene));
+        if let Some(parent) = parent
+            && !resolve.real(parent).is_some_and(|parent| world.insert(entity, Parent::new(parent)))
+        {
+            world.count_dropped();
+        }
+    }
+}
+
 fn apply_despawn(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
     let Some(despawn) = buffer.downcast_mut::<Despawn>() else { return };
     for entity in despawn.entities.drain(..) {
@@ -257,6 +308,12 @@ impl<T: Component> Marked for AssetStore<T> {
 impl Marked for Spawn {
     fn mark() -> Mark {
         mark(PortType::merging::<Spawn>(), Stage::Spawn, apply_spawn)
+    }
+}
+
+impl Marked for Instantiate {
+    fn mark() -> Mark {
+        mark(PortType::merging::<Instantiate>(), Stage::Instantiate, apply_instantiate)
     }
 }
 

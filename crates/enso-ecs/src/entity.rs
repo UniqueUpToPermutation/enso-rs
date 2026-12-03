@@ -88,23 +88,31 @@ fn allocator() -> std::sync::MutexGuard<'static, Allocator> {
     ALLOCATOR.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A new id, unique in the process until released.
-fn allocate() -> Entity {
-    let mut a = allocator();
-    if let Some(index) = a.free.pop_front() {
-        return Entity { index, generation: a.generations[index as usize] };
+impl Allocator {
+    /// A new id, unique until released.
+    fn allocate(&mut self) -> Entity {
+        if let Some(index) = self.free.pop_front() {
+            return Entity { index, generation: self.generations[index as usize] };
+        }
+        let index = self.generations.len() as u32;
+        self.generations.push(0);
+        Entity { index, generation: 0 }
     }
-    let index = a.generations.len() as u32;
-    a.generations.push(0);
-    Entity { index, generation: 0 }
+
+    /// Free `entity`'s id: its index comes back with the next generation.
+    fn release(&mut self, entity: Entity) {
+        let next = entity.generation.wrapping_add(1);
+        self.generations[entity.index as usize] = if next == PLACEHOLDER { 0 } else { next };
+        self.free.push_back(entity.index);
+    }
 }
 
-/// Free `entity`'s id: its index comes back with the next generation.
+fn allocate() -> Entity {
+    allocator().allocate()
+}
+
 fn release(entity: Entity) {
-    let mut a = allocator();
-    let next = entity.generation.wrapping_add(1);
-    a.generations[entity.index as usize] = if next == PLACEHOLDER { 0 } else { next };
-    a.free.push_back(entity.index);
+    allocator().release(entity)
 }
 
 /// Whether generation `a` is later than `b` (wrapping).
@@ -211,5 +219,40 @@ impl Entities {
             .enumerate()
             .filter(|(_, h)| **h != Held::No)
             .map(|(i, _)| Entity { index: i as u32, generation: self.generations[i] })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indices_come_back_oldest_first_with_the_next_generation() {
+        let mut a = Allocator { generations: Vec::new(), free: VecDeque::new() };
+        let (x, y) = (a.allocate(), a.allocate());
+        a.release(y);
+        a.release(x);
+        let again = a.allocate();
+        assert_eq!((again.index, again.generation), (y.index, 1), "y went first");
+        assert_ne!(again, y, "a stale id never names the new entity");
+        assert_eq!(a.allocate().index, x.index);
+        assert_eq!(a.allocate().index, 2, "then new indices");
+    }
+
+    #[test]
+    fn a_mirror_adopts_a_later_generation_over_an_earlier_one() {
+        let mut held = Entities::default();
+        let old = Entity { index: 7, generation: 3 };
+        let new = Entity { index: 7, generation: 4 };
+        assert!(matches!(held.adopt(old), Adopted::Yes));
+        assert!(matches!(held.adopt(old), Adopted::Yes), "already here");
+        assert!(matches!(held.adopt(new), Adopted::Replacing(e) if e == old));
+        assert!(matches!(held.adopt(Entity::placeholder()), Adopted::Stale));
+        // (World::adopt despawns the old one, then adopts again.)
+        held.despawn(old);
+        assert!(matches!(held.adopt(new), Adopted::Yes));
+        assert!(matches!(held.adopt(old), Adopted::Stale), "an earlier one can't come back");
+        assert!(!held.despawn(old));
+        assert_eq!(held.len(), 1);
     }
 }

@@ -154,6 +154,26 @@ impl<T: Asset> Resource<T> {
     }
 }
 
+/// Written as its path.
+impl<T: Asset> serde::Serialize for Resource<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.path())
+    }
+}
+
+/// Read from a path, loaded through this thread's current
+/// [`LoadContext`](crate::import::LoadContext) (one is entered while a
+/// file that holds components loads: a scene). Without one, an error.
+impl<'de, T: Asset> serde::Deserialize<'de> for Resource<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let path = String::deserialize(deserializer)?;
+        let cx = crate::import::LoadContext::current()
+            .ok_or_else(|| D::Error::custom(format!("{path}: a {} path, read with no LoadContext entered", T::KIND)))?;
+        cx.load::<T>(&path).map_err(D::Error::custom)
+    }
+}
+
 // By hand: derives would require `T: Clone` etc.
 impl<T: Asset> Clone for Resource<T> {
     fn clone(&self) -> Self {

@@ -2,6 +2,7 @@
 
 use std::{
     any::{Any, TypeId},
+    cell::RefCell,
     collections::HashMap,
     sync::{Arc, RwLock, Weak},
 };
@@ -10,6 +11,11 @@ use super::{ContentError, check_path};
 use crate::{Asset, ContentPort, Registry, Resource};
 
 type Ports = RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>;
+
+thread_local! {
+    /// The context `Resource`s read with serde load through.
+    static CURRENT: RefCell<Option<LoadContext>> = const { RefCell::new(None) };
+}
 
 /// What [`Importer::load`](super::Importer::load) gets besides the bytes:
 /// the registry and a port per kind of asset, so a file can name other
@@ -86,6 +92,26 @@ impl LoadContext {
         let port =
             self.port::<T>().ok_or_else(|| ContentError::Invalid(format!("{path}: nothing loads a {}", T::KIND)))?;
         Ok(self.registry.load(&port, path))
+    }
+
+    /// Run `f` with `self` as this thread's current context: a
+    /// [`Resource`] read with serde inside it (a component in a scene
+    /// file, written as a path) loads through `self`. Nests: the outer one
+    /// is back afterwards.
+    pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<LoadContext>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.with(|c| *c.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(CURRENT.with(|c| c.borrow_mut().replace(self.clone())));
+        f()
+    }
+
+    /// This thread's current context ([`enter`](Self::enter)), if any.
+    pub fn current() -> Option<LoadContext> {
+        CURRENT.with(|c| c.borrow().clone())
     }
 
     pub(crate) fn downgrade(&self) -> WeakLoadContext {

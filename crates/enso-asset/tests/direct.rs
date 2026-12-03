@@ -203,3 +203,22 @@ fn a_mesh_file_loads_like_one_made_in_code() {
     let mesh = registry.load(&port, "crate.mesh.toml");
     assert_eq!(*mesh.get().unwrap(), MeshGeometry::from(MeshData::cube(0.5)).front());
 }
+
+#[test]
+fn a_resource_reads_from_a_path_through_the_current_context() {
+    #[derive(serde::Deserialize)]
+    struct Draw {
+        mesh: enso_asset::Resource<Mesh>,
+    }
+    let root = folder("serde");
+    write(&root, "box.mesh.toml", "primitive = \"cube\"\nsize = 1.0");
+    let cx = LoadContext::new(Registry::new());
+    cx.set_port(ContentPort::direct_in::<MeshImporter>(&root, &cx, |_| {}));
+
+    assert!(toml::from_str::<Draw>("mesh = \"box.mesh.toml\"").is_err(), "no context entered");
+    let draw: Draw = cx.enter(|| toml::from_str("mesh = \"box.mesh.toml\"")).unwrap();
+    assert_eq!(draw.mesh.get().unwrap().indices, 36);
+    assert!(LoadContext::current().is_none(), "left again");
+    let err = cx.enter(|| toml::from_str::<Draw>("mesh = \"../x\"")).err().unwrap();
+    assert!(err.to_string().contains("content folder"), "{err}");
+}

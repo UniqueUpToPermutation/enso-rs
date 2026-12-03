@@ -360,8 +360,9 @@ fn stale_entities_are_recognised() {
     let a = world.spawn();
     world.insert(a, Position(1.0));
     assert!(world.despawn(a));
+    // (Its index comes back later, with the next generation: one
+    // allocator serves every world, tested in entity.rs.)
     let b = world.spawn();
-    assert_eq!(a.index(), b.index(), "the index is reused");
     assert_ne!(a, b);
     assert!(!world.contains(a));
     assert!(!world.insert(a, Position(2.0)), "a stale entity can't be written");

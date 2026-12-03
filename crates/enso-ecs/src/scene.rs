@@ -1,0 +1,285 @@
+//! Scenes (docs/design/scenes.md): a TOML file of entities and their
+//! components, loaded through content as an asset ([`Scene`], data a
+//! [`DynamicDelta`]), kept by the sim ([`SceneBridge`], [`SceneBackend`]),
+//! and instantiated into a world: an entity with a [`Prefab`] gets the
+//! scene's entities as its children, made by database store
+//! ([`Instantiate`], or a `Prefab` set any other way).
+
+use std::sync::Arc;
+
+use enso_asset::{
+    Asset, LoadRequest, Loaded, Release, Resource,
+    import::{ContentError, Importer, LoadContext},
+};
+use enso_block::{Block, Inbox, Io, Out, Ports, Tag};
+use serde::{Deserialize, Serialize};
+
+use crate::{AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent};
+
+/// A scene as everyone sees it: its entities, in file order, with their
+/// names and parents (by index). Its data, the entities' components, is a
+/// [`DynamicDelta`] ([`SceneBackend`] keeps it in the sim).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Scene {
+    pub entities: Vec<SceneEntity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SceneEntity {
+    pub name: Option<String>,
+    /// Its parent's index (`None`: a root of the scene, a child of the
+    /// instance's entity).
+    pub parent: Option<usize>,
+}
+
+impl Scene {
+    /// The index of the entity named `name`.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.entities.iter().position(|e| e.name.as_deref() == Some(name))
+    }
+}
+
+impl Asset for Scene {
+    type Data = DynamicDelta;
+    const KIND: &'static str = "scene";
+    const LOAD: Tag<LoadRequest<Self>> = Tag::named("enso_ecs::scene::load");
+    const LOADED: Tag<Loaded<Self>> = Tag::named("enso_ecs::scene::loaded");
+    const RELEASE: Tag<Release<Self>> = Tag::named("enso_ecs::scene::release");
+}
+
+// ---- the file ------------------------------------------------------------------------
+
+/// Scenes: `.scene.toml` files.
+///
+/// ```toml
+/// [[entity]]
+/// name = "ring"                   # optional; unique in the file
+/// [entity.Transform]              # components, by registered name
+/// translation = [0.0, 0.4, 0.0]
+///
+/// [[entity]]
+/// name = "cube"
+/// parent = "ring"                 # by name
+/// [entity.MeshDraw]
+/// mesh = "meshes/cube.mesh.toml"  # assets by path
+///
+/// [[entity]]
+/// [entity.Prefab]                 # another scene, instantiated here
+/// scene = "scenes/tree.scene.toml"
+/// ```
+///
+/// Compiling checks the file's shape (names, parents, no cycles) and keeps
+/// it as TOML; loading reads the components through the
+/// [`ComponentRegistry`] (the global one), so a component unknown to the
+/// running program fails the load, naming the entity.
+pub struct SceneImporter;
+
+/// Nothing to set: the file says everything.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneParams {}
+
+/// One `[[entity]]` of a file.
+struct FileEntity {
+    name: Option<String>,
+    parent: Option<usize>,
+    components: Vec<(String, toml::Value)>,
+}
+
+fn invalid(message: impl Into<String>) -> ContentError {
+    ContentError::Invalid(message.into())
+}
+
+/// The file's entities, checked.
+fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>), ContentError> {
+    let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
+    let table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
+    if let Some(key) = table.keys().find(|k| *k != "entity") {
+        return Err(invalid(format!("`{key}`: a scene file has only [[entity]] tables")));
+    }
+    let list = match table.get("entity") {
+        None => &Vec::new(),
+        Some(toml::Value::Array(list)) => list,
+        Some(_) => return Err(invalid("`entity`: write each as [[entity]]")),
+    };
+
+    let label = |i: usize, name: Option<&str>| match name {
+        Some(name) => format!("entity `{name}`"),
+        None => format!("entity {}", i + 1),
+    };
+    // Names first, so a parent may come later in the file.
+    let mut names: Vec<Option<String>> = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        let toml::Value::Table(entry) = entry else { return Err(invalid(format!("entity {}: not a table", i + 1))) };
+        let name = match entry.get("name") {
+            None => None,
+            Some(toml::Value::String(name)) => Some(name.clone()),
+            Some(_) => return Err(invalid(format!("entity {}: `name` is a string", i + 1))),
+        };
+        if name.is_some() && names.contains(&name) {
+            return Err(invalid(format!("{}: the name is taken", label(i, name.as_deref()))));
+        }
+        names.push(name);
+    }
+
+    let mut entities = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        let entry = entry.as_table().expect("checked above");
+        let here = label(i, names[i].as_deref());
+        let parent = match entry.get("parent") {
+            None => None,
+            Some(toml::Value::String(parent)) => {
+                let found = names.iter().position(|n| n.as_deref() == Some(parent.as_str()));
+                Some(found.ok_or_else(|| invalid(format!("{here}: no entity is named `{parent}`")))?)
+            }
+            Some(_) => return Err(invalid(format!("{here}: `parent` is an entity's name"))),
+        };
+        let mut components = Vec::new();
+        for (key, value) in entry.iter().filter(|(k, _)| *k != "name" && *k != "parent") {
+            if !value.is_table() {
+                return Err(invalid(format!("{here}: `{key}` isn't a component (write it as [entity.{key}])")));
+            }
+            components.push((key.clone(), value.clone()));
+        }
+        entities.push(FileEntity { name: names[i].clone(), parent, components });
+    }
+
+    // No cycles: from each entity, its parents run out.
+    for (i, start) in entities.iter().enumerate() {
+        let mut at = start.parent;
+        for _ in 0..entities.len() {
+            match at {
+                Some(p) if p == i => {
+                    return Err(invalid(format!("{}: it is its own ancestor", label(i, start.name.as_deref()))));
+                }
+                Some(p) => at = entities[p].parent,
+                None => break,
+            }
+        }
+    }
+    Ok((table, entities))
+}
+
+impl Importer for SceneImporter {
+    type Params = SceneParams;
+    type Asset = Scene;
+
+    const KIND: &'static str = "scene";
+    const CONFIG: &'static str = "scenes.toml";
+    const EXTENSIONS: &'static [&'static str] = &["scene.toml"];
+    const OUTPUT: &'static str = "scene";
+    const VERSION: u32 = 1;
+
+    fn compile(source: &[u8], _params: &SceneParams) -> Result<Vec<u8>, ContentError> {
+        let (table, _) = read(source)?;
+        Ok(toml::to_string(&table).map_err(|err| invalid(err.to_string()))?.into_bytes())
+    }
+
+    fn load(compiled: &[u8], cx: &LoadContext) -> Result<(Scene, DynamicDelta), ContentError> {
+        let (_, file) = read(compiled)?;
+        let mut delta = DynamicDelta::new();
+        let ids: Vec<Entity> = file.iter().map(|_| delta.spawn()).collect();
+        let registry = ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner());
+        cx.enter(|| {
+            for (entity, (&id, item)) in ids.iter().zip(&file).enumerate() {
+                if let Some(name) = &item.name {
+                    delta.set(id, Name::new(name.clone()));
+                }
+                if let Some(parent) = item.parent {
+                    delta.set(id, Parent::new(ids[parent]));
+                }
+                for (component, value) in &item.components {
+                    registry.set(&mut delta, id, component, value.clone()).map_err(|err| {
+                        let who = item.name.as_ref().map_or(format!("entity {}", entity + 1), |n| format!("entity `{n}`"));
+                        invalid(format!("{who}: {err}"))
+                    })?;
+                }
+            }
+            Ok::<_, ContentError>(())
+        })?;
+        let front = Scene {
+            entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect(),
+        };
+        Ok((front, delta))
+    }
+}
+
+// ---- in a world ------------------------------------------------------------------------
+
+/// An instance of a scene: the entity it's on gets the scene's entities as
+/// children (its roots; the rest keep their parents), once the scene's
+/// data is in the world ([`SceneBackend`]). Database store does it, at the
+/// end of the step the `Prefab` is set, or of the step the data comes.
+/// Holding it keeps the scene loaded.
+///
+/// In a scene file, `[entity.Prefab] scene = "scenes/tree.scene.toml"`
+/// nests one scene in another. Setting a `Prefab` with another scene on
+/// the same entity adds that scene's entities; it doesn't take the old
+/// ones away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prefab {
+    pub scene: Resource<Scene>,
+}
+
+impl Prefab {
+    pub fn new(scene: Resource<Scene>) -> Self {
+        Self { scene }
+    }
+}
+
+impl Component for Prefab {}
+
+/// An entity whose [`Prefab`] isn't expanded yet (kept by the world), and
+/// how deep in nested scenes it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unexpanded {
+    pub depth: u32,
+}
+
+impl Component for Unexpanded {}
+
+/// Scenes nested deeper than this aren't expanded (a scene that holds
+/// itself would never end).
+pub const MAX_SCENE_DEPTH: u32 = 32;
+
+/// A scene's data in a world's asset section, by the scene's key: what
+/// instances are made from. [`SceneBridge`] keeps them.
+#[derive(Debug, Clone)]
+pub enum SceneBackend {
+    Loaded(Arc<DynamicDelta>),
+    /// It failed to load: its instances stay empty.
+    Failed(Arc<str>),
+}
+
+impl Component for SceneBackend {}
+
+/// Keeps the scenes content loads, a block in the Parallel phase of a
+/// workstream with an ECS (the sim's): each [`Loaded<Scene>`] becomes a
+/// [`SceneBackend`] in the asset section (failures too), and each
+/// [`Release<Scene>`] removes it. Scenes' `GpuBridge`.
+#[derive(Ports, Default)]
+pub struct SceneBridge {
+    #[inbox(capacity = 64, requests = Scene::LOADED)]
+    pub loaded: Inbox<Loaded<Scene>>,
+    #[inbox(capacity = 64, requests = Scene::RELEASE)]
+    pub released: Inbox<Release<Scene>>,
+    #[output]
+    pub backends: Out<AssetStore<SceneBackend>>,
+}
+
+impl Block for SceneBridge {
+    fn process(&mut self, io: &Io) {
+        let mut backends = io.write(self.backends);
+        for loaded in io.receive(self.loaded) {
+            let backend = match loaded.result {
+                Ok(contents) => SceneBackend::Loaded(contents.data),
+                Err(err) => SceneBackend::Failed(err),
+            };
+            backends.set(loaded.key, backend);
+        }
+        for release in io.receive(self.released) {
+            backends.remove(release.key);
+        }
+    }
+}

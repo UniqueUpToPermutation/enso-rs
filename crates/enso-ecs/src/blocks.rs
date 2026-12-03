@@ -235,6 +235,7 @@ impl Block for DatabaseStore {
         for &(port, _, apply) in &self.inputs {
             apply(&mut *io.write_any(port), &mut world, &mut self.resolve);
         }
+        world.expand_prefabs();
         for &(port, collect) in &self.outgoing {
             collect(&mut *io.write_any(port), &mut world);
         }

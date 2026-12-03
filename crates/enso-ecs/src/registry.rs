@@ -75,10 +75,11 @@ impl ComponentRegistry {
         Self::default()
     }
 
-    /// enso-ecs's own types: `Transform`.
+    /// enso-ecs's own types: `Transform`, `Prefab`.
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.add::<enso_asset::Transform>("Transform").expect("an empty registry");
+        registry.add::<crate::Prefab>("Prefab").expect("an empty registry");
         registry
     }
 

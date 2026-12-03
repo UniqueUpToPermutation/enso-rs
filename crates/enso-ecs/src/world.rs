@@ -8,7 +8,8 @@ use std::{
 use enso_asset::AssetKey;
 
 use crate::{
-    AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, SparseSet,
+    AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend, SparseSet,
+    scene::{MAX_SCENE_DEPTH, Unexpanded},
     delta::Logs,
     entity::{Adopted, Entities},
     storage::AnyStorage,
@@ -143,9 +144,53 @@ impl World {
         if let Some(&parent) = any.downcast_ref::<Parent>() {
             return self.set_parent(entity, parent.get());
         }
+        // A new scene on this entity: expanded by `expand_prefabs`.
+        let new_scene = any
+            .downcast_ref::<Prefab>()
+            .is_some_and(|p| self.get::<Prefab>(entity).is_none_or(|old| old.scene != p.scene));
         self.storage_mut::<T>().insert(entity, value);
         self.touch::<T>(entity);
+        if new_scene {
+            self.storage_mut::<Unexpanded>().insert(entity, Unexpanded { depth: 0 });
+        }
         true
+    }
+
+    /// Give every entity with a new [`Prefab`] its scene's entities, as
+    /// children, if the scene's data is here ([`SceneBackend`], in the
+    /// asset section); the others wait (a scene that failed: they stay
+    /// empty). Nested prefabs expand too, down to [`MAX_SCENE_DEPTH`].
+    /// Database store runs it at the end of every step.
+    pub fn expand_prefabs(&mut self) {
+        loop {
+            let pending: Vec<(Entity, u32)> = match self.storage::<Unexpanded>() {
+                Some(s) if !s.is_empty() => s.iter().map(|(e, u)| (e, u.depth)).collect(),
+                _ => return,
+            };
+            let mut progress = false;
+            for (entity, depth) in pending {
+                let backend = self.get::<Prefab>(entity).map(|p| self.asset::<SceneBackend>(p.scene.key()).cloned());
+                let data = match backend {
+                    Some(None) => continue, // not loaded yet
+                    Some(Some(SceneBackend::Loaded(data))) => Some(data),
+                    Some(Some(SceneBackend::Failed(_))) | None => None,
+                };
+                self.storage_mut::<Unexpanded>().remove(entity);
+                progress = true;
+                let Some(data) = data.filter(|_| depth < MAX_SCENE_DEPTH) else { continue };
+                for local in data.spawn_into(self) {
+                    if self.get::<Parent>(local).is_none() {
+                        self.insert(local, Parent::new(entity));
+                    }
+                    if let Some(nested) = self.storage_mut::<Unexpanded>().get_mut(local) {
+                        nested.depth = depth + 1;
+                    }
+                }
+            }
+            if !progress {
+                return;
+            }
+        }
     }
 
     /// Take `entity`'s `T` away. Removing a [`Parent`] makes the entity a
@@ -159,6 +204,9 @@ impl World {
         self.touch::<T>(entity);
         if let Some(parent) = (&removed as &dyn Any).downcast_ref::<Parent>() {
             self.unlink_child(parent.get(), entity);
+        }
+        if (&removed as &dyn Any).is::<Prefab>() {
+            self.storage_mut::<Unexpanded>().remove(entity);
         }
         Some(removed)
     }
