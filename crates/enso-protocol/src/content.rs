@@ -19,6 +19,18 @@ impl ContentSchema {
         self.kinds.iter().find(|k| k.extensions.iter().any(|e| e.eq_ignore_ascii_case(extension)))
     }
 
+    /// The kind that compiles a file named `file_name`: it ends in `.` and
+    /// one of the kind's extensions (any case; an extension may have
+    /// several parts: `lit.material.toml`).
+    pub fn kind_for_file(&self, file_name: &str) -> Option<&ContentKind> {
+        let name = file_name.to_ascii_lowercase();
+        self.kinds.iter().find(|k| {
+            k.extensions.iter().any(|e| {
+                name.strip_suffix(&e.to_ascii_lowercase()).is_some_and(|stem| stem.len() > 1 && stem.ends_with('.'))
+            })
+        })
+    }
+
     /// The kind whose folder settings file is named `file_name`.
     pub fn kind_for_config(&self, file_name: &str) -> Option<&ContentKind> {
         self.kinds.iter().find(|k| k.config == file_name)

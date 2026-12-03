@@ -12,7 +12,7 @@ use enso_block::{Engine, EngineError, MailSender};
 
 use crate::{
     Asset, AssetKey, Resource, WeakResource,
-    import::{self, Importer},
+    import::{self, Importer, LoadContext},
 };
 
 /// To content's loader for `T` (its inbox provides [`Asset::LOAD`]). Sent
@@ -207,11 +207,29 @@ impl<T: Asset> ContentPort<T> {
     ///
     /// Slow (it compiles every time) and blocking: for examples, tests and
     /// tools, not a running game.
+    ///
+    /// Files that name other assets (a material) fail: nothing loads them.
+    /// Use [`direct_in`](Self::direct_in) for those.
     pub fn direct<I>(root: impl Into<PathBuf>, loaded: impl Fn(Loaded<T>) + Send + Sync + 'static) -> Self
     where
         I: Importer<Asset = T>,
     {
+        Self::direct_in::<I>(root, &LoadContext::default(), loaded)
+    }
+
+    /// [`direct`](Self::direct), loading the assets a file names through
+    /// `cx` (give it a port per kind: `cx.set_port(ContentPort::direct_in::<ShaderImporter>(root, &cx, ..))`).
+    /// The port doesn't keep `cx`'s ports alive.
+    pub fn direct_in<I>(
+        root: impl Into<PathBuf>,
+        cx: &LoadContext,
+        loaded: impl Fn(Loaded<T>) + Send + Sync + 'static,
+    ) -> Self
+    where
+        I: Importer<Asset = T>,
+    {
         let root = root.into();
+        let cx = cx.downgrade();
         Self::from_fn(move |request| match request {
             LoadRequest::Insert(resource, data) => {
                 if let Some(resource) = resource.upgrade() {
@@ -222,7 +240,7 @@ impl<T: Asset> ContentPort<T> {
                 // Held until `loaded` has run, so a release can't overtake
                 // the load.
                 let Some(resource) = resource.upgrade() else { return };
-                let result = load_source::<I>(&root, resource.path()).map_err(|err| err.to_string());
+                let result = load_source::<I>(&root, resource.path(), &cx.upgrade()).map_err(|err| err.to_string());
                 loaded(Loaded::settle(&resource, result));
             }
         })
@@ -268,12 +286,13 @@ impl<T: Asset> ContentPort<T> {
 fn load_source<I: Importer>(
     root: &Path,
     path: &str,
+    cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), import::ContentError> {
     import::check_path(path)?;
     let params = import::params_for::<I>(root, path)?;
     let file = root.join(path);
     let source = std::fs::read(&file).map_err(import::ContentError::io(&file))?;
-    import::import::<I>(&source, &params)
+    import::import::<I>(&source, &params, cx)
 }
 
 impl<T: Asset> Clone for ContentPort<T> {

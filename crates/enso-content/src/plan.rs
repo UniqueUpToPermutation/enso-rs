@@ -82,7 +82,7 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
 
         // Each source file: its own override (`a.png.toml`) if any, then
         // its compile block.
-        for rel in files.iter().filter(|f| extension(f).is_some_and(|e| importer.handles(e))) {
+        for rel in files.iter().filter(|f| importer.handles(file_name(f))) {
             let mut upstream = nearest(&folders, folder(rel)).unwrap_or(defaults);
             let own = format!("{rel}.toml");
             if files.contains(&own) {

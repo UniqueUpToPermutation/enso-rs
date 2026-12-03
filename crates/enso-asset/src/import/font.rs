@@ -97,7 +97,7 @@ impl Importer for FontImporter {
     }
 
     /// The glyph metrics (front end) and the atlas texels (data), checked.
-    fn load(compiled: &[u8]) -> Result<(Font, FontData), ContentError> {
+    fn load(compiled: &[u8], _cx: &super::LoadContext) -> Result<(Font, FontData), ContentError> {
         let (image, metadata) = ktx::read_with(compiled)?;
         let metrics = metadata
             .get(METRICS_KEY)
@@ -341,7 +341,7 @@ mod tests {
     fn compiles_to_ktx2_and_loads_back_exactly() {
         let params = params("Hello, \"world\" \\ ♭");
         let compiled = FontImporter::compile(NOTO_SANS, &params).unwrap();
-        let loaded = FontImporter::load(&compiled).unwrap();
+        let loaded = FontImporter::load(&compiled, &Default::default()).unwrap();
         assert_eq!(loaded, Font::split(build_atlas(NOTO_SANS, &params).unwrap()));
         // A plain texture viewer sees an ordinary (linear) RGBA texture.
         let texture = ktx::read(&compiled).unwrap();
@@ -352,6 +352,6 @@ mod tests {
     fn refuses_what_is_not_a_font() {
         assert!(FontImporter::compile(b"not a font", &FontParams::default()).is_err());
         let texture = ktx::write(&Rgba8 { width: 1, height: 1, srgb: false, levels: vec![vec![0; 4]] }).unwrap();
-        assert!(FontImporter::load(&texture).unwrap_err().to_string().contains("not a font atlas"));
+        assert!(FontImporter::load(&texture, &Default::default()).unwrap_err().to_string().contains("not a font atlas"));
     }
 }

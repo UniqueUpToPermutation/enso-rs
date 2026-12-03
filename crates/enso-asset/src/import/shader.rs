@@ -63,7 +63,7 @@ impl Importer for ShaderImporter {
         Ok(text.into_bytes())
     }
 
-    fn load(compiled: &[u8]) -> Result<(Shader, ShaderData), ContentError> {
+    fn load(compiled: &[u8], _cx: &super::LoadContext) -> Result<(Shader, ShaderData), ContentError> {
         let text = std::str::from_utf8(compiled).map_err(|err| ContentError::Invalid(err.to_string()))?;
         let Compiled { kind, source } =
             toml::from_str(text).map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn round_trips_kind_and_source() {
         let (shader, data) =
-            import::<ShaderImporter>(WGSL.as_bytes(), &ShaderParams::kind(ShaderKind::Sprite)).unwrap();
+            import::<ShaderImporter>(WGSL.as_bytes(), &ShaderParams::kind(ShaderKind::Sprite), &Default::default()).unwrap();
         assert_eq!(shader.kind, ShaderKind::Sprite);
         assert_eq!(data.source, WGSL);
     }

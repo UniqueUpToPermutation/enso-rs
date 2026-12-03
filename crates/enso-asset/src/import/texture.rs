@@ -78,7 +78,7 @@ impl Importer for TextureImporter {
 
     /// 8-bit RGBA, sRGB or linear as compiled; a buffer per mip, the full
     /// size first. Checked, so a backend can trust it.
-    fn load(compiled: &[u8]) -> Result<(Texture, TextureData), ContentError> {
+    fn load(compiled: &[u8], _cx: &super::LoadContext) -> Result<(Texture, TextureData), ContentError> {
         let Rgba8 { width, height, srgb, levels } = ktx::read(compiled)?;
         let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
         let texture = Texture::d2(format, width, height, levels.len() as u32);
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn compiles_with_mips_by_default() {
         let (texture, data) =
-            TextureImporter::load(&TextureImporter::compile(&png(8, 4), &TextureParams::default()).unwrap()).unwrap();
+            TextureImporter::load(&TextureImporter::compile(&png(8, 4), &TextureParams::default()).unwrap(), &Default::default()).unwrap();
         assert_eq!((texture.width, texture.height, texture.format), (8, 4, TextureFormat::Rgba8UnormSrgb));
         assert_eq!(texture.mips, 4, "8×4, 4×2, 2×1, 1×1");
         assert_eq!(data.levels.len(), 4);
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn params_change_the_result() {
         let params = TextureParams { mips: false, srgb: false, max_size: 4 };
-        let (texture, _) = TextureImporter::load(&TextureImporter::compile(&png(8, 4), &params).unwrap()).unwrap();
+        let (texture, _) = TextureImporter::load(&TextureImporter::compile(&png(8, 4), &params).unwrap(), &Default::default()).unwrap();
         assert_eq!((texture.width, texture.height, texture.format, texture.mips), (4, 2, TextureFormat::Rgba8Unorm, 1));
     }
 

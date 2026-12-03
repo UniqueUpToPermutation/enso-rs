@@ -8,9 +8,10 @@ use std::{
 };
 
 use enso_asset::{
-    Asset, BlendMode, ContentPort, Loaded, Material, Mesh, ParamValue, Registry, Shader, ShaderKind, Skeleton, Texture,
+    Asset, BlendMode, ContentPort, Loaded, Material, Mesh, MeshGeometry, ParamValue, Registry, Shader, ShaderKind,
+    Skeleton, Texture,
     glam::Vec3,
-    import::{ShaderImporter, TextureImporter},
+    import::{LoadContext, MaterialImporter, MeshImporter, ShaderImporter, TextureImporter},
     mesh::{MeshData, SkinnedMeshData},
 };
 
@@ -155,4 +156,50 @@ fn a_material_keeps_its_shader_alive() {
     assert!(registry.get::<Shader>("water.wgsl").is_none(), "released with it");
     let released: Vec<_> = registry.take_released::<Shader>().into_iter().map(|r| r.path).collect();
     assert_eq!(released, vec!["water.wgsl".into()]);
+}
+
+#[test]
+fn a_material_file_loads_the_assets_it_names() {
+    let root = folder("material_file");
+    write(&root, "shaders/lit.wgsl", WGSL);
+    write(&root, "shaders/shaders.toml", "kind = \"mesh\"");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])).save(root.join("green.png")).unwrap();
+    write(
+        &root,
+        "materials/lit.material.toml",
+        "shader = \"shaders/lit.wgsl\"\ntextures = [\"green.png\"]\nblend = \"additive\"\n[defaults]\nglow = [0.1, 0.2, 0.3]",
+    );
+
+    let registry = Registry::new();
+    let cx = LoadContext::new(registry.clone());
+    cx.set_port(ContentPort::direct_in::<ShaderImporter>(&root, &cx, |_| {}));
+    cx.set_port(ContentPort::direct_in::<TextureImporter>(&root, &cx, |_| {}));
+    let (materials, sink) = keep::<Material>();
+    cx.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &cx, sink));
+
+    let lit = cx.load::<Material>("materials/lit.material.toml").unwrap();
+    let material = lit.get().expect("loaded, with what it names");
+    assert_eq!(material.shader.path(), "shaders/lit.wgsl");
+    assert_eq!(material.shader.get().unwrap().kind, ShaderKind::Mesh);
+    assert!(material.textures[0].is_loaded());
+    assert_eq!(material.blend, BlendMode::Additive);
+    assert_eq!(material.defaults, vec![("glow".to_owned(), ParamValue::Vec3(Vec3::new(0.1, 0.2, 0.3)))]);
+    let data = materials.lock().unwrap()[0].result.as_ref().unwrap().data.clone();
+    assert_eq!(data.shader, material.shader.key(), "the backends get the keys");
+
+    // Without a port for its shader's kind, a material fails, saying why.
+    let bare = LoadContext::new(Registry::new());
+    bare.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &bare, |_| {}));
+    let failed = bare.load::<Material>("materials/lit.material.toml").unwrap();
+    assert!(failed.error().unwrap().contains("nothing loads a shader"), "{:?}", failed.error());
+}
+
+#[test]
+fn a_mesh_file_loads_like_one_made_in_code() {
+    let root = folder("mesh_file");
+    write(&root, "crate.mesh.toml", "primitive = \"cube\"\nsize = 0.5");
+    let registry = Registry::new();
+    let port = ContentPort::direct::<MeshImporter>(&root, |_| {});
+    let mesh = registry.load(&port, "crate.mesh.toml");
+    assert_eq!(*mesh.get().unwrap(), MeshGeometry::from(MeshData::cube(0.5)).front());
 }

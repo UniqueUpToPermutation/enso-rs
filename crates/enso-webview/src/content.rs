@@ -921,7 +921,7 @@ impl State {
     }
 
     fn kind_of(&self, path: &str) -> Option<&ContentKind> {
-        self.schema.as_ref()?.kind_for_extension(extension(path)?)
+        self.schema.as_ref()?.kind_for_file(file_name(path))
     }
 
     /// What's in `dir`: its folders, then its files (settings files left
@@ -1287,7 +1287,7 @@ impl State {
         };
 
         let mut facts = Vec::new();
-        let kind = schema.kind_for_extension(extension(path).unwrap_or(""));
+        let kind = schema.kind_for_file(file_name(path));
         if let Some(kind) = kind {
             facts.push(kind.kind.clone());
         }

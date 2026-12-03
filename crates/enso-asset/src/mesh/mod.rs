@@ -1,8 +1,9 @@
 //! [`Mesh`]: a mesh's front end, and its geometry ([`MeshGeometry`]).
 //!
-//! Made in code for now (render-blocks.md §3): build the geometry
-//! ([`MeshData::cube`], [`SkinnedMeshData::tube`], or your own), then
-//! [`Mesh::insert`] it at a path such as `gen:cube`. No file importer yet.
+//! From a `.mesh.toml` file ([`MeshImporter`](crate::import::MeshImporter):
+//! a primitive, compiled to a binary `.mesh`), or made in code: build the
+//! geometry ([`MeshData::cube`], [`SkinnedMeshData::tube`], or your own),
+//! then [`Mesh::insert`] it at a path such as `gen:cube`.
 
 mod geometry;
 mod skinned;

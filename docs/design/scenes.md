@@ -186,8 +186,12 @@ scene's first frame never shows half its assets).
    children), `WorldTransform` + the `Propagate` block; shared entity
    ids (§4b);
    `ComponentRegistry`, `DynamicDelta`. `Transform` reads from TOML.
-2. **Asset files**: `LoadContext` in `Importer::load`;
-   `MaterialImporter`; the mesh format and `MeshImporter`.
+2. **Asset files** (done): `LoadContext` in `Importer::load`;
+   `MaterialImporter`; the mesh format and `MeshImporter`. In content,
+   each loader serves its kind in the workstream's `LoadContext` (a
+   queue beside its inbox); without content, `ContentPort::direct_in`.
+   Importers match a name suffix (`material.toml`); the content browser
+   too (`ContentSchema::kind_for_file`).
 3. **Scenes**: `Scene` asset + `SceneImporter`; content serves them;
    the sim's `SceneBridge` (backends) and `Out<Instantiate>` (database
    store); `Prefab`.

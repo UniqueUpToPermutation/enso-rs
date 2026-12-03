@@ -397,7 +397,10 @@ Drops on any of these items:
   names, extensions, properties with docs, defaults and editors), run
   through the project's `.enso` link (first time: compiles the builder;
   cached per project for the session, "Try again" re-runs it). Not linked
-  → a `schema_error` saying so.
+  → a `schema_error` saying so. A file's kind is found by **name
+  suffix** (`kind_for_file`: `lit.material.toml` is a material, not a
+  stray settings file), as the build does; `kind_for_extension` is for
+  single-part extensions only.
 - **Layers** as the build's plan: defaults → `<kind config>` in each
   folder from the top down → `<file>.toml`. A selected file edits its own
   TOML; nothing selected (click the background) edits the current

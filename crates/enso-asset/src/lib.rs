@@ -32,12 +32,17 @@
 //! | [`Texture`] | [`TextureData`]: texels per mip | `.png`/`.jpg` ([`import::TextureImporter`]) |
 //! | [`Font`] | [`FontData`]: the MSDF atlas | `.ttf`/`.otf` ([`import::FontImporter`]) |
 //! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | `.wgsl` + `kind` in TOML ([`import::ShaderImporter`]) |
-//! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | code ([`Mesh::insert`]) |
+//! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | `.mesh.toml` → binary `.mesh` ([`import::MeshImporter`]), or code ([`Mesh::insert`]) |
 //! | [`Skeleton`]: joints, rest pose | [`SkeletonData`]: inverse binds | code ([`Skeleton::insert`]) |
-//! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | code ([`Material::insert`]) |
+//! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | `.material.toml` ([`import::MaterialImporter`]), or code ([`Material::insert`]) |
+//!
+//! A file can name other assets (a material its shader): loading it loads
+//! them through a [`LoadContext`](import::LoadContext), and its front end
+//! holds them.
 //!
 //! Without content (enso-visual's examples, tools): [`ContentPort::direct`]
-//! loads on the caller's thread and hands each [`Loaded`] to a function.
+//! loads on the caller's thread and hands each [`Loaded`] to a function
+//! ([`ContentPort::direct_in`] for files that name other assets).
 //!
 //! This crate is what content (which loads) and the renderer (which keeps
 //! backends) share; they find each other by the tags, not by name.

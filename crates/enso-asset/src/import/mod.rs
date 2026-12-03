@@ -4,8 +4,11 @@
 //! anything else (enso-visual's examples) can call them directly
 //! ([`import`]).
 
+mod context;
 pub mod font;
 pub mod ktx;
+pub mod material;
+pub mod mesh;
 mod params;
 pub mod shader;
 pub mod texture;
@@ -16,7 +19,10 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Asset;
 
+pub use context::LoadContext;
 pub use font::{FontImporter, FontParams};
+pub use material::{MaterialImporter, MaterialParams};
+pub use mesh::{MeshImporter, MeshParams};
 pub use params::{apply_overrides, params_for};
 pub use shader::{ShaderImporter, ShaderParams};
 pub use texture::{TextureImporter, TextureParams};
@@ -65,7 +71,9 @@ pub trait Importer: Send + Sync + 'static {
     const KIND: &'static str;
     /// A folder's override file for this kind: `"textures.toml"`.
     const CONFIG: &'static str;
-    /// Source file extensions, lowercase, without the dot: `["png", "jpg"]`.
+    /// Source file extensions, lowercase, without the first dot:
+    /// `["png", "jpg"]`. Several parts are fine: `["material.toml"]`
+    /// takes `lit.material.toml`.
     const EXTENSIONS: &'static [&'static str];
     /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`).
     const OUTPUT: &'static str;
@@ -77,8 +85,23 @@ pub trait Importer: Send + Sync + 'static {
     fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
 
     /// Online: the asset's front end and its data, from the compiled
-    /// file's bytes.
-    fn load(compiled: &[u8]) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
+    /// file's bytes. Assets the file names are loaded through `cx`
+    /// ([`LoadContext::load`]) and held by the front end.
+    fn load(compiled: &[u8], cx: &LoadContext) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
+}
+
+/// Whether `file_name` is a source file of `I`: it ends in `.` and one of
+/// `I`'s extensions, case ignored.
+pub fn handles<I: Importer>(file_name: &str) -> bool {
+    has_extension(file_name, I::EXTENSIONS)
+}
+
+/// Whether `file_name` ends in `.` and one of `extensions`, case ignored.
+pub fn has_extension(file_name: &str, extensions: &[&str]) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    extensions.iter().any(|ext| {
+        name.strip_suffix(&ext.to_ascii_lowercase()).is_some_and(|stem| stem.len() > 1 && stem.ends_with('.'))
+    })
 }
 
 /// Compile `source` (a source file's bytes) with `params` and load the
@@ -87,8 +110,9 @@ pub trait Importer: Send + Sync + 'static {
 pub fn import<I: Importer>(
     source: &[u8],
     params: &I::Params,
+    cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
-    I::load(&I::compile(source, params)?)
+    I::load(&I::compile(source, params)?, cx)
 }
 
 /// `Ok` if `path` names a file in the content folder: relative, not

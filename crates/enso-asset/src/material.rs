@@ -1,13 +1,16 @@
-//! [`Material`]: a shader plus its inputs. Made in code
-//! ([`Material::insert`]); no file format yet (render-blocks.md §6).
+//! [`Material`]: a shader plus its inputs. From a `.material.toml` file
+//! ([`MaterialImporter`](crate::import::MaterialImporter)) or made in code
+//! ([`Material::insert`]).
 
 use enso_block::Tag;
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::{Asset, AssetKey, ContentPort, LoadRequest, Loaded, Registry, Release, Resource, Shader, Texture};
 
-/// How a shader's output combines with what is already on screen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// How a shader's output combines with what is already on screen. In a
+/// file: `"opaque"`, `"alpha"` or `"additive"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BlendMode {
     /// Overwrites; writes depth. Drawn first.
     #[default]

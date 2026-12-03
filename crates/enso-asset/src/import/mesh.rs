@@ -1,0 +1,229 @@
+//! Meshes (scenes.md S9): a source describes a mesh, and compiles to a
+//! `.mesh` file that loads with a copy, no parsing.
+//!
+//! The source, for now, is a primitive and its sizes (glTF later):
+//!
+//! ```toml
+//! # crate.mesh.toml
+//! primitive = "cube"      # cube, quad, sphere or tube
+//! size = 0.8
+//! ```
+//!
+//! | `primitive` | Fields |
+//! |---|---|
+//! | `cube`, `quad` | `size` |
+//! | `sphere` | `radius`, `segments` (32), `rings` (16) |
+//! | `tube` (skinned, to `Skeleton::chain`) | `radius`, `length`, `joints`, `around` (12), `along` (16) |
+//!
+//! The compiled file is a header, then the vertex and index bytes as the
+//! GPU takes them (the machine's byte order: little-endian on every
+//! platform enso runs on):
+//!
+//! | Bytes | |
+//! |---|---|
+//! | 8 | `ENSOMESH` |
+//! | 4 | format version (1) |
+//! | 4 | 0: static ([`Vertex`]), 1: skinned ([`SkinnedVertex`]) |
+//! | 4, 4 | vertex count, index count |
+//! | ... | the vertices, then the indices (`u32`) |
+
+use serde::{Deserialize, Serialize};
+
+use super::{ContentError, Importer, LoadContext};
+use crate::{
+    Mesh, MeshGeometry,
+    mesh::{MeshData, SkinnedMeshData, SkinnedVertex, Vertex},
+};
+
+/// Meshes: see the [module docs](self).
+pub struct MeshImporter;
+
+/// Nothing to set yet: the source file says everything.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeshParams {}
+
+/// A `.mesh.toml` file.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "primitive", rename_all = "lowercase", deny_unknown_fields)]
+enum MeshSource {
+    Cube {
+        size: f32,
+    },
+    Quad {
+        size: f32,
+    },
+    Sphere {
+        radius: f32,
+        #[serde(default = "segments")]
+        segments: u32,
+        #[serde(default = "rings")]
+        rings: u32,
+    },
+    Tube {
+        radius: f32,
+        length: f32,
+        joints: usize,
+        #[serde(default = "around")]
+        around: u32,
+        #[serde(default = "along")]
+        along: u32,
+    },
+}
+
+fn segments() -> u32 {
+    32
+}
+fn rings() -> u32 {
+    16
+}
+fn around() -> u32 {
+    12
+}
+fn along() -> u32 {
+    16
+}
+
+impl MeshSource {
+    fn geometry(self) -> Result<MeshGeometry, ContentError> {
+        let positive = |name: &str, v: f32| {
+            if v > 0.0 && v.is_finite() { Ok(v) } else { Err(ContentError::Invalid(format!("{name} must be > 0"))) }
+        };
+        Ok(match self {
+            Self::Cube { size } => MeshData::cube(positive("size", size)?).into(),
+            Self::Quad { size } => MeshData::quad(positive("size", size)?).into(),
+            Self::Sphere { radius, segments, rings } => {
+                MeshData::uv_sphere(positive("radius", radius)?, segments.max(3), rings.max(2)).into()
+            }
+            Self::Tube { radius, length, joints, around, along } => {
+                if joints == 0 {
+                    return Err(ContentError::Invalid("joints must be > 0".into()));
+                }
+                let (radius, length) = (positive("radius", radius)?, positive("length", length)?);
+                SkinnedMeshData::tube(radius, length, around, along, joints).into()
+            }
+        })
+    }
+}
+
+const MAGIC: &[u8; 8] = b"ENSOMESH";
+const FORMAT: u32 = 1;
+const HEADER: usize = 8 + 4 * 4;
+
+/// `geometry` as a `.mesh` file.
+pub fn write_mesh(geometry: &MeshGeometry) -> Vec<u8> {
+    let (kind, vertices, indices): (u32, &[u8], &[u32]) = match geometry {
+        MeshGeometry::Static(m) => (0, bytemuck::cast_slice(&m.vertices), &m.indices),
+        MeshGeometry::Skinned(m) => (1, bytemuck::cast_slice(&m.vertices), &m.indices),
+    };
+    let count = |n: usize| (n as u32).to_ne_bytes();
+    let vertex_count = match geometry {
+        MeshGeometry::Static(m) => m.vertices.len(),
+        MeshGeometry::Skinned(m) => m.vertices.len(),
+    };
+    let mut out = Vec::with_capacity(HEADER + vertices.len() + indices.len() * 4);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&FORMAT.to_ne_bytes());
+    out.extend_from_slice(&kind.to_ne_bytes());
+    out.extend_from_slice(&count(vertex_count));
+    out.extend_from_slice(&count(indices.len()));
+    out.extend_from_slice(vertices);
+    out.extend_from_slice(bytemuck::cast_slice(indices));
+    out
+}
+
+/// A `.mesh` file's geometry: checked, then copied out (the bytes needn't
+/// be aligned).
+pub fn read_mesh(bytes: &[u8]) -> Result<MeshGeometry, ContentError> {
+    let bad = |why: &str| ContentError::Invalid(format!("not a mesh file: {why}"));
+    if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+        return Err(bad("no ENSOMESH header"));
+    }
+    let word = |i: usize| u32::from_ne_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().expect("four bytes"));
+    let (format, kind, vertices, indices) = (word(0), word(1), word(2) as usize, word(3) as usize);
+    if format != FORMAT {
+        return Err(bad(&format!("format {format}, this build reads {FORMAT}: rebuild the content")));
+    }
+    let stride = match kind {
+        0 => size_of::<Vertex>(),
+        1 => size_of::<SkinnedVertex>(),
+        _ => return Err(bad(&format!("kind {kind}"))),
+    };
+    let body = &bytes[HEADER..];
+    let vertex_bytes = vertices.checked_mul(stride).ok_or_else(|| bad("too many vertices"))?;
+    let index_bytes = indices.checked_mul(4).ok_or_else(|| bad("too many indices"))?;
+    if vertex_bytes.checked_add(index_bytes) != Some(body.len()) {
+        return Err(bad("its length doesn't match its counts"));
+    }
+    let (vertex_part, index_part) = body.split_at(vertex_bytes);
+    let index_list: Vec<u32> = bytemuck::pod_collect_to_vec(index_part);
+    let geometry: MeshGeometry = if kind == 0 {
+        MeshData { vertices: bytemuck::pod_collect_to_vec(vertex_part), indices: index_list }.into()
+    } else {
+        SkinnedMeshData { vertices: bytemuck::pod_collect_to_vec(vertex_part), indices: index_list }.into()
+    };
+    geometry.check().map_err(|why| bad(&why))?;
+    Ok(geometry)
+}
+
+impl Importer for MeshImporter {
+    type Params = MeshParams;
+    type Asset = Mesh;
+
+    const KIND: &'static str = "mesh";
+    const CONFIG: &'static str = "meshes.toml";
+    const EXTENSIONS: &'static [&'static str] = &["mesh.toml"];
+    const OUTPUT: &'static str = "mesh";
+    const VERSION: u32 = 1;
+
+    fn compile(source: &[u8], _params: &MeshParams) -> Result<Vec<u8>, ContentError> {
+        let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
+        let source: MeshSource = toml::from_str(text).map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
+        Ok(write_mesh(&source.geometry()?))
+    }
+
+    fn load(compiled: &[u8], _cx: &LoadContext) -> Result<(Mesh, MeshGeometry), ContentError> {
+        let geometry = read_mesh(compiled)?;
+        Ok((geometry.front(), geometry))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::import;
+
+    fn mesh(text: &str) -> Result<(Mesh, MeshGeometry), ContentError> {
+        import::<MeshImporter>(text.as_bytes(), &MeshParams::default(), &LoadContext::default())
+    }
+
+    #[test]
+    fn primitives_compile_and_load_as_made_in_code() {
+        let (front, geometry) = mesh("primitive = \"cube\"\nsize = 2.0").unwrap();
+        assert_eq!(front, MeshGeometry::from(MeshData::cube(2.0)).front());
+        let MeshGeometry::Static(m) = geometry else { panic!("static") };
+        assert_eq!(m.vertices, MeshData::cube(2.0).vertices, "the same bytes");
+
+        let (front, geometry) = mesh("primitive = \"tube\"\nradius = 0.2\nlength = 2.0\njoints = 4").unwrap();
+        assert!(front.skinned);
+        let MeshGeometry::Skinned(m) = geometry else { panic!("skinned") };
+        assert_eq!(m.vertices, SkinnedMeshData::tube(0.2, 2.0, 12, 16, 4).vertices);
+
+        assert!(mesh("primitive = \"sphere\"\nradius = 1.0").unwrap().0.vertices > 0);
+    }
+
+    #[test]
+    fn bad_sources_and_files_are_errors() {
+        let err = |text: &str| mesh(text).unwrap_err().to_string();
+        assert!(err("primitive = \"teapot\"").contains("teapot"));
+        assert!(err("primitive = \"cube\"").contains("size"));
+        assert!(err("primitive = \"cube\"\nsize = 1.0\ncolour = 1").contains("colour"));
+        assert!(err("primitive = \"cube\"\nsize = -1.0").contains("> 0"));
+
+        let mut file = write_mesh(&MeshData::quad(1.0).into());
+        assert!(read_mesh(&file[..file.len() - 1]).unwrap_err().to_string().contains("length"));
+        file[8] = 9;
+        assert!(read_mesh(&file).unwrap_err().to_string().contains("rebuild"));
+        assert!(read_mesh(b"PNG").is_err());
+    }
+}

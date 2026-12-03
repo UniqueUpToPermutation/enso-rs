@@ -26,7 +26,7 @@ fn png(path: &Path, width: u32, height: u32, shade: u8) {
 /// A loaded texture's width, height, mips, whether it's sRGB, and its
 /// first texel's red.
 fn texture(out: &Path, path: &str) -> (u32, u32, u32, bool, u8) {
-    let (texture, data) = load::<TextureImporter>(out, path).unwrap();
+    let (texture, data) = load::<TextureImporter>(out, path, &Default::default()).unwrap();
     (texture.width, texture.height, texture.mips, texture.format == TextureFormat::Rgba8UnormSrgb, data.levels[0][0])
 }
 
@@ -177,12 +177,12 @@ fn fonts_compile_with_their_settings_and_load() {
 
     let report = run(&content, &out);
     assert_eq!(report.compiled, ["fonts/Noto.ttf"], "{:?}", report.failed);
-    let (font, data) = load::<FontImporter>(&out, "fonts/Noto.ttf").unwrap();
+    let (font, data) = load::<FontImporter>(&out, "fonts/Noto.ttf", &Default::default()).unwrap();
     assert_eq!(font.glyphs.keys().collect::<String>(), " ?Ab", "chars from fonts.toml");
     assert_eq!(font.px_range, 4.0, "range_px from Noto.ttf.toml");
     assert_eq!(font.check(&data), Ok(()));
     // The atlas is an ordinary (linear) texture too, e.g. to look at it.
-    let (atlas, _) = load::<TextureImporter>(&out, "fonts/Noto.ttf").unwrap();
+    let (atlas, _) = load::<TextureImporter>(&out, "fonts/Noto.ttf", &Default::default()).unwrap();
     assert_eq!(atlas, font.atlas());
 }
 
@@ -297,7 +297,7 @@ fn kinds_made_in_code_pass_through_the_content_workstream() {
     let loaded: Vec<_> = loaded.drain().collect();
     assert_eq!(loaded.len(), 2);
     assert!(loaded[0].result.is_ok());
-    assert!(file.error().unwrap().contains("made in code"), "{:?}", file.error());
+    assert!(file.is_failed(), "no such file: {:?}", file.error());
 
     let key = cube.key();
     drop(cube);
@@ -339,4 +339,38 @@ fn the_build_shows_up_in_vscode_like_an_engine() {
     }
     // The links are the parameter chain: one per block with an upstream.
     assert_eq!(ws.links.len(), ws.blocks.len() - 2, "all but the root and the defaults have a parent");
+}
+
+#[test]
+fn materials_and_meshes_build_from_files_and_load_what_they_name() {
+    let root = scratch("materials");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("shaders/shaders.toml"), "kind = \"mesh\"\n");
+    write(&content.join("shaders/lit.wgsl"), "// lit\n");
+    write(&content.join("materials/red.material.toml"), "shader = \"shaders/lit.wgsl\"\n[defaults]\ntint = [1.0, 0.0, 0.0]\n");
+    write(&content.join("materials/bad.material.toml"), "shader = \"shaders/lit.wgsl\"\nblend = \"glow\"\n");
+    write(&content.join("meshes/crate.mesh.toml"), "primitive = \"cube\"\nsize = 0.5\n");
+
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["materials/red.material.toml", "meshes/crate.mesh.toml", "shaders/lit.wgsl"]);
+    assert_eq!(report.failed.len(), 1, "bad.material.toml: {:?}", report.failed);
+    assert!(report.warnings.is_empty(), "material and mesh files aren't stray settings: {:?}", report.warnings);
+
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
+    let meshes = ContentPort::<Mesh>::from_engine(&engine).unwrap();
+    let shaders_loaded = engine.listen_tag(Shader::LOADED, Delivery::Queue(8)).unwrap();
+
+    let red = registry.load(&materials, "materials/red.material.toml");
+    let crate_mesh = registry.load(&meshes, "meshes/crate.mesh.toml");
+    engine.step_all();
+    engine.step_all(); // the shader, requested while the material loaded, may wait a step
+    let material = red.get().expect("the material");
+    assert!(material.shader.is_loaded(), "its shader was loaded by the content workstream");
+    assert_eq!(shaders_loaded.drain().map(|l| l.path.to_string()).collect::<Vec<_>>(), ["shaders/lit.wgsl"]);
+    assert_eq!(crate_mesh.get().unwrap().indices, 36);
 }

@@ -7,8 +7,12 @@ use serde::Serialize;
 
 use enso_asset::{
     ShaderKind,
-    import::{FontImporter, Importer, ShaderImporter, TextureImporter},
+    import::{FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, TextureImporter},
 };
+
+/// Nothing to set: the file says everything.
+impl ImporterProperties for MaterialImporter {}
+impl ImporterProperties for MeshImporter {}
 
 use crate::Importers;
 
@@ -175,7 +179,7 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font", "shader"]);
+        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);
@@ -183,6 +187,9 @@ mod tests {
         }
         assert_eq!(schema.kind_for_extension("PNG").unwrap().config, "textures.toml");
         // A shader's kind, though it has no default.
+        assert_eq!(schema.kind_for_file("crate.mesh.toml").unwrap().kind, "mesh");
+        assert!(schema.kind_for_file("meshes.toml").is_none(), "a folder's settings");
+        assert!(schema.kind_for_file("a.mesh.toml.toml").is_none(), "a file's settings");
         let shader = schema.kind_for_extension("wgsl").unwrap();
         assert_eq!(shader.properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["kind"]);
     }

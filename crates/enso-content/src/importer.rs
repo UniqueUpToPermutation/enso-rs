@@ -4,7 +4,7 @@
 
 use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
-use enso_asset::{Registry, import::Importer};
+use enso_asset::import::{Importer, LoadContext};
 use enso_block::{BlockId, Registrar};
 
 use crate::{
@@ -25,13 +25,16 @@ impl Importers {
         Self { list: Vec::new() }
     }
 
-    /// enso's importers: textures (`png`, `jpg`, `jpeg`) and fonts (`ttf`,
-    /// `otf`).
+    /// enso's importers: textures (`png`, `jpg`, `jpeg`), fonts (`ttf`,
+    /// `otf`), shaders (`wgsl`), materials (`material.toml`) and meshes
+    /// (`mesh.toml`).
     pub fn builtin() -> Self {
         let mut importers = Self::new();
         importers.add::<enso_asset::import::TextureImporter>();
         importers.add::<enso_asset::import::FontImporter>();
         importers.add::<enso_asset::import::ShaderImporter>();
+        importers.add::<enso_asset::import::MaterialImporter>();
+        importers.add::<enso_asset::import::MeshImporter>();
         importers
     }
 
@@ -58,7 +61,8 @@ impl Default for Importers {
 pub(crate) trait AnyImporter: Send + Sync {
     fn kind(&self) -> &'static str;
     fn config(&self) -> &'static str;
-    fn handles(&self, extension: &str) -> bool;
+    /// Whether a file of this name is one of its sources.
+    fn handles(&self, file_name: &str) -> bool;
     fn output(&self) -> &'static str;
     fn describe(&self) -> enso_protocol::content::ContentKind;
     /// What the defaults are built from: version and default parameters.
@@ -67,7 +71,7 @@ pub(crate) trait AnyImporter: Send + Sync {
     fn add_override(&self, r: &mut Registrar<'_>, id: BlockId, label: String, file: String, text: String);
     fn add_compile(&self, r: &mut Registrar<'_>, id: BlockId, label: String, source: PathBuf, output: PathBuf);
     /// The online blocks: the loader and the release block.
-    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, registry: Registry);
+    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, cx: &LoadContext);
 }
 
 struct Erased<I>(PhantomData<fn() -> I>);
@@ -81,8 +85,8 @@ impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
         I::CONFIG
     }
 
-    fn handles(&self, extension: &str) -> bool {
-        I::EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(extension))
+    fn handles(&self, file_name: &str) -> bool {
+        enso_asset::import::handles::<I>(file_name)
     }
 
     fn output(&self) -> &'static str {
@@ -110,7 +114,7 @@ impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
         let _ = r.child_with_id(id, label, Compile::<I>::new(source, output));
     }
 
-    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, registry: Registry) {
-        crate::runtime::add_online::<I>(r, out, registry)
+    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, cx: &LoadContext) {
+        crate::runtime::add_online::<I>(r, out, cx)
     }
 }

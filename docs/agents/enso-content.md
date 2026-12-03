@@ -13,10 +13,13 @@ library and the `enso-content-builder` executable (`src/bin/`).
   [enso-asset.md](enso-asset.md).
 - `importer.rs`: `Importers` around enso-asset's `Importer` (`Params`, `Asset`, `KIND`, `CONFIG` = the
   folder override file name, `EXTENSIONS`, `OUTPUT` extension, `VERSION`,
-  `compile(bytes, params) -> bytes`, `load(bytes) -> (Asset, Asset::Data)`:
+  `compile(bytes, params) -> bytes`, `load(bytes, &LoadContext) -> (Asset, Asset::Data)`:
   `Asset` is an `enso_asset::Asset` front end, `enso_asset::Texture` or
   `Font`, and its data, `TextureData` or `FontData`),
-  `ContentError`, `Importers` (`builtin()` = textures; `add::<I>()`). An
+  `ContentError`, `Importers` (`builtin()` = texture, font, shader,
+  material, mesh; `add::<I>()`). `AnyImporter::handles(file_name)`
+  matches a **name suffix** (`enso_asset::import::handles`), so an
+  extension may have several parts (`material.toml`). An
   `Importer` gets its four blocks for free through `AnyImporter` (the
   importer with its types erased, so one build holds many kinds).
 - `params.rs`: the build blocks, generic over the importer. `Defaults<I>`
@@ -60,8 +63,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   version and serialised defaults) and `outputs` (source → output path).
   Unreadable → empty (rebuild everything).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
-  (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>`
-  → `(front, data)` (refuses `..`, absolute paths and anything with a
+  (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>(out,
+  path, cx)` → `(front, data)` (refuses `..`, absolute paths and anything with a
   `:`, i.e. generated `gen:` paths). The online blocks
   ([design/assets.md](../design/assets.md)): `Load<I>` (inbox `requests:
   LoadRequest<I::Asset>`, tag `Asset::LOAD`, fed by the registry through a
@@ -72,17 +75,22 @@ library and the `enso-content-builder` executable (`src/bin/`).
   on. It holds the resource until the message is sent, so a release always
   follows its `Loaded`. `Releases<T>` (per asset kind; outbox `released:
   Release<T>`, tag `RELEASE`): each step, `registry.take_released::<T>()`.
-  `Inserts<T>`: the loader of a kind made only in code (mesh, skeleton,
-  material): passes inserts on, fails (and logs) a load from a file. The
-  path check is `enso_asset::import::check_path`.
+  `Inserts<T>`: the loader of a kind made only in code (skeleton):
+  passes inserts on, fails (and logs) a load from a file. The path check
+  is `enso_asset::import::check_path`. **The workstream's
+  `LoadContext`:** `Load::new(out, &cx)` / `Inserts::new(&cx)` put a port
+  for their kind into it, a `Queue<T>` (`Arc<Mutex<Vec<LoadRequest>>>`)
+  that `process` drains after its inbox. A file naming another asset (a
+  material's shader) requests it there; it's served this step if that
+  loader runs later, else the next.
 - `runtime.rs`: the `content` workstream, **not phased** (owner,
   2026-12-02: nothing in it runs in parallel): root `Content` with, when
   `paced(Every)`, a `pace` child registered first (no inputs, so it runs
   first each step and sleeps until the tick), then per importer a
   `Load<I>` child (key `Key::named(KIND)`, label the kind) and a
   `Releases<I::Asset>` child (`"<kind> release"`), then the same pair
-  (`Inserts<T>`, `Releases<T>`) for `Mesh`, `Skeleton`, `Material`. Its
-  registry is the global
+  (`Inserts<T>`, `Releases<T>`) for `Skeleton`. One `LoadContext` (its
+  registry) is shared by all the loaders. Its registry is the global
   one (`with_registry` for tests). Find a loader by tag:
   `ContentPort::<Texture>::from_engine(&engine)` (the old
   `runtime::find`/`Loader` are gone); listen to `Texture::LOADED` /

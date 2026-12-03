@@ -36,7 +36,10 @@ depend on this crate and find each other by its tags.
   (`new`, `from_engine` finds the inbox providing `T::LOAD`) or a function
   (`from_fn`): `direct::<I>(root, loaded)` loads source files on the
   caller's thread (`params_for`, `import`) and hands `Loaded` to
-  `loaded`; `made_in_code(loaded)` passes inserts on and fails loads.
+  `loaded` (with an empty `LoadContext`: files naming other assets
+  fail); `direct_in::<I>(root, &cx, loaded)` loads those through `cx`,
+  holding it weakly (`WeakLoadContext`: no cycle when the port is in
+  `cx` itself); `made_in_code(loaded)` passes inserts on and fails loads.
 - `texture.rs`: `Texture` (format, dimension, width, height, depth,
   mips; `d2`, `level_size`, `level_bytes`), `TextureFormat`
   (`Rgba8Unorm`, `Rgba8UnormSrgb`), `TextureDimension`, `TextureData`
@@ -68,10 +71,31 @@ depend on this crate and find each other by its tags.
   or three).
 - `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`
   (`Importer`: `Params`, `Asset`, `KIND`, `CONFIG`, `EXTENSIONS`,
-  `OUTPUT`, `VERSION`, `compile`, `load` → `(front, data)`;
-  `ContentError`; `import::<I>(source, params)` = compile + load in
+  `OUTPUT`, `VERSION`, `compile`, `load(bytes, &LoadContext)` → `(front, data)`;
+  `ContentError`; `import::<I>(source, params, cx)` = compile + load in
   memory, for loading without the content machinery; `check_path`:
-  relative, no `..`, no `:`). Editor descriptions stay in enso-content
+  relative, no `..`, no `:`; `handles::<I>(file_name)` /
+  `has_extension`: a name suffix, `.` + an extension, case ignored).
+  - `context.rs`: `LoadContext` (a `Registry` and
+  `Arc<RwLock<TypeId → ContentPort<T>>>`; `set_port`, `port`,
+  `load::<T>(path)` → `Resource<T>` (checks the path; an error if no
+  port loads `T`); clones share the ports; `Default` = global registry,
+  no ports). The port is cloned out before loading: a direct port runs
+  its importer inside, which may load again.
+  - `material.rs`: `MaterialImporter` (`material.toml` → `material`,
+  config `materials.toml`, no params): the file is checked (fields,
+  paths, defaults: a number or 2–4 numbers → `ParamValue`) and kept as
+  TOML; `load` loads the shader and textures through the context.
+  `BlendMode` reads as `"opaque" | "alpha" | "additive"`.
+  - `mesh.rs`: `MeshImporter` (`mesh.toml` → `mesh`, config
+  `meshes.toml`): the source is a primitive (`primitive = "cube" |
+  "quad" | "sphere" | "tube"`, internally tagged, unknown fields
+  refused); compiled with `write_mesh`: `ENSOMESH`, format 1, kind
+  (0 static, 1 skinned), vertex and index counts (`u32`, native
+  order), then the `Pod` vertex bytes and `u32` indices; `read_mesh`
+  checks counts against the length, copies out with
+  `bytemuck::pod_collect_to_vec` (no alignment needed), and runs
+  `MeshGeometry::check`. Editor descriptions stay in enso-content
   (`ImporterProperties`).
   - `params.rs`: `apply_overrides` (field by field, tables merge; used
   by content's `Override` blocks too) and `params_for::<I>(root, file)`
