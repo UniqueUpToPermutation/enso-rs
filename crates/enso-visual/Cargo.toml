@@ -63,3 +63,25 @@ test = true
 [[example]]
 name = "sprites"
 test = true
+
+# One per pass block, each in a render workstream with only that pass
+# (render-blocks.md step 4).
+[[example]]
+name = "sky_pass"
+test = true
+
+[[example]]
+name = "mesh_pass"
+test = true
+
+[[example]]
+name = "skinned_pass"
+test = true
+
+[[example]]
+name = "sprite_pass"
+test = true
+
+[[example]]
+name = "text_pass"
+test = true

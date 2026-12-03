@@ -34,7 +34,9 @@ use enso_visual::{
     MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Target,
     enso_asset::{
         Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, ShaderData,
-        Skeleton, Texture, TextureData, TextureFormat, import::ShaderImporter, mesh::MeshGeometry,
+        Skeleton, Texture, TextureData, TextureFormat,
+        import::{ShaderImporter, TextureImporter},
+        mesh::MeshGeometry,
     },
     glam::Vec4,
     runtime::{FRAME_DELTA, RenderRoot},
@@ -54,6 +56,10 @@ pub trait Example: 'static {
     /// Simulation time (seconds) captured by the golden-image test, which
     /// simulates frames at a steady [`GOLDEN_FPS`] up to it.
     const GOLDEN_TIME: f64 = 1.0;
+
+    /// The passes its render workstream has: every one for a scene, one
+    /// for an example testing a pass block on its own.
+    const PASSES: Passes = Passes::ALL;
 
     /// Make the assets, and put in [`Setup::sim`] what the scene starts
     /// with. Called once.
@@ -123,6 +129,13 @@ impl Setup<'_> {
         shader
     }
 
+    /// Load `examples/textures/<file>` (an image, through the texture
+    /// importer). A file that's missing or broken fails: drawn as the
+    /// magenta/black checker.
+    pub fn load_texture(&mut self, file: &str) -> Resource<Texture> {
+        self.assets.registry.load(&self.assets.texture_files, file)
+    }
+
     /// An sRGB RGBA8 texture of `pixels` (rows top-down), made in code.
     pub fn texture(&mut self, name: &str, width: u32, height: u32, pixels: Vec<u8>) -> Resource<Texture> {
         let texture = Texture::d2(TextureFormat::Rgba8UnormSrgb, width, height, 1);
@@ -157,6 +170,8 @@ struct Assets {
     registry: Registry,
     shaders: ContentPort<Shader>,
     textures: ContentPort<Texture>,
+    /// Textures from files, in `examples/textures/`.
+    texture_files: ContentPort<Texture>,
     fonts: ContentPort<Font>,
     meshes: ContentPort<Mesh>,
     skeletons: ContentPort<Skeleton>,
@@ -189,10 +204,13 @@ impl Assets {
         let begin = engine.get(root.begin).unwrap();
         let bridge = engine.get(begin.bridge).unwrap();
         let shader_mail = engine.sender(bridge.shaders).unwrap();
+        let texture_mail = engine.sender(bridge.textures).unwrap();
+        let textures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/textures");
         Self {
             registry: Registry::new(),
             shaders: ContentPort::direct::<ShaderImporter>(&shaders_dir(), mailing(shader_mail.clone())),
-            textures: ContentPort::made_in_code(mailing(engine.sender(bridge.textures).unwrap())),
+            textures: ContentPort::made_in_code(mailing(texture_mail.clone())),
+            texture_files: ContentPort::direct::<TextureImporter>(&textures_dir, mailing(texture_mail)),
             fonts: ContentPort::made_in_code(mailing(engine.sender(bridge.fonts).unwrap())),
             meshes: ContentPort::made_in_code(mailing(engine.sender(bridge.meshes).unwrap())),
             skeletons: ContentPort::made_in_code(mailing(engine.sender(bridge.skeletons).unwrap())),
@@ -299,7 +317,7 @@ impl<E: Example> Simulation<E> {
     /// The example, set up by `init`, drawing into `target`.
     fn new(target: Target) -> Self {
         let mut engine = Engine::new();
-        let root = enso_visual::runtime::root(&Ecs::new(), target, Passes::ALL);
+        let root = enso_visual::runtime::root(&Ecs::new(), target, E::PASSES);
         let render = engine.add("render", Workstream::build(root).expect("the render workstream builds"));
         let frames = engine.sender_tag(FRAME_DELTA).unwrap();
         let mut assets = Assets::new(&engine, render);
@@ -356,4 +374,54 @@ pub fn hue(h: f32) -> Vec4 {
     let h = h.rem_euclid(1.0) * 6.0;
     let channel = |offset: f32| (((h + offset) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0);
     Vec4::new(channel(0.0), channel(4.0), channel(2.0), 1.0)
+}
+
+// ---- procedural textures (RGBA8, sRGB) ------------------------------------------
+
+pub fn pixels(w: u32, h: u32, f: impl Fn(f32, f32) -> [u8; 4]) -> (u32, u32, Vec<u8>) {
+    let data = (0..w * h)
+        .flat_map(|i| {
+            // Normalised coordinates of the pixel centre: x 0..1 left to right,
+            // y 0..1 bottom to top.
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            f(x / w as f32, 1.0 - y / h as f32)
+        })
+        .collect();
+    (w, h, data)
+}
+
+/// White with a soft round alpha falloff: a glow.
+pub fn soft_dot_pixels(size: u32) -> (u32, u32, Vec<u8>) {
+    pixels(size, size, |x, y| {
+        let r = ((x - 0.5).hypot(y - 0.5) * 2.0).min(1.0);
+        [255, 255, 255, ((1.0 - r).powi(2) * 255.0) as u8]
+    })
+}
+
+/// A stylised tree: two stacked green triangles on a brown trunk.
+pub fn tree_pixels(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    pixels(w, h, |x, y| {
+        let dx = (x - 0.5).abs();
+        let trunk = dx < 0.07 && y < 0.25;
+        // Triangle with its base at `base` (width 2 * half) and apex at `top`.
+        let tri = |base: f32, top: f32, half: f32| y > base && y < top && dx < half * (top - y) / (top - base);
+        if tri(0.15, 0.7, 0.46) || tri(0.45, 0.97, 0.36) {
+            let shade = (110.0 + 60.0 * y) as u8;
+            [30, shade, 55, 255]
+        } else if trunk {
+            [90, 60, 35, 255]
+        } else {
+            [0, 0, 0, 0]
+        }
+    })
+}
+
+/// A thin white ring with soft edges.
+pub fn ring_pixels(size: u32) -> (u32, u32, Vec<u8>) {
+    pixels(size, size, |x, y| {
+        let r = (x - 0.5).hypot(y - 0.5) * 2.0;
+        let band = (1.0 - ((r - 0.85).abs() / 0.06)).clamp(0.0, 1.0);
+        let inner = (1.0 - ((r - 0.6).abs() / 0.02)).clamp(0.0, 1.0) * 0.5;
+        [255, 255, 255, ((band + inner).min(1.0) * 255.0) as u8]
+    })
 }

@@ -81,7 +81,9 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
 | `examples/shaders/*.wgsl` + `*.wgsl.toml` | Example shaders; each TOML sets its `kind` |
 | `examples/golden/*.png` | Committed golden images, one per example |
-| `examples/*.rs` | static_mesh, sky, tentacles, notes, text, sprites (see each file's docs) |
+| `examples/*.rs` | Scenes: static_mesh, sky, tentacles, notes, text, sprites (moving to enso-examples in step 5) |
+| `examples/*_pass.rs` | One per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
+| `examples/textures/` | Not there: `mesh_pass` loads `missing.png` from it, to show a failed load |
 | `examples/fonts/` | Noto Sans Regular + its OFL licence |
 | `tests/examples_have_golden_tests.rs` | Guard: every example is registered as a golden test |
 
@@ -143,14 +145,17 @@ nor `examples/*/main.rs`. It owns logging, the winit window, the per-frame
 loop, quit (Esc), and shader hot reload.
 
 - **`Simulation`** builds an `Engine` with one render workstream
-  (`runtime::root`, all passes) and steps it by hand: `step(time)` =
+  (`runtime::root`, with `E::PASSES`: all by default) and steps it by hand: `step(time)` =
   `simulate(time, &mut Sim)`, set the scene's time, `world.collect` into
   a fresh delta, mail it (`engine.sender_tag(FRAME_DELTA)`), mail
   `Release`s of dropped assets; `draw()` = `engine.step_all()`.
 - **Assets**, as content would: `Setup::shader(file)` loads
   `examples/shaders/<file>` with `ContentPort::direct::<ShaderImporter>`
-  (kind from `<file>.toml`); `texture`, `material`, `mesh`, `skeleton`,
-  `font` insert made-in-code assets as `gen:<name>`. Every port's
+  (kind from `<file>.toml`); `load_texture(file)` loads
+  `examples/textures/<file>` the same way (missing: the checker);
+  `texture`, `material`, `mesh`, `skeleton`, `font` insert made-in-code
+  assets as `gen:<name>`. Procedural sprite textures (`tree_pixels`,
+  `soft_dot_pixels`, `ring_pixels`) are shared helpers. Every port's
   callback mails `Loaded<T>` straight into `GpuBridge`'s inbox, reached
   by handle (`engine.root::<RenderRoot>` → `begin` → `bridge` →
   `engine.sender(inbox)`).
@@ -168,8 +173,9 @@ loop, quit (Esc), and shader hot reload.
    &mut Sim)`: change what moves; the rest stays), and call `common::run::<MyExample>()` from `main`. Load
    shaders from `examples/shaders/` with `setup.shader(file)` (add a
    `<file>.toml` with its `kind`) to get hot reload; make the rest with
-   `setup.texture/material/mesh/skeleton/font`. Helpers: `checkerboard`,
-   `hue`.
+   `setup.texture/material/mesh/skeleton/font`. Testing one pass? Set
+   `const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };`.
+   Helpers: `checkerboard`, `hue`.
 2. At the end of the file:
    ```rust
    #[cfg(test)]

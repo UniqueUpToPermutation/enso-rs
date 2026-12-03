@@ -66,6 +66,11 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   window's surface arrives, or at once offscreen), not a `GPU` tag; and
   `Target` is a Begin block, so the passes and `Compose` read one target
   per frame.
+- **Step 4 (2026-12-03): one example per pass** (§5): `sky_pass`,
+  `mesh_pass`, `skinned_pass`, `sprite_pass`, `text_pass`, each in a
+  render workstream with only its pass (`Example::PASSES`). Named after
+  their blocks, beside today's scenes, which move to enso-examples in
+  step 5. New golden images, reviewed by the owner.
 
 ## 1. The render workstream (Proposal)
 

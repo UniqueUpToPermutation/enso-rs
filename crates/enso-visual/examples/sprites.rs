@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{Example, Setup, Sim, hue};
+use common::{Example, Setup, Sim, hue, ring_pixels, soft_dot_pixels, tree_pixels};
 use enso_ecs::Entity;
 use enso_visual::{
     BlendMode, Camera, Transform,
@@ -127,56 +127,6 @@ impl Example for Sprites {
             sim.set(orb, Transform::from_translation(position));
         }
     }
-}
-
-// ---- procedural textures (RGBA8, sRGB) ------------------------------------------
-
-fn pixels(w: u32, h: u32, f: impl Fn(f32, f32) -> [u8; 4]) -> (u32, u32, Vec<u8>) {
-    let data = (0..w * h)
-        .flat_map(|i| {
-            // Normalised coordinates of the pixel centre: x 0..1 left to right,
-            // y 0..1 bottom to top.
-            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
-            f(x / w as f32, 1.0 - y / h as f32)
-        })
-        .collect();
-    (w, h, data)
-}
-
-/// White with a soft round alpha falloff: a glow.
-fn soft_dot_pixels(size: u32) -> (u32, u32, Vec<u8>) {
-    pixels(size, size, |x, y| {
-        let r = ((x - 0.5).hypot(y - 0.5) * 2.0).min(1.0);
-        [255, 255, 255, ((1.0 - r).powi(2) * 255.0) as u8]
-    })
-}
-
-/// A stylised tree: two stacked green triangles on a brown trunk.
-fn tree_pixels(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
-    pixels(w, h, |x, y| {
-        let dx = (x - 0.5).abs();
-        let trunk = dx < 0.07 && y < 0.25;
-        // Triangle with its base at `base` (width 2 * half) and apex at `top`.
-        let tri = |base: f32, top: f32, half: f32| y > base && y < top && dx < half * (top - y) / (top - base);
-        if tri(0.15, 0.7, 0.46) || tri(0.45, 0.97, 0.36) {
-            let shade = (110.0 + 60.0 * y) as u8;
-            [30, shade, 55, 255]
-        } else if trunk {
-            [90, 60, 35, 255]
-        } else {
-            [0, 0, 0, 0]
-        }
-    })
-}
-
-/// A thin white ring with soft edges.
-fn ring_pixels(size: u32) -> (u32, u32, Vec<u8>) {
-    pixels(size, size, |x, y| {
-        let r = (x - 0.5).hypot(y - 0.5) * 2.0;
-        let band = (1.0 - ((r - 0.85).abs() / 0.06)).clamp(0.0, 1.0);
-        let inner = (1.0 - ((r - 0.6).abs() / 0.02)).clamp(0.0, 1.0) * 0.5;
-        [255, 255, 255, ((band + inner).min(1.0) * 255.0) as u8]
-    })
 }
 
 /// `cargo test` renders this example headless and compares it with
