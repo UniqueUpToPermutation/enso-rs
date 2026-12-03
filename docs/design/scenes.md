@@ -1,0 +1,180 @@
+# Design: scenes as assets
+
+**Status:** decided (2026-12-03), being built (§8). Comes out of render-blocks.md
+step 5 (enso-examples needs a way to fill the sim). Owner's decisions
+are under *Decisions*; **Proposal** marks the agent's; **Open** marks
+questions for the owner.
+
+## Owner's brief (2026-12-03)
+
+> We need to introduce a scene format. Let us create a TOML serialization
+> of an ECS database that we can load through content. Content will load
+> the ECS database and send a DeltaDatabase to any listeners, so it should
+> send it to the sim workstream and the sim workstream can then treat the
+> scene as it needs. A scene becomes an asset and the sim workflow will
+> store the backend. And the database store allows you to spawn an
+> instance of the scene in the current scene. However, there should be a
+> component in the ECS that holds a reference to the underlying scene
+> prefab. Please also add an entity hierarchy to the ECS. We specify a
+> default scene in the config TOML.
+
+## Decisions (owner)
+
+S1. **A scene format: TOML, a serialized ECS database** (entities and
+    their components).
+S2. **Scenes load through content.** Content mails what it loaded as a
+    `DatabaseDelta` to whoever listens: the sim workstream.
+S3. **A scene is an asset.** The sim workstream keeps its backend (the
+    loaded database, in its ECS's asset section, as the render workstream
+    keeps GPU backends).
+S4. **Database store spawns instances of a scene** into the current world.
+S5. **An instance holds a reference to its scene** (the prefab): a
+    component.
+S6. **The ECS gets an entity hierarchy.**
+S7. **A default scene is set in config** (TOML).
+
+Answers (owner, 2026-12-03):
+
+S8. **Game blocks move things.** A project's code adds blocks to the
+    sim's Parallel phase; they find entities by query and change them
+    through store pins. A scene file sets the world up.
+S9. **Materials get TOML files; mesh data a fast-loading format** (not
+    TOML).
+S10. **A scene can hold any registered component type** (not a fixed
+    set): deltas get type-erased columns for registered types.
+S11. **World transforms are computed in the sim**, and sent to the
+    renderer.
+
+## 1. The file (Proposal)
+
+`content/scenes/<name>.scene.toml`. Entities in order, each with a local
+name (for references inside the file) and its components, by registered
+name; asset fields are content paths:
+
+```toml
+[[entity]]
+name = "world"
+[entity.RenderSceneGlobals]
+clear_color = [0.02, 0.02, 0.04, 1.0]
+sky = "materials/sky.material.toml"
+
+[[entity]]
+name = "ring"
+[entity.Transform]
+translation = [0.0, 0.4, 0.0]
+
+[[entity]]
+name = "cube"
+parent = "ring"                       # S6: the hierarchy, by local name
+[entity.Transform]
+translation = [3.0, 0.0, 0.0]
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/lit.material.toml"
+color = [1.0, 0.3, 0.3, 1.0]
+
+[[entity]]
+name = "tree"
+[entity.Instance]                     # S4/S5: another scene, nested
+scene = "scenes/tree.scene.toml"
+```
+
+- **Components are serde types, registered by name** (`ComponentRegistry`:
+  name → deserialize into a delta). Unknown names and fields are errors
+  that name the file and the entity.
+- **Asset fields** (`Resource<T>`) are written as content paths; loading
+  resolves them through the registry, so a scene holds its assets alive.
+- An importer (`SceneImporter`, `.scene.toml`) checks the file at build
+  time and compiles it as is (TOML).
+
+## 2. The asset (S2, S3, Proposal)
+
+- `Scene` (front end: entity names, so code can find "cube" in an
+  instance) and `SceneData` (the database as a `DatabaseDelta<SceneSet>`:
+  entities numbered in file order, the first delta of a world holding
+  them).
+- Content's `Load<SceneImporter>` mails `Loaded<Scene>` (tag
+  `Scene::LOADED`); the sim workstream has a `SceneBridge` block (its
+  `GpuBridge`) that stores each scene's delta as a `SceneBackend` in the
+  sim ECS's asset section, and drops it on `Release<Scene>`.
+
+## 3. Instances (S4, S5, Proposal)
+
+- A store pin, `Out<Instantiate>`: `instantiate(&scene, parent) ->
+  Entity` (a placeholder, like `Spawn`). Database store applies it: the
+  backend's entities are spawned fresh, their local references (parent)
+  remapped, and the root gets `Prefab { scene: Resource<Scene> }` (S5).
+  A scene not loaded yet: the instance waits (staged until its backend
+  is there) (or fails: **Open**).
+- Nested `Instance` components in a file are expanded the same way.
+
+## 4. The hierarchy (S6, Proposal)
+
+- `Parent(Entity)` on a child; `Children` kept by the world (not stored
+  by hand). Despawning a parent despawns its children.
+- `Transform` is **local** (relative to the parent). A sim block
+  (`Propagate`, after the game's blocks) writes `WorldTransform`, and the
+  renderer draws by `WorldTransform` (`RenderSet` sends it instead of
+  `Transform`). Entities without a parent: world = local.
+
+## 5. The default scene (S7, Proposal)
+
+`[modules.sim] scene = "scenes/main.scene.toml"`: the sim loads it at
+startup and instantiates it once loaded. Its time starts then (so a
+scene's first frame never shows half its assets).
+
+## 6. Asset files (S9, Proposal)
+
+- **Materials** (`.material.toml`, `MaterialImporter`):
+
+  ```toml
+  shader = "shaders/lit.wgsl"
+  textures = ["textures/checker.png"]
+  blend = "opaque"          # opaque | alpha | additive
+  double_sided = false
+  [defaults]
+  glow_color = [0.2, 0.5, 0.9]
+  ```
+
+- **Meshes**: a source describes a mesh (for now `.mesh.toml`: a
+  primitive and its sizes, `primitive = "cube"`, `size = 0.8`; glTF later)
+  and compiles to `.mesh`: a small header, then the vertex and index
+  bytes as the GPU takes them. Loading is a copy, no parsing.
+- **Paths inside files** (a material's shader, a scene's assets) resolve
+  when the file loads: `Importer::load` gets a `LoadContext` that turns
+  a path into a `Resource<T>` through the registry and the content's
+  ports. A file's assets load with it, and are held by it.
+
+## 7. Registered components (S10, Proposal)
+
+- `ComponentRegistry` (global, like the asset registry): a type
+  registers under a name (`registry.add::<MeshDraw>("MeshDraw")`), with
+  serde. Engine crates register their own (enso-visual its draws, enso-ecs
+  `Name`, `Parent`, `Prefab`); a project registers its own.
+- **`DynamicDelta`**: a delta whose columns are type-erased (one per
+  registered type present), deserialized from a scene file and applied
+  to a world by the same rules as `DatabaseDelta<S>` (entities mapped,
+  values set). `SceneData` is one.
+- `Name(String)`: an entity's name from the file, for game blocks to find
+  it (`Query<(Name, ..)>`).
+
+## 8. Build order
+
+1. **ECS**: `Name`, `Parent` + `Children` (despawn takes children),
+   `WorldTransform` + `Propagate`; `ComponentRegistry`, `DynamicDelta`.
+2. **Asset files**: `LoadContext` in `Importer::load`;
+   `MaterialImporter`; the mesh format and `MeshImporter`.
+3. **Scenes**: `Scene` asset + `SceneImporter`; content serves them;
+   the sim's `SceneBridge` (backends) and `Out<Instantiate>` (database
+   store); `Prefab`.
+4. **The sim**: game blocks (S8), `scene = ...` (S7), `fixed_dt`; the
+   renderer draws `WorldTransform` (S11).
+5. **enso-examples** (render-blocks.md step 5): the six scenes as
+   projects (scene, materials, meshes, textures, a module of game
+   blocks); golden-tested by stepping the runtime by hand (content, sim,
+   render, on one thread) into an offscreen target.
+
+## 9. Open
+
+- An instance of a scene that hasn't loaded yet: wait (staged until it
+  loads), the agent's default.
