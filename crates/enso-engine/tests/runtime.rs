@@ -141,7 +141,7 @@ fn a_module_can_ask_for_an_ecs_in_code() {
         ws.blocks.iter().map(|b| b.path.clone()).collect()
     };
     let with = paths("world");
-    assert!(with.iter().any(|p| p == "parallel/ecs load") && with.iter().any(|p| p == "parallel/ecs store"), "{with:?}");
+    assert!(with.iter().any(|p| p == "parallel/database load") && with.iter().any(|p| p == "parallel/database store"), "{with:?}");
     let without = paths("clock");
     assert!(!without.iter().any(|p| p.contains("ecs")), "{without:?}");
 }

@@ -5,8 +5,8 @@
 //! unlinked** and whose value type carries a [`Mark`], declares its own
 //! ports from them, and links itself to them
 //! ([`Registrar::connect_late`](crate::Registrar::connect_late)). The ECS
-//! is built this way (`docs/design/ecs.md`): ECS load gets an output per
-//! unlinked query pin type in the Parallel phase, ECS store an input per
+//! is built this way (`docs/design/ecs.md`): database load gets an output per
+//! unlinked query pin type in the Parallel phase, database store an input per
 //! unlinked store pin type. Nothing here knows about the ECS.
 //!
 //! A late block can't name the types it meets (`Query<(Position,

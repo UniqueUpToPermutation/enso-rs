@@ -8,9 +8,9 @@ use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
 
 use crate::{Component, Entity, World};
 
-/// Staged writes of component `T`, applied by ECS store at the end of the
+/// Staged writes of component `T`, applied by database store at the end of the
 /// step: [`set`](Self::set) adds or replaces, [`remove`](Self::remove)
-/// takes it away. Blocks write it each step; ECS store empties it (it
+/// takes it away. Blocks write it each step; database store empties it (it
 /// drains every writer), so it starts each step empty.
 pub struct Store<T> {
     writes: Vec<(Entity, Option<T>)>,
@@ -45,7 +45,7 @@ impl<T: Component> Store<T> {
 }
 
 /// Staged writes of component `T` in the **asset section**, by key,
-/// applied by ECS store at the end of the step (with the entity writes).
+/// applied by database store at the end of the step (with the entity writes).
 /// Never dropped: any key may have components.
 pub struct AssetStore<T> {
     writes: Vec<(AssetKey, Option<T>)>,
@@ -78,7 +78,7 @@ impl<T: Component> AssetStore<T> {
 }
 
 /// New entities, staged: [`spawn`](Self::spawn) returns a placeholder to
-/// use in stores this step; ECS store makes the real entities first, before
+/// use in stores this step; database store makes the real entities first, before
 /// any write.
 #[derive(Default)]
 pub struct Spawn {
@@ -123,7 +123,7 @@ impl Despawn {
     }
 }
 
-// ---- merging: ECS store drains every writer -----------------------------------------
+// ---- merging: database store drains every writer -----------------------------------------
 
 /// Only `Single` and `Drain`: changes are taken, never copied.
 macro_rules! drained {
@@ -148,12 +148,12 @@ drained!(AssetStore<T>, writes, Component);
 drained!(Spawn, spawned);
 drained!(Despawn, entities);
 
-// ---- applying (ECS store) -----------------------------------------------------------
+// ---- applying (database store) -----------------------------------------------------------
 
 /// The kind of [`Mark`] store pins carry.
 pub(crate) struct StoreKind;
 
-/// When a store applies, within ECS store's turn.
+/// When a store applies, within database store's turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Stage {
     Spawn,

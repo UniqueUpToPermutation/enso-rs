@@ -1,10 +1,10 @@
 //! The ECS in a workstream: queries see the start-of-step world, stores
 //! apply at the end of Parallel (last writer wins), placeholders resolve,
 //! despawns come last, buffers drain, hand-linked pins are left alone;
-//! deltas are made by ECS store and applied by ECS load.
+//! deltas are made by database store and applied by database load.
 
 use enso_block::{Block, Child, Engine, In, Io, LinkError, Linker, Nothing, Out, Phase, Phased, Ports, Workstream};
-use enso_ecs::{Component, Despawn, Ecs, EcsDelta, EcsParallel, Entity, Query, Spawn, Store, With, Without, World};
+use enso_ecs::{Component, Despawn, Ecs, DatabaseDelta, EcsParallel, Entity, Query, Spawn, Store, With, Without, World};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Position(f32);
@@ -201,7 +201,7 @@ fn the_later_writer_wins_and_buffers_start_each_step_empty() {
     }
     let work = ws.parallel::<TwoWriters>().unwrap();
     let first = ws.get(work.first).unwrap().out;
-    assert!(ws.read(first).unwrap().is_empty(), "drained by ECS store");
+    assert!(ws.read(first).unwrap().is_empty(), "drained by database store");
 }
 
 // ---- spawning and despawning --------------------------------------------------------
@@ -339,7 +339,7 @@ fn a_hand_linked_query_pin_is_left_alone() {
 
 #[test]
 fn without_an_ecs_queries_are_empty() {
-    // The same block in a workstream without ECS load: its pin keeps its
+    // The same block in a workstream without database load: its pin keeps its
     // default, an empty query.
     let mut ws = Workstream::build(Phased::new(Nothing, Watch::default(), Nothing)).unwrap();
     ws.step();
@@ -388,7 +388,7 @@ fn sparse_sets_stay_dense() {
 #[test]
 fn a_query_refreshes_by_hand_and_values_change_in_place() {
     let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (5.0, None)]);
-    // Outside a workstream: no ECS load, so refresh it yourself.
+    // Outside a workstream: no database load, so refresh it yourself.
     let mut movers = Query::<(Position, Velocity)>::default();
     assert!(movers.is_empty());
     movers.refresh_from(&ecs);
@@ -412,7 +412,7 @@ fn load_and_store_run_in_work_around_the_blocks_using_the_world() {
     let snapshot = engine.snapshot();
     let blocks = &snapshot.workstreams[0].blocks;
     let block = |path: &str| blocks.iter().find(|b| b.path == path).unwrap_or_else(|| panic!("no {path}: {blocks:#?}"));
-    let (load, store) = (block("parallel/ecs load"), block("parallel/ecs store"));
+    let (load, store) = (block("parallel/database load"), block("parallel/database store"));
     assert_eq!((load.phase, store.phase), (Some(Phase::Parallel), Some(Phase::Parallel)));
     for user in ["parallel/main/movement", "parallel/main/watch"] {
         assert!(load.order < block(user).order && block(user).order < store.order, "{user}");
@@ -432,7 +432,7 @@ fn load_and_store_run_in_work_around_the_blocks_using_the_world() {
 fn the_first_delta_holds_everything_later_ones_only_changes() {
     let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (3.0, None)]);
     let mut world = ecs.world_mut();
-    let mut delta = EcsDelta::<Moving>::new();
+    let mut delta = DatabaseDelta::<Moving>::new();
     world.collect(&mut delta);
     assert_eq!(delta.changes::<Position>().unwrap().len(), 2);
     assert_eq!(delta.changes::<Velocity>().unwrap().len(), 1);
@@ -463,7 +463,7 @@ fn the_first_delta_holds_everything_later_ones_only_changes() {
 fn applied_in_order_deltas_rebuild_the_set_in_another_world() {
     let (ecs, e) = ecs_with(&[(1.0, Some(2.0)), (3.0, None)]);
     let mut other = World::new();
-    let mut delta = EcsDelta::<Moving>::new();
+    let mut delta = DatabaseDelta::<Moving>::new();
     let mut step = |change: &dyn Fn(&mut World)| {
         change(&mut ecs.world_mut());
         ecs.world_mut().collect(&mut delta);
@@ -495,11 +495,11 @@ fn applied_in_order_deltas_rebuild_the_set_in_another_world() {
 
 #[test]
 fn appended_deltas_apply_as_the_two_would() {
-    let mut first = EcsDelta::<Moving>::new();
+    let mut first = DatabaseDelta::<Moving>::new();
     let mut world = World::new();
     let source = world.spawn();
     first.set(source, Position(1.0));
-    let mut second = EcsDelta::<Moving>::new();
+    let mut second = DatabaseDelta::<Moving>::new();
     second.set(source, Position(2.0));
     assert!(!second.set(source, Frozen), "not in the set");
     first.append(&mut second);
@@ -510,13 +510,13 @@ fn appended_deltas_apply_as_the_two_would() {
     assert_eq!(other.get::<Position>(local), Some(&Position(2.0)));
 }
 
-/// End: takes this step's delta of `Moving` from ECS store.
+/// End: takes this step's delta of `Moving` from database store.
 #[derive(Ports, Default)]
 struct Publish {
     #[input(take)]
-    changes: In<EcsDelta<Moving>>,
+    changes: In<DatabaseDelta<Moving>>,
     #[output]
-    sent: Out<Vec<EcsDelta<Moving>>>,
+    sent: Out<Vec<DatabaseDelta<Moving>>>,
 }
 
 impl Block for Publish {
@@ -526,13 +526,13 @@ impl Block for Publish {
     }
 }
 
-/// Begin: hands ECS load whatever deltas it's given (its `next` knob).
+/// Begin: hands database load whatever deltas it's given (its `next` knob).
 #[derive(Ports, Default)]
 struct Receive {
     #[input(take)]
-    next: In<EcsDelta<Moving>>,
+    next: In<DatabaseDelta<Moving>>,
     #[output]
-    apply: Out<EcsDelta<Moving>>,
+    apply: Out<DatabaseDelta<Moving>>,
 }
 
 impl Block for Receive {
@@ -543,8 +543,8 @@ impl Block for Receive {
 }
 
 #[test]
-fn ecs_store_makes_deltas_and_ecs_load_applies_them_before_the_queries() {
-    // The sender moves things; its ECS store sends what changed.
+fn database_store_makes_deltas_and_database_load_applies_them_before_the_queries() {
+    // The sender moves things; its database store sends what changed.
     let (sender, e) = ecs_with(&[(0.0, Some(1.0)), (10.0, None)]);
     let mut sending = Workstream::build(enso_ecs::phased(&sender, Nothing, Move::default(), Publish::default())).unwrap();
     // The receiver mirrors it, and reads it through a query in the same step.

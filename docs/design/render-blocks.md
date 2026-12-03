@@ -59,9 +59,9 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
 render  (phased, with an ECS)
 ├─ begin     RenderBegin
 │   ├─ await deltas  AwaitDeltas    (as now)                          ──▶ Out<RenderDelta>
-│   └─ gpu bridge    GpuBridge      Loaded<T>, Release<T> per kind     ──▶ Out<EcsDelta<Backends>>
+│   └─ gpu bridge    GpuBridge      Loaded<T>, Release<T> per kind     ──▶ Out<DatabaseDelta<Backends>>
 ├─ parallel  EcsParallel<RenderParallel>
-│   ├─ ecs load      applies both deltas, refreshes queries
+│   ├─ database load      applies both deltas, refreshes queries
 │   ├─ frame         Frame          globals, camera, target size      ──▶ Out<FrameInfo>
 │   ├─ sky           SkyPass        ┐
 │   ├─ meshes        MeshPass       │ each: In<FrameInfo>, its queries, In<Assets<…Backend>>
@@ -70,7 +70,7 @@ render  (phased, with an ECS)
 │   ├─ texts         TextPass       ┘
 │   ├─ compose       Compose        In<Pass> ×5 in draw order → one render pass into
 │   │                               the target (window or texture), submit, present
-│   └─ ecs store
+│   └─ database store
 └─ end       Repeat
 ```
 

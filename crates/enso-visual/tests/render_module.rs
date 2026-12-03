@@ -124,7 +124,7 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     engine.check_tags().unwrap();
     assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
 
-    // The Parallel block reads the scene through query pins, fed by ECS load.
+    // The Parallel block reads the scene through query pins, fed by database load.
     let meshes = engine.parallel::<Render>(render).unwrap().meshes;
     let globals = engine.parallel::<Render>(render).unwrap().globals;
     let sim_root = engine.root::<Sim>(sim).unwrap();

@@ -5,8 +5,8 @@
 //! ```text
 //!   simulation (one step per frame)          render (the same frame)
 //!   ───────────────────────────────          ───────────────────────
-//!   sim ECS ──▶ RenderDelta ─────────────────▶ applied to the render ECS (ECS load)
-//!   (ECS store:  (EcsDelta<RenderSet>:         Renderer::render(target, scene queries)
+//!   sim ECS ──▶ RenderDelta ─────────────────▶ applied to the render ECS (database load)
+//!   (database store:  (DatabaseDelta<RenderSet>:         Renderer::render(target, scene queries)
 //!    what changed) only what changed)
 //!                                                └─ subrenderers (private), drawn in order:
 //!                                                     sky, static meshes, skinned meshes, sprites, text
@@ -17,7 +17,7 @@
 //! * **The scene is ECS components** ([`Transform`],
 //!   [`static_mesh::MeshDraw`], ..., [`RenderSceneGlobals`]): plain data, no GPU
 //!   handles. The sim keeps them in its ECS; **each frame** it sends what
-//!   changed, a [`RenderDelta`] (a generic `enso_ecs::EcsDelta` of
+//!   changed, a [`RenderDelta`] (a generic `enso_ecs::DatabaseDelta` of
 //!   [`RenderSet`]). Applied in order to the render ECS, deltas mirror
 //!   the sim's scene there; the renderer draws it from ECS queries
 //!   ([`Scene`]) as it then is (no interpolation between frames: the sim

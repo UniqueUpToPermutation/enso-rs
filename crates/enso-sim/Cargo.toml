@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 # The sim is a workstream of blocks (Begin, Work, End).
 enso-block.workspace = true
-# The sim's world; ECS store makes the deltas it sends.
+# The sim's world; database store makes the deltas it sends.
 enso-ecs.workspace = true
 enso-engine.workspace = true
 # The scene's components (RenderSet) and the render workstream's tags (FRAME_DELTA, DRAWN). enso-engine

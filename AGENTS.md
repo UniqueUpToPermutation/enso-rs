@@ -12,14 +12,14 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, the scene as plain-data ECS components (`RenderSet`), sent as `RenderDelta`s (`EcsDelta<RenderSet>`: only what changed) and drawn from ECS queries, examples (a sim world mirrored into a render world) with golden tests; `render` engine module (a `render` workstream with its own ECS: Begin waits for deltas, ECS load applies every one in order in Parallel, Parallel's `Render` block queries the scene and draws into the window) |
+| `crates/enso-visual` | Working: wgpu renderer with sky, static mesh, skinned mesh, sprite/billboard and MSDF text subrenderers, named shader parameters, the scene as plain-data ECS components (`RenderSet`), sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed) and drawn from ECS queries, examples (a sim world mirrored into a render world) with golden tests; `render` engine module (a `render` workstream with its own ECS: Begin waits for deltas, database load applies every one in order in Parallel, Parallel's `Render` block queries the scene and draws into the window) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
 | `crates/enso-block` (+ `enso-block-derive`) | Block platform steps 1–3, 5a and 5b: blocks, ports, interfaces, linking, `Workstream`, `#[derive(Ports)]`, mailboxes, `Engine`, rebuilding while running, linking by tag, Begin/Parallel/End phases (`Phased`, `SHOULD_LOOP`), inputs a block takes from (`#[input(take)]`, `Io::take`), Parallel phases always on rayon's global pool, as parallel as the links allow (`[engine] workers` sizes it), looping while any block's `SHOULD_LOOP` output is true, late blocks built after linking from unlinked marked pins, order edges (ordering without links), `Io::replace`, `MergeMode::Drain`. Audio, sim and the ECS run on it |
-| `crates/enso-sim` | Working (first slice): the `sim` module and workstream, with an ECS holding the scene: Begin waits for an applied delta (after the first n steps) and times the step, Parallel sets the scene's time (`SimWork`) and ECS store makes the `RenderDelta`, End mails it to the renderer; n deltas circulate (default 2) |
+| `crates/enso-sim` | Working (first slice): the `sim` module and workstream, with an ECS holding the scene: Begin waits for an applied delta (after the first n steps) and times the step, Parallel sets the scene's time (`SimWork`) and database store makes the `RenderDelta`, End mails it to the renderer; n deltas circulate (default 2) |
 | `crates/enso-asset` | Working ([assets](docs/design/assets.md); steps 1–2 of [render-blocks](docs/design/render-blocks.md)): assets by path: front ends (`Texture`, `Font`, `Shader`, `Mesh`, `Skeleton`, `Material`) in reference-counted `Resource<T>`s from the global `registry()` (`load` through a `ContentPort` into content's loader, `insert` for generated assets, a loaded/failed flag, `AssetKey` with generations), `Loaded<T>`/`Release<T>` messages and their tags; the importers (texture, font, shader: kind from TOML) and `ContentPort::direct` (load without content). Content loads and releases through it; the renderer doesn't use it yet |
-| `crates/enso-ecs` | Working (first slice): any workstream's ECS: generational entities, sparse-set components, `In<Query<Q>>` (read-only, start-of-step world; `Option`/`With`/`Without`), `Out<Store<T>>`/`Spawn`/`Despawn` (staged, last writer wins, placeholders), `Query::refresh_from` and `World::get_mut` for use outside a workstream, wired by **ECS load/store** blocks built last, both in Parallel (`enso_ecs::phased`, `Configure::add_paced_with_ecs`); `EcsDelta<S>`: what changed in a watched set of components, made by ECS store (`In<EcsDelta<S>>`) and applied by ECS load (`Out<EcsDelta<S>>`), to mirror one world in another; an **asset section** (components by `AssetKey`: `World::set_asset`, `In<Assets<T>>`, `Out<AssetStore<T>>`, asset changes in deltas, applied with no map) |
+| `crates/enso-ecs` | Working (first slice): any workstream's ECS: generational entities, sparse-set components, `In<Query<Q>>` (read-only, start-of-step world; `Option`/`With`/`Without`), `Out<Store<T>>`/`Spawn`/`Despawn` (staged, last writer wins, placeholders), `Query::refresh_from` and `World::get_mut` for use outside a workstream, wired by **database load/store** blocks built last, both in Parallel (`enso_ecs::phased`, `Configure::add_paced_with_ecs`); `DatabaseDelta<S>`: what changed in a watched set of components, made by database store (`In<DatabaseDelta<S>>`) and applied by database load (`Out<DatabaseDelta<S>>`), to mirror one world in another; an **asset section** (components by `AssetKey`: `World::set_asset`, `In<Assets<T>>`, `Out<AssetStore<T>>`, asset changes in deltas, applied with no map) |
 | `crates/enso-ui` | Working: `winit` engine module (feature `winit`: the window, input forwarded on the `ui` workstream); `PatchEditor` (egui-snarl, feature `patch-editor`), written against `AudioEngine`, applied live as you rewire; `GraphView` (read-only compute graph and block details, builds for WebAssembly); `PropertyInspector` (schema-driven editor for layered settings) |
 | `crates/enso` (bin) | Working: eframe app with the patch editor, audio output and MIDI; publishes its block graph to VS Code |
 | `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (startup workstream on the entry thread, then one thread per workstream, shutdown workstream after they stop; any failure skips the main loop; shared block `Engine`; a module may own the host loop), modules hand each other things by tag in startup/shutdown blocks (e.g. the window), `audio` module, project template + `enso-project` tool |
@@ -78,7 +78,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - **The scene's components (`RenderSet`) must stay plain data:** IDs,
   numbers, glam types. No wgpu handles, no `Arc`s to GPU objects. They
   live in the sim's ECS and travel in `RenderDelta`s.
-- **`EcsDelta` stays generic** (enso-ecs): nothing renderer- or
+- **`DatabaseDelta` stays generic** (enso-ecs): nothing renderer- or
   audio-specific in it; a workstream picks its components with a
   `ComponentSet`.
 - **Deltas are never skipped.** A delta carries only what changed, so
@@ -116,7 +116,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-ui.md](docs/agents/enso-ui.md): patch editor (graph → engine sync), the enso app, adding node kinds
 - [enso-engine.md](docs/agents/enso-engine.md): modules, runtime threads, project config, template
 - [enso-asset.md](docs/agents/enso-asset.md): assets by path: `Resource<T>`, the registry, generations, the messages
-- [enso-ecs.md](docs/agents/enso-ecs.md): the ECS crate: storage, queries, stores, ECS load/store, how a step goes
+- [enso-ecs.md](docs/agents/enso-ecs.md): the ECS crate: storage, queries, stores, database load/store, how a step goes
 - [enso-sim.md](docs/agents/enso-sim.md): the sim workstream, how frame deltas circulate with the renderer
 - [enso-content.md](docs/agents/enso-content.md): importers, the build graph, culling by checksum, KTX2, the content workstream
 - [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
@@ -136,7 +136,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   engine examples in `enso-examples`
 - [design/assets.md](docs/design/assets.md): **assets by path** (draft): front-end structs in
   counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuBridge`
-- [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): ECS load/store blocks built last,
+- [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): database load/store blocks built last,
   query and store pins, sparse sets
 
 Keep this wiki current: if you change a design or learn a non-obvious fact,

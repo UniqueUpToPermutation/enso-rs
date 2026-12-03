@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// A **placeholder** ([`is_placeholder`](Self::is_placeholder)) is an
 /// entity spawned this step ([`Spawn::spawn`](crate::Spawn::spawn)):
 /// usable in any store this step, in no query (it isn't in the world
-/// yet), and replaced by a real entity when ECS store applies the step
+/// yet), and replaced by a real entity when database store applies the step
 /// (blocks.md decision 21).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Entity {
@@ -33,7 +33,7 @@ impl Entity {
         self.generation
     }
 
-    /// Spawned this step: not in the world until ECS store applies it.
+    /// Spawned this step: not in the world until database store applies it.
     pub fn is_placeholder(self) -> bool {
         self.generation == PLACEHOLDER
     }

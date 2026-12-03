@@ -19,8 +19,8 @@ pub fn workstream(settings: &SimSettings) -> Result<Workstream, enso_block::Buil
 }
 
 /// The sim workstream on `ecs` (the sim's world, holding the scene):
-/// [`SimBegin`] waits for a delta and times the step; in Parallel, ECS load,
-/// [`SimWork`] (the clock, for now) and ECS store, which makes this step's
+/// [`SimBegin`] waits for a delta and times the step; in Parallel, database load,
+/// [`SimWork`] (the clock, for now) and database store, which makes this step's
 /// [`RenderDelta`]; [`Publish`] mails it to the renderer and keeps the
 /// workstream looping.
 ///
@@ -73,7 +73,7 @@ pub struct SimBegin {
     /// Applied deltas, back from the renderer.
     #[inbox(capacity = self.deltas, provides = DRAWN)]
     pub drawn: Inbox<RenderDelta>,
-    /// An emptied render delta for End to hand ECS store (`None`: none yet).
+    /// An emptied render delta for End to hand database store (`None`: none yet).
     #[output(provides = EMPTY_RENDER_DELTA)]
     pub empty_render_delta: Out<Option<RenderDelta>>,
     #[output(provides = SIM_STEP)]
@@ -163,18 +163,18 @@ impl Block for SimWork {
 }
 
 /// The End phase: takes this step's delta (what changed in the scene,
-/// made by ECS store) and mails it to the renderer ([`FRAME_DELTA`]),
-/// handing ECS store an emptied delta from Begin to fill next (or, in the
+/// made by database store) and mails it to the renderer ([`FRAME_DELTA`]),
+/// handing database store an emptied delta from Begin to fill next (or, in the
 /// first steps, letting it make one). Asks for another step
 /// ([`SHOULD_LOOP`]).
 #[derive(Ports)]
 pub struct Publish {
     deltas: usize,
-    /// This step's changes to the scene (`RenderSet`). Unlinked: ECS store
+    /// This step's changes to the scene (`RenderSet`). Unlinked: database store
     /// fills it.
     #[input(take)]
     pub render_changes: In<RenderDelta>,
-    /// An emptied render delta back from the renderer, to give ECS store.
+    /// An emptied render delta back from the renderer, to give database store.
     #[input(take, requests = EMPTY_RENDER_DELTA)]
     pub empty_render_delta: In<Option<RenderDelta>>,
     /// The render delta, mailed to the renderer.
@@ -203,9 +203,9 @@ impl Publish {
 impl Block for Publish {
     fn process(&mut self, io: &Io) {
         let full = match io.take(self.empty_render_delta) {
-            // ECS store fills the returned one next step: no allocation.
+            // Database store fills the returned one next step: no allocation.
             Some(empty) => io.replace(self.render_changes, empty),
-            // The first steps: ECS store makes the deltas that will circulate.
+            // The first steps: database store makes the deltas that will circulate.
             None if self.made < self.deltas => {
                 self.made += 1;
                 io.take(self.render_changes)

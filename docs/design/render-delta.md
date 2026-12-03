@@ -1,7 +1,7 @@
 # Design: render frame deltas and the render ECS
 
 **Status:** built in two slices (2026-12-02, see *Built so far*; the
-second made the delta a generic `EcsDelta`, R11–R13); the rest is draft. The owner's decisions are under *Decisions*; sections marked
+second made the delta a generic `DatabaseDelta`, R11–R13); the rest is draft. The owner's decisions are under *Decisions*; sections marked
 **Proposal** are the agent's; **Open** marks questions for the owner. Changes blocks.md decision 27 (the sim mails a whole `RenderWorld`
 each frame) and builds on [ecs.md](ecs.md).
 
@@ -42,18 +42,18 @@ R9. **Errors are logged, kept and mailed out** (2026-12-01): a description
     that fails (a shader that doesn't compile) is logged, kept on its
     entity (the previous version keeps running), and mailed out under a
     tag (`RENDER_ERRORS`) for whoever listens (VS Code, the sim).
-R11. **ECS load and ECS store run in Parallel** (owner, 2026-12-02): either
+R11. **Database load and database store run in Parallel** (owner, 2026-12-02): either
     may be heavy; Parallel runs on the pool. **Applying deltas moves into
     Parallel too**: the render Begin only waits for mail and hands the deltas
     on (ecs.md E9).
-R12. **`RenderFrameDelta` gives way to a generic `EcsDelta`** (owner,
+R12. **`RenderFrameDelta` gives way to a generic `DatabaseDelta`** (owner,
     2026-12-02): what changed in a watched **set of components**,
     agnostic of the renderer, so the audio workstream can reuse it. The
     world **watches sets** (the renderer's components, transforms, ...),
-    and **ECS store outputs an `EcsDelta`** for each set asked for. The
-    sim sends `EcsDelta<RenderSet>` (`RenderDelta`). This is R3's change
+    and **database store outputs an `DatabaseDelta`** for each set asked for. The
+    sim sends `DatabaseDelta<RenderSet>` (`RenderDelta`). This is R3's change
     tracking, at the world (ecs.md E10).
-R13. **ECS load has an input for `EcsDelta`s**, applied before the
+R13. **Database load has an input for `DatabaseDelta`s**, applied before the
     queries (owner, 2026-12-02): the render ECS mirrors the sim's scene
     (ecs.md E11).
 R10. **No resync** (2026-12-01; a `RESYNC` request was proposed, then
@@ -75,22 +75,22 @@ Begin; R11–R13 replaced it the same day.)
   + `TextString`, `InstanceValues` (by name; sent whole), and on one
   entity `RenderSceneGlobals` (time, camera, clear colour, sky) + `MaterialValues`
   (persist until changed). **`RenderSet`** lists them; **`RenderDelta` =
-  `EcsDelta<RenderSet>`**. The draw types have no transform: it's its own
+  `DatabaseDelta<RenderSet>`**. The draw types have no transform: it's its own
   component.
-- **`EcsDelta<S>`** (enso-ecs, `delta.rs`): per type of the set, the
+- **`DatabaseDelta<S>`** (enso-ecs, `delta.rs`): per type of the set, the
   values set and removed, then the despawned entities, keyed by the
   **sender's** entities. The world **watches** a set (`World::watch`):
   `insert`, `remove`, `get_mut` and `despawn` log entities; `collect`
   makes the delta (values as they are now; a new watch's first delta holds
   everything). `apply_delta` mirrors it into another world, mapping
   entities (the map lives in that world). Applied in order, none skipped.
-- **ECS load and store are Parallel blocks** (`EcsWork`, ecs.md §1): load
-  applies unlinked `Out<EcsDelta<S>>` pins, then refreshes the queries;
-  store applies the staged writes, then fills unlinked `In<EcsDelta<S>>`
+- **Database load and store are Parallel blocks** (`EcsWork`, ecs.md §1): load
+  applies unlinked `Out<DatabaseDelta<S>>` pins, then refreshes the queries;
+  store applies the staged writes, then fills unlinked `In<DatabaseDelta<S>>`
   pins. Order edges (enso-block) put store after every query reader.
 - **The sim has an ECS** (`enso-sim`): a scene entity (globals with the
   settings' clear colour, material values); Parallel's `SimWork` sets the
-  time; ECS store makes the `RenderDelta`; `Publish` (End) takes it with
+  time; database store makes the `RenderDelta`; `Publish` (End) takes it with
   `Io::replace`, handing store an emptied delta back from the renderer,
   and mails it (`FRAME_DELTA`). Pacing unchanged: n deltas, the sim
   ≤ n − 1 steps ahead.
@@ -99,7 +99,7 @@ Begin; R11–R13 replaced it the same day.)
   delta comes (but not on its first step, so the window gets one frame
   without a sim; there's no startup delta any more), appends every one that came into its `delta` output,
   keeps the newest (emptied) and returns the one it held before
-  (`DRAWN`). **ECS load** applies `delta` in Parallel. **`Render`** (Parallel)
+  (`DRAWN`). **Database load** applies `delta` in Parallel. **`Render`** (Parallel)
   draws from its query pins; its renderer is `#[state]`.
 - **The renderer draws ECS queries:** `Renderer::render(target, &Scene)`,
   where `Scene` holds `&Query`s. Instance buffers are still rebuilt each
@@ -139,7 +139,7 @@ changed); `RENDER_ERRORS` (R9); `Changed<T>` as a query term for blocks.
  Parallel: game blocks change the sim ECS
        extraction blocks: Changed<Transform>, ...
        → staged into this frame's delta
- End:  ECS store; Publish mails the delta ─── WORLD ──▶ Begin: every delta that came, in order:
+ End:  Database store; Publish mails the delta ─── WORLD ──▶ Begin: every delta that came, in order:
                                                           apply to the render ECS (keys → entities)
                                                           realise resources: new/changed descriptions
                                                           → wgpu objects, as components
@@ -227,14 +227,14 @@ map `RenderKey → Entity`.
 
 **Proposal** (enso-ecs):
 
-- The world counts **steps** (ECS store increments it when it applies).
+- The world counts **steps** (database store increments it when it applies).
   Each component value records the step it was last **set** in.
 - **`Changed<T>`**, a query term: matches entities whose `T` was set
   since **this query's previous refresh** (each query value remembers the
-  step it last saw; ECS load refreshes it). Added counts as changed.
+  step it last saw; database load refreshes it). Added counts as changed.
 - **Removals**: the world keeps, per step, the entities whose `T` was
   removed and the entities despawned. A new pin type, **`In<Removed<T>>`**
-  (fed by ECS load like a query), lists those since the pin's previous
+  (fed by database load like a query), lists those since the pin's previous
   refresh. Kept for a few steps, then dropped.
 
 The sim's extraction blocks then read `Query<(Transform, Changed<Transform>)>`
@@ -268,7 +268,7 @@ frame a delta of what moved"; their golden images must not change.
 None blocking. §§1–5 below are the original proposal, kept for the parts
 not built yet (R5, R6, R9); where they name `RenderFrameDelta`,
 `RenderKey` or per-type extraction blocks, *Built so far* replaces them
-(the sim's components *are* the render components, and ECS store sends
+(the sim's components *are* the render components, and database store sends
 what changed).
 
 ## 7. Build order

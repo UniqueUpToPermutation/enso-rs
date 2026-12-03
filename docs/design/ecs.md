@@ -8,47 +8,47 @@ were the agent's, accepted with the build; **Open** marks questions left. Builds
 which this refines; nothing there is reversed.
 
 **Owner's brief (2026-12-01):** Any workstream can ask for an ECS (many
-won't). The ECS works through two special blocks, **ECS load** and **ECS
+won't). The ECS works through two special blocks, **database load** and **database
 store**. They are built **last**, because they search the Parallel block for
 **unlinked pins** of an ECS *query* type or an ECS *store* type: every
-unlinked query pin type becomes an **output of ECS load**, and every
-unlinked store pin type becomes an **input of ECS store**.
+unlinked query pin type becomes an **output of database load**, and every
+unlinked store pin type becomes an **input of database store**.
 
 ## Decisions so far (owner)
 
 E1. **Any workstream may have an ECS**, its own. Most won't.
-E2. **ECS load and ECS store** are special blocks, **built after the rest
+E2. **Database load and database store** are special blocks, **built after the rest
     of the tree**: they look in the Parallel block for unlinked pins of query
     and store types. Each unlinked **query** pin type becomes an output of
-    ECS load (linked to those pins); each unlinked **store** pin type
-    becomes an input of ECS store (linked from them).
+    Database load (linked to those pins); each unlinked **store** pin type
+    becomes an input of database store (linked from them).
 E3. **Sparse sets** store components (one per component type), behind the
     query API so the storage can change.
 E4. **Components are Rust types** (`Send + Sync + 'static`). Their fields
     show in VS Code through `#[derive(Describe)]`, as ports' do.
 E5. **First slice: the ECS core only**: entities, components, queries,
-    stores, ECS load/store, tests. Nothing connected to rendering yet.
-E6. **One pin per type** (2026-12-01): ECS load has one output per
+    stores, database load/store, tests. Nothing connected to rendering yet.
+E6. **One pin per type** (2026-12-01): database load has one output per
     distinct query type, shared by every pin asking for it (refreshed
-    once); ECS store has one input per distinct store type, fanning in
+    once); database store has one input per distinct store type, fanning in
     every writer.
 E7. **A workstream asks for an ECS in code** (owner, 2026-12-01; first
     decided as a module setting, `ecs = true`, then changed): the module
     that builds the workstream decides.
 E8. **"Built last" means after explicit links and tags** (2026-12-01): a
     query or store pin that something links, by hand or by tag, is left
-    alone; ECS load and store take only what is still unlinked.
-E9. **ECS load and ECS store run in the Parallel phase** (owner, 2026-12-02;
+    alone; database load and store take only what is still unlinked.
+E9. **Database load and database store run in the Parallel phase** (owner, 2026-12-02;
     replaces "load at the end of Begin, store at the start of End"):
     either may be heavy, and Parallel runs on the pool. Load runs before every
     block reading a query, store after every block reading or writing the
     world.
-E10. **`EcsDelta`: a generic delta between worlds** (owner, 2026-12-02;
+E10. **`DatabaseDelta`: a generic delta between worlds** (owner, 2026-12-02;
     replaces the render-specific `RenderFrameDelta`): what changed in a
     watched **set of components**, renderer-agnostic, so the audio
-    workstream can reuse it. **ECS store outputs** deltas for the sets
-    asked for (unlinked `In<EcsDelta<S>>` pins).
-E11. **ECS load has an input for `EcsDelta`s**, applied before the queries
+    workstream can reuse it. **Database store outputs** deltas for the sets
+    asked for (unlinked `In<DatabaseDelta<S>>` pins).
+E11. **Database load has an input for `DatabaseDelta`s**, applied before the queries
     are refreshed (owner, 2026-12-02): the receiving side of E10, in Parallel.
 
 Carried over from blocks.md: blocks read the world **as of the start of
@@ -64,9 +64,9 @@ registration** (18), which E2 makes literal: a query *is* a declared pin.
  ├── begin             the workstream's own (pacing, waiting, receiving deltas)
  ├── work (EcsWork)
  │   ├── main          blocks with In<Query<…>> and Out<Store<…>> pins
- │   ├── ecs store     built last; one input per store type, from every
- │   │                 writer; one output per EcsDelta set asked for
- │   └── ecs load      built last; one input per EcsDelta set written;
+ │   ├── database store     built last; one input per store type, from every
+ │   │                 writer; one output per DatabaseDelta set asked for
+ │   └── database load      built last; one input per DatabaseDelta set written;
  │                     one output per query type Parallel asks for
  └── end               the workstream's own (SHOULD_LOOP, publishing, ...)
 ```
@@ -107,8 +107,8 @@ impl Block for Move {
 }
 ```
 
-Nothing is linked by hand: `movers` and `moved` are unlinked, so ECS
-load and ECS store pick them up. A block may still link a query or store
+Nothing is linked by hand: `movers` and `moved` are unlinked, so database
+load and database store pick them up. A block may still link a query or store
 pin explicitly (e.g. to filter or combine before storing); only unlinked
 ones go to the ECS.
 
@@ -129,11 +129,11 @@ and `Without<T>` sit next to plain types in a query.
 
 `Q` is a tuple of component types with optional filters: `(A, B)`,
 `(A, Option<B>)`, `(A, With<B>)`, `(A, Without<B>)`. Each distinct `Q` is
-a distinct pin type, and so a distinct output of ECS load.
+a distinct pin type, and so a distinct output of database load.
 
-**Per type, not per pin** (E6): ECS load gets one output per distinct
+**Per type, not per pin** (E6): database load gets one output per distinct
 query type, fanned out to every pin asking for it (one refresh, shared);
-ECS store gets one input per distinct store type, fanning in every
+Database store gets one input per distinct store type, fanning in every
 writer.
 
 ## 3. Building: blocks built last
@@ -152,7 +152,7 @@ writer.
   registration the way `Describe` is today (autoref specialization in the
   derive): `Query<Q>` carries "make an output of my type, and refresh it
   from a world"; `Store<T>` carries "make a merging input of my type, and
-  apply it to a world". ECS load and store never name `Q` or `T`; they
+  apply it to a world". Database load and store never name `Q` or `T`; they
   use these.
 - **Order** (E8). Explicit links, then tags, then late blocks. A query
   pin something links (by hand or tag) is left alone.
@@ -162,7 +162,7 @@ writer.
 
 **Draining fan-in** (*Proposal*, enso-block). A store pin's buffer must be
 empty at the start of each step, and copying every writer's buffer into
-ECS store would waste the work. So ECS store's inputs **drain** their
+Database store would waste the work. So database store's inputs **drain** their
 sources: the merge takes each writer's buffer (leaving it empty, capacity
 kept), in the writers' execution order. That is `Io::take` (decision 32)
 generalised to fan-in: a new merge mode, `Drain`, that only the input's
@@ -172,7 +172,7 @@ own block may use and that forbids any other reader of those outputs.
 
 **Proposal.**
 
-- **`Ecs`**: the world, shared by ECS load and ECS store of one
+- **`Ecs`**: the world, shared by database load and database store of one
   workstream (an `Arc`, made when the workstream is built). Load only
   reads it; store is its only writer and runs when nothing else does (End,
   after Parallel), so a checked borrow (`AtomicRefCell`) is enough: no locks.
@@ -186,14 +186,14 @@ own block may use and that forbids any other reader of those outputs.
   array (entity index → dense slot) and dense arrays of entities and
   values. Insert, remove and lookup are O(1); a query iterates the
   smallest of its sets and checks the others.
-- **Query values.** ECS load's outputs hold a handle to the world plus
+- **Query values.** database load's outputs hold a handle to the world plus
   the list of matching entities, refreshed each step (capacity reused: no
   allocation once warm). Iterating borrows the world's storage for
   reading, from any pool thread.
 
 ## 5. Applying staged changes
 
-**Proposal.** ECS store applies, in this order:
+**Proposal.** database store applies, in this order:
 
 1. **Spawn**: every placeholder becomes a real entity (in spawn order).
 2. **Set and remove**, per component type, in the order the writers ran
@@ -213,14 +213,14 @@ In code (E7), by the module that builds the workstream:
 let (id, ecs) = cx.add_paced_with_ecs("life", Life::default(), 60.0)?;
 ecs.world_mut().spawn();          // set the world up before it runs
 
-// A workstream built by hand: ECS load and ECS store in Parallel, around it.
+// A workstream built by hand: database load and database store in Parallel, around it.
 let ecs = Ecs::new();
 let root = enso_ecs::phased(&ecs, begin, work, end);
 cx.add_workstream("sim", Workstream::build(root)?, Schedule::Thread)?;
 ```
 
 Each call makes a separate `Ecs`: every workstream has its own (E1).
-**Open:** an ECS on a real-time workstream isn't rejected yet (ECS load
+**Open:** an ECS on a real-time workstream isn't rejected yet (database load
 and store allocate); don't build one with `build_realtime`.
 
 ## 6a. Deltas between worlds (E10, E11)
@@ -228,10 +228,10 @@ and store allocate); don't build one with `build_realtime`.
 ```rust
 pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
 
-// Sending: End takes what ECS store collected this step, and mails it.
-#[input(take)] changes: In<EcsDelta<RenderSet>>,
-// Receiving: Begin hands ECS load what came; it's applied before the queries.
-#[output] delta: Out<EcsDelta<RenderSet>>,
+// Sending: End takes what database store collected this step, and mails it.
+#[input(take)] changes: In<DatabaseDelta<RenderSet>>,
+// Receiving: Begin hands database load what came; it's applied before the queries.
+#[output] delta: Out<DatabaseDelta<RenderSet>>,
 ```
 
 - **The world tracks changes** for each watched set: `insert`, `remove`
@@ -263,7 +263,7 @@ pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
   world's change tracking serves deltas only. Events, relations,
   hierarchies: later.
 - Inspecting the world in VS Code (entities and their components): later;
-  the ECS's *data flow* already shows, as ECS load/store's links (order
+  the ECS's *data flow* already shows, as database load/store's links (order
   edges don't show yet).
 
 ## 8. Build order (first slice, E5)
@@ -273,11 +273,11 @@ pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
    `Drain` merge mode. Tests with a toy marker.
 2. **`enso-ecs`** (new crate, on enso-block): `Entity`, placeholders,
    sparse-set storage, `Query` (with `Option`/`With`/`Without`), `Store`,
-   `Spawn`, `Despawn`, `Ecs`, ECS load and store, and the way a
+   `Spawn`, `Despawn`, `Ecs`, database load and store, and the way a
    workstream asks for one (§6). Tests: queries see the start-of-step
    world; parallel writers merge last-wins in execution order; placeholders
    resolve; despawn drops later sets; buffers drain; a query pin linked by
    hand is left alone.
 3. **enso-engine:** `Configure::add_paced_with_ecs` (E7: in code). Test: a
-   module asking for one gets ECS load and store; others don't.
+   module asking for one gets database load and store; others don't.
 4. Docs: blocks.md §8 points here; a decision-log entry.

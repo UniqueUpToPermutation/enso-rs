@@ -470,7 +470,7 @@ fn interface_table(ui: &mut Ui, heading: &str, interfaces: &[&InterfaceNode], li
         let (label, label_parts) = fold_params(&i.label);
         let (type_name, _) = fold_params(&short_type(&i.type_name));
         text.append(&format!("{} {}", kind_symbol(&i.kind), label), 0.0, strong);
-        // What a folded type (`Query`, `EcsDelta`) is made of: shown on
+        // What a folded type (`Query`, `DatabaseDelta`) is made of: shown on
         // request. Full paths, so each can be opened.
         let parts = fold_params(&i.type_name).1.or(label_parts);
         let parts_id = ui.make_persistent_id(("type-parts", &i.id));
@@ -994,12 +994,12 @@ pub fn short_type(type_name: &str) -> String {
 /// Generic types shown without their parameters: an ECS query's, delta's
 /// or store's components make a name too long to read. The details list
 /// the parameters on request.
-const FOLDED: [&str; 3] = ["Query", "EcsDelta", "Store"];
+const FOLDED: [&str; 3] = ["Query", "DatabaseDelta", "Store"];
 
 /// `text` (a type name, shortened, or a label) with the parameters of every
 /// [`FOLDED`] type left out, and the parameters of the first one, split:
 /// `Query<(A, Option<B>)>` → (`Query`, [`A`, `Option<B>`]);
-/// `Option<EcsDelta<(A, B)>>` → (`Option<EcsDelta>`, [`A`, `B`]). A single
+/// `Option<DatabaseDelta<(A, B)>>` → (`Option<DatabaseDelta>`, [`A`, `B`]). A single
 /// tuple parameter is split into its elements. Anything else is unchanged.
 pub fn fold_params(text: &str) -> (String, Option<Vec<String>>) {
     let chars: Vec<char> = text.chars().collect();
@@ -1619,8 +1619,8 @@ mod tests {
             ("Query".to_owned(), parts(&["RenderSceneGlobals", "Option<MaterialValues>"]))
         );
         assert_eq!(
-            fold_params(&short_type("core::option::Option<enso_ecs::delta::EcsDelta<(a::Transform, b::Pose)>>")),
-            ("Option<EcsDelta>".to_owned(), parts(&["Transform", "Pose"]))
+            fold_params(&short_type("core::option::Option<enso_ecs::delta::DatabaseDelta<(a::Transform, b::Pose)>>")),
+            ("Option<DatabaseDelta>".to_owned(), parts(&["Transform", "Pose"]))
         );
         assert_eq!(fold_params("Query<(Position,)>"), ("Query".to_owned(), parts(&["Position"])));
         assert_eq!(fold_params("Store<RenderSceneGlobals>"), ("Store".to_owned(), parts(&["RenderSceneGlobals"])));

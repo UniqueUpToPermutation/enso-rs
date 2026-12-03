@@ -8,7 +8,7 @@ use std::{
 use enso_asset::AssetKey;
 
 use crate::{
-    AssetSet, Component, ComponentSet, EcsDelta, Entity, SparseSet,
+    AssetSet, Component, ComponentSet, DatabaseDelta, Entity, SparseSet,
     delta::Logs,
     entity::Entities,
     storage::AnyStorage,
@@ -19,7 +19,7 @@ use crate::{
 /// spawning or despawning (an asset is there while it has a component).
 /// Blocks never change it
 /// directly: they read it through queries and stage changes through
-/// stores, which ECS store applies at the end of the step. Change it
+/// stores, which database store applies at the end of the step. Change it
 /// directly only to set it up, or between steps ([`Ecs::world_mut`]).
 ///
 /// [`Ecs::world_mut`]: crate::Ecs::world_mut
@@ -31,7 +31,7 @@ pub struct World {
     assets: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     /// Staged changes that came to nothing (their entity was gone).
     dropped: u64,
-    /// Component sets whose changes are recorded, for [`EcsDelta`]s.
+    /// Component sets whose changes are recorded, for [`DatabaseDelta`]s.
     watches: Vec<Watch>,
     /// For each set this world receives deltas of: the sender's entities
     /// and the ones they are here.
@@ -233,7 +233,7 @@ impl World {
 
     /// Record changes to the components of `S` from now on, for
     /// [`collect`](Self::collect). Watching a set already watched changes
-    /// nothing. ECS store does this for its delta pins.
+    /// nothing. Database store does this for its delta pins.
     pub fn watch<S: ComponentSet>(&mut self) {
         let set = TypeId::of::<S>();
         if !self.watches.iter().any(|w| w.set == Some(set)) {
@@ -244,7 +244,7 @@ impl World {
         }
     }
 
-    /// Stop recording changes for every set but `keep` (ECS store, rebuilt
+    /// Stop recording changes for every set but `keep` (database store, rebuilt
     /// without some delta pin).
     pub(crate) fn keep_watches(&mut self, keep: &[TypeId]) {
         self.watches.retain(|w| w.set.is_some_and(|s| keep.contains(&s)));
@@ -262,7 +262,7 @@ impl World {
     /// set (watched now if it wasn't) holds **every** value instead, so it
     /// describes the whole set. Changes are recorded until collected:
     /// collect every step.
-    pub fn collect<S: ComponentSet>(&mut self, delta: &mut EcsDelta<S>) {
+    pub fn collect<S: ComponentSet>(&mut self, delta: &mut DatabaseDelta<S>) {
         delta.clear();
         self.watch::<S>();
         let set = TypeId::of::<S>();
@@ -297,7 +297,7 @@ impl World {
     /// of this world (made when first seen, kept per set: see
     /// [`mirrored`](Self::mirrored)); assets keep their keys (a path means
     /// the same in every world).
-    pub fn apply_delta<S: ComponentSet>(&mut self, delta: &mut EcsDelta<S>) {
+    pub fn apply_delta<S: ComponentSet>(&mut self, delta: &mut DatabaseDelta<S>) {
         let set = TypeId::of::<S>();
         let mut map = self.maps.remove(&set).unwrap_or_default();
         let (columns, despawned) = delta.parts_mut();

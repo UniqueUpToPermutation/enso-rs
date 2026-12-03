@@ -226,8 +226,8 @@ always follows its line straight away), so the arrow stays short and
 never crosses the fields. Clicking the line opens and closes it, as a
 header would. Test: `links_come_before_an_opened_type` (enso-webview).
 **Long generic types are folded** (owner, 2026-12-02): `fold_params`
-shows `Query<…>`, `EcsDelta<…>` and `Store<…>` (list `FOLDED`, whole words only, at
-any depth: `Option<EcsDelta>`) without their parameters, on the canvas
+shows `Query<…>`, `DatabaseDelta<…>` and `Store<…>` (list `FOLDED`, whole words only, at
+any depth: `Option<DatabaseDelta>`) without their parameters, on the canvas
 (pin labels, node widths, block types) and in the details (labels, types,
 link ends). The hover tooltip keeps the full type. In the details, a
 chevron button after a folded type toggles a list of its parameters

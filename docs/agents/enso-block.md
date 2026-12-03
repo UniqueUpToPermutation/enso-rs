@@ -342,7 +342,7 @@ even with no annotated fields, because `Ports` is a supertrait.
   instead of being copied. **`Io::replace(input, value) -> T`** does
   `mem::replace` instead (same inputs only): the writer finds `value` in
   its output next step, e.g. an emptied buffer to refill (the sim gives
-  ECS store an emptied delta as it takes the full one). A `Single` input shares its source's slot, so
+  Database store an emptied delta as it takes the full one). A `Single` input shares its source's slot, so
   `graph::check_takes` requires a take input to be the **only** input
   linked to that output (`BuildError::SharedTake`); merged and unlinked
   (knob) inputs have their own slot. `Graph::takes` / `Io::takes` mark
@@ -379,8 +379,8 @@ For the ECS (docs/design/ecs.md), but domain-agnostic (`late.rs`):
   `r.run_after_late(port)` in `register_late` (this late block after the
   port's owner). They order execution like links (`execution_order`, the
   pooled `ParallelPlan`'s dependencies) and a backwards one across phases is a
-  `PhaseOrder` error. Not in snapshots yet. ECS store uses them to run
-  after every query reader and after ECS load.
+  `PhaseOrder` error. Not in snapshots yet. Database store uses them to run
+  after every query reader and after database load.
 - **`MergeMode::Drain`:** fan-in that *takes* each source
   (`Merge::drain`, default append-then-clear; `Vec` moves), so writers
   start each step empty. `MergeStep::drain`; sources are sorted by their

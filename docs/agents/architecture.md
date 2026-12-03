@@ -53,7 +53,7 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
 - **Sim and render are pipelined** (decision 27 in
   [blocks.md](../design/blocks.md), [render-delta.md](../design/render-delta.md)):
   the sim mails each step's `RenderDelta` (what changed in its ECS, made
-  by ECS store: a generic `EcsDelta`) to the
+  by database store: a generic `DatabaseDelta`) to the
   render workstream and starts the next step while that frame renders.
   The render workstream applies every delta, in order, to the scene in
   its ECS, its blocks query that ECS to draw, and the delta goes back to

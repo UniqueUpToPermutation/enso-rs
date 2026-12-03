@@ -16,12 +16,12 @@
 //!  the sim (enso-sim) ── RenderDelta, FRAME_DELTA ──▶ Begin: AwaitDeltas (parks until one comes,
 //!                                                     but not on its first step):
 //!                         ◀── the previous delta, emptied, DRAWN ──  every delta that came, in order,
-//!                                                                     joined into one, for ECS load
-//!                                                     Parallel: ECS load: the delta, applied to the render
+//!                                                                     joined into one, for database load
+//!                                                     Parallel: database load: the delta, applied to the render
 //!                                                                     ECS; the queries, refreshed
 //!                                                           Render: resize if needed, draw the
 //!                                                                   scene from its queries, present
-//!                                                           (ECS store: nothing to store)
+//!                                                           (database store: nothing to store)
 //!                                                     End: Repeat
 //! ```
 //!
@@ -36,17 +36,17 @@
 //!   [`SURFACE`]; the render thread starts only after startup.
 //! - **It draws only when a delta arrives** (blocks.md decision 27; owner:
 //!   no redrawing unchanged frames): a sim mails a [`RenderDelta`] (what
-//!   changed in its scene since its previous one, made by its ECS store)
+//!   changed in its scene since its previous one, made by its database store)
 //!   through an outbox requesting [`FRAME_DELTA`], and runs its next step
 //!   while this one draws. The Begin phase ([`AwaitDeltas`], no timeout)
 //!   **parks the render thread** until one comes, then joins **every**
-//!   delta that came, in order, into the one it hands to ECS load: none may
+//!   delta that came, in order, into the one it hands to database load: none may
 //!   be skipped, or its changes would be lost. **Its first step doesn't
 //!   wait**, so the window gets one (black) frame even without a sim. The
 //!   clear colour is the sim's to set, like everything in the
 //!   scene (`[modules.sim] clear_color`).
 //! - **The scene lives in the workstream's ECS**, a mirror of the sim's
-//!   (with entities of its own). **ECS load applies the deltas, in Parallel**
+//!   (with entities of its own). **Database load applies the deltas, in Parallel**
 //!   (on the pool, not on the render thread's Begin), before it refreshes
 //!   the queries, so the frame drawn includes them; the Parallel block
 //!   ([`Render`]) reads the scene through query pins. Other Parallel blocks may
@@ -185,7 +185,7 @@ fn open_surface(window: Arc<dyn NativeWindow>, vsync: bool) -> Result<WindowSurf
 /// The `render` workstream's Begin phase: parks until a delta comes (but
 /// not on its first step, so the window gets a frame even without a sim),
 /// then joins every delta that came, in order, into its `delta` output,
-/// which ECS load applies to the scene (the workstream's ECS) in Parallel.
+/// which database load applies to the scene (the workstream's ECS) in Parallel.
 /// Keeps the newest delta (emptied) and mails the one it held before back
 /// ([`DRAWN`]).
 #[derive(Ports, Default)]
@@ -196,7 +196,7 @@ pub struct AwaitDeltas {
     pub deltas: Inbox<RenderDelta>,
     #[outbox(requests = DRAWN)]
     pub drawn: Outbox<RenderDelta>,
-    /// This step's changes. Unlinked: ECS load applies (and empties) it.
+    /// This step's changes. Unlinked: database load applies (and empties) it.
     #[output]
     pub delta: Out<RenderDelta>,
     /// The newest delta received, emptied, until the next one comes. Kept
@@ -226,7 +226,7 @@ impl Block for AwaitDeltas {
 }
 
 /// The `render` workstream's Parallel phase: owns the renderer and draws the
-/// scene, which it reads through query pins (fed by ECS load from the
+/// scene, which it reads through query pins (fed by database load from the
 /// workstream's ECS, after it applied the deltas).
 #[derive(Ports, Default)]
 pub struct Render {

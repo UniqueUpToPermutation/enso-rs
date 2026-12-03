@@ -17,7 +17,7 @@ ALSA/PipeWire). Nothing in the engine is OS-specific; keep it that way.
 | `Renderer` trait / `WgpuRenderer` | `AudioEngine` trait / `BlockAudioEngine` |
 | `create_mesh`, `create_material`… → `Copy` IDs | `create_node(&NodeDesc)` / `update_node` / `destroy_node` → `NodeId` |
 | `material_params` + `material_param::<T>(id, "name")` → `Param<T>` | `node_params` + `param::<T>(node, "name")` → `Param<T>` (also `node_inputs`/`node_outputs`, `input`/`output(node, "name")` → pins) |
-| `RenderDelta` (an `EcsDelta`: changed components, by entity) | `AudioWorld` (`connect(from, to)`, `set_param`) |
+| `RenderDelta` (an `DatabaseDelta`: changed components, by entity) | `AudioWorld` (`connect(from, to)`, `set_param`) |
 | `render(target, &world)` | `submit(&world)` |
 | subrenderers private | blocks, `AudioDriver`, `enso_block` private |
 | fake in `tests/renderer_trait.rs` | fake in `tests/audio_engine_trait.rs` |

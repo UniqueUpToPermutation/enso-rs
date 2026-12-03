@@ -1,4 +1,4 @@
-//! ECS load and ECS store: the blocks built last (design E2), in the Parallel
+//! Database load and database store: the blocks built last (design E2), in the Parallel
 //! phase, and [`phased`], a workstream root with both.
 
 use std::any::{Any, TypeId};
@@ -14,17 +14,17 @@ use crate::{
     store::{ApplyFn, Resolve, Stage, StoreInfo, StoreKind},
 };
 
-/// A workstream root with an ECS: `begin`; `parallel` wrapped with **ECS
-/// load** and **ECS store** ([`EcsParallel`]); `end`. Unlinked pins find them
+/// A workstream root with an ECS: `begin`; `parallel` wrapped with **database
+/// load** and **database store** ([`EcsParallel`]); `end`. Unlinked pins find them
 /// (one port per type, design E6):
 ///
-/// - `In<Query<Q>>` in Parallel: fed by ECS load;
-/// - `Out<Store<T>>`, `Out<Spawn>`, `Out<Despawn>` in Parallel: applied by ECS
+/// - `In<Query<Q>>` in Parallel: fed by database load;
+/// - `Out<Store<T>>`, `Out<Spawn>`, `Out<Despawn>` in Parallel: applied by database
 ///   store;
-/// - `Out<EcsDelta<S>>` in Begin or Parallel: applied by ECS load, before it
+/// - `Out<DatabaseDelta<S>>` in Begin or Parallel: applied by database load, before it
 ///   refreshes the queries;
-/// - `In<EcsDelta<S>>` in Parallel or End: what changed in `S` this step,
-///   made by ECS store after it applies the step's writes.
+/// - `In<DatabaseDelta<S>>` in Parallel or End: what changed in `S` this step,
+///   made by database store after it applies the step's writes.
 pub fn phased<B: Block, W: Block, E: Block>(ecs: &Ecs, begin: B, work: W, end: E) -> Phased<B, EcsParallel<W>, E> {
     Phased::new(begin, EcsParallel::new(ecs, work), end)
 }
@@ -82,20 +82,20 @@ fn in_work(pin: &Unlinked) -> bool {
     pin.phase == Some(Phase::Parallel)
 }
 
-/// Applies (ECS load) or collects into (ECS store) a type-erased delta.
+/// Applies (database load) or collects into (database store) a type-erased delta.
 type DeltaFn = fn(&mut dyn Any, &mut crate::World);
 
-/// **ECS load** (first in Parallel, before every block reading a query):
-/// applies the deltas written to unlinked `Out<EcsDelta<S>>` pins (one
+/// **Database load** (first in Parallel, before every block reading a query):
+/// applies the deltas written to unlinked `Out<DatabaseDelta<S>>` pins (one
 /// input per set, draining every writer), then refreshes one output per
 /// query type left unlinked in Parallel.
-pub struct EcsLoad {
+pub struct DatabaseLoad {
     ecs: Ecs,
     incoming: Vec<(AnyPort, DeltaFn)>,
     outputs: Vec<(AnyPort, RefreshFn)>,
 }
 
-impl EcsLoad {
+impl DatabaseLoad {
     pub fn new(ecs: &Ecs) -> Self {
         Self { ecs: ecs.clone(), incoming: Vec::new(), outputs: Vec::new() }
     }
@@ -111,11 +111,11 @@ impl EcsLoad {
     }
 }
 
-impl Ports for EcsLoad {
+impl Ports for DatabaseLoad {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
 }
 
-impl Block for EcsLoad {
+impl Block for DatabaseLoad {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
         let incoming = |pin: &Unlinked| pin.kind == InterfaceKind::Out && matches!(pin.phase, Some(Phase::Begin | Phase::Parallel));
         let made = per_type::<DeltaKind, DeltaInfo>(r, unlinked, incoming, |r, spec, info| {
@@ -146,19 +146,19 @@ impl Block for EcsLoad {
     }
 }
 
-/// **ECS store** (last in Parallel, after every block that reads or writes the
+/// **Database store** (last in Parallel, after every block that reads or writes the
 /// world): applies one input per store type left unlinked in Parallel,
 /// draining every writer (in the order they ran): spawns, then writes,
-/// then despawns. Then fills one output per unlinked `In<EcsDelta<S>>`
+/// then despawns. Then fills one output per unlinked `In<DatabaseDelta<S>>`
 /// (in Parallel or End) with what changed in `S`.
-pub struct EcsStore {
+pub struct DatabaseStore {
     ecs: Ecs,
     inputs: Vec<(AnyPort, Stage, ApplyFn)>,
     outgoing: Vec<(AnyPort, DeltaFn)>,
     resolve: Resolve,
 }
 
-impl EcsStore {
+impl DatabaseStore {
     pub fn new(ecs: &Ecs) -> Self {
         Self { ecs: ecs.clone(), inputs: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
     }
@@ -174,14 +174,14 @@ impl EcsStore {
     }
 }
 
-impl Ports for EcsStore {
+impl Ports for DatabaseStore {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
 }
 
-impl Block for EcsStore {
+impl Block for DatabaseStore {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
         // After every block that reads the world (it writes it). Query
-        // pins are still unlinked: ECS store registers before ECS load.
+        // pins are still unlinked: database store registers before database load.
         for pin in unlinked.iter().filter(|u| u.mark.kind == TypeId::of::<QueryKind>() && u.kind == InterfaceKind::In && in_work(u)) {
             let _ = r.run_after_late(pin.port);
         }
@@ -227,16 +227,16 @@ impl Block for EcsStore {
     }
 }
 
-/// A Parallel phase with an ECS: **ECS load**, the workstream's own Parallel
-/// block (`main`), **ECS store** (see [`phased`]). Load runs before every
+/// A Parallel phase with an ECS: **database load**, the workstream's own Parallel
+/// block (`main`), **database store** (see [`phased`]). Load runs before every
 /// block reading a query, store after every block reading or writing the
 /// world (and after load); blocks that don't touch the ECS run alongside
 /// them, on the pool.
 pub struct EcsParallel<W> {
     parts: Option<(W, Ecs)>,
-    pub load: Child<EcsLoad>,
+    pub load: Child<DatabaseLoad>,
     pub main: Child<W>,
-    pub store: Child<EcsStore>,
+    pub store: Child<DatabaseStore>,
 }
 
 impl<W: Block> EcsParallel<W> {
@@ -254,8 +254,8 @@ impl<W: Block> Block for EcsParallel<W> {
         let Some((work, ecs)) = self.parts.take() else { return };
         self.main = r.child("main", work);
         // Store first: it must see the query pins before load links them.
-        self.store = r.late_child("ecs store", EcsStore::new(&ecs), LateScope::Tree);
-        self.load = r.late_child("ecs load", EcsLoad::new(&ecs), LateScope::Tree);
+        self.store = r.late_child("database store", DatabaseStore::new(&ecs), LateScope::Tree);
+        self.load = r.late_child("database load", DatabaseLoad::new(&ecs), LateScope::Tree);
         r.order(self.load, self.store);
     }
 }

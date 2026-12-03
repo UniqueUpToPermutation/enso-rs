@@ -1,16 +1,16 @@
 [package]
 name = "enso-ecs"
-description = "enso's ECS: entities, sparse-set components, queries and stores, run by a workstream's ECS load and ECS store blocks."
+description = "enso's ECS: entities, sparse-set components, queries and stores, run by a workstream's database load and database store blocks."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [dependencies]
-# ECS load and store are blocks built last (enso_block::late); queries and
+# Database load and store are blocks built last (enso_block::late); queries and
 # stores are ports.
 enso-block.workspace = true
 # The asset section is keyed by AssetKey (a path as a Copy key).
 enso-asset.workspace = true
-# The world, shared by ECS load (reading, from any pool thread) and ECS
+# The world, shared by database load (reading, from any pool thread) and database
 # store (writing, at End): a checked borrow, no locks.
 atomic_refcell.workspace = true

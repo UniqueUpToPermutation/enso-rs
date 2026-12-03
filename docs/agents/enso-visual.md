@@ -51,12 +51,12 @@ world.insert(e, InstanceValues::new().with(velocity, 0.8).with(age, 0.1))  // .s
 world.get_mut::<MaterialValues>(scene).unwrap().set(material, decay, 2.5)  // persists; .reset(..)
 world.despawn(e)
 
-// Per simulation tick: what changed (ECS store does this in a workstream)
-world.collect(&mut delta);                       // RenderDelta = EcsDelta<RenderSet>; the first: everything
+// Per simulation tick: what changed (database store does this in a workstream)
+world.collect(&mut delta);                       // RenderDelta = DatabaseDelta<RenderSet>; the first: everything
 
 // Per display frame: apply every delta, in order, then draw the scene through queries
-render_ecs.world_mut().apply_delta(&mut delta);  // ECS load does this in the render workstream
-queries.refresh(&render_ecs);                    // SceneQueries (in the workstream: ECS load does this)
+render_ecs.world_mut().apply_delta(&mut delta);  // database load does this in the render workstream
+queries.refresh(&render_ecs);                    // SceneQueries (in the workstream: database load does this)
 renderer.render(RenderTarget, &queries.scene()) // Scene: &GlobalsQuery, &MeshQuery, ...
 ```
 
@@ -76,7 +76,7 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/lib.rs` | Module list + `pub use` re-exports + **`pub trait Renderer`** (the interface, with its docs) |
 | `src/renderer.rs` | `WgpuRenderer` (implements `Renderer`): globals, depth buffer, textures, materials, owns subrenderers, `render()`; inherent `new`/`gpu`/`color_format` |
 | `src/subrenderer.rs` | `pub(crate)` `SubRenderer` trait (`prepare`, `draw`), `RenderContext`, `FrameData` (the `Scene`, sky, materials), `DrawData` |
-| `src/scene.rs` | The scene as components (`Transform`, draws, `Pose`, `TextString`, `InstanceValues` (`with`/`set` by name), `RenderSceneGlobals`, `MaterialValues` (`set`/`reset`)), `RenderSet` (what a sim watches) and `RenderDelta` (`EcsDelta<RenderSet>`), query aliases, `Scene` (refs), `SceneQueries` (owned, `refresh(&Ecs)`) |
+| `src/scene.rs` | The scene as components (`Transform`, draws, `Pose`, `TextString`, `InstanceValues` (`with`/`set` by name), `RenderSceneGlobals`, `MaterialValues` (`set`/`reset`)), `RenderSet` (what a sim watches) and `RenderDelta` (`DatabaseDelta<RenderSet>`), query aliases, `Scene` (refs), `SceneQueries` (owned, `refresh(&Ecs)`) |
 | `src/ids.rs` | `define_id!` macro: all resource ID types |
 | `src/params.rs` | `Param<T>`/`ParamType`/`ParamKind`/`ParamInfo` (public); `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`), `declares_struct` + tests |
 | `src/shader.rs` | `GLOBALS_WGSL`, `ShaderDesc`, `BlendMode`, `compose()`, `compose_mesh()` (placeholder structs), `reflect_params()`, `capture_errors()`, `mesh_pipeline()` |
@@ -95,7 +95,7 @@ Per-subrenderer contract types live in `static_mesh::`, `skinned_mesh::`, `sky::
 | `src/sprite/prelude.wgsl` | Sprite contract: `SpriteIn` (loc 0-9), `sprite_corner()` (billboard maths), `camera_right/up/back()`, group 2 `instances` |
 | `src/sprite/renderer.rs` | Private `SpriteRenderer`: one instance per sprite, batch key mesh slot `()`, `draw(0..6, ..)` |
 | `src/offscreen.rs` | `OffscreenTarget`: render into a texture, `read_pixels` back to the CPU |
-| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream (`workstream()` / `workstream_with(&ecs)`: `enso_ecs::phased`, Begin `AwaitDeltas` on tag `FRAME_DELTA` with an unlinked `Out<RenderDelta>` for ECS load, Parallel `Render` with query pins and the `surface` inbox, tag `SURFACE`), `DELTA_CAPACITY`, private `WindowOutput` (renderer + surface + present) |
+| `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), its startup block `OpenGpu`, the `render` workstream (`workstream()` / `workstream_with(&ecs)`: `enso_ecs::phased`, Begin `AwaitDeltas` on tag `FRAME_DELTA` with an unlinked `Out<RenderDelta>` for database load, Parallel `Render` with query pins and the `surface` inbox, tag `SURFACE`), `DELTA_CAPACITY`, private `WindowOutput` (renderer + surface + present) |
 | `tests/render_module.rs` | The module without a real window: startup fails without a window module or an open window, settings checked; the workstream applies every delta in order, feeds `Render`'s query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU: kept state, only changes sent, parts removed, despawns, instance values merge by name, material values persist |
 | `examples/common/mod.rs` | Example harness: `Example` trait, `Setup`, `Simulation`, shader hot reload, helpers |
@@ -148,7 +148,7 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
     to whoever provides `DRAWN`. Holding one keeps decision 27's pacing.
     The inbox never drops a delta (lossless; `DELTA_CAPACITY` only sizes
     it if it were fixed). Interrupted at shutdown.
-  - **Parallel, ECS load** (owner, 2026-12-02: applying happens in Parallel, on
+  - **Parallel, database load** (owner, 2026-12-02: applying happens in Parallel, on
     the pool): drains `delta`, applies it to the ECS
     (`World::apply_delta`), then refreshes the query pins: this frame
     includes the deltas.
@@ -158,7 +158,7 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
     into a `Scene`, reconfigures if `window.size()` changed, skips if 0×0
     (minimised), acquires, `render`s the scene, presents. Other Parallel
     blocks can query the same ECS.
-  - **Parallel, ECS store:** after `Render`; nothing writes the render ECS
+  - **Parallel, database store:** after `Render`; nothing writes the render ECS
     through stores yet.
 - `WindowOutput` fields drop surface before window. The window outlives
   the render thread anyway: the startup workstream's `WINDOW` port holds
@@ -175,7 +175,7 @@ nor `examples/*/main.rs`. It owns logging, the winit window/surface, the
 per-frame loop, quit (Esc), and shader hot reload. `Simulation` keeps the
 example's scene in a **sim ECS** (with a scene entity holding
 `RenderSceneGlobals` + `MaterialValues`) and mirrors it into a **render ECS**,
-as a sim's ECS store and the render workstream's ECS load would:
+as a sim's database store and the render workstream's database load would:
 `step(time)` = `simulate(time, &mut Sim)` (the example changes the world
 directly), set the scene's time, `world.collect(&mut delta)`,
 `render.apply_delta(&mut delta)`; `render` = `SceneQueries::refresh`,

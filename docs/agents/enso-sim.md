@@ -4,7 +4,7 @@ The simulation workstream (design: [blocks.md §8](../design/blocks.md#8-simulat
 decision 27, [render-delta.md](../design/render-delta.md),
 [ecs.md](../design/ecs.md) E9–E11). It steps the world (an ECS, holding
 the scene as `RenderSet` components) and mails a `RenderDelta` (what
-changed in the scene since its previous one, made by its ECS store) to
+changed in the scene since its previous one, made by its database store) to
 the render workstream each step, and runs its next step while that one is
 drawn. **For now nothing moves:** the only Parallel block is the clock, so
 the first delta carries the scene's entity (globals, with the clear
@@ -16,7 +16,7 @@ colour, and material values) and every later one only the time.
   `SimStep { index, dt, time }` (`Describe`), the tags `SIM_STEP` and
   `EMPTY_RENDER_DELTA` (Begin → End), `register`.
 - `lib.rs`'s `EMPTY_RENDER_DELTA` is `Tag<Option<RenderDelta>>`: an emptied delta
-  from Begin for End to hand ECS store.
+  from Begin for End to hand database store.
 - `blocks.rs`: `workstream(&SimSettings)` (a new ECS) /
   `workstream_with(&settings, &ecs)` = `enso_ecs::phased(ecs, SimBegin,
   SimWork, Publish)`; makes the scene entity (`RenderSceneGlobals` with the
@@ -29,7 +29,7 @@ colour, and material values) and every later one only the time.
 - `tests/sim.rs`: the sim on a thread with the test standing in for the
   renderer (listening on `Publish`'s outbox by handle, returning deltas
   through `engine.sender_tag(DRAWN)`), and one test with the real render
-  Begin (`AwaitDeltas`), ECS load applying into an ECS, and a stand-in
+  Begin (`AwaitDeltas`), database load applying into an ECS, and a stand-in
   Parallel querying the scene's time.
   `tests/module.rs`: registration, settings errors, a runtime that starts
   and shuts down.
@@ -55,18 +55,18 @@ n − 1 steps ahead of the renderer.
      can't work. (The render module used to send a first delta of its
      own, which came back too and had to be dropped here; since
      2026-12-02 its first step simply doesn't wait.)
-2. **Parallel:** ECS load (queries); **`SimWork`**, the clock: reads
+2. **Parallel:** database load (queries); **`SimWork`**, the clock: reads
    `SIM_STEP` and `Query<(RenderSceneGlobals,)>` (`globals`), stores
    `RenderSceneGlobals` with the step's time (output `globals` too: field
-   `set_globals`, labelled like the input it updates); ECS store applies it, then collects what changed in
+   `set_globals`, labelled like the input it updates); database store applies it, then collects what changed in
    `RenderSet` into its output for `Publish` (it watches `RenderSet` from
    the moment it's built; the first delta holds the whole scene).
 3. **`Publish` (End):** `#[input(take)] render_changes: In<RenderDelta>`
-   (unlinked: ECS store fills it) and `#[input(take, requests =
+   (unlinked: database store fills it) and `#[input(take, requests =
    EMPTY_RENDER_DELTA)] empty_render_delta`. With an emptied delta from Begin: **`io.replace(render_changes,
-   emptied)`** takes the full one and gives ECS store the emptied one to
+   emptied)`** takes the full one and gives database store the emptied one to
    fill next step (no allocation). `None` while it has made fewer than n:
-   `io.take(render_changes)` (ECS store makes a new one next step; counted,
+   `io.take(render_changes)` (database store makes a new one next step; counted,
    `#[state]`). `None` after that: Begin was interrupted, publish nothing.
    Sends it on its `render_delta` outbox (requests `FRAME_DELTA`). Provides `SHOULD_LOOP
    = true`.
@@ -85,7 +85,7 @@ n − 1 steps ahead of the renderer.
   and tools listen by handle or ID (`end/render_delta`).
 - **The clear colour is the sim's** (`[modules.sim] clear_color`, on the
   scene entity); without a sim, the render module's one frame is black.
-- **A returned delta is refilled the step after it comes back:** ECS
+- **A returned delta is refilled the step after it comes back:** database
   store fills the delta Publish handed it the step before. Only the
   buffer waits; each step's changes go out in that step.
 - **Game blocks go in Parallel, next to `SimWork`:** anything they give a

@@ -166,7 +166,7 @@ renderer needs the window's native handle to open the GPU) say so with
   surface on the entry thread, and mails them to the render workstream.
 - **Simulation: `sim`** (enso-sim, 2026-12-01). The `sim` workstream
   mails the renderer a `RenderDelta` (what changed in its ECS's scene,
-  made by ECS store) at the end of each step and runs its next step while that one renders, without
+  made by database store) at the end of each step and runs its next step while that one renders, without
   interpolation (blocks.md decision 27, [render-delta.md](render-delta.md)).
   `deltas` (default 2) deltas circulate, so it runs at most one step
   ahead. Nothing moves yet: Parallel only sets the scene's time
@@ -178,11 +178,11 @@ renderer needs the window's native handle to open the GPU) say so with
 host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
 │                    with `winit`: its event loop, which also steps the `ui` workstream
 ├── enso:render/render Begin: AwaitDeltas parks until a delta comes, joins every one;
-│                      Parallel: ECS load applies them to the render ECS, Render queries and
+│                      Parallel: database load applies them to the render ECS, Render queries and
 │                      draws; End: Repeat
 ├── enso:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
-│                      provides SIM_STEP { index, dt, time }; Parallel: ECS load, SimWork
-│                      (the clock), ECS store (makes the delta);
+│                      provides SIM_STEP { index, dt, time }; Parallel: database load, SimWork
+│                      (the clock), database store (makes the delta);
 │                      End: Publish mails the delta (FRAME_DELTA), Repeat
 ├── enso:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase
 └── sound card thread  steps the audio workstream (not a runtime thread)

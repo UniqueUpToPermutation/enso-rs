@@ -835,7 +835,7 @@ impl Registrar<'_> {
 
     /// Run `then` after `first` (two of this block's children), though no
     /// link says so: for blocks that share something links don't show
-    /// (ECS load and store share a world). Within one phase only.
+    /// (database load and store share a world). Within one phase only.
     pub fn order<A, B>(&mut self, first: Child<A>, then: Child<B>) {
         let own = |c: u32| self.build.blocks.get(c as usize).is_some_and(Option::is_some);
         if !own(first.index) || !own(then.index) {
@@ -847,7 +847,7 @@ impl Registrar<'_> {
 
     /// Run this (late) block after the block that owns `port`, though no
     /// link says so: only in [`Block::register_late`](crate::Block::register_late),
-    /// for a port it was handed (ECS store runs after every block that
+    /// for a port it was handed (database store runs after every block that
     /// reads the world). A port in a later phase is a build error, as a
     /// link pointing back would be.
     pub fn run_after_late(&mut self, port: impl PortHandle) -> Result<(), LinkError> {

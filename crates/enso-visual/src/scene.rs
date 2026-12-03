@@ -8,18 +8,18 @@
 //! [`MaterialValues`]. Nothing in them is a GPU handle.
 //!
 //! **The sim keeps the scene in its ECS** and sends what changed in it, an
-//! [`EcsDelta`] of [`RenderSet`] ([`RenderDelta`]), made by its ECS store.
-//! The render workstream's ECS load applies each delta to the render ECS,
+//! [`DatabaseDelta`] of [`RenderSet`] ([`RenderDelta`]), made by its database store.
+//! The render workstream's database load applies each delta to the render ECS,
 //! so the render ECS mirrors the sim's (with entities of its own).
 //!
 //! The renderer reads the scene through **queries**, one per kind of thing
 //! it draws ([`Scene`]). In the `render` workstream these are the query
-//! pins of its Parallel block, fed by ECS load; outside one, [`SceneQueries`]
+//! pins of its Parallel block, fed by database load; outside one, [`SceneQueries`]
 //! refreshes them by hand.
 
 use std::collections::HashMap;
 
-use enso_ecs::{Component, Ecs, EcsDelta, Query};
+use enso_ecs::{Component, Ecs, DatabaseDelta, Query};
 use glam::Vec4;
 
 use crate::{
@@ -212,8 +212,8 @@ pub type RenderSet = (
 
 /// What changed in the scene since the previous frame: the message from
 /// the sim to the renderer (tag [`FRAME_DELTA`](crate::runtime::FRAME_DELTA)).
-/// A generic [`EcsDelta`]: see it for how deltas are made and applied.
-pub type RenderDelta = EcsDelta<RenderSet>;
+/// A generic [`DatabaseDelta`]: see it for how deltas are made and applied.
+pub type RenderDelta = DatabaseDelta<RenderSet>;
 
 // ---- what the renderer reads ----------------------------------------------------
 

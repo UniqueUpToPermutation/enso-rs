@@ -126,7 +126,7 @@ fn drawn_deltas_are_emptied_and_reused() {
         delta.set(fake, draw);
     }
     drawn.send(delta);
-    // ECS store fills a returned delta in the step after it comes back.
+    // Database store fills a returned delta in the step after it comes back.
     receive(&deltas, &mut got, 2);
     drawn.send(got.remove(0));
     receive(&deltas, &mut got, 2);
@@ -166,7 +166,7 @@ fn shutting_down_wakes_a_waiting_sim() {
 // ---- with a renderer ----------------------------------------------------------------
 
 /// A stand-in for the render workstream's Parallel: records the scene's time
-/// each frame (after ECS load applied every delta the real Begin joined).
+/// each frame (after database load applied every delta the real Begin joined).
 #[derive(Ports)]
 struct Draw {
     #[input]

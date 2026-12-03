@@ -11,24 +11,24 @@
 //!
 //! Nothing is linked by hand. Two blocks built last do it (`enso_block::late`),
 //! both in the **Parallel** phase (so heavy loading and storing run on the
-//! pool, alongside blocks that don't touch the world): **ECS load** runs
+//! pool, alongside blocks that don't touch the world): **database load** runs
 //! before every block reading a query, gets one output per query type left
-//! unlinked in Parallel, and refreshes them each step; **ECS store** runs after
+//! unlinked in Parallel, and refreshes them each step; **database store** runs after
 //! every block reading or writing the world, gets one input per store type,
 //! draining every writer, and applies them: spawns, then sets and removes,
 //! then despawns. [`phased`] builds a workstream root with both.
 //!
 //! **The asset section** keeps components by [`AssetKey`](enso_asset::AssetKey)
 //! (a path) instead of by entity: [`World::set_asset`], `In<Assets<T>>`
-//! (read, fed by ECS load like a query), `Out<AssetStore<T>>` (staged,
-//! applied by ECS store). Deltas carry asset changes too, by key: a path
+//! (read, fed by database load like a query), `Out<AssetStore<T>>` (staged,
+//! applied by database store). Deltas carry asset changes too, by key: a path
 //! means the same in every world, so they need no entity map.
 //!
-//! **Deltas** carry what changed in one world to another: an [`EcsDelta<S>`]
+//! **Deltas** carry what changed in one world to another: an [`DatabaseDelta<S>`]
 //! holds the changes to a [`ComponentSet`] `S` (a tuple of component
-//! types). A pin `In<EcsDelta<S>>` left unlinked gets this step's changes
-//! from ECS store (the world watches `S`); a pin `Out<EcsDelta<S>>` left
-//! unlinked (in Begin, say, from mail) is applied by ECS load before it
+//! types). A pin `In<DatabaseDelta<S>>` left unlinked gets this step's changes
+//! from database store (the world watches `S`); a pin `Out<DatabaseDelta<S>>` left
+//! unlinked (in Begin, say, from mail) is applied by database load before it
 //! refreshes the queries. The sim sends its scene to the renderer this
 //! way; any other workstream (audio) can watch its own sets.
 //!
@@ -82,8 +82,8 @@ mod storage;
 mod store;
 mod world;
 
-pub use blocks::{EcsLoad, EcsStore, EcsParallel, phased};
-pub use delta::{Changes, ComponentSet, EcsDelta};
+pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
+pub use delta::{Changes, ComponentSet, DatabaseDelta};
 pub use entity::Entity;
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
 pub use storage::{AssetSet, SparseSet};
@@ -104,8 +104,8 @@ pub trait Component: Send + Sync + 'static {}
 /// write this impl.
 impl Component for enso_asset::Transform {}
 
-/// One workstream's ECS: its [`World`], shared by its ECS load (reading,
-/// from any pool thread) and ECS store (writing, at End, when nothing else
+/// One workstream's ECS: its [`World`], shared by its database load (reading,
+/// from any pool thread) and database store (writing, at End, when nothing else
 /// runs). Cheap to clone (shared).
 #[derive(Clone, Default)]
 pub struct Ecs(Arc<AtomicRefCell<World>>);
@@ -115,7 +115,7 @@ impl Ecs {
         Self::default()
     }
 
-    /// Read the world. Panics if it's being written (only ECS store writes
+    /// Read the world. Panics if it's being written (only database store writes
     /// it, at End; between steps, nothing does).
     pub fn world(&self) -> AtomicRef<'_, World> {
         self.0.borrow()

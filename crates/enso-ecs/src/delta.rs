@@ -1,4 +1,4 @@
-//! [`EcsDelta`]: what changed in a set of components, to bring another
+//! [`DatabaseDelta`]: what changed in a set of components, to bring another
 //! world up to date, and the [`ComponentSet`]s it's watched for.
 
 use std::{
@@ -87,7 +87,7 @@ impl<T> Changes<T> {
     }
 }
 
-/// A set of component types to watch and send as [`EcsDelta`]s: a tuple,
+/// A set of component types to watch and send as [`DatabaseDelta`]s: a tuple,
 /// `(A,)` to twelve types, each a [`Component`] that is `Clone` (a delta
 /// carries copies of the values).
 ///
@@ -240,13 +240,13 @@ component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 /// is: keys need no map); `Send`, so it can be mailed between workstreams.
 ///
 /// - **Made** by the sending world, which watches `S`
-///   ([`World::collect`]). In a workstream, ECS store does it: a pin
-///   `In<EcsDelta<S>>` left unlinked gets this step's changes, made after
+///   ([`World::collect`]). In a workstream, database store does it: a pin
+///   `In<DatabaseDelta<S>>` left unlinked gets this step's changes, made after
 ///   the step's writes are applied. The first delta of a watch holds
 ///   every value, so it describes the whole set.
 /// - **Applied** to the receiving world ([`World::apply_delta`]), which
 ///   maps the sender's entities to its own (made the first time it sees
-///   one). In a workstream, ECS load does it: a pin `Out<EcsDelta<S>>` left
+///   one). In a workstream, database load does it: a pin `Out<DatabaseDelta<S>>` left
 ///   unlinked (in Begin, or in Parallel) is applied **before** the queries are
 ///   refreshed, so the step reads the world with the delta in it.
 /// - Applied in order, deltas rebuild the set exactly, so **none may be
@@ -256,30 +256,30 @@ component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 /// wins), types in the set's order, and despawns last. Applying empties a
 /// delta and keeps its memory, so deltas can circulate (sent, applied,
 /// returned) without allocating, except for values that own memory.
-pub struct EcsDelta<S: ComponentSet> {
+pub struct DatabaseDelta<S: ComponentSet> {
     columns: S::Columns,
     despawned: Vec<Entity>,
 }
 
-impl<S: ComponentSet> Default for EcsDelta<S> {
+impl<S: ComponentSet> Default for DatabaseDelta<S> {
     fn default() -> Self {
         Self { columns: S::Columns::default(), despawned: Vec::new() }
     }
 }
 
-impl<S: ComponentSet> Clone for EcsDelta<S> {
+impl<S: ComponentSet> Clone for DatabaseDelta<S> {
     fn clone(&self) -> Self {
         Self { columns: self.columns.clone(), despawned: self.despawned.clone() }
     }
 }
 
-impl<S: ComponentSet> std::fmt::Debug for EcsDelta<S> {
+impl<S: ComponentSet> std::fmt::Debug for DatabaseDelta<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EcsDelta").field("empty", &self.is_empty()).field("despawned", &self.despawned.len()).finish()
+        f.debug_struct("DatabaseDelta").field("empty", &self.is_empty()).field("despawned", &self.despawned.len()).finish()
     }
 }
 
-impl<S: ComponentSet> EcsDelta<S> {
+impl<S: ComponentSet> DatabaseDelta<S> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -347,16 +347,16 @@ impl<S: ComponentSet> EcsDelta<S> {
     }
 }
 
-// ---- in a workstream: ECS store makes deltas, ECS load applies them -----------------
+// ---- in a workstream: database store makes deltas, database load applies them -----------------
 
-/// Several writers' deltas drain into ECS load's input, in the order the
+/// Several writers' deltas drain into database load's input, in the order the
 /// writers run: the later writer's apply after.
-impl<S: ComponentSet> Merge for EcsDelta<S> {
+impl<S: ComponentSet> Merge for DatabaseDelta<S> {
     fn supports(mode: MergeMode) -> bool {
         matches!(mode, MergeMode::Single | MergeMode::Drain)
     }
     fn clear(&mut self) {
-        EcsDelta::clear(self);
+        DatabaseDelta::clear(self);
     }
     /// Never called: copying isn't supported (see `supports`).
     fn merge(&mut self, _other: &Self, _mode: MergeMode) {}
@@ -372,7 +372,7 @@ pub(crate) struct DeltaKind;
 pub(crate) struct DeltaInfo {
     pub port: PortType,
     pub set: TypeId,
-    /// Start watching the set (ECS store, when it's built).
+    /// Start watching the set (database store, when it's built).
     pub watch: fn(&mut World),
     /// Fill the (type-erased) delta with what changed since the last time.
     pub collect: fn(&mut dyn Any, &mut World),
@@ -385,21 +385,21 @@ fn watch<S: ComponentSet>(world: &mut World) {
 }
 
 fn collect<S: ComponentSet>(delta: &mut dyn Any, world: &mut World) {
-    if let Some(delta) = delta.downcast_mut::<EcsDelta<S>>() {
+    if let Some(delta) = delta.downcast_mut::<DatabaseDelta<S>>() {
         world.collect(delta);
     }
 }
 
 fn apply<S: ComponentSet>(delta: &mut dyn Any, world: &mut World) {
-    if let Some(delta) = delta.downcast_mut::<EcsDelta<S>>() {
+    if let Some(delta) = delta.downcast_mut::<DatabaseDelta<S>>() {
         world.apply_delta(delta);
     }
 }
 
-impl<S: ComponentSet> Marked for EcsDelta<S> {
+impl<S: ComponentSet> Marked for DatabaseDelta<S> {
     fn mark() -> Mark {
         let info = DeltaInfo {
-            port: PortType::merging::<EcsDelta<S>>(),
+            port: PortType::merging::<DatabaseDelta<S>>(),
             set: TypeId::of::<S>(),
             watch: watch::<S>,
             collect: collect::<S>,

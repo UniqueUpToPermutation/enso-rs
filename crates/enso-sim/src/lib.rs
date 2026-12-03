@@ -10,18 +10,18 @@
 //!         that, park until a delta comes back ◀──── DRAWN ──── Begin: AwaitDeltas
 //!         measure dt ── SIM_STEP                                   (joins every delta,
 //!         the emptied delta (None: none yet) ── EMPTY_RENDER_DELTA keeps the newest,
-//!  Parallel   ECS load: the queries                                     returns the one before)
-//!         SimWork: the clock (the scene's time)                    Parallel: ECS load applies them
-//!         ECS store: the step's writes; what changed in                   ▲
+//!  Parallel   database load: the queries                                     returns the one before)
+//!         SimWork: the clock (the scene's time)                    Parallel: database load applies them
+//!         Database store: the step's writes; what changed in                   ▲
 //!         the scene (RenderSet), as a RenderDelta                         │
-//!  End    Publish: take it (giving ECS store the emptied                  │
+//!  End    Publish: take it (giving database store the emptied                  │
 //!         one to fill next) and mail it ── FRAME_DELTA ───────────────────┘
 //! ```
 //!
 //! - **The scene is the sim's ECS:** components of
 //!   [`RenderSet`](enso_visual::RenderSet) on its entities. One entity holds
 //!   the scene's globals (time, camera, clear colour, sky); the settings'
-//!   clear colour starts there. ECS store watches the set and sends only
+//!   clear colour starts there. Database store watches the set and sends only
 //!   what changed (the first delta: everything); the renderer mirrors it.
 //! - **n deltas circulate** (`deltas`, default 2), so the sim runs at most
 //!   n − 1 steps ahead of the renderer. Nothing allocates per step once
@@ -72,7 +72,7 @@ pub struct SimStep {
 pub const SIM_STEP: Tag<SimStep> = Tag::named("enso_sim::step");
 
 /// An emptied delta, back from the renderer, from the Begin phase to the
-/// End phase, which hands it to ECS store to fill next (`None`: one of the
+/// End phase, which hands it to database store to fill next (`None`: one of the
 /// first steps, before any came back).
 pub const EMPTY_RENDER_DELTA: Tag<Option<RenderDelta>> = Tag::named("enso_sim::empty_render_delta");
 

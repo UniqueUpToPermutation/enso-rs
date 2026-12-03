@@ -95,7 +95,7 @@ tuple_query!(A, B, C, D, E, F, G, H);
 
 /// The value of a query pin, `In<Query<Q>>`: the entities matching `Q`, as
 /// the world was at the start of the step. Left unlinked in the Parallel phase,
-/// ECS load provides it (one per query type, shared by every pin asking).
+/// Database load provides it (one per query type, shared by every pin asking).
 ///
 /// Read it through a [`view`](Self::view), which borrows the world:
 ///
@@ -136,7 +136,7 @@ impl<Q: QueryData> Query<Q> {
         QueryView { world: self.ecs.as_ref().map(Ecs::world), matches: &self.matches, query: PhantomData }
     }
 
-    /// Recompute the matches from `ecs`'s world as it is now. ECS load
+    /// Recompute the matches from `ecs`'s world as it is now. Database load
     /// does this for query pins each step; call it to use a query outside
     /// a workstream (a renderer driven by hand, tests). Keeps its capacity.
     /// Panics if the world is being written.
@@ -145,7 +145,7 @@ impl<Q: QueryData> Query<Q> {
         self.refresh(ecs, &world);
     }
 
-    /// Recompute the matches (ECS load, each step). Keeps its capacity.
+    /// Recompute the matches (database load, each step). Keeps its capacity.
     fn refresh(&mut self, ecs: &Ecs, world: &World) {
         if self.ecs.as_ref().is_none_or(|own| !Arc::ptr_eq(&own.0, &ecs.0)) {
             self.ecs = Some(ecs.clone());
@@ -193,7 +193,7 @@ impl<Q: QueryData> QueryView<'_, Q> {
 
 /// The value of an asset pin, `In<Assets<T>>`: the asset section's `T`s
 /// (by [`AssetKey`]), as the world was at the start of the step. Left
-/// unlinked in the Parallel phase, ECS load provides it, like a query.
+/// unlinked in the Parallel phase, database load provides it, like a query.
 ///
 /// ```ignore
 /// let textures = io.read(self.textures);
@@ -218,7 +218,7 @@ impl<T: Component> Assets<T> {
         AssetView { world: self.ecs.as_ref().map(Ecs::world), _type: PhantomData }
     }
 
-    /// Read `ecs`'s assets (ECS load does it for pins; call it outside a
+    /// Read `ecs`'s assets (database load does it for pins; call it outside a
     /// workstream).
     pub fn refresh_from(&mut self, ecs: &Ecs) {
         if self.ecs.as_ref().is_none_or(|own| !Arc::ptr_eq(&own.0, &ecs.0)) {
@@ -262,7 +262,7 @@ fn refresh_assets<T: Component>(value: &mut dyn Any, ecs: &Ecs, _world: &World) 
     }
 }
 
-/// The same kind of mark as queries: ECS load feeds it, ECS store runs
+/// The same kind of mark as queries: database load feeds it, database store runs
 /// after its readers.
 impl<T: Component> Marked for Assets<T> {
     fn mark() -> Mark {
@@ -271,7 +271,7 @@ impl<T: Component> Marked for Assets<T> {
     }
 }
 
-// ---- for ECS load ---------------------------------------------------------------
+// ---- for database load ---------------------------------------------------------------
 
 /// The kind of [`Mark`] query pins carry.
 pub(crate) struct QueryKind;

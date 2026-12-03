@@ -199,8 +199,8 @@ impl<E: Example> Simulation<E> {
     }
 
     /// Step to `time` (seconds): the example changes its scene, and what
-    /// changed goes to the render ECS (a sim's ECS store and the render
-    /// workstream's ECS load do this in an engine). The first delta holds
+    /// changed goes to the render ECS (a sim's database store and the render
+    /// workstream's database load do this in an engine). The first delta holds
     /// the whole scene. The delta is reused, so it doesn't allocate.
     fn step(&mut self, time: f64) {
         let mut world = self.sim.world_mut();

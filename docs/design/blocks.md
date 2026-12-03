@@ -87,9 +87,9 @@ composites. An execution engine runs the computation.
     indices). Why: keeping the old instance (the first implementation)
     also kept its old configuration, so a rebuild's changes didn't apply.
 27. *(Changed 2026-12-02: the sim sends only what changed each frame, a
-    `RenderDelta` (an `EcsDelta`, made by the sim's ECS store); the render
+    `RenderDelta` (an `DatabaseDelta`, made by the sim's database store); the render
     workstream applies every delta, in order, to the scene in its ECS (in
-    Parallel, by ECS load), and its blocks query it to draw. Where
+    Parallel, by database load), and its blocks query it to draw. Where
     this entry says "world", read "delta"; pacing is unchanged. See
     [render-delta.md](render-delta.md).)*
     **The sim and the renderer are pipelined, one sim step per frame**
@@ -500,7 +500,7 @@ order: decision 6.)
 ## 8. Simulation and the ECS
 
 Decision 11: blocks encode the simulation side of the ECS. **The ECS's
-own design (any workstream may have one; ECS load and ECS store blocks):
+own design (any workstream may have one; database load and database store blocks):
 [ecs.md](ecs.md)** (first slice built).
 
 ```
@@ -670,7 +670,7 @@ No blocking questions remain for a first implementation. Deferred:
    ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Parallel/End, n
    worlds circulating, `Io::take` (decision 32); Parallel is empty.
    ✅ The ECS (`enso-ecs`, 2026-12-01; design: [ecs.md](ecs.md)): any
-   workstream's, through ECS load/store blocks built last.
+   workstream's, through database load/store blocks built last.
    Next: ECS blocks in the sim's Parallel, and extracting the `RenderWorld`.
 5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in
    the derive and `Registrar`, resolution after `link` (nearest

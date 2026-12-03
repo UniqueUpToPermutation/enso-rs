@@ -151,9 +151,9 @@ impl<'a> Configure<'a> {
     }
 
     /// Like [`add_paced`](Self::add_paced), **with an ECS**
-    /// (docs/design/ecs.md): ECS load and ECS store run in the Parallel phase,
+    /// (docs/design/ecs.md): database load and database store run in the Parallel phase,
     /// around `parallel`, so query and store pins left unlinked in `parallel`
-    /// reach the world (and delta pins, `EcsDelta`, other worlds). Returns the world too, to set up (spawn the
+    /// reach the world (and delta pins, `DatabaseDelta`, other worlds). Returns the world too, to set up (spawn the
     /// first entities). A workstream built by hand gets one with
     /// `enso_ecs::phased`.
     pub fn add_paced_with_ecs<W: Block>(

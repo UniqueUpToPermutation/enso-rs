@@ -609,8 +609,8 @@ audio `unmute`, render `device-camera-video`, sim `globe`, ui
 `debug-stop`, content builder `tools`.
 
 **2026-12-01: the ECS (`enso-ecs`) and late blocks.** (Owner's design:
-docs/design/ecs.md E1–E8: any workstream may have an ECS; ECS load and
-ECS store are built last from the Work phase's unlinked query and store
+docs/design/ecs.md E1–E8: any workstream may have an ECS; database load and
+Database store are built last from the Work phase's unlinked query and store
 pins, one port per type; sparse sets; Rust-typed components; first slice
 the core only; asked for **in code** (first a module setting, `ecs =
 true`, changed the same day; the setting was built and taken out).)
@@ -626,7 +626,7 @@ Agent's choices, accepted with the plan:
   marker trait (`impl Component for X {}`) so `Option<T>`/`With<T>`/
   `Without<T>` can sit beside plain types.
 - **Stores drain**: buffers start each step empty and are never copied;
-  ECS store applies spawns, then writes (later writer wins), then
+  Database store applies spawns, then writes (later writer wins), then
   despawns; writes to entities already gone are dropped and counted.
 - **Placeholders** use a reserved generation and a process-wide atomic
   counter (parallel Work blocks spawn without coordinating).
@@ -644,10 +644,10 @@ Agent's choices (first slice; details in render-delta.md *Built so far*):
 - **All render state in the ECS**, the key map and scene-wide values
   included (on a root entity), so a rebuilt workstream sharing the ECS
   loses nothing. `RenderScene` wraps it; `apply` writes directly (Begin
-  runs alone, before ECS load), no staging.
+  runs alone, before database load), no staging.
 - **The renderer draws a `Scene` of queries**, so the same
   `WgpuRenderer` works in the workstream (`Render`'s query pins, fed by
-  ECS load) and outside it (examples, golden tests: `SceneQueries`
+  Database load) and outside it (examples, golden tests: `SceneQueries`
   refreshed by hand, via the new `Query::refresh_from`).
 - **The render Begin applies every delta in order** (`ApplyDeltas`,
   replacing `AwaitMail`'s newest-only) and still holds the newest one
@@ -662,15 +662,15 @@ Agent's choices (first slice; details in render-delta.md *Built so far*):
   tracking in the sim (R3), retained per-object GPU state (R6),
   `RENDER_ERRORS` (R9). Golden images unchanged.
 
-**2026-12-02: ECS load and store in Work; `RenderFrameDelta` → generic
-`EcsDelta`.** (Owner: move ECS load and ECS store into the Work phase,
+**2026-12-02: database load and store in Work; `RenderFrameDelta` → generic
+`DatabaseDelta`.** (Owner: move database load and database store into the Work phase,
 since either can be heavy, and applying deltas with them; replace
-`RenderFrameDelta` with a renderer-agnostic `EcsDelta` encoding what
-changed in the ECS, for watched sets of components, output by ECS store,
-reusable by audio; ECS load gets an input for `EcsDelta`s, applied before
+`RenderFrameDelta` with a renderer-agnostic `DatabaseDelta` encoding what
+changed in the ECS, for watched sets of components, output by database store,
+reusable by audio; database load gets an input for `DatabaseDelta`s, applied before
 the queries. design/ecs.md E9–E11, render-delta.md R11–R13.)
 Agent's choices:
-- **`EcsWork<W>` wraps the Work block** with ECS load and store as late
+- **`EcsWork<W>` wraps the Work block** with database load and store as late
   children. Load is ordered before query readers by its links; store
   after every query reader and after load by **order edges**, new in
   enso-block (`Registrar::order`, `run_after_late`): ordering with no
@@ -678,9 +678,9 @@ Agent's choices:
   run alongside. Store registers before load (it must see the query pins
   unlinked). `Unlinked::phase` lets them pick pins by phase.
   `Workstream::work::<W>()` now finds `W` inside the wrapper.
-- **One pin type, two directions:** an unlinked `In<EcsDelta<S>>` (Work,
-  End) gets ECS store's changes; an unlinked `Out<EcsDelta<S>>` (Begin,
-  Work) is applied by ECS load (`Drain`, so several writers append).
+- **One pin type, two directions:** an unlinked `In<DatabaseDelta<S>>` (Work,
+  End) gets database store's changes; an unlinked `Out<DatabaseDelta<S>>` (Begin,
+  Work) is applied by database load (`Drain`, so several writers append).
 - **Change tracking lives in the `World`** (`watch`, `collect`), so
   direct changes (setup, examples) count too; a new watch's first delta
   holds everything. Values are cloned as they are when collected.
@@ -788,8 +788,8 @@ Step 2, the asset section (enso-ecs):
   would have spread a parameter through `World`, deltas and pins).
 - **`In<Assets<T>>`, one type per pin**, instead of a tuple
   `AssetQuery<Q>`: lookups are by key, and nothing joins several asset
-  types yet. It reuses the query mark (ECS load feeds it; ECS store runs
-  after its readers) and `AssetStore<T>` the store mark, so ECS load and
+  types yet. It reuses the query mark (database load feeds it; database store runs
+  after its readers) and `AssetStore<T>` the store mark, so database load and
   store needed no change.
 - **Asset changes apply before entity changes** of the same type in a
   delta, by key; a delta's `len` still counts entity changes only
@@ -866,3 +866,11 @@ kind is a TOML setting; no TOML materials yet.)
   made-in-code kinds get one too; with `Inserts<T>`, their loader.
 - **The shader's editor property is written by hand**: `kind` has no
   default, so the inferred list (from the defaults' TOML) leaves it out.
+
+**2026-12-03: "ECS load / store / delta" are "database load / store /
+delta".** (Owner.) `EcsLoad` → `DatabaseLoad`, `EcsStore` →
+`DatabaseStore`, `EcsDelta` → `DatabaseDelta`; the late blocks' labels are
+`database load` and `database store` (their IDs, hashed from the label,
+change with them: nothing stores them). Everywhere, docs and history
+included. Not renamed (not asked): the crate `enso-ecs`, `Ecs`,
+`EcsParallel`, `EcsWork`, and "ECS" for the world itself.

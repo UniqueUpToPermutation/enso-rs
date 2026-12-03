@@ -1,11 +1,11 @@
 //! The asset section: components by `AssetKey`, change tracking, deltas
 //! without an entity map, and the `Assets`/`AssetStore` pins in a
-//! workstream (a Begin block feeding ECS load, as the renderer's GpuBridge
+//! workstream (a Begin block feeding database load, as the renderer's GpuBridge
 //! will).
 
 use enso_asset::AssetKey;
 use enso_block::{Block, In, Io, Nothing, Out, Phased, Ports, Workstream};
-use enso_ecs::{AssetStore, Assets, Component, Ecs, EcsDelta, EcsParallel, Store, World};
+use enso_ecs::{AssetStore, Assets, Component, Ecs, DatabaseDelta, EcsParallel, Store, World};
 
 /// Stands in for a GPU backend.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,7 +56,7 @@ fn deltas_carry_asset_changes_with_no_map() {
     let e = sender.spawn();
     sender.insert(e, Label(1));
 
-    let mut delta = EcsDelta::<Gpu>::new();
+    let mut delta = DatabaseDelta::<Gpu>::new();
     sender.collect(&mut delta);
     let first: Vec<_> = delta.changes::<Backend>().unwrap().iter_assets().map(|(k, v)| (k, v.copied())).collect();
     assert_eq!(first, [(A, Some(Backend(1.0)))], "the first delta holds every asset");
@@ -84,9 +84,9 @@ fn deltas_carry_asset_changes_with_no_map() {
 
 #[test]
 fn asset_changes_by_hand_apply_in_order() {
-    let mut earlier = EcsDelta::<Gpu>::new();
+    let mut earlier = DatabaseDelta::<Gpu>::new();
     assert!(earlier.set_asset(A, Backend(1.0)));
-    let mut later = EcsDelta::<Gpu>::new();
+    let mut later = DatabaseDelta::<Gpu>::new();
     later.remove_asset::<Backend>(A);
     later.set_asset(B, Backend(2.0));
     earlier.append(&mut later);
@@ -97,20 +97,20 @@ fn asset_changes_by_hand_apply_in_order() {
     assert_eq!(world.asset::<Backend>(A), None, "the later change wins");
     assert_eq!(world.asset::<Backend>(B), Some(&Backend(2.0)));
 
-    let mut other = EcsDelta::<(Label,)>::new();
+    let mut other = DatabaseDelta::<(Label,)>::new();
     assert!(!other.set_asset(A, Backend(1.0)), "not in the set");
 }
 
 // ---- in a workstream ----------------------------------------------------------------
 
-/// Begin: turns the asset changes it's given into a delta for ECS load
+/// Begin: turns the asset changes it's given into a delta for database load
 /// (as the renderer's GpuBridge turns `Loaded`/`Release` mail into one).
 #[derive(Ports, Default)]
 struct Bridge {
     #[input(take)]
     todo: In<Vec<(AssetKey, Option<f32>)>>,
     #[output]
-    gpu: Out<EcsDelta<Gpu>>,
+    gpu: Out<DatabaseDelta<Gpu>>,
 }
 
 impl Block for Bridge {
@@ -126,7 +126,7 @@ impl Block for Bridge {
     }
 }
 
-/// Parallel: reads the backends (fed by ECS load, after it applied Begin's
+/// Parallel: reads the backends (fed by database load, after it applied Begin's
 /// delta), and stages a change to one of them.
 #[derive(Ports, Default)]
 struct Draw {

@@ -43,7 +43,7 @@ A8. **The renderer keeps backends in its ECS**: a `TextureBackend`
     `Release<T>` comes.
 A9. **`GpuBridge`** (2026-12-03), a block of the renderer, receives
     `Loaded<T>` and `Release<T>`, uploads to the GPU, and turns both into
-    **ECS changes fed to ECS load at the beginning of the frame**.
+    **ECS changes fed to database load at the beginning of the frame**.
 A10. **Audio later**: samples and audio nodes keep their current scheme
     for now.
 A11. **The renderer isn't woken for loads** (2026-12-03): a load that
@@ -79,11 +79,11 @@ speaks paths (`LoadRequest { path }`).
 - **Step 2 (2026-12-03): the asset section in enso-ecs** (see
   [enso-ecs.md](../agents/enso-ecs.md)): `AssetSet<T>`,
   `World::set_asset`/`asset`/`asset_mut`/`remove_asset`, change tracking
-  and delta lists by key, `EcsDelta::set_asset`/`remove_asset`, pins
+  and delta lists by key, `DatabaseDelta::set_asset`/`remove_asset`, pins
   `In<Assets<T>>` (one type per pin, read by key: §7's
   `AssetQuery<Q>` became this, as nothing needs several asset types
   joined) and `Out<AssetStore<T>>`. A Begin block's
-  `Out<EcsDelta<S>>` with asset changes is applied before the step reads
+  `Out<DatabaseDelta<S>>` with asset changes is applied before the step reads
   them (tested: GpuBridge's pattern).
 - **Step 3 (2026-12-03): content** (see
   [enso-content.md](../agents/enso-content.md)): `Importer::Asset` is the
@@ -108,7 +108,7 @@ speaks paths (`LoadRequest { path }`).
                                      ── Loaded<Texture> { key, data } ──▶ Begin: GpuBridge
  draw components hold the                                                  uploads → TextureBackend
  Resource; the delta carries it ──────────────────────────────────────────▶ (asset section, at key)
-                                                                          Parallel: ECS load applies
+                                                                          Parallel: database load applies
  last reference dropped                                                   the deltas, Render draws
    → registry's release queue ───▶ Release (block)                        (finds backends by key)
                                      ── Release<Texture> { key } ──────▶ GpuBridge removes the
@@ -248,11 +248,11 @@ content  Content
 render  (phased, with an ECS)
 ├─ begin     RenderBegin
 │   ├─ await deltas   AwaitDeltas   (as now)        ──▶ delta: Out<RenderDelta>
-│   └─ gpu bridge     GpuBridge     Loaded<T>, Release<T> ──▶ gpu: Out<EcsDelta<GpuSet>>
+│   └─ gpu bridge     GpuBridge     Loaded<T>, Release<T> ──▶ gpu: Out<DatabaseDelta<GpuSet>>
 ├─ work      EcsWork<Render>
-│   ├─ ecs load     applies both deltas, refreshes queries
+│   ├─ database load     applies both deltas, refreshes queries
 │   ├─ Render       draws; In<AssetQuery<TextureBackend>> finds backends by key
-│   └─ ecs store
+│   └─ database store
 └─ end       Repeat
 ```
 
@@ -266,8 +266,8 @@ render  (phased, with an ECS)
   - `Release<Texture>`: **remove** the `TextureBackend` at the key.
   - The same for fonts (`FontBackend`), and later meshes, shaders,
     materials.
-  - Its output is an `Out<EcsDelta<GpuSet>>` (`GpuSet = (TextureBackend,
-    FontBackend, ...)`), left unlinked: **ECS load applies it at the
+  - Its output is an `Out<DatabaseDelta<GpuSet>>` (`GpuSet = (TextureBackend,
+    FontBackend, ...)`), left unlinked: **database load applies it at the
     beginning of the frame's Parallel phase**, before any query is refreshed,
     so a texture uploaded this frame is drawn this frame.
   - **The GPU device:** `OpenGpu` mails a `Gpu` to a new tag (`GPU`) as
@@ -275,7 +275,7 @@ render  (phased, with an ECS)
     messages pending (`#[state]`).
 - **Backends live in the render world's asset section**, at the
   resource's key. `TextureBackend` holds wgpu handles, which are `Clone`
-  (reference counted), so it fits in an `EcsDelta`. It never leaves the
+  (reference counted), so it fits in an `DatabaseDelta`. It never leaves the
   render workstream: the "no GPU handles in the scene" rule is about
   `RenderSet`, which only carries `Resource`s.
 - **A draw whose backend isn't there yet** (still loading) is **skipped
@@ -286,7 +286,7 @@ render  (phased, with an ECS)
   it runs.
 - **No backend outlives its use:** `Release` comes only after *every*
   reference is gone, including the render world's copies of the draw
-  components (dropped when ECS load applies the delta that removed the
+  components (dropped when database load applies the delta that removed the
   last draw). So the renderer can't lose a texture it is still drawing.
 
 ## 7. The ECS's asset section (A2, Proposal)
@@ -304,11 +304,11 @@ impl World {
 - **No spawn or despawn:** an asset exists while it has a component.
 - **Keyed by `AssetKey`, which doesn't count.** If the section held
   `Resource`s, an asset would keep itself alive and never be released.
-- **Pins**, picked up by ECS load and store like the entity ones (E2):
+- **Pins**, picked up by database load and store like the entity ones (E2):
   `In<AssetQuery<Q>>` (the asset section at the start of the step),
   `Out<AssetStore<T>>` (staged set and remove).
 - **Deltas:** `Changes<T>` gains an asset list (set or removed, by key);
-  applying it needs no map. `EcsDelta::set_asset` and `remove_asset` fill
+  applying it needs no map. `DatabaseDelta::set_asset` and `remove_asset` fill
   it by hand (`GpuBridge`); watched sets collect it like the entity lists.
 - `AssetKey` lives in enso-asset; enso-ecs depends on it, or takes a
   generic key. (Proposal: depend on it.)
@@ -338,7 +338,7 @@ textures alive; hot reload will need a replaceable front end (e.g.
    messages and tags, `Texture`/`Font` front ends. Tests: counting,
    release, revival, loading from any thread.
 2. **enso-ecs:** the asset section, `AssetQuery`, `AssetStore`, asset
-   changes in `EcsDelta`. Tests.
+   changes in `DatabaseDelta`. Tests.
 3. **enso-content:** importers split front end and data; `Load` fills
    resources and mails `Loaded`; the `Release` block; `port::<T>()`.
 4. *(Now [render-blocks.md](render-blocks.md), 2026-12-03: the renderer

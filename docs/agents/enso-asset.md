@@ -100,7 +100,7 @@ depend on this crate and find each other by its tags.
 - **Never drop a `Resource` while holding the registry's lock**: if it's
   the last, its `Drop` takes the lock (deadlock). The registry upgrades
   weak references under the lock only to return them.
-- **The last drop happens on any thread** (the render thread, when ECS
+- **The last drop happens on any thread** (the render thread, when database
   load applies a delta removing the last draw). It takes the registry's
   lock briefly; keep resources off the audio thread (assets.md A10).
 - **Load requests are never lost:** mailboxes are lossless (the content
