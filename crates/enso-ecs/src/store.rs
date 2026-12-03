@@ -191,7 +191,11 @@ fn apply_store<T: Component>(buffer: &mut dyn Any, world: &mut World, resolve: &
     let Some(store) = buffer.downcast_mut::<Store<T>>() else { return };
     for (entity, value) in store.writes.drain(..) {
         let applied = match (resolve.real(entity), value) {
-            (Some(entity), Some(value)) => world.insert(entity, value),
+            (Some(entity), Some(mut value)) => {
+                // A value may refer to placeholders too (a `Parent`).
+                value.map_entities(&mut |e| resolve.real(e).unwrap_or(e));
+                world.insert(entity, value)
+            }
             (Some(entity), None) => {
                 world.remove::<T>(entity);
                 world.contains(entity)

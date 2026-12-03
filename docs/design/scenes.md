@@ -112,10 +112,20 @@ scene = "scenes/tree.scene.toml"
 
 - `Parent(Entity)` on a child; `Children` kept by the world (not stored
   by hand). Despawning a parent despawns its children.
-- `Transform` is **local** (relative to the parent). A sim block
-  (`Propagate`, after the game's blocks) writes `WorldTransform`, and the
-  renderer draws by `WorldTransform` (`RenderSet` sends it instead of
-  `Transform`). Entities without a parent: world = local.
+- `Transform` is **local** (relative to the parent). `WorldTransform`
+  is computed from it, and the renderer draws by `WorldTransform`
+  (`RenderSet` sends it instead of `Transform`). Entities without a
+  parent: world = local.
+- **Built (step 1):** not a block but `propagate_transforms`, run by the
+  sim's database store after the step's writes and before its delta is
+  made (`EcsParallel::after_writes`). A block in Parallel reads the world
+  as it was at the start of the step, so it would always propagate last
+  step's transforms: a frame drawn one step behind the game's moves.
+  It writes only values that changed, so the delta stays small.
+- The world refuses a `Parent` that would make a cycle or that doesn't
+  exist. `Component::map_entities` remaps entities held in values
+  (`Parent`) wherever values move: deltas, stores (placeholders), scene
+  instances.
 
 ## 5. The default scene (S7, Proposal)
 
@@ -160,8 +170,9 @@ scene's first frame never shows half its assets).
 
 ## 8. Build order
 
-1. **ECS**: `Name`, `Parent` + `Children` (despawn takes children),
-   `WorldTransform` + `Propagate`; `ComponentRegistry`, `DynamicDelta`.
+1. **ECS** (done): `Name`, `Parent` + `Children` (despawn takes
+   children), `WorldTransform` + `propagate_transforms`;
+   `ComponentRegistry`, `DynamicDelta`. `Transform` reads from TOML.
 2. **Asset files**: `LoadContext` in `Importer::load`;
    `MaterialImporter`; the mesh format and `MeshImporter`.
 3. **Scenes**: `Scene` asset + `SceneImporter`; content serves them;

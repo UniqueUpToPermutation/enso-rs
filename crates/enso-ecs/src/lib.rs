@@ -76,16 +76,22 @@
 
 mod blocks;
 mod delta;
+mod dynamic;
 mod entity;
+mod hierarchy;
 mod query;
+mod registry;
 mod storage;
 mod store;
 mod world;
 
-pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
+pub use blocks::{AfterWrites, DatabaseLoad, DatabaseStore, EcsParallel, phased};
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
+pub use dynamic::DynamicDelta;
 pub use entity::Entity;
+pub use hierarchy::{Children, Name, Parent, WorldTransform, propagate_transforms};
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
+pub use registry::{ComponentError, ComponentRegistry};
 pub use storage::{AssetSet, SparseSet};
 pub use store::{AssetStore, Despawn, Spawn, Store};
 pub use world::World;
@@ -97,7 +103,16 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 /// A component: any `Send + Sync + 'static` Rust type, marked with
 /// `impl Component for MyType {}` (the marker is what lets a query say
 /// `Option<T>` or `With<T>` next to plain types).
-pub trait Component: Send + Sync + 'static {}
+pub trait Component: Send + Sync + 'static {
+    /// Replace every [`Entity`] this value refers to with `map(entity)`.
+    /// Called whenever the value moves to entities it didn't know: a delta
+    /// applied to another world, a scene instantiated, a placeholder
+    /// resolved by database store. Only a component that holds entities
+    /// (like [`Parent`]) needs it; the default does nothing.
+    fn map_entities(&mut self, map: &mut dyn FnMut(Entity) -> Entity) {
+        let _ = map;
+    }
+}
 
 /// Here, not in enso-asset (which defines it, and which enso-ecs depends
 /// on): the orphan rule lets only the trait's crate or the type's crate

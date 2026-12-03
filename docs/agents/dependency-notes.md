@@ -10,7 +10,7 @@ instead of guessing.
 |---|---|---|
 | wgpu | 30.0 | Required by egui-wgpu 0.37 |
 | winit | 0.30 | Required by egui-wgpu 0.37 (0.31 is beta) |
-| glam | 0.34 (`bytemuck` feature) | |
+| glam | 0.34 (`bytemuck`, `serde` features) | `serde`: vectors and quaternions read from TOML arrays (scene files) |
 | bytemuck | 1 (`derive`) | Pod structs for GPU buffers |
 | egui / eframe | 0.37 | Must match wgpu 30 / winit 0.30. eframe's default features use the wgpu backend |
 | egui-snarl / egui-scale | 0.12 / 0.6 (vendored in `third_party/`) | Upstream is on egui 0.36; see `third_party/README.md` |

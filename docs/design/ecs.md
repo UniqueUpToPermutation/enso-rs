@@ -260,8 +260,8 @@ pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
 - Singletons/resources (global data such as a camera): for now, a
   component on a well-known entity.
 - Change *queries* (`Changed<T>` as a query term, for blocks): later; the
-  world's change tracking serves deltas only. Events, relations,
-  hierarchies: later.
+  world's change tracking serves deltas only. Events, relations: later.
+  Hierarchies: built, see [scenes.md](scenes.md) §4.
 - Inspecting the world in VS Code (entities and their components): later;
   the ECS's *data flow* already shows, as database load/store's links (order
   edges don't show yet).

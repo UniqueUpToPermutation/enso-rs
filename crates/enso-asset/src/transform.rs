@@ -1,11 +1,22 @@
-use glam::{Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
 
 /// Position, rotation and scale of an object.
 ///
 /// Kept as separate parts (rather than a matrix) so that two transforms can
 /// be blended correctly ([`lerp`](Self::lerp): translation and scale lerp,
 /// rotation slerps), e.g. for animation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// In a file (a scene), every field is optional:
+///
+/// ```toml
+/// translation = [0.0, 1.0, 0.0]
+/// rotation_degrees = [0.0, 90.0, 0.0]   # Euler, X then Y then Z; or
+/// # rotation = [0.0, 0.707, 0.0, 0.707] # a quaternion, x y z w
+/// scale = 2.0                           # or [1.0, 2.0, 1.0]
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TransformFile")]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
@@ -68,6 +79,50 @@ impl From<Vec3> for Transform {
     }
 }
 
+/// How a [`Transform`] is written in a file.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TransformFile {
+    translation: Vec3,
+    rotation: Option<Quat>,
+    rotation_degrees: Option<Vec3>,
+    scale: Option<Scale>,
+}
+
+impl Default for TransformFile {
+    fn default() -> Self {
+        Self { translation: Vec3::ZERO, rotation: None, rotation_degrees: None, scale: None }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Scale {
+    Uniform(f32),
+    Axes(Vec3),
+}
+
+impl TryFrom<TransformFile> for Transform {
+    type Error = String;
+
+    fn try_from(file: TransformFile) -> Result<Self, String> {
+        let rotation = match (file.rotation, file.rotation_degrees) {
+            (Some(_), Some(_)) => return Err("give `rotation` or `rotation_degrees`, not both".into()),
+            (Some(q), None) => q.normalize(),
+            (None, Some(d)) => {
+                Quat::from_euler(EulerRot::XYZ, d.x.to_radians(), d.y.to_radians(), d.z.to_radians())
+            }
+            (None, None) => Quat::IDENTITY,
+        };
+        let scale = match file.scale {
+            Some(Scale::Uniform(s)) => Vec3::splat(s),
+            Some(Scale::Axes(v)) => v,
+            None => Vec3::ONE,
+        };
+        Ok(Self { translation: file.translation, rotation, scale })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +144,24 @@ mod tests {
         assert!(mid.scale.abs_diff_eq(Vec3::splat(2.0), 1e-6));
         let expected = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
         assert!(mid.rotation.abs_diff_eq(expected, 1e-5));
+    }
+
+    #[test]
+    fn read_from_toml() {
+        let t: Transform = toml::from_str("translation = [1.0, 2.0, 3.0]\nrotation_degrees = [0.0, 90.0, 0.0]\nscale = 2.0").unwrap();
+        assert_eq!(t.translation, Vec3::new(1.0, 2.0, 3.0));
+        assert!(t.rotation.abs_diff_eq(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), 1e-6));
+        assert_eq!(t.scale, Vec3::splat(2.0));
+
+        let empty: Transform = toml::from_str("").unwrap();
+        assert_eq!(empty, Transform::IDENTITY);
+
+        // What it writes, it reads back.
+        let back: Transform = toml::from_str(&toml::to_string(&t).unwrap()).unwrap();
+        assert!(back.rotation.abs_diff_eq(t.rotation, 1e-6) && back.translation == t.translation);
+
+        let both = toml::from_str::<Transform>("rotation = [0.0, 0.0, 0.0, 1.0]\nrotation_degrees = [0.0, 0.0, 0.0]");
+        assert!(both.is_err());
+        assert!(toml::from_str::<Transform>("translaton = [0.0, 0.0, 0.0]").is_err(), "a typo is an error");
     }
 }

@@ -8,7 +8,7 @@ use std::{
 use enso_asset::AssetKey;
 
 use crate::{
-    AssetSet, Component, ComponentSet, DatabaseDelta, Entity, SparseSet,
+    AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, SparseSet,
     delta::Logs,
     entity::Entities,
     storage::AnyStorage,
@@ -94,11 +94,21 @@ impl World {
         self.entities.spawn()
     }
 
-    /// Remove `entity` and all its components. `false`: it didn't exist.
+    /// Remove `entity`, all its components and all its descendants
+    /// ([`Children`]), children first. `false`: it didn't exist.
     pub fn despawn(&mut self, entity: Entity) -> bool {
-        if !self.entities.despawn(entity) {
+        if !self.contains(entity) {
             return false;
         }
+        if let Some(children) = self.get::<Children>(entity).map(|c| c.0.clone()) {
+            for child in children {
+                self.despawn(child);
+            }
+        }
+        if let Some(parent) = self.get::<Parent>(entity).map(|p| p.get()) {
+            self.unlink_child(parent, entity);
+        }
+        self.entities.despawn(entity);
         for watch in &mut self.watches {
             let had = watch.types.iter().any(|t| self.storages.get(t).is_some_and(|s| s.contains_entity(entity)));
             if had && !watch.fresh {
@@ -118,20 +128,84 @@ impl World {
 
     /// Give `entity` a `T` (replacing any it had). `false`: it doesn't
     /// exist, and nothing changed.
+    ///
+    /// The hierarchy is kept here: a [`Parent`] that doesn't exist or would
+    /// make a cycle is refused (`false`), and so is a [`Children`] (the
+    /// world keeps those).
     pub fn insert<T: Component>(&mut self, entity: Entity, value: T) -> bool {
         if !self.contains(entity) {
             return false;
+        }
+        let any = &value as &dyn Any;
+        if any.is::<Children>() {
+            return false;
+        }
+        if let Some(&parent) = any.downcast_ref::<Parent>() {
+            return self.set_parent(entity, parent.get());
         }
         self.storage_mut::<T>().insert(entity, value);
         self.touch::<T>(entity);
         true
     }
 
-    /// Take `entity`'s `T` away.
+    /// Take `entity`'s `T` away. Removing a [`Parent`] makes the entity a
+    /// root; a [`Children`] can't be removed (`None`).
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Option<T> {
+        if TypeId::of::<T>() == TypeId::of::<Children>() {
+            return None;
+        }
         let removed = self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.remove(entity)?;
         self.touch::<T>(entity);
+        if let Some(parent) = (&removed as &dyn Any).downcast_ref::<Parent>() {
+            self.unlink_child(parent.get(), entity);
+        }
         Some(removed)
+    }
+
+    // ---- the hierarchy ----------------------------------------------------------------
+
+    /// Move `entity` under `parent` (both exist; checked for cycles).
+    fn set_parent(&mut self, entity: Entity, parent: Entity) -> bool {
+        if !self.contains(parent) || self.is_ancestor_or_self(entity, parent) {
+            return false;
+        }
+        let old = self.get::<Parent>(entity).map(|p| p.get());
+        if old == Some(parent) {
+            return true;
+        }
+        self.storage_mut::<Parent>().insert(entity, Parent::new(parent));
+        self.touch::<Parent>(entity);
+        if let Some(old) = old {
+            self.unlink_child(old, entity);
+        }
+        match self.storage_mut::<Children>().get_mut(parent) {
+            Some(children) => children.0.push(entity),
+            None => self.storage_mut::<Children>().insert(parent, Children(vec![entity])),
+        }
+        self.touch::<Children>(parent);
+        true
+    }
+
+    /// Whether `ancestor` is `entity` or above it.
+    fn is_ancestor_or_self(&self, ancestor: Entity, mut entity: Entity) -> bool {
+        loop {
+            if entity == ancestor {
+                return true;
+            }
+            match self.get::<Parent>(entity) {
+                Some(parent) => entity = parent.get(),
+                None => return false,
+            }
+        }
+    }
+
+    fn unlink_child(&mut self, parent: Entity, child: Entity) {
+        let Some(children) = self.storage_mut::<Children>().get_mut(parent) else { return };
+        children.0.retain(|&c| c != child);
+        if children.0.is_empty() {
+            self.storage_mut::<Children>().remove(parent);
+        }
+        self.touch::<Children>(parent);
     }
 
     pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {

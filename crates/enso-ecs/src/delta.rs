@@ -164,7 +164,9 @@ fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World, map: 
     }
     for (source, value) in changes.changes.drain(..) {
         match value {
-            Some(value) => {
+            Some(mut value) => {
+                // Entities the value refers to are the sender's too.
+                value.map_entities(&mut |e| map.local_or_spawn(e, world));
                 let local = map.local_or_spawn(source, world);
                 world.insert(local, value);
             }

@@ -47,7 +47,7 @@ winit = "0.30"
 # (enso-ui) and the renderer (enso-visual) meet without depending on each
 # other (enso_engine::window). Same major version as winit's and wgpu's.
 raw-window-handle = { version = "0.6", features = ["std"] }
-glam = { version = "0.34", features = ["bytemuck"] }
+glam = { version = "0.34", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1.0"
 thiserror = "2"

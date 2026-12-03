@@ -38,6 +38,14 @@ impl Entity {
         self.generation == PLACEHOLDER
     }
 
+    /// An entity by number: the `index`th entity of a [`DynamicDelta`]
+    /// (generation 0), which names entities in file order.
+    ///
+    /// [`DynamicDelta`]: crate::DynamicDelta
+    pub(crate) fn numbered(index: u32) -> Self {
+        Self { index, generation: 0 }
+    }
+
     pub(crate) fn placeholder() -> Self {
         Self { index: NEXT_PLACEHOLDER.fetch_add(1, Ordering::Relaxed), generation: PLACEHOLDER }
     }

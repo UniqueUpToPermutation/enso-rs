@@ -5,14 +5,24 @@ deltas of E9–E11): any workstream may have an ECS; blocks reach it through
 **query** and **store** ports that two blocks built last, **database load** and
 **Database store**, connect, both in the **Parallel** phase. Worlds mirror each other
 through **`DatabaseDelta<S>`**: what changed in a watched set of components,
-made by database store and applied by database load. Rests on enso-block's late
+made by database store and applied by database load. Since scenes.md (S6,
+S10, S11): an **entity hierarchy** kept by the world (`Parent`,
+`Children`), **world transforms** (`WorldTransform`,
+`propagate_transforms`), and **`DynamicDelta`** + **`ComponentRegistry`**
+(components of any registered type, read by name from scene files).
+Rests on enso-block's late
 blocks, port marks, order edges and `MergeMode::Drain`
 ([enso-block.md](enso-block.md#late-blocks-marks-and-drain)).
 
 ## Files
 
 - `lib.rs`: crate docs (a full example, run as a doctest), `Component`
-  (marker trait: `impl Component for X {}`; implemented here for
+  (marker trait: `impl Component for X {}`, with one default method,
+  `map_entities(&mut self, map)`: a component that holds `Entity`s (only
+  `Parent` so far) overrides it, and it's called wherever a value moves
+  to other entities: `apply_delta` (sender → local, spawning as for
+  keys), `apply_store` (placeholders → real), `DynamicDelta::spawn_into`
+  (numbered → fresh); implemented here for
   `enso_asset::Transform`, which the orphan rule allows only here or in
   enso-asset), `Ecs` (`Arc<AtomicRefCell<World>>`:
   `world()`, `world_mut()`).
@@ -35,6 +45,27 @@ blocks, port marks, order edges and `MergeMode::Drain`
   and database store runs after its readers) and `Out<AssetStore<T>>`
   (`set`/`remove` by key; a `StoreKind` mark, stage Write, never
   dropped).
+- `hierarchy.rs`: `Name(String)` (serde transparent), `Parent` (private
+  field: `new`, `get`; overrides `map_entities`), `Children` (`pub(crate)`
+  Vec, read-only outside: `iter`, `as_slice`), `WorldTransform(Mat4)`,
+  `propagate_transforms(&mut World)`: roots (no `Parent`, with a
+  `Transform` or `Children`) walked with a stack; an entity gets a
+  `WorldTransform` if it has a `Transform` or a `Parent` (parent's × own,
+  identity for what's missing); writes only changed values (exact `Mat4`
+  equality: recomputing unchanged inputs gives the same bits), removes
+  stale ones.
+- `dynamic.rs`: `DynamicDelta` (entities numbered `0..n`, generation 0,
+  `Entity::numbered`; one type-erased `Column` per type, a boxed
+  `Changes<T>`, in first-set order; `set`, `get` (last set), `changes`,
+  `spawn_into(&mut World) -> Vec<Entity>`: all fresh entities first, in
+  order, then each column, values cloned and mapped; `Clone` via
+  `clone_box`).
+- `registry.rs`: `ComponentRegistry` (name → `Entry { TypeId, type_name,
+  set: fn(&mut DynamicDelta, Entity, toml::Value) }`, `T: Component + Clone
+  + DeserializeOwned` read with `toml::Value::try_into`; `add` is
+  idempotent for the same type, `NameTaken` for another;
+  `global()` = `LazyLock<RwLock<_>>` with the builtins (`Transform`)),
+  `ComponentError { Unknown, Invalid { name, message }, NameTaken }`.
 - `world.rs`: `World` (spawn, despawn (removes from every storage), `get_mut` (direct changes),
   insert/remove/get, `storage::<T>()`, `entities()`, `dropped()`). **Change
   tracking**: `watch::<S>()` adds a `Watch` (per type of the set, a log of
@@ -46,7 +77,13 @@ blocks, port marks, order edges and `MergeMode::Drain`
   value instead. **Mirroring**: `apply_delta(&mut DatabaseDelta<S>)` moves the
   values in (emptying the delta), mapping the sender's entities through an
   `EntityMap` per set kept *in the world* (so a rebuilt workstream keeps
-  it); `mirrored::<S>(source)` looks one up.
+  it); `mirrored::<S>(source)` looks one up. **The hierarchy**: `insert`
+  of a `Parent` goes through `set_parent` (refuses a missing parent or a
+  cycle, `is_ancestor_or_self`; unlinks from the old parent; appends to
+  the new parent's `Children`, made on first child); `remove` of a
+  `Parent` unlinks; `insert`/`remove` of `Children` are refused;
+  `despawn` despawns the `Children` first (recursively), then unlinks
+  from its parent. `Children` changes are touched, so watches see them.
 - `delta.rs`: `ComponentSet` (tuples of 1–12 `Component + Clone`; `Columns`
   = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...,
   `Logs` = a watch's entity and asset-key logs),
@@ -70,10 +107,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
   apply }`; stages Spawn < Write < Despawn. `Resolve` maps this step's
   placeholders to real entities.
 - `blocks.rs`: `DatabaseLoad`, `DatabaseStore` (late blocks, scope Tree, filtering
-  pins by `Unlinked::phase`), `EcsWork<W>` (children `main`, `database store`,
-  `database load`, in that registration order; `r.order(load, store)`),
-  `phased(ecs, begin, work, end)` = `Phased<B, EcsWork<W>, E>`.
-- Tests: `tests/ecs.rs`.
+  pins by `Unlinked::phase`), `EcsParallel<W>` (children `main`, `database store`,
+  `database load`, in that registration order; `r.order(load, store)`;
+  `after_writes(f)`: `AfterWrites = fn(&mut World)` run by store after
+  applying, before collecting deltas),
+  `phased(ecs, begin, work, end)` = `Phased<B, EcsParallel<W>, E>`.
+- Tests: `tests/ecs.rs`, `tests/assets.rs`, `tests/hierarchy.rs`.
 
 ## How a step goes
 
@@ -94,7 +133,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
    stage: spawns (placeholder → entity), writes (`insert` / `remove`; for
    a placeholder not spawned this step, or a dead entity: dropped and
    counted), despawns (last, so a despawned entity's writes vanish with
-   it; not counted). Then it `collect`s each `DatabaseDelta<S>` output.
+   it; not counted). Then its `after_writes` functions run
+   (`propagate_transforms` in the sim), then it `collect`s each
+   `DatabaseDelta<S>` output.
 5. **End**: may take the delta (`#[input(take)] In<DatabaseDelta<S>>`) and mail
    it; `Io::replace` hands database store an emptied one to fill next.
 
@@ -139,3 +180,11 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - **Draining** means a store output can't also be read by another block
   (`SharedTake` at build): give the other reader its own query instead.
 - `Store<T>` needs no `Clone` (merging only ever moves).
+- **Derived components go in `after_writes`, not a block.** A Parallel
+  block reads the world as it was at the start of the step, so a block
+  computing `WorldTransform` would draw last step's hierarchy.
+- **A refused `Parent` write is dropped** (counted, through a store):
+  a cycle, or a parent that's gone. Children don't need to be in a delta:
+  the receiving world rebuilds them from `Parent`.
+- **A `DynamicDelta` can't tell its entity `1` from another world's
+  `1v0`**: values may only refer to its own entities.

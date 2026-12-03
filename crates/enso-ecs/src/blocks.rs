@@ -85,6 +85,10 @@ fn in_work(pin: &Unlinked) -> bool {
 /// Applies (database load) or collects into (database store) a type-erased delta.
 type DeltaFn = fn(&mut dyn Any, &mut crate::World);
 
+/// Brings derived components up to date after database store applies a
+/// step's writes ([`EcsParallel::after_writes`]).
+pub type AfterWrites = fn(&mut crate::World);
+
 /// **Database load** (first in Parallel, before every block reading a query):
 /// applies the deltas written to unlinked `Out<DatabaseDelta<S>>` pins (one
 /// input per set, draining every writer), then refreshes one output per
@@ -149,18 +153,20 @@ impl Block for DatabaseLoad {
 /// **Database store** (last in Parallel, after every block that reads or writes the
 /// world): applies one input per store type left unlinked in Parallel,
 /// draining every writer (in the order they ran): spawns, then writes,
-/// then despawns. Then fills one output per unlinked `In<DatabaseDelta<S>>`
-/// (in Parallel or End) with what changed in `S`.
+/// then despawns. Then runs its [`AfterWrites`] functions, in order, and
+/// fills one output per unlinked `In<DatabaseDelta<S>>` (in Parallel or
+/// End) with what changed in `S`.
 pub struct DatabaseStore {
     ecs: Ecs,
     inputs: Vec<(AnyPort, Stage, ApplyFn)>,
+    after: Vec<AfterWrites>,
     outgoing: Vec<(AnyPort, DeltaFn)>,
     resolve: Resolve,
 }
 
 impl DatabaseStore {
     pub fn new(ecs: &Ecs) -> Self {
-        Self { ecs: ecs.clone(), inputs: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
+        Self { ecs: ecs.clone(), inputs: Vec::new(), after: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
     }
 
     /// How many store types it applies.
@@ -221,6 +227,9 @@ impl Block for DatabaseStore {
         for &(port, _, apply) in &self.inputs {
             apply(&mut *io.write_any(port), &mut world, &mut self.resolve);
         }
+        for after in &self.after {
+            after(&mut world);
+        }
         for &(port, collect) in &self.outgoing {
             collect(&mut *io.write_any(port), &mut world);
         }
@@ -233,7 +242,7 @@ impl Block for DatabaseStore {
 /// world (and after load); blocks that don't touch the ECS run alongside
 /// them, on the pool.
 pub struct EcsParallel<W> {
-    parts: Option<(W, Ecs)>,
+    parts: Option<(W, Ecs, Vec<AfterWrites>)>,
     pub load: Child<DatabaseLoad>,
     pub main: Child<W>,
     pub store: Child<DatabaseStore>,
@@ -241,7 +250,24 @@ pub struct EcsParallel<W> {
 
 impl<W: Block> EcsParallel<W> {
     pub fn new(ecs: &Ecs, work: W) -> Self {
-        Self { parts: Some((work, ecs.clone())), load: Child::default(), main: Child::default(), store: Child::default() }
+        Self {
+            parts: Some((work, ecs.clone(), Vec::new())),
+            load: Child::default(),
+            main: Child::default(),
+            store: Child::default(),
+        }
+    }
+
+    /// Run `after` in database store each step, once the step's writes are
+    /// applied and before deltas are made: for components derived from
+    /// others, so they're never a step behind (the sim:
+    /// [`propagate_transforms`](crate::propagate_transforms)). Several run
+    /// in the order added.
+    pub fn after_writes(mut self, after: AfterWrites) -> Self {
+        if let Some((_, _, list)) = &mut self.parts {
+            list.push(after);
+        }
+        self
     }
 }
 
@@ -251,10 +277,11 @@ impl<W: Block> Ports for EcsParallel<W> {
 
 impl<W: Block> Block for EcsParallel<W> {
     fn register(&mut self, r: &mut Registrar) {
-        let Some((work, ecs)) = self.parts.take() else { return };
+        let Some((work, ecs, after)) = self.parts.take() else { return };
         self.main = r.child("main", work);
         // Store first: it must see the query pins before load links them.
-        self.store = r.late_child("database store", DatabaseStore::new(&ecs), LateScope::Tree);
+        let store = DatabaseStore { after, ..DatabaseStore::new(&ecs) };
+        self.store = r.late_child("database store", store, LateScope::Tree);
         self.load = r.late_child("database load", DatabaseLoad::new(&ecs), LateScope::Tree);
         r.order(self.load, self.store);
     }

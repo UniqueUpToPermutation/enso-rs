@@ -61,7 +61,11 @@ depend on this crate and find each other by its tags.
   `insert`); data `MaterialData` (the shader and textures by key, the
   rest as is).
 - `transform.rs`: `Transform` (moved from enso-visual; `Component` is
-  implemented in enso-ecs). `glam` is re-exported.
+  implemented in enso-ecs). `glam` is re-exported. Serde: written as
+  its fields; read through `TransformFile` (`try_from`, every field
+  optional, `deny_unknown_fields`): `translation`, `rotation` (quaternion
+  x y z w) or `rotation_degrees` (Euler XYZ, not both), `scale` (a number
+  or three).
 - `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`
   (`Importer`: `Params`, `Asset`, `KIND`, `CONFIG`, `EXTENSIONS`,
   `OUTPUT`, `VERSION`, `compile`, `load` → `(front, data)`;
