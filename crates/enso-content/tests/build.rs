@@ -3,11 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use enso_asset::{Asset, ContentPort, LoadState, Registry, Texture, TextureData, TextureFormat};
 use enso_block::{Delivery, Engine, Workstream};
-use enso_content::{
-    BuildOptions, BuildReport, Content, FontImporter, Importers, LoadRequest, MANIFEST, TextureImporter, build, load,
-    runtime,
-};
+use enso_content::{BuildOptions, BuildReport, Content, FontImporter, Importers, MANIFEST, TextureImporter, build, load, runtime};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("enso-content-test-{name}-{}", std::process::id()));
@@ -20,6 +18,13 @@ fn png(path: &Path, width: u32, height: u32, shade: u8) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let image = image::RgbaImage::from_pixel(width, height, image::Rgba([shade, shade, shade, 255]));
     image.save_with_format(path, image::ImageFormat::Png).unwrap();
+}
+
+/// A loaded texture's width, height, mips, whether it's sRGB, and its
+/// first texel's red.
+fn texture(out: &Path, path: &str) -> (u32, u32, u32, bool, u8) {
+    let (texture, data) = load::<TextureImporter>(out, path).unwrap();
+    (texture.width, texture.height, texture.mips, texture.format == TextureFormat::Rgba8UnormSrgb, data.levels[0][0])
 }
 
 fn write(path: &Path, text: &str) {
@@ -69,19 +74,18 @@ fn parameters_flow_down_the_folder_tree() {
     assert!(report.warnings[0].starts_with("notes.toml"), "{:?}", report.warnings);
     assert!(out.join(MANIFEST).is_file());
 
-    let texture = |path: &str| load::<TextureImporter>(&out, path).unwrap();
     // The root's textures.toml applies everywhere below it, but not above.
-    let top = texture("top.png");
-    assert_eq!((top.width, top.levels.len(), top.srgb), (8, 4, true), "max_size from textures.toml");
-    let a = texture("art/a.png");
-    assert_eq!((a.width, a.levels.len(), a.srgb), (8, 4, true));
+    let (width, _, mips, srgb, _) = texture(&out, "top.png");
+    assert_eq!((width, mips, srgb), (8, 4, true), "max_size from textures.toml");
+    let (width, _, mips, srgb, _) = texture(&out, "art/a.png");
+    assert_eq!((width, mips, srgb), (8, 4, true));
     // A file's own TOML overrides only what it sets.
-    let b = texture("art/b.png");
-    assert_eq!((b.width, b.levels.len(), b.srgb), (8, 4, false));
+    let (width, _, mips, srgb, _) = texture(&out, "art/b.png");
+    assert_eq!((width, mips, srgb), (8, 4, false));
     // A deeper folder's TOML adds to the higher one's.
-    let c = texture("art/deep/c.jpg");
-    assert_eq!((c.width, c.height, c.levels.len()), (8, 4, 1));
-    assert_eq!(c.pixels()[0], 40);
+    let (width, height, mips, _, red) = texture(&out, "art/deep/c.jpg");
+    assert_eq!((width, height, mips), (8, 4, 1));
+    assert_eq!(red, 40);
 }
 
 #[test]
@@ -97,7 +101,7 @@ fn only_what_changed_is_rebuilt() {
     // A file's TOML: just that file.
     write(&content.join("art/b.png.toml"), "srgb = false\nmips = false\n");
     assert_eq!(run(&content, &out).compiled, ["art/b.png"]);
-    assert_eq!(load::<TextureImporter>(&out, "art/b.png").unwrap().levels.len(), 1);
+    assert_eq!(texture(&out, "art/b.png").2, 1);
 
     // A folder's TOML: everything below it.
     write(&content.join("art/deep/textures.toml"), "mips = true\n");
@@ -108,7 +112,7 @@ fn only_what_changed_is_rebuilt() {
     // A source file: just it.
     png(&content.join("art/a.png"), 16, 16, 99);
     assert_eq!(run(&content, &out).compiled, ["art/a.png"]);
-    assert_eq!(load::<TextureImporter>(&out, "art/a.png").unwrap().pixels()[0], 99);
+    assert_eq!(texture(&out, "art/a.png").4, 99);
 
     // An output deleted by hand: rebuilt.
     std::fs::remove_file(out.join("top.png.ktx2")).unwrap();
@@ -170,12 +174,13 @@ fn fonts_compile_with_their_settings_and_load() {
 
     let report = run(&content, &out);
     assert_eq!(report.compiled, ["fonts/Noto.ttf"], "{:?}", report.failed);
-    let atlas = load::<FontImporter>(&out, "fonts/Noto.ttf").unwrap();
-    assert_eq!(atlas.glyphs.keys().collect::<String>(), " ?Ab", "chars from fonts.toml");
-    assert_eq!(atlas.px_range, 4.0, "range_px from Noto.ttf.toml");
+    let (font, data) = load::<FontImporter>(&out, "fonts/Noto.ttf").unwrap();
+    assert_eq!(font.glyphs.keys().collect::<String>(), " ?Ab", "chars from fonts.toml");
+    assert_eq!(font.px_range, 4.0, "range_px from Noto.ttf.toml");
+    assert_eq!(font.check(&data), Ok(()));
     // The atlas is an ordinary (linear) texture too, e.g. to look at it.
-    let texture = load::<TextureImporter>(&out, "fonts/Noto.ttf").unwrap();
-    assert_eq!((texture.width, texture.height, texture.srgb), (atlas.width, atlas.height, false));
+    let (atlas, _) = load::<TextureImporter>(&out, "fonts/Noto.ttf").unwrap();
+    assert_eq!(atlas, font.atlas());
 }
 
 #[test]
@@ -193,26 +198,53 @@ fn the_content_workstream_is_not_phased_and_loops_while_paced() {
 }
 
 #[test]
-fn the_content_workstream_loads_on_request() {
+fn the_content_workstream_loads_and_releases_resources() {
     let (content, out) = project("runtime");
     run(&content, &out);
 
+    let registry = Registry::new();
     let mut engine = Engine::new();
-    engine.add(runtime::WORKSTREAM, Workstream::build(Content::new(&out, Importers::builtin())).unwrap());
-    let loader = runtime::find::<TextureImporter>(&engine).expect("a texture loader");
-    let send = engine.sender(loader.requests).unwrap();
-    let replies = engine.listen(loader.loaded, Delivery::Queue(8)).unwrap();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let port = ContentPort::<Texture>::from_engine(&engine).expect("a texture loader");
+    let loaded = engine.listen_tag(Texture::LOADED, Delivery::Queue(8)).unwrap();
+    let released = engine.listen_tag(Texture::RELEASE, Delivery::Queue(8)).unwrap();
 
-    send.send(LoadRequest { id: 1, path: "art/a.png".into() });
-    send.send(LoadRequest { id: 2, path: "missing.png".into() });
-    send.send(LoadRequest { id: 3, path: "../escape.png".into() });
+    let a = registry.load(&port, "art/a.png");
+    let missing = registry.load(&port, "missing.png");
+    let escape = registry.load(&port, "../escape.png");
+    let gone = registry.load(&port, "art/b.png");
+    let gone_key = gone.key();
+    drop(gone); // before it's loaded: skipped, and released
+    let white = Texture::d2(TextureFormat::Rgba8UnormSrgb, 1, 1, 1);
+    let generated = registry.insert(&port, "gen:white", white, TextureData { levels: vec![vec![255; 4]] });
+    assert_eq!(a.state(), LoadState::Pending);
     engine.step_all();
 
-    let replies: Vec<_> = replies.drain().collect();
-    assert_eq!(replies.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3]);
-    assert_eq!(replies[0].result.as_ref().unwrap().width, 8);
-    assert!(replies[1].result.is_err());
-    assert!(replies[2].result.as_ref().unwrap_err().contains("isn't a path in the content folder"));
+    // Loaded: the front end filled, the data (or the error) mailed.
+    let loaded: Vec<_> = loaded.drain().collect();
+    let paths: Vec<&str> = loaded.iter().map(|l| &*l.path).collect();
+    assert_eq!(paths, ["art/a.png", "missing.png", "../escape.png", "gen:white"], "the released one skipped");
+    assert_eq!(loaded[0].key, a.key());
+    assert_eq!(a.get().map(|t| (t.width, t.mips)), Some((8, 4)));
+    assert_eq!(loaded[0].result.as_ref().unwrap().levels.len(), 4);
+    // Failures are sent too (backends stand in a default), and stay failed.
+    assert!(missing.is_failed());
+    assert!(loaded[1].result.is_err());
+    assert!(escape.error().unwrap().contains("isn't a path in the content folder"), "{:?}", escape.error());
+    assert_eq!(loaded[2].result.as_ref().unwrap_err().as_ref(), escape.error().unwrap());
+    // Generated: passed on as it is.
+    assert!(generated.is_loaded());
+    assert_eq!(loaded[3].result.as_ref().unwrap().levels, [vec![255; 4]]);
+
+    // Released: when the last reference goes, on the next step.
+    assert_eq!(released.drain().map(|r| r.key).collect::<Vec<_>>(), [gone_key]);
+    let a_key = a.key();
+    drop(a);
+    engine.step_all();
+    let released: Vec<_> = released.drain().collect();
+    assert_eq!(released.iter().map(|r| (r.key, &*r.path)).collect::<Vec<_>>(), [(a_key, "art/a.png")]);
+    assert!(!registry.is_alive::<Texture>(a_key));
 }
 
 #[test]

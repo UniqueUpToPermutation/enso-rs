@@ -3,6 +3,7 @@
 
 use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
+use enso_asset::{Asset, Registry};
 use enso_block::{BlockId, Registrar};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -42,9 +43,10 @@ pub trait Importer: Send + Sync + 'static {
     /// `#[serde(default, deny_unknown_fields)]`: a missing field keeps its
     /// value, a misspelt one is an error).
     type Params: Serialize + DeserializeOwned + Default + Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
-    /// What loading a compiled file gives (sent out of a mailbox, shared
-    /// in an `Arc`).
-    type Asset: Send + Sync + 'static;
+    /// What loading a compiled file gives: the asset's front end (what
+    /// everyone sees, in a [`Resource`](enso_asset::Resource)), whose data
+    /// goes to the backends once, in [`Loaded`](enso_asset::Loaded).
+    type Asset: Asset;
 
     /// For messages and the manifest: `"texture"`.
     const KIND: &'static str;
@@ -61,8 +63,9 @@ pub trait Importer: Send + Sync + 'static {
     /// Offline: the compiled file's bytes, from the source file's.
     fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
 
-    /// Online: the asset, from the compiled file's bytes.
-    fn load(compiled: &[u8]) -> Result<Self::Asset, ContentError>;
+    /// Online: the asset's front end and its data, from the compiled
+    /// file's bytes.
+    fn load(compiled: &[u8]) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
 
     /// The parameters, described for editors (the content browser).
     /// Defaults to the fields of `Params::default()` without docs; override
@@ -126,8 +129,8 @@ pub(crate) trait AnyImporter: Send + Sync {
     fn add_defaults(&self, r: &mut Registrar<'_>, id: BlockId, label: String);
     fn add_override(&self, r: &mut Registrar<'_>, id: BlockId, label: String, file: String, text: String);
     fn add_compile(&self, r: &mut Registrar<'_>, id: BlockId, label: String, source: PathBuf, output: PathBuf);
-    /// The online loader, as a `Child<Load<I>>` with its type erased.
-    fn add_load(&self, r: &mut Registrar<'_>, out: PathBuf) -> Box<dyn std::any::Any + Send>;
+    /// The online blocks: the loader and the release block.
+    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, registry: Registry);
 }
 
 struct Erased<I>(PhantomData<fn() -> I>);
@@ -170,7 +173,7 @@ impl<I: Importer> AnyImporter for Erased<I> {
         let _ = r.child_with_id(id, label, Compile::<I>::new(source, output));
     }
 
-    fn add_load(&self, r: &mut Registrar<'_>, out: PathBuf) -> Box<dyn std::any::Any + Send> {
-        crate::runtime::add_load::<I>(r, out)
+    fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, registry: Registry) {
+        crate::runtime::add_online::<I>(r, out, registry)
     }
 }

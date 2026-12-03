@@ -808,3 +808,17 @@ value. Replaces blocks.md decision 5's drop-oldest.)
   only because a full render inbox dropped deltas).
 - A `MailSender` used on a real-time thread into a lossless inbox would
   allocate: not checked (the engine can't see which thread sends).
+
+Step 3 of assets (enso-content), after merging lossless mailboxes:
+- **`Importer::Asset` is the front end** (`enso_asset::Texture`/`Font`)
+  and `load` returns `(front, data)`; enso-content's `Texture` alias
+  (= `Rgba8`), `LoadRequest { id, path }`, `Loaded { id, .. }`,
+  `runtime::find` and `Loader` are gone.
+- **A `Releases<I>` block per importer** (not one block for every kind):
+  each has one typed outbox with its kind's `RELEASE` tag, as each
+  `Load<I>` has its kind's `LOAD`/`LOADED`.
+- **`load` refuses paths with a `:`** (generated `gen:` paths: nothing to
+  read), so a `load` of a generated path fails instead of hitting the
+  file system.
+- **Failed loads are logged** (error level) where they fail, in the
+  loader, besides being mailed.

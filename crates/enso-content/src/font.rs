@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use enso_asset::{Font, FontData};
 use enso_core::{FontAtlas, Glyph};
 use fdsm::{
     bezier::{Point, Segment, scanline::FillRule},
@@ -73,7 +74,7 @@ impl Default for FontParams {
 
 impl Importer for FontImporter {
     type Params = FontParams;
-    type Asset = FontAtlas;
+    type Asset = Font;
 
     const KIND: &'static str = "font";
     const CONFIG: &'static str = "fonts.toml";
@@ -107,7 +108,8 @@ impl Importer for FontImporter {
         ktx::write_with(&image, &BTreeMap::from([(METRICS_KEY.to_owned(), metrics.into_bytes())]))
     }
 
-    fn load(compiled: &[u8]) -> Result<FontAtlas, ContentError> {
+    /// The glyph metrics (front end) and the atlas texels (data), checked.
+    fn load(compiled: &[u8]) -> Result<(Font, FontData), ContentError> {
         let (image, metadata) = ktx::read_with(compiled)?;
         let metrics = metadata
             .get(METRICS_KEY)
@@ -126,7 +128,7 @@ impl Importer for FontImporter {
             glyphs: metrics.glyphs.into_iter().map(|g| (g.char, Glyph { advance: g.advance, plane: g.plane, uv: g.uv })).collect(),
         };
         atlas.check().map_err(ContentError::Invalid)?;
-        Ok(atlas)
+        Ok(Font::split(atlas))
     }
 }
 
@@ -352,7 +354,7 @@ mod tests {
         let params = params("Hello, \"world\" \\ ♭");
         let compiled = FontImporter::compile(NOTO_SANS, &params).unwrap();
         let loaded = FontImporter::load(&compiled).unwrap();
-        assert_eq!(loaded, build_atlas(NOTO_SANS, &params).unwrap());
+        assert_eq!(loaded, Font::split(build_atlas(NOTO_SANS, &params).unwrap()));
         // A plain texture viewer sees an ordinary (linear) RGBA texture.
         let texture = ktx::read(&compiled).unwrap();
         assert_eq!((texture.width, texture.srgb), (1024, false));

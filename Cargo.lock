@@ -1330,6 +1330,7 @@ dependencies = [
 name = "enso-content"
 version = "0.1.0"
 dependencies = [
+ "enso-asset",
  "enso-block",
  "enso-core",
  "enso-engine",

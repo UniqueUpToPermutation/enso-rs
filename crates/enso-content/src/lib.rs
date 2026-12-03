@@ -54,10 +54,10 @@ pub use build::{BuildOptions, BuildReport, BUILD_WORKSTREAM, Inspect, build};
 pub use describe::{PropertiesExt, infer_properties};
 pub use font::{FontImporter, FontParams};
 pub use importer::{ContentError, Importer, Importers};
-pub use load::{Load, LoadRequest, Loaded, compiled_path, load};
+pub use load::{Load, Releases, compiled_path, load};
 pub use params::{Compile, Defaults, Outcome, Override, Resolved, apply_overrides};
 pub use runtime::{Content, ContentModule, ContentSettings, register};
-pub use texture::{Texture, TextureImporter, TextureParams};
+pub use texture::{TextureImporter, TextureParams};
 
 /// The file in the output folder recording what each output was built from.
 pub const MANIFEST: &str = "content-manifest.toml";

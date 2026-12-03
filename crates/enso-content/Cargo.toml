@@ -11,6 +11,8 @@ license.workspace = true
 
 [dependencies]
 enso-block.workspace = true
+# Front ends, Resource<T>, the registry, and the load/release messages.
+enso-asset.workspace = true
 enso-core.workspace = true
 enso-engine.workspace = true
 # The parameter schema (`--describe`) is a protocol type.

@@ -85,6 +85,15 @@ speaks paths (`LoadRequest { path }`).
   joined) and `Out<AssetStore<T>>`. A Begin block's
   `Out<EcsDelta<S>>` with asset changes is applied before the step reads
   them (tested: GpuBridge's pattern).
+- **Step 3 (2026-12-03): content** (see
+  [enso-content.md](../agents/enso-content.md)): `Importer::Asset` is the
+  front end (`enso_asset::Texture`, `Font`) and `load` gives `(front,
+  data)`; the `Load<I>` block fills resources and mails `Loaded<T>`
+  (failures included, A14); a `Releases<I>` block per kind mails
+  `Release<T>`. Loaders are found by tag (`ContentPort::from_engine`), so
+  §4's `enso_content::port` and the old `runtime::find` are gone. Load
+  requests can't be lost: mailboxes are lossless (decisions.md,
+  2026-12-03).
 
 ## 1. The shape
 

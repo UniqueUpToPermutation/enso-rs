@@ -3,11 +3,20 @@
 //! the `content` engine module that adds it.
 //!
 //! ```text
-//! content  Content          the workstream's root (no phases); should_loop
-//! ├─ pace     Every           sleeps until the next step (`rate` a second)
-//! ├─ texture  Load<texture>   requests: LoadRequest ──▶ loaded: Loaded<Texture>
-//! └─ ...      one per importer
+//! content  Content                 the workstream's root (no phases); should_loop
+//! ├─ pace             Every            sleeps until the next step (`rate` a second)
+//! ├─ texture          Load<texture>    requests: LoadRequest<Texture> ──▶ loaded: Loaded<Texture>
+//! ├─ texture release  Releases<texture>                               ──▶ released: Release<Texture>
+//! └─ ...              a pair per importer
 //! ```
+//!
+//! **Loading** goes through the [registry](enso_asset::registry): any block
+//! loads a resource with a [`ContentPort`](enso_asset::ContentPort) (found
+//! by the tag [`Asset::LOAD`](enso_asset::Asset::LOAD), e.g.
+//! `ContentPort::<Texture>::from_engine(&engine)`); the loader fills it
+//! and mails `Loaded` (tag `LOADED`), failures included. **Releasing:** when
+//! a resource's last reference goes, the release block mails `Release`
+//! (tag `RELEASE`). Backends (the renderer) listen to both by tag.
 //!
 //! **Not phased:** there's nothing to run in parallel, so it's one block
 //! tree, run in order on its thread: the pacer first (it has no inputs and
@@ -21,13 +30,14 @@
 //! rate = 60                # steps per second (how often requests are served)
 //! ```
 
-use std::{any::Any, collections::BTreeMap, path::PathBuf};
+use std::path::PathBuf;
 
-use enso_block::{Block, Child, Engine, Inbox, Out, Outbox, Ports, Registrar, SHOULD_LOOP, Spec};
+use enso_asset::Registry as AssetRegistry;
+use enso_block::{Block, Child, Out, Ports, Registrar, SHOULD_LOOP, Spec};
 use enso_engine::{Configure, Every, Module, ModuleError, Registry, Schedule};
 use serde::Deserialize;
 
-use crate::{BuildOptions, Importer, Importers, Load, LoadRequest, Loaded, build};
+use crate::{BuildOptions, Importer, Importers, Load, Releases, build};
 
 /// The label of the workstream the `content` module adds.
 pub const WORKSTREAM: &str = "content";
@@ -38,13 +48,13 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// The `content` workstream's root (not phased): a pacer (if
-/// [`paced`](Self::paced)), then a [`Load`] child per importer.
+/// [`paced`](Self::paced)), then per importer a [`Load`] and a
+/// [`Releases`] child.
 #[derive(Ports)]
 pub struct Content {
     out: PathBuf,
     importers: Importers,
-    /// Importer kind → its `Child<Load<I>>`, typed away (see [`find`]).
-    loaders: BTreeMap<&'static str, Box<dyn Any + Send>>,
+    registry: AssetRegistry,
     pace: Option<Every>,
     /// Asks for another step while paced: the module's thread steps it
     /// until the engine shuts down. Unpaced (stepped by hand), `false`.
@@ -54,9 +64,22 @@ pub struct Content {
 
 impl Content {
     /// Loads from `out` (the content output folder), one loader per
-    /// importer. Unpaced: step it yourself (tests).
+    /// importer, for the global registry. Unpaced: step it yourself (tests).
     pub fn new(out: impl Into<PathBuf>, importers: Importers) -> Self {
-        Self { out: out.into(), importers, loaders: BTreeMap::new(), pace: None, should_loop: Out::default() }
+        Self {
+            out: out.into(),
+            importers,
+            registry: enso_asset::registry().clone(),
+            pace: None,
+            should_loop: Out::default(),
+        }
+    }
+
+    /// Releases another registry's resources instead of the global one's
+    /// (tests).
+    pub fn with_registry(mut self, registry: AssetRegistry) -> Self {
+        self.registry = registry;
+        self
     }
 
     /// Paced by `every` (a step at a time), and looping: for a thread of
@@ -75,34 +98,16 @@ impl Block for Content {
             r.child("pace", every);
         }
         for importer in &self.importers.list {
-            let child = importer.add_load(r, self.out.clone());
-            self.loaders.insert(importer.kind(), child);
+            importer.add_online(r, self.out.clone(), self.registry.clone());
         }
     }
 }
 
-pub(crate) fn add_load<I: Importer>(r: &mut Registrar<'_>, out: PathBuf) -> Box<dyn Any + Send> {
-    let child: Child<Load<I>> = r.child(Spec::new(enso_block::Key::named(I::KIND), I::KIND), Load::<I>::new(out));
-    Box::new(child)
-}
-
-/// A loader's mailboxes: send it [`LoadRequest`]s, get [`Loaded`] assets
-/// back (connect them with `engine.connect_mail`).
-pub struct Loader<A> {
-    pub requests: Inbox<LoadRequest>,
-    pub loaded: Outbox<Loaded<A>>,
-}
-
-/// Importer `I`'s loader in the `content` workstream. Call it in
-/// `configure`, from a module listed after `content` (the engine still
-/// holds the workstream then).
-pub fn find<I: Importer>(engine: &Engine) -> Option<Loader<I::Asset>> {
-    engine.workstreams().find_map(|(id, _)| {
-        let root = engine.root::<Content>(id).ok()?;
-        let child = root.loaders.get(I::KIND)?.downcast_ref::<Child<Load<I>>>()?;
-        let loader = engine.get(*child).ok()?;
-        Some(Loader { requests: loader.requests, loaded: loader.loaded })
-    })
+pub(crate) fn add_online<I: Importer>(r: &mut Registrar<'_>, out: PathBuf, registry: AssetRegistry) {
+    let _: Child<Load<I>> = r.child(Spec::new(enso_block::Key::named(I::KIND), I::KIND), Load::<I>::new(out));
+    let release = format!("{} release", I::KIND);
+    let _: Child<Releases<I>> =
+        r.child(Spec::new(enso_block::Key::named(&release), release.clone()), Releases::<I>::new(registry));
 }
 
 /// `[modules.content]`.

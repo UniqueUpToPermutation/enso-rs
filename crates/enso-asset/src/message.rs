@@ -127,8 +127,9 @@ impl<T: Asset> ContentPort<T> {
         self.sender.send(request);
     }
 
-    /// Requests lost because the loader's inbox was full (their resources
-    /// would stay pending). Should stay 0.
+    /// Requests lost because the loader's inbox was full. Always 0:
+    /// mailboxes are lossless unless a real-time workstream is involved,
+    /// and content's isn't.
     pub fn dropped(&self) -> u64 {
         self.sender.dropped()
     }

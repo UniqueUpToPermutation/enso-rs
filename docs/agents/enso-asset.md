@@ -45,8 +45,9 @@ depend on this crate and find each other by its tags.
 - **The last drop happens on any thread** (the render thread, when ECS
   load applies a delta removing the last draw). It takes the registry's
   lock briefly; keep resources off the audio thread (assets.md A10).
-- **A full loader inbox evicts its oldest request** (mailboxes do), and
-  that resource stays pending for good. `ContentPort::dropped` counts
-  them; content's loader inbox must be big enough (step 3).
+- **Load requests are never lost:** mailboxes are lossless (the content
+  workstream isn't real-time), so `ContentPort::dropped` stays 0. Don't
+  call `load` from the audio thread: sending into a lossless inbox may
+  allocate.
 - **Equality is identity:** two `Resource`s are equal if they're the same
   resource, so a path released and loaded again is a different one.

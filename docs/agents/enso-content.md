@@ -8,7 +8,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
 
 - `importer.rs`: `Importer` (`Params`, `Asset`, `KIND`, `CONFIG` = the
   folder override file name, `EXTENSIONS`, `OUTPUT` extension, `VERSION`,
-  `compile(bytes, params) -> bytes`, `load(bytes) -> Asset`),
+  `compile(bytes, params) -> bytes`, `load(bytes) -> (Asset, Asset::Data)`:
+  `Asset` is an `enso_asset::Asset` front end, `enso_asset::Texture` or
+  `Font`, and its data, `TextureData` or `FontData`),
   `ContentError`, `Importers` (`builtin()` = textures; `add::<I>()`). An
   `Importer` gets its four blocks for free through `AnyImporter` (the
   importer with its types erased, so one build holds many kinds).
@@ -69,16 +71,27 @@ library and the `enso-content-builder` executable (`src/bin/`).
   / `read_with`). `load` checks the atlas (`FontAtlas::check`).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
   (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>`
-  (refuses `..` and absolute paths), the online block `Load<I>` (inbox
-  `requests: LoadRequest {id, path}` → outbox `loaded: Loaded<Asset>
-  {id, path, result: Result<Arc<Asset>, Arc<str>>}`).
+  → `(front, data)` (refuses `..`, absolute paths and anything with a
+  `:`, i.e. generated `gen:` paths). The online blocks
+  ([design/assets.md](../design/assets.md)): `Load<I>` (inbox `requests:
+  LoadRequest<I::Asset>`, tag `Asset::LOAD`, fed by the registry through a
+  `ContentPort`; outbox `loaded: Loaded<I::Asset>`, tag `LOADED`): upgrades
+  the request's weak resource (gone: skipped), reads the file, `fulfil`s
+  the front end or `fail`s it (logged), and mails `Loaded { key, path,
+  result }` either way (never retried); an `Insert` (generated) is passed
+  on. It holds the resource until the message is sent, so a release always
+  follows its `Loaded`. `Releases<I>` (outbox `released: Release<I::Asset>`,
+  tag `RELEASE`): each step, `registry.take_released::<I::Asset>()`.
 - `runtime.rs`: the `content` workstream, **not phased** (owner,
   2026-12-02: nothing in it runs in parallel): root `Content` with, when
   `paced(Every)`, a `pace` child registered first (no inputs, so it runs
-  first each step and sleeps until the tick), then one `Load<I>` child per
-  importer, keyed by `Key::named(KIND)`; the typed handles kept as
-  `Box<dyn Any>` so `find::<I>(&engine) -> Loader { requests, loaded }`
-  (from the root) can downcast them. `should_loop` output (tag
+  first each step and sleeps until the tick), then per importer a
+  `Load<I>` child (key `Key::named(KIND)`, label the kind) and a
+  `Releases<I>` child (`"<kind> release"`). Its registry is the global
+  one (`with_registry` for tests). Find a loader by tag:
+  `ContentPort::<Texture>::from_engine(&engine)` (the old
+  `runtime::find`/`Loader` are gone); listen to `Texture::LOADED` /
+  `RELEASE` with `listen_tag`. `should_loop` output (tag
   `SHOULD_LOOP`): `true` while paced, so its thread loops; `false` built
   by hand (`Content::new`, tests step it). The `content` module (`out`,
   `build`, `rate`: builds in `configure`, logs failures, adds the
@@ -131,4 +144,5 @@ the `ktx2` parser), MD5 against RFC 1321, texture params, and
 and the file's own TOML), chains (root, folder, deeper folder,
 file), incremental rebuilds (file TOML, folder TOML, source, deleted
 output, removed source, `--force`), failures named and retried, and the
-`content` workstream answering load requests.
+`content` workstream loading through the registry (loaded, failed,
+escaping, generated, released before loading) and announcing releases.
