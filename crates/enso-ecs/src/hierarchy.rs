@@ -1,12 +1,13 @@
 //! The entity hierarchy ([`Parent`], [`Children`]), world transforms
-//! ([`WorldTransform`], [`propagate_transforms`]) and [`Name`]
+//! ([`WorldTransform`], the [`Propagate`] block) and [`Name`]
 //! (docs/design/scenes.md S6, S11).
 
 use enso_asset::Transform;
+use enso_block::{Block, In, Io, Out, Ports};
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
-use crate::{Component, Entity, World};
+use crate::{Component, Entity, Query, Store, Without};
 
 /// An entity's name, as a scene file gives it: how game blocks find
 /// "cube" (`Query<(Name, ..)>`). Not unique: two instances of a scene
@@ -83,8 +84,8 @@ impl Children {
 impl Component for Children {}
 
 /// Where an entity is in the world: its [`Transform`] (local, relative to
-/// its parent) times every ancestor's. Written by
-/// [`propagate_transforms`]; the renderer draws by it.
+/// its parent) times every ancestor's. Written by [`Propagate`]; the
+/// renderer draws by it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WorldTransform(pub Mat4);
 
@@ -98,56 +99,79 @@ impl WorldTransform {
 
 impl Component for WorldTransform {}
 
-/// Bring every [`WorldTransform`] up to date with the hierarchy: an entity
-/// has one when it has a [`Transform`] or a [`Parent`], and it is the
-/// parent's world transform (identity for a root) times the entity's own
-/// `Transform` (identity if it has none, so a child of an untransformed
-/// group still follows its ancestors). Stale ones are removed.
-///
-/// Writes only values that changed, so a world that is watched sends only
-/// those. The sim runs it each step after its writes are applied and
-/// before its deltas are made ([`EcsParallel::after_writes`]), so a frame
-/// never draws last step's hierarchy.
-///
-/// [`EcsParallel::after_writes`]: crate::EcsParallel::after_writes
-pub fn propagate_transforms(world: &mut World) {
-    let has_parent = |world: &World, e: Entity| world.get::<Parent>(e).is_some();
-    // Roots: entities without a parent that have a Transform or children.
-    let mut stack: Vec<(Entity, Mat4)> = Vec::new();
-    if let Some(transforms) = world.storage::<Transform>() {
-        stack.extend(transforms.entities().iter().filter(|&&e| !has_parent(world, e)).map(|&e| (e, Mat4::IDENTITY)));
-    }
-    if let Some(children) = world.storage::<Children>() {
-        let untransformed = |e: Entity| world.get::<Transform>(e).is_none() && !has_parent(world, e);
-        stack.extend(children.entities().iter().filter(|&&e| untransformed(e)).map(|&e| (e, Mat4::IDENTITY)));
-    }
+/// [`Propagate`]'s query for roots without a transform.
+pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 
-    let mut computed: Vec<(Entity, Mat4)> = Vec::new();
-    while let Some((entity, parent)) = stack.pop() {
-        let local = world.get::<Transform>(entity);
-        let matrix = match local {
-            Some(t) => parent * t.to_matrix(),
-            None => parent,
-        };
-        if local.is_some() || has_parent(world, entity) {
-            computed.push((entity, matrix));
-        }
-        if let Some(children) = world.get::<Children>(entity) {
-            stack.extend(children.iter().map(|child| (child, matrix)));
-        }
-    }
+/// Keeps every [`WorldTransform`] up to date with the hierarchy, a block
+/// in the Parallel phase: like any block that writes the world, it runs
+/// before database store. An entity has a world transform when it has a
+/// [`Transform`] or a [`Parent`]: its parent's world transform (identity
+/// for a root) times its own `Transform` (identity if it has none, so a
+/// child of an untransformed group still follows its ancestors). Stale
+/// ones are removed.
+///
+/// It reads the world as it was at the start of the step (its queries), so
+/// a `Transform` written this step shows in the `WorldTransform` the step
+/// after. Writes only values that changed, so a watched world sends only
+/// those.
+#[derive(Ports, Default)]
+pub struct Propagate {
+    /// Roots with a transform.
+    #[input]
+    pub roots: In<Query<(Transform, Without<Parent>)>>,
+    /// Roots without one, that have children (a group).
+    #[input]
+    pub groups: In<Groups>,
+    #[input]
+    pub transforms: In<Query<(Transform,)>>,
+    #[input]
+    pub children: In<Query<(Children,)>>,
+    #[input]
+    pub world_transforms: In<Query<(WorldTransform,)>>,
+    #[output]
+    pub write: Out<Store<WorldTransform>>,
+    /// Reused each step.
+    stack: Vec<(Entity, Mat4, bool)>,
+    computed: Vec<(Entity, Mat4)>,
+}
 
-    for &(entity, matrix) in &computed {
-        if world.get::<WorldTransform>(entity).map(|w| w.0) != Some(matrix) {
-            world.insert(entity, WorldTransform(matrix));
+impl Block for Propagate {
+    fn process(&mut self, io: &Io) {
+        let (roots, groups) = (io.read(self.roots), io.read(self.groups));
+        let (transforms, children) = (io.read(self.transforms), io.read(self.children));
+        let current = io.read(self.world_transforms);
+        let (transforms, children, current) = (transforms.view(), children.view(), current.view());
+
+        // (entity, its parent's world transform, whether it has a parent)
+        self.stack.clear();
+        self.stack.extend(roots.entities().iter().map(|&e| (e, Mat4::IDENTITY, false)));
+        self.stack.extend(groups.entities().iter().map(|&e| (e, Mat4::IDENTITY, false)));
+        self.computed.clear();
+        while let Some((entity, parent, has_parent)) = self.stack.pop() {
+            let local = transforms.get(entity).map(|(t,)| t);
+            let matrix = match local {
+                Some(t) => parent * t.to_matrix(),
+                None => parent,
+            };
+            if local.is_some() || has_parent {
+                self.computed.push((entity, matrix));
+            }
+            if let Some((kids,)) = children.get(entity) {
+                self.stack.extend(kids.iter().map(|child| (child, matrix, true)));
+            }
         }
-    }
-    computed.sort_unstable_by_key(|&(e, _)| e);
-    let stale: Vec<Entity> = world
-        .storage::<WorldTransform>()
-        .map(|s| s.entities().iter().copied().filter(|e| computed.binary_search_by_key(e, |&(c, _)| c).is_err()).collect())
-        .unwrap_or_default();
-    for entity in stale {
-        world.remove::<WorldTransform>(entity);
+
+        let mut write = io.write(self.write);
+        for &(entity, matrix) in &self.computed {
+            if current.get(entity).map(|(w,)| w.0) != Some(matrix) {
+                write.set(entity, WorldTransform(matrix));
+            }
+        }
+        self.computed.sort_unstable_by_key(|&(e, _)| e);
+        for (entity, _) in current.iter() {
+            if self.computed.binary_search_by_key(&entity, |&(e, _)| e).is_err() {
+                write.remove(entity);
+            }
+        }
     }
 }

@@ -7,8 +7,8 @@ deltas of E9–E11): any workstream may have an ECS; blocks reach it through
 through **`DatabaseDelta<S>`**: what changed in a watched set of components,
 made by database store and applied by database load. Since scenes.md (S6,
 S10, S11): an **entity hierarchy** kept by the world (`Parent`,
-`Children`), **world transforms** (`WorldTransform`,
-`propagate_transforms`), and **`DynamicDelta`** + **`ComponentRegistry`**
+`Children`), **world transforms** (`WorldTransform`, the `Propagate`
+block), **entity ids shared by every world** (one allocator), and **`DynamicDelta`** + **`ComponentRegistry`**
 (components of any registered type, read by name from scene files).
 Rests on enso-block's late
 blocks, port marks, order edges and `MergeMode::Drain`
@@ -20,16 +20,22 @@ blocks, port marks, order edges and `MergeMode::Drain`
   (marker trait: `impl Component for X {}`, with one default method,
   `map_entities(&mut self, map)`: a component that holds `Entity`s (only
   `Parent` so far) overrides it, and it's called wherever a value moves
-  to other entities: `apply_delta` (sender → local, spawning as for
-  keys), `apply_store` (placeholders → real), `DynamicDelta::spawn_into`
-  (numbered → fresh); implemented here for
+  to new ids: `apply_store` (placeholders → real),
+  `DynamicDelta::spawn_into` (numbered → fresh); `apply_delta` uses it
+  only to adopt the entities a value refers to); implemented here for
   `enso_asset::Transform`, which the orphan rule allows only here or in
   enso-asset), `Ecs` (`Arc<AtomicRefCell<World>>`:
   `world()`, `world_mut()`).
 - `entity.rs`: `Entity` (index + generation; generation `u32::MAX` marks a
   **placeholder**, numbered from a process-wide atomic counter so parallel
-  Parallel blocks never collide), `Entities` (generations, alive flags, free
-  list; despawn bumps the generation, skipping `u32::MAX`).
+  Parallel blocks never collide). **One allocator for the process**
+  (`static ALLOCATOR: Mutex<Allocator>`: generations per index, a FIFO
+  free list so indices come back as late as possible): `allocate`,
+  `release` (bumps the generation, skipping `u32::MAX`). `Entities` is a
+  world's membership: per index the generation held and `Held::{No,
+  Mirrored, Owned}`; `spawn` allocates (owned), `adopt` mirrors,
+  `despawn` releases only owned ids. `Entity::numbered(i)`: a
+  `DynamicDelta`'s own numbering.
 - `storage.rs`: `SparseSet<T>` (pages of 1024 sparse slots made on first
   use, dense `entities` and `values`, swap-remove keeps them dense),
   `AnyStorage` (the world's type-erased map); `AssetSet<T>` (the asset
@@ -48,12 +54,15 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - `hierarchy.rs`: `Name(String)` (serde transparent), `Parent` (private
   field: `new`, `get`; overrides `map_entities`), `Children` (`pub(crate)`
   Vec, read-only outside: `iter`, `as_slice`), `WorldTransform(Mat4)`,
-  `propagate_transforms(&mut World)`: roots (no `Parent`, with a
-  `Transform` or `Children`) walked with a stack; an entity gets a
-  `WorldTransform` if it has a `Transform` or a `Parent` (parent's × own,
-  identity for what's missing); writes only changed values (exact `Mat4`
-  equality: recomputing unchanged inputs gives the same bits), removes
-  stale ones.
+  `Propagate`, a Parallel block (queries: roots `(Transform,
+  Without<Parent>)`, `Groups` (children, no parent, no transform),
+  `(Transform,)`, `(Children,)` and `(WorldTransform,)` for lookups via
+  `view().get`; output `Store<WorldTransform>`): roots walked with a
+  stack; an entity gets a `WorldTransform` if it has a `Transform` or a
+  `Parent` (parent's × own, identity for what's missing); writes only
+  changed values (exact `Mat4` equality: recomputing unchanged inputs
+  gives the same bits), removes stale ones. Reads the start-of-step
+  world: one step behind the game's writes.
 - `dynamic.rs`: `DynamicDelta` (entities numbered `0..n`, generation 0,
   `Entity::numbered`; one type-erased `Column` per type, a boxed
   `Changes<T>`, in first-set order; `set`, `get` (last set), `changes`,
@@ -75,9 +84,10 @@ blocks, port marks, order edges and `MergeMode::Drain`
   a delta (repeats removed, first-change order kept; values cloned as they
   are now) and empties them; a fresh watch's first collect holds every
   value instead. **Mirroring**: `apply_delta(&mut DatabaseDelta<S>)` moves the
-  values in (emptying the delta), mapping the sender's entities through an
-  `EntityMap` per set kept *in the world* (so a rebuilt workstream keeps
-  it); `mirrored::<S>(source)` looks one up. **The hierarchy**: `insert`
+  values in (emptying the delta) under the sender's ids: `adopt(e)`
+  holds another world's entity here (`Entities::adopt`: `Yes`,
+  `Replacing(old)` (a later generation: despawn the old, then hold),
+  `Stale`). **The hierarchy**: `insert`
   of a `Parent` goes through `set_parent` (refuses a missing parent or a
   cycle, `is_ancestor_or_self`; unlinks from the old parent; appends to
   the new parent's `Children`, made on first child); `remove` of a
@@ -109,8 +119,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - `blocks.rs`: `DatabaseLoad`, `DatabaseStore` (late blocks, scope Tree, filtering
   pins by `Unlinked::phase`), `EcsParallel<W>` (children `main`, `database store`,
   `database load`, in that registration order; `r.order(load, store)`;
-  `after_writes(f)`: `AfterWrites = fn(&mut World)` run by store after
-  applying, before collecting deltas),
+),
   `phased(ecs, begin, work, end)` = `Phased<B, EcsParallel<W>, E>`.
 - Tests: `tests/ecs.rs`, `tests/assets.rs`, `tests/hierarchy.rs`.
 
@@ -133,8 +142,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
    stage: spawns (placeholder → entity), writes (`insert` / `remove`; for
    a placeholder not spawned this step, or a dead entity: dropped and
    counted), despawns (last, so a despawned entity's writes vanish with
-   it; not counted). Then its `after_writes` functions run
-   (`propagate_transforms` in the sim), then it `collect`s each
+   it; not counted). Then it `collect`s each
    `DatabaseDelta<S>` output.
 5. **End**: may take the delta (`#[input(take)] In<DatabaseDelta<S>>`) and mail
    it; `Io::replace` hands database store an emptied one to fill next.
@@ -161,9 +169,11 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - **Components owning memory** (`Vec`, `String`, `HashMap`) are cloned
   into a delta when they change: an allocation each time. Plain values
   don't allocate once a delta's columns are warm.
-- **A delta's entities are the sender's.** Applying spawns a local entity
-  the first time a source entity appears; removing every watched
-  component keeps it (only a despawn removes it).
+- **Entities are the same in every world.** Applying a delta adopts the
+  sender's entity the first time it appears; removing every watched
+  component keeps it (only a despawn removes it). Only the world that
+  spawned an entity frees its id. Spawning locks the process-wide
+  allocator: never on the audio thread.
 - **One port per type** (E6): database load and store group unlinked pins by
   `TypeId`; a port's key is the full type name (stable across builds), its
   label **the names of the pins it's linked to** (owner, 2026-12-02:
@@ -180,9 +190,8 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - **Draining** means a store output can't also be read by another block
   (`SharedTake` at build): give the other reader its own query instead.
 - `Store<T>` needs no `Clone` (merging only ever moves).
-- **Derived components go in `after_writes`, not a block.** A Parallel
-  block reads the world as it was at the start of the step, so a block
-  computing `WorldTransform` would draw last step's hierarchy.
+- **`WorldTransform` is a step behind `Transform`** (`Propagate` reads
+  the start-of-step world, owner's choice).
 - **A refused `Parent` write is dropped** (counted, through a store):
   a cycle, or a parent that's gone. Children don't need to be in a delta:
   the receiving world rebuilds them from `Parent`.

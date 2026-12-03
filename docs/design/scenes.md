@@ -116,16 +116,28 @@ scene = "scenes/tree.scene.toml"
   is computed from it, and the renderer draws by `WorldTransform`
   (`RenderSet` sends it instead of `Transform`). Entities without a
   parent: world = local.
-- **Built (step 1):** not a block but `propagate_transforms`, run by the
-  sim's database store after the step's writes and before its delta is
-  made (`EcsParallel::after_writes`). A block in Parallel reads the world
-  as it was at the start of the step, so it would always propagate last
-  step's transforms: a frame drawn one step behind the game's moves.
-  It writes only values that changed, so the delta stays small.
+- **`Propagate` is a block** (owner, 2026-12-03), in the sim's Parallel
+  phase, so it runs before database store like every block writing the
+  world. It reads the world as it was at the start of the step, so a
+  `Transform` the game writes shows in `WorldTransform` (and so on
+  screen) one step later. It writes only values that changed, so the
+  delta stays small.
 - The world refuses a `Parent` that would make a cycle or that doesn't
   exist. `Component::map_entities` remaps entities held in values
-  (`Parent`) wherever values move: deltas, stores (placeholders), scene
+  (`Parent`) where they move to new ids: stores (placeholders) and scene
   instances.
+
+## 4b. One set of entity ids (owner, 2026-12-03)
+
+**Every workstream uses the same entity identifiers.** One allocator in
+the process hands out ids, so the renderer's entity for a thing *is* the
+sim's: a delta applies under the sender's ids, no map. A world holds the
+entities it spawned (it owns them: despawning frees the id) and those it
+mirrors (adopted from a delta: despawning only drops them here). A
+mirror that meets a later generation of an index it holds drops the
+earlier one (its despawn is still on its way from another sender), and
+ignores an earlier one. The allocator takes a lock to spawn: never spawn
+on the audio thread.
 
 ## 5. The default scene (S7, Proposal)
 
@@ -171,7 +183,8 @@ scene's first frame never shows half its assets).
 ## 8. Build order
 
 1. **ECS** (done): `Name`, `Parent` + `Children` (despawn takes
-   children), `WorldTransform` + `propagate_transforms`;
+   children), `WorldTransform` + the `Propagate` block; shared entity
+   ids (§4b);
    `ComponentRegistry`, `DynamicDelta`. `Transform` reads from TOML.
 2. **Asset files**: `LoadContext` in `Importer::load`;
    `MaterialImporter`; the mesh format and `MeshImporter`.

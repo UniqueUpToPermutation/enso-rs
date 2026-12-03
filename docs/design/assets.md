@@ -59,9 +59,8 @@ A14. **Failed loads are announced, never retried** (2026-12-03): a load
 
 ## Why paths
 
-An `Entity` means something only in its own world: mirroring needs an
-`EntityMap` to turn the sim's entities into the renderer's. A path means
-the same in every world, so a `Resource` can travel in a delta and the
+A path means the same in every world (as an `Entity` now does too: one
+allocator, scenes.md §4b), so a `Resource` can travel in a delta and the
 renderer can find its backend by it with no map. A content rebuild could
 replace an asset under the same path (hot reload), and content already
 speaks paths (`LoadRequest { path }`).

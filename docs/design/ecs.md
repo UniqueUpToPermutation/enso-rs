@@ -240,9 +240,10 @@ pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
   logs into a delta (each entity once, in first-change order, with its
   value as it is now, or a removal) and empties them. **A new watch's
   first delta holds every value**, so the receiver gets the whole set.
-- **The receiving world maps** the sender's entities to its own (one map
-  per set, kept in the world, so a rebuild keeps it): the first change to
-  a source entity spawns a local one; a despawn removes it.
+- **Entities keep their ids** (owner, 2026-12-03; scenes.md §4b): one
+  allocator serves every world in the process, so the receiver holds the
+  sender's entity under the same `Entity` (adopted on its first change);
+  a despawn drops it there.
 - **Applied in order, deltas mirror the set exactly**, so none may be
   skipped; several are joined with `append` (later after earlier).
 - **No allocation once warm** but for values that own memory (they're

@@ -10,7 +10,7 @@ use enso_asset::AssetKey;
 use crate::{
     AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, SparseSet,
     delta::Logs,
-    entity::Entities,
+    entity::{Adopted, Entities},
     storage::AnyStorage,
 };
 
@@ -33,9 +33,6 @@ pub struct World {
     dropped: u64,
     /// Component sets whose changes are recorded, for [`DatabaseDelta`]s.
     watches: Vec<Watch>,
-    /// For each set this world receives deltas of: the sender's entities
-    /// and the ones they are here.
-    maps: HashMap<TypeId, EntityMap>,
 }
 
 /// One watched [`ComponentSet`]: which entities each of its types was
@@ -69,33 +66,36 @@ fn dedup<K: Copy + Ord>(log: &mut Vec<K>, scratch: &mut Vec<(K, u32)>) {
     log.extend(scratch.iter().map(|&(e, _)| e));
 }
 
-/// A sender's entities and the ones they are in the receiving world.
-#[derive(Default)]
-#[doc(hidden)]
-pub struct EntityMap(HashMap<Entity, Entity>);
-
-impl EntityMap {
-    pub fn local(&self, source: Entity) -> Option<Entity> {
-        self.0.get(&source).copied()
-    }
-
-    pub fn local_or_spawn(&mut self, source: Entity, world: &mut World) -> Entity {
-        *self.0.entry(source).or_insert_with(|| world.spawn())
-    }
-}
-
 impl World {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A new entity, with no components.
+    /// A new entity, with no components, owned by this world: its id is
+    /// new to every world of the process.
     pub fn spawn(&mut self) -> Entity {
         self.entities.spawn()
     }
 
+    /// Hold `entity`, another world's, here under the same id (with no
+    /// components yet). Deltas do this for every entity they mention.
+    /// `false`: a later generation of its index is here (`entity` is
+    /// gone). An earlier generation still here is despawned first (its
+    /// despawn is on its way).
+    pub fn adopt(&mut self, entity: Entity) -> bool {
+        match self.entities.adopt(entity) {
+            Adopted::Yes => true,
+            Adopted::Stale => false,
+            Adopted::Replacing(old) => {
+                self.despawn(old);
+                matches!(self.entities.adopt(entity), Adopted::Yes)
+            }
+        }
+    }
+
     /// Remove `entity`, all its components and all its descendants
-    /// ([`Children`]), children first. `false`: it didn't exist.
+    /// ([`Children`]), children first. `false`: it didn't exist. Its id is
+    /// freed for reuse only if this world spawned it.
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if !self.contains(entity) {
             return false;
@@ -154,7 +154,8 @@ impl World {
         if TypeId::of::<T>() == TypeId::of::<Children>() {
             return None;
         }
-        let removed = self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.remove(entity)?;
+        let removed =
+            self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.remove(entity)?;
         self.touch::<T>(entity);
         if let Some(parent) = (&removed as &dyn Any).downcast_ref::<Parent>() {
             self.unlink_child(parent.get(), entity);
@@ -200,7 +201,9 @@ impl World {
     }
 
     fn unlink_child(&mut self, parent: Entity, child: Entity) {
-        let Some(children) = self.storage_mut::<Children>().get_mut(parent) else { return };
+        let Some(children) = self.storage_mut::<Children>().get_mut(parent) else {
+            return;
+        };
         children.0.retain(|&c| c != child);
         if children.0.is_empty() {
             self.storage_mut::<Children>().remove(parent);
@@ -340,7 +343,9 @@ impl World {
         delta.clear();
         self.watch::<S>();
         let set = TypeId::of::<S>();
-        let Some(index) = self.watches.iter().position(|w| w.set == Some(set)) else { return };
+        let Some(index) = self.watches.iter().position(|w| w.set == Some(set)) else {
+            return;
+        };
         // Out while it reads the world.
         let mut watch = std::mem::take(&mut self.watches[index]);
         let (columns, despawned) = delta.parts_mut();
@@ -367,27 +372,15 @@ impl World {
     }
 
     /// Bring this world up to date with `delta`, the next of its sender's
-    /// deltas of `S`, emptying it. The sender's entities become entities
-    /// of this world (made when first seen, kept per set: see
-    /// [`mirrored`](Self::mirrored)); assets keep their keys (a path means
-    /// the same in every world).
+    /// deltas of `S`, emptying it. Entities keep their ids (adopted when
+    /// first mentioned, [`adopt`](Self::adopt)), and assets their keys:
+    /// both mean the same in every world.
     pub fn apply_delta<S: ComponentSet>(&mut self, delta: &mut DatabaseDelta<S>) {
-        let set = TypeId::of::<S>();
-        let mut map = self.maps.remove(&set).unwrap_or_default();
         let (columns, despawned) = delta.parts_mut();
-        S::apply(columns, self, &mut map);
-        for source in despawned.drain(..) {
-            if let Some(local) = map.0.remove(&source) {
-                self.despawn(local);
-            }
+        S::apply(columns, self);
+        for entity in despawned.drain(..) {
+            self.despawn(entity);
         }
-        self.maps.insert(set, map);
-    }
-
-    /// The entity of this world that the sender's `source` is, for deltas of
-    /// `S` (`None`: none set it yet, or it was despawned).
-    pub fn mirrored<S: ComponentSet>(&self, source: Entity) -> Option<Entity> {
-        self.maps.get(&TypeId::of::<S>())?.local(source)
     }
 
     fn touch_asset<T: Component>(&mut self, key: AssetKey) {

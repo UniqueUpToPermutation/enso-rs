@@ -4,7 +4,9 @@
 //! deltas are made by database store and applied by database load.
 
 use enso_block::{Block, Child, Engine, In, Io, LinkError, Linker, Nothing, Out, Phase, Phased, Ports, Workstream};
-use enso_ecs::{Component, Despawn, Ecs, DatabaseDelta, EcsParallel, Entity, Query, Spawn, Store, With, Without, World};
+use enso_ecs::{
+    Component, DatabaseDelta, Despawn, Ecs, EcsParallel, Entity, Query, Spawn, Store, With, Without, World,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Position(f32);
@@ -118,7 +120,10 @@ fn queries_read_the_start_of_step_world_and_stores_apply_at_the_end() {
     let (ecs, e) = ecs_with(&[(0.0, Some(1.0)), (10.0, Some(2.0)), (100.0, None)]);
     let mut ws = workstream(&ecs, MoveAndWatch::default());
     ws.step();
-    assert_eq!([position(&ecs, e[0]), position(&ecs, e[1]), position(&ecs, e[2])], [Some(1.0), Some(12.0), Some(100.0)]);
+    assert_eq!(
+        [position(&ecs, e[0]), position(&ecs, e[1]), position(&ecs, e[2])],
+        [Some(1.0), Some(12.0), Some(100.0)]
+    );
     // `Watch` read the world as it was when the step began.
     let sum = |ws: &Workstream| {
         let work = ws.parallel::<MoveAndWatch>().unwrap();
@@ -469,15 +474,13 @@ fn applied_in_order_deltas_rebuild_the_set_in_another_world() {
         ecs.world_mut().collect(&mut delta);
         other.apply_delta(&mut delta);
         assert!(delta.is_empty(), "applying empties it");
-        let mirror = |source: Entity| other.mirrored::<Moving>(source);
+        // The same ids in both worlds.
+        let mirror = |e: Entity| other.contains(e).then_some(e);
         let a = mirror(e[0]).map(|a| (other.get::<Position>(a).copied(), other.get::<Velocity>(a).copied()));
         let b = mirror(e[1]).map(|b| (other.get::<Position>(b).copied(), other.get::<Velocity>(b).copied()));
         (a, b, other.len())
     };
-    assert_eq!(
-        step(&|_| {}),
-        (Some((Some(Position(1.0)), Some(Velocity(2.0)))), Some((Some(Position(3.0)), None)), 2)
-    );
+    assert_eq!(step(&|_| {}), (Some((Some(Position(1.0)), Some(Velocity(2.0)))), Some((Some(Position(3.0)), None)), 2));
     assert_eq!(
         step(&|w| {
             w.insert(e[1], Velocity(-1.0));
@@ -506,8 +509,7 @@ fn appended_deltas_apply_as_the_two_would() {
     assert!(second.is_empty());
     let mut other = World::new();
     other.apply_delta(&mut first);
-    let local = other.mirrored::<Moving>(source).unwrap();
-    assert_eq!(other.get::<Position>(local), Some(&Position(2.0)));
+    assert_eq!(other.get::<Position>(source), Some(&Position(2.0)), "under the sender's id");
 }
 
 /// End: takes this step's delta of `Moving` from database store.
@@ -546,10 +548,12 @@ impl Block for Receive {
 fn database_store_makes_deltas_and_database_load_applies_them_before_the_queries() {
     // The sender moves things; its database store sends what changed.
     let (sender, e) = ecs_with(&[(0.0, Some(1.0)), (10.0, None)]);
-    let mut sending = Workstream::build(enso_ecs::phased(&sender, Nothing, Move::default(), Publish::default())).unwrap();
+    let mut sending =
+        Workstream::build(enso_ecs::phased(&sender, Nothing, Move::default(), Publish::default())).unwrap();
     // The receiver mirrors it, and reads it through a query in the same step.
     let receiver = Ecs::new();
-    let mut receiving = Workstream::build(enso_ecs::phased(&receiver, Receive::default(), Watch::default(), Nothing)).unwrap();
+    let mut receiving =
+        Workstream::build(enso_ecs::phased(&receiver, Receive::default(), Watch::default(), Nothing)).unwrap();
     let next = receiving.root::<Phased<Receive, EcsParallel<Watch>, Nothing>>().map(|r| r.begin).unwrap();
     let next = receiving.get(next).unwrap().next;
     let sum = receiving.parallel::<Watch>().unwrap().sum;
@@ -568,8 +572,7 @@ fn database_store_makes_deltas_and_database_load_applies_them_before_the_queries
     assert_eq!(sums, [11.0, 12.0, 13.0], "the step reads the delta it applied");
     let world = receiver.world();
     assert_eq!(world.len(), 2);
-    let a = world.mirrored::<Moving>(e[0]).unwrap();
-    assert_eq!(world.get::<Velocity>(a), Some(&Velocity(1.0)));
+    assert_eq!(world.get::<Velocity>(e[0]), Some(&Velocity(1.0)), "the sender's entity, the same id");
 
     let root = receiving.root::<Phased<Receive, EcsParallel<Watch>, Nothing>>().unwrap();
     assert_eq!(receiving.get(receiving.get(root.parallel).unwrap().load).unwrap().deltas(), 1);

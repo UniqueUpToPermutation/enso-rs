@@ -52,12 +52,18 @@ fn per_type<K: 'static, I: Any>(
     let mut made = Vec::new();
     for (_, pins) in groups {
         let first = pins[0];
-        let Some(info) = first.mark.info.downcast_ref::<I>() else { continue };
+        let Some(info) = first.mark.info.downcast_ref::<I>() else {
+            continue;
+        };
         let spec = enso_block::Spec::new(enso_block::Key::named(first.type_name), named_after(&pins));
         let port = make(r, spec, info);
         for pin in &pins {
             // Same type, so these can't fail but for a bug: never panic in a build.
-            let _ = if pin.kind == InterfaceKind::In { r.connect_late(port, pin.port) } else { r.connect_late(pin.port, port) };
+            let _ = if pin.kind == InterfaceKind::In {
+                r.connect_late(port, pin.port)
+            } else {
+                r.connect_late(pin.port, port)
+            };
         }
         made.push((port, first.mark.info.clone()));
     }
@@ -84,10 +90,6 @@ fn in_work(pin: &Unlinked) -> bool {
 
 /// Applies (database load) or collects into (database store) a type-erased delta.
 type DeltaFn = fn(&mut dyn Any, &mut crate::World);
-
-/// Brings derived components up to date after database store applies a
-/// step's writes ([`EcsParallel::after_writes`]).
-pub type AfterWrites = fn(&mut crate::World);
 
 /// **Database load** (first in Parallel, before every block reading a query):
 /// applies the deltas written to unlinked `Out<DatabaseDelta<S>>` pins (one
@@ -121,7 +123,9 @@ impl Ports for DatabaseLoad {
 
 impl Block for DatabaseLoad {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
-        let incoming = |pin: &Unlinked| pin.kind == InterfaceKind::Out && matches!(pin.phase, Some(Phase::Begin | Phase::Parallel));
+        let incoming = |pin: &Unlinked| {
+            pin.kind == InterfaceKind::Out && matches!(pin.phase, Some(Phase::Begin | Phase::Parallel))
+        };
         let made = per_type::<DeltaKind, DeltaInfo>(r, unlinked, incoming, |r, spec, info| {
             r.input_of(spec, &info.port, MergeMode::Drain)
         });
@@ -129,7 +133,8 @@ impl Block for DatabaseLoad {
             made.into_iter().filter_map(|(port, info)| Some((port, info.downcast_ref::<DeltaInfo>()?.apply))).collect();
 
         let queries = |pin: &Unlinked| pin.kind == InterfaceKind::In && in_work(pin);
-        let made = per_type::<QueryKind, QueryInfo>(r, unlinked, queries, |r, spec, info| r.output_of(spec, &info.port));
+        let made =
+            per_type::<QueryKind, QueryInfo>(r, unlinked, queries, |r, spec, info| r.output_of(spec, &info.port));
         self.outputs = made
             .into_iter()
             .filter_map(|(port, info)| Some((port, info.downcast_ref::<QueryInfo>()?.refresh)))
@@ -153,20 +158,18 @@ impl Block for DatabaseLoad {
 /// **Database store** (last in Parallel, after every block that reads or writes the
 /// world): applies one input per store type left unlinked in Parallel,
 /// draining every writer (in the order they ran): spawns, then writes,
-/// then despawns. Then runs its [`AfterWrites`] functions, in order, and
-/// fills one output per unlinked `In<DatabaseDelta<S>>` (in Parallel or
-/// End) with what changed in `S`.
+/// then despawns. Then fills one output per unlinked `In<DatabaseDelta<S>>`
+/// (in Parallel or End) with what changed in `S`.
 pub struct DatabaseStore {
     ecs: Ecs,
     inputs: Vec<(AnyPort, Stage, ApplyFn)>,
-    after: Vec<AfterWrites>,
     outgoing: Vec<(AnyPort, DeltaFn)>,
     resolve: Resolve,
 }
 
 impl DatabaseStore {
     pub fn new(ecs: &Ecs) -> Self {
-        Self { ecs: ecs.clone(), inputs: Vec::new(), after: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
+        Self { ecs: ecs.clone(), inputs: Vec::new(), outgoing: Vec::new(), resolve: Resolve::default() }
     }
 
     /// How many store types it applies.
@@ -188,7 +191,10 @@ impl Block for DatabaseStore {
     fn register_late(&mut self, r: &mut Registrar, unlinked: &[Unlinked]) {
         // After every block that reads the world (it writes it). Query
         // pins are still unlinked: database store registers before database load.
-        for pin in unlinked.iter().filter(|u| u.mark.kind == TypeId::of::<QueryKind>() && u.kind == InterfaceKind::In && in_work(u)) {
+        for pin in unlinked
+            .iter()
+            .filter(|u| u.mark.kind == TypeId::of::<QueryKind>() && u.kind == InterfaceKind::In && in_work(u))
+        {
             let _ = r.run_after_late(pin.port);
         }
 
@@ -205,8 +211,10 @@ impl Block for DatabaseStore {
             .collect();
         self.inputs.sort_by_key(|&(_, stage, _)| stage);
 
-        let outgoing = |pin: &Unlinked| pin.kind == InterfaceKind::In && matches!(pin.phase, Some(Phase::Parallel | Phase::End));
-        let made = per_type::<DeltaKind, DeltaInfo>(r, unlinked, outgoing, |r, spec, info| r.output_of(spec, &info.port));
+        let outgoing =
+            |pin: &Unlinked| pin.kind == InterfaceKind::In && matches!(pin.phase, Some(Phase::Parallel | Phase::End));
+        let made =
+            per_type::<DeltaKind, DeltaInfo>(r, unlinked, outgoing, |r, spec, info| r.output_of(spec, &info.port));
         let mut world = self.ecs.world_mut();
         let mut sets = Vec::new();
         self.outgoing = made
@@ -227,9 +235,6 @@ impl Block for DatabaseStore {
         for &(port, _, apply) in &self.inputs {
             apply(&mut *io.write_any(port), &mut world, &mut self.resolve);
         }
-        for after in &self.after {
-            after(&mut world);
-        }
         for &(port, collect) in &self.outgoing {
             collect(&mut *io.write_any(port), &mut world);
         }
@@ -242,7 +247,7 @@ impl Block for DatabaseStore {
 /// world (and after load); blocks that don't touch the ECS run alongside
 /// them, on the pool.
 pub struct EcsParallel<W> {
-    parts: Option<(W, Ecs, Vec<AfterWrites>)>,
+    parts: Option<(W, Ecs)>,
     pub load: Child<DatabaseLoad>,
     pub main: Child<W>,
     pub store: Child<DatabaseStore>,
@@ -251,23 +256,11 @@ pub struct EcsParallel<W> {
 impl<W: Block> EcsParallel<W> {
     pub fn new(ecs: &Ecs, work: W) -> Self {
         Self {
-            parts: Some((work, ecs.clone(), Vec::new())),
+            parts: Some((work, ecs.clone())),
             load: Child::default(),
             main: Child::default(),
             store: Child::default(),
         }
-    }
-
-    /// Run `after` in database store each step, once the step's writes are
-    /// applied and before deltas are made: for components derived from
-    /// others, so they're never a step behind (the sim:
-    /// [`propagate_transforms`](crate::propagate_transforms)). Several run
-    /// in the order added.
-    pub fn after_writes(mut self, after: AfterWrites) -> Self {
-        if let Some((_, _, list)) = &mut self.parts {
-            list.push(after);
-        }
-        self
     }
 }
 
@@ -277,11 +270,12 @@ impl<W: Block> Ports for EcsParallel<W> {
 
 impl<W: Block> Block for EcsParallel<W> {
     fn register(&mut self, r: &mut Registrar) {
-        let Some((work, ecs, after)) = self.parts.take() else { return };
+        let Some((work, ecs)) = self.parts.take() else {
+            return;
+        };
         self.main = r.child("main", work);
         // Store first: it must see the query pins before load links them.
-        let store = DatabaseStore { after, ..DatabaseStore::new(&ecs) };
-        self.store = r.late_child("database store", store, LateScope::Tree);
+        self.store = r.late_child("database store", DatabaseStore::new(&ecs), LateScope::Tree);
         self.load = r.late_child("database load", DatabaseLoad::new(&ecs), LateScope::Tree);
         r.order(self.load, self.store);
     }

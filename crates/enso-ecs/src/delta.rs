@@ -114,10 +114,9 @@ pub trait ComponentSet: Send + Sync + 'static {
     /// entities and asset keys each log lists (one log per type, in order).
     #[doc(hidden)]
     fn collect(columns: &mut Self::Columns, world: &World, logs: Option<Logs<'_>>);
-    /// Apply `columns` to `world` (emptying them), `map` turning the
-    /// sender's entities into `world`'s.
+    /// Apply `columns` to `world` (emptying them).
     #[doc(hidden)]
-    fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap);
+    fn apply(columns: &mut Self::Columns, world: &mut World);
 }
 
 /// A watch's logs, one per type of the set: entities, and asset keys.
@@ -152,7 +151,7 @@ fn collect_column<T: Component + Clone>(out: &mut Changes<T>, world: &World, log
     }
 }
 
-fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World, map: &mut crate::world::EntityMap) {
+fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World) {
     // Assets first: no map (a key means the same in every world).
     for (key, value) in changes.assets.drain(..) {
         match value {
@@ -162,18 +161,20 @@ fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World, map: 
             }
         }
     }
-    for (source, value) in changes.changes.drain(..) {
+    for (entity, value) in changes.changes.drain(..) {
         match value {
             Some(mut value) => {
-                // Entities the value refers to are the sender's too.
-                value.map_entities(&mut |e| map.local_or_spawn(e, world));
-                let local = map.local_or_spawn(source, world);
-                world.insert(local, value);
+                // Entities the value refers to (a parent) are here too.
+                value.map_entities(&mut |e| {
+                    world.adopt(e);
+                    e
+                });
+                if world.adopt(entity) {
+                    world.insert(entity, value);
+                }
             }
             None => {
-                if let Some(local) = map.local(source) {
-                    world.remove::<T>(local);
-                }
+                world.remove::<T>(entity);
             }
         }
     }
@@ -216,8 +217,8 @@ macro_rules! component_set {
             fn collect(columns: &mut Self::Columns, world: &World, logs: Option<Logs<'_>>) {
                 $(collect_column(&mut columns.$i, world, logs, $i);)+
             }
-            fn apply(columns: &mut Self::Columns, world: &mut World, map: &mut crate::world::EntityMap) {
-                $(apply_column(&mut columns.$i, world, map);)+
+            fn apply(columns: &mut Self::Columns, world: &mut World) {
+                $(apply_column(&mut columns.$i, world);)+
             }
         }
     };
@@ -237,18 +238,17 @@ component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 
 /// What changed in one world's components of the set `S`, to bring
 /// another world up to date: per type, the values set and removed, and
-/// the entities despawned. Plain data, keyed by the **sending** world's
-/// entities, and by [`AssetKey`] for the asset section (applied first, as
-/// is: keys need no map); `Send`, so it can be mailed between workstreams.
+/// the entities despawned. Plain data, keyed by [`Entity`] (the same in
+/// every world) and by [`AssetKey`] for the asset section (applied first); `Send`, so it can be mailed between workstreams.
 ///
 /// - **Made** by the sending world, which watches `S`
 ///   ([`World::collect`]). In a workstream, database store does it: a pin
 ///   `In<DatabaseDelta<S>>` left unlinked gets this step's changes, made after
 ///   the step's writes are applied. The first delta of a watch holds
 ///   every value, so it describes the whole set.
-/// - **Applied** to the receiving world ([`World::apply_delta`]), which
-///   maps the sender's entities to its own (made the first time it sees
-///   one). In a workstream, database load does it: a pin `Out<DatabaseDelta<S>>` left
+/// - **Applied** to the receiving world ([`World::apply_delta`]): entities
+///   keep their ids there (one allocator serves every world), held from
+///   the first delta that mentions them. In a workstream, database load does it: a pin `Out<DatabaseDelta<S>>` left
 ///   unlinked (in Begin, or in Parallel) is applied **before** the queries are
 ///   refreshed, so the step reads the world with the delta in it.
 /// - Applied in order, deltas rebuild the set exactly, so **none may be
@@ -277,7 +277,10 @@ impl<S: ComponentSet> Clone for DatabaseDelta<S> {
 
 impl<S: ComponentSet> std::fmt::Debug for DatabaseDelta<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DatabaseDelta").field("empty", &self.is_empty()).field("despawned", &self.despawned.len()).finish()
+        f.debug_struct("DatabaseDelta")
+            .field("empty", &self.is_empty())
+            .field("despawned", &self.despawned.len())
+            .finish()
     }
 }
 

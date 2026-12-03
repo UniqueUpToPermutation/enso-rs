@@ -85,11 +85,11 @@ mod storage;
 mod store;
 mod world;
 
-pub use blocks::{AfterWrites, DatabaseLoad, DatabaseStore, EcsParallel, phased};
+pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
 pub use dynamic::DynamicDelta;
 pub use entity::Entity;
-pub use hierarchy::{Children, Name, Parent, WorldTransform, propagate_transforms};
+pub use hierarchy::{Children, Name, Parent, Propagate, WorldTransform};
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
 pub use registry::{ComponentError, ComponentRegistry};
 pub use storage::{AssetSet, SparseSet};

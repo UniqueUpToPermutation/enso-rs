@@ -122,8 +122,15 @@ impl ComponentRegistry {
 
     /// Read `value` as the type registered as `name` and give it to
     /// `entity` in `delta`.
-    pub fn set(&self, delta: &mut DynamicDelta, entity: Entity, name: &str, value: toml::Value) -> Result<(), ComponentError> {
+    pub fn set(
+        &self,
+        delta: &mut DynamicDelta,
+        entity: Entity,
+        name: &str,
+        value: toml::Value,
+    ) -> Result<(), ComponentError> {
         let entry = self.by_name.get(name).ok_or_else(|| ComponentError::Unknown(name.into()))?;
-        (entry.set)(delta, entity, value).map_err(|e| ComponentError::Invalid { name: name.into(), message: e.message().into() })
+        (entry.set)(delta, entity, value)
+            .map_err(|e| ComponentError::Invalid { name: name.into(), message: e.message().into() })
     }
 }

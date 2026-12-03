@@ -1,10 +1,19 @@
 //! [`Entity`]: a generational index, and the allocator behind it.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
-/// An entity: an index and a generation. When an entity is despawned its
-/// index is reused with the next generation, so an old `Entity` is
-/// recognised as gone instead of naming the new one.
+/// An entity: an index and a generation, **the same in every world of the
+/// process**: one allocator hands them out, so the renderer's entity for a
+/// thing is the sim's. A world holds the entities it spawned (it owns
+/// them) and those it mirrors through deltas. When the owner despawns an
+/// entity its index is reused with the next generation, so an old
+/// `Entity` is recognised as gone instead of naming the new one.
 ///
 /// A **placeholder** ([`is_placeholder`](Self::is_placeholder)) is an
 /// entity spawned this step ([`Spawn::spawn`](crate::Spawn::spawn)):
@@ -61,38 +70,125 @@ impl std::fmt::Debug for Entity {
     }
 }
 
-/// Which entities exist.
+/// The ids of every world in the process: one allocator, so an entity is
+/// the same `Entity` in every workstream (the sim's, the renderer's).
+/// Locked briefly by spawning and despawning an owned entity: never do
+/// either on the audio thread.
+struct Allocator {
+    /// Per index: the generation in use, or the next to hand out if free.
+    generations: Vec<u32>,
+    /// Free indices, oldest first: reused as late as possible.
+    free: VecDeque<u32>,
+}
+
+static ALLOCATOR: Mutex<Allocator> = Mutex::new(Allocator { generations: Vec::new(), free: VecDeque::new() });
+
+fn allocator() -> std::sync::MutexGuard<'static, Allocator> {
+    // A panic while holding it can't leave it half-changed: carry on.
+    ALLOCATOR.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A new id, unique in the process until released.
+fn allocate() -> Entity {
+    let mut a = allocator();
+    if let Some(index) = a.free.pop_front() {
+        return Entity { index, generation: a.generations[index as usize] };
+    }
+    let index = a.generations.len() as u32;
+    a.generations.push(0);
+    Entity { index, generation: 0 }
+}
+
+/// Free `entity`'s id: its index comes back with the next generation.
+fn release(entity: Entity) {
+    let mut a = allocator();
+    let next = entity.generation.wrapping_add(1);
+    a.generations[entity.index as usize] = if next == PLACEHOLDER { 0 } else { next };
+    a.free.push_back(entity.index);
+}
+
+/// Whether generation `a` is later than `b` (wrapping).
+fn later(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    No,
+    /// Another world's entity, mirrored here (through a delta).
+    Mirrored,
+    /// Spawned here: this world frees its id when it despawns it.
+    Owned,
+}
+
+/// What [`Entities::adopt`] did.
+pub(crate) enum Adopted {
+    /// It's here (already, or now).
+    Yes,
+    /// It's here now, replacing an earlier generation of its index, which
+    /// the caller must despawn first.
+    Replacing(Entity),
+    /// A later generation of its index is here: `entity` is gone.
+    Stale,
+}
+
+/// Which entities one world holds, by their process-wide ids.
 #[derive(Default)]
 pub(crate) struct Entities {
     generations: Vec<u32>,
-    alive: Vec<bool>,
-    free: Vec<u32>,
+    held: Vec<Held>,
     count: usize,
 }
 
 impl Entities {
+    /// A new entity, owned by this world.
     pub fn spawn(&mut self) -> Entity {
-        self.count += 1;
-        if let Some(index) = self.free.pop() {
-            self.alive[index as usize] = true;
-            return Entity { index, generation: self.generations[index as usize] };
-        }
-        let index = self.generations.len() as u32;
-        self.generations.push(0);
-        self.alive.push(true);
-        Entity { index, generation: 0 }
+        let entity = allocate();
+        self.hold(entity, Held::Owned);
+        entity
     }
 
-    /// Whether `entity` was despawned now (`false`: it didn't exist).
+    fn hold(&mut self, entity: Entity, held: Held) {
+        let i = entity.index as usize;
+        if self.held.len() <= i {
+            self.held.resize(i + 1, Held::No);
+            self.generations.resize(i + 1, 0);
+        }
+        self.held[i] = held;
+        self.generations[i] = entity.generation;
+        self.count += 1;
+    }
+
+    /// Hold another world's `entity` here, as it is there.
+    pub fn adopt(&mut self, entity: Entity) -> Adopted {
+        if entity.is_placeholder() {
+            return Adopted::Stale;
+        }
+        let i = entity.index as usize;
+        match self.held.get(i).copied().unwrap_or(Held::No) {
+            Held::No => {
+                self.hold(entity, Held::Mirrored);
+                Adopted::Yes
+            }
+            _ if self.generations[i] == entity.generation => Adopted::Yes,
+            _ if later(entity.generation, self.generations[i]) => {
+                Adopted::Replacing(Entity { index: entity.index, generation: self.generations[i] })
+            }
+            _ => Adopted::Stale,
+        }
+    }
+
+    /// Whether `entity` was despawned now (`false`: it wasn't here). Its
+    /// id is freed if this world owned it.
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if !self.is_alive(entity) {
             return false;
         }
         let i = entity.index as usize;
-        self.alive[i] = false;
-        let next = self.generations[i].wrapping_add(1);
-        self.generations[i] = if next == PLACEHOLDER { 0 } else { next };
-        self.free.push(entity.index);
+        if self.held[i] == Held::Owned {
+            release(entity);
+        }
+        self.held[i] = Held::No;
         self.count -= 1;
         true
     }
@@ -100,7 +196,7 @@ impl Entities {
     pub fn is_alive(&self, entity: Entity) -> bool {
         let i = entity.index as usize;
         !entity.is_placeholder()
-            && self.alive.get(i).copied().unwrap_or(false)
+            && self.held.get(i).is_some_and(|&h| h != Held::No)
             && self.generations[i] == entity.generation
     }
 
@@ -108,12 +204,12 @@ impl Entities {
         self.count
     }
 
-    /// Every living entity, in index order.
+    /// Every entity here, in index order.
     pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.alive
+        self.held
             .iter()
             .enumerate()
-            .filter(|(_, alive)| **alive)
+            .filter(|(_, h)| **h != Held::No)
             .map(|(i, _)| Entity { index: i as u32, generation: self.generations[i] })
     }
 }

@@ -4,14 +4,16 @@
 //! docs/agents/enso-visual.md.)
 
 use enso_block::{Block, Engine, Inbox, Io, Out, Ports, Workstream};
+use enso_ecs::{Ecs, World};
 use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Settings,
     window::{WINDOW, WindowPort},
 };
-use enso_ecs::{Ecs, World};
 use enso_visual::{
-    RenderDelta, RenderSceneGlobals, RenderSet, Transform,
-    enso_asset::{ContentPort, Material, Mesh, Registry as AssetRegistry, Shader, ShaderData, ShaderKind, mesh::MeshData},
+    RenderDelta, RenderSceneGlobals, Transform,
+    enso_asset::{
+        ContentPort, Material, Mesh, Registry as AssetRegistry, Shader, ShaderData, ShaderKind, mesh::MeshData,
+    },
     glam::{Vec3, Vec4},
     static_mesh::MeshDraw,
 };
@@ -190,9 +192,8 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     engine.step_all(); // render steps first, so the sim collects what came back in the same step
     {
         let world = scene.world();
-        let a_here = world.mirrored::<RenderSet>(a).unwrap();
-        assert_eq!(world.get::<Transform>(a_here).unwrap().translation, Vec3::X);
-        assert_eq!(world.mirrored::<RenderSet>(b), None);
+        assert_eq!(world.get::<Transform>(a).unwrap().translation, Vec3::X, "the sim's id");
+        assert!(!world.contains(b));
     }
     assert_eq!(render_globals(&engine).time, 2.0);
     assert_eq!(render_globals(&engine).clear_color.x, 0.25, "kept: no later delta changed it");

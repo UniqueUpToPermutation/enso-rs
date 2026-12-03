@@ -2,10 +2,10 @@
 //! component registry (docs/design/scenes.md S6, S10, S11).
 
 use enso_asset::Transform;
-use enso_block::{Block, In, Io, Nothing, Out, Phased, Ports, Workstream};
+use enso_block::{Block, Child, In, Io, Nothing, Out, Ports, Registrar, Workstream};
 use enso_ecs::{
-    Children, Component, ComponentError, ComponentRegistry, DatabaseDelta, DynamicDelta, Ecs, EcsParallel, Entity,
-    Name, Parent, Query, Spawn, Store, Without, World, WorldTransform, propagate_transforms,
+    Children, Component, ComponentError, ComponentRegistry, DatabaseDelta, DynamicDelta, Ecs, Entity, Name, Parent,
+    Propagate, Query, Spawn, Store, Without, World, WorldTransform,
 };
 use glam::Vec3;
 
@@ -129,58 +129,125 @@ fn a_delta_carries_the_hierarchy_to_another_world() {
     sender.collect(&mut delta);
 
     let mut receiver = World::new();
-    receiver.spawn(); // so the receiver's entities aren't numbered as the sender's
+    let own = receiver.spawn();
     receiver.apply_delta(&mut delta);
-    let (la, lb) = (receiver.mirrored::<Tree>(a).unwrap(), receiver.mirrored::<Tree>(b).unwrap());
-    assert_ne!(la, a);
-    assert_eq!(receiver.get::<Parent>(lb), Some(&Parent::new(la)), "the parent, mapped");
-    assert_eq!(children(&receiver, la), [lb], "and Children rebuilt");
+    assert!(receiver.contains(a) && receiver.contains(b), "the sender's ids, held here");
+    assert_eq!(receiver.get::<Parent>(b), Some(&Parent::new(a)));
+    assert_eq!(children(&receiver, a), [b], "and Children rebuilt");
+    assert!(![a, b].contains(&own), "one allocator: no world reuses another's ids");
+
+    // The sender despawns: the receiver follows, and only the sender frees the id.
+    sender.despawn(a);
+    sender.collect(&mut delta);
+    receiver.apply_delta(&mut delta);
+    assert!(!receiver.contains(a) && !receiver.contains(b));
+    assert_eq!(receiver.len(), 1);
+}
+
+#[test]
+fn a_mirror_adopts_a_later_generation_over_an_earlier_one() {
+    let mut sender = World::new();
+    let mut mirror = World::new();
+    // Despawn until an index comes back (other tests share the allocator).
+    let mut old = sender.spawn();
+    let reused = loop {
+        assert!(mirror.adopt(old));
+        sender.despawn(old);
+        let next = sender.spawn();
+        if next.index() == old.index() {
+            break next;
+        }
+        old = next;
+    };
+    assert!(mirror.adopt(reused), "the earlier generation is replaced");
+    assert!(!mirror.contains(old) && mirror.contains(reused));
+    assert!(!mirror.adopt(old), "and can't come back");
 }
 
 // ---- world transforms ---------------------------------------------------------------
 
+/// The game's work and `Propagate`, side by side in Parallel.
+struct WithPropagate<W> {
+    work: Option<W>,
+    main: Child<W>,
+    propagate: Child<Propagate>,
+}
+
+impl<W: Block> Ports for WithPropagate<W> {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+}
+
+impl<W: Block> Block for WithPropagate<W> {
+    fn register(&mut self, r: &mut Registrar) {
+        let Some(work) = self.work.take() else { return };
+        self.main = r.child("main", work);
+        self.propagate = r.child("propagate", Propagate::default());
+    }
+}
+
+/// A workstream that runs `Propagate` (and `work`) each step.
+fn propagating<W: Block>(ecs: &Ecs, work: W) -> Workstream {
+    let parallel = WithPropagate { work: Some(work), main: Child::default(), propagate: Child::default() };
+    Workstream::build(enso_ecs::phased(ecs, Nothing, parallel, Nothing)).unwrap()
+}
+
 #[test]
 fn world_transforms_compose_down_the_hierarchy() {
-    let mut world = World::new();
-    let [root, group, leaf, loose] = [world.spawn(), world.spawn(), world.spawn(), world.spawn()];
-    world.insert(root, at(1.0).with_uniform_scale(2.0));
-    world.insert(group, Parent::new(root)); // no Transform: follows root
-    world.insert(leaf, Parent::new(group));
-    world.insert(leaf, at(3.0));
-    world.insert(loose, at(5.0));
-    propagate_transforms(&mut world);
-
-    assert_eq!(world_x(&world, root), Some(1.0));
-    assert_eq!(world_x(&world, group), Some(1.0));
-    assert_eq!(world_x(&world, leaf), Some(7.0), "1 + 2 × 3: the parent's scale applies");
-    assert_eq!(world_x(&world, loose), Some(5.0));
+    let ecs = Ecs::new();
+    let [root, group, leaf, loose] = {
+        let mut world = ecs.world_mut();
+        let [root, group, leaf, loose] = [world.spawn(), world.spawn(), world.spawn(), world.spawn()];
+        world.insert(root, at(1.0).with_uniform_scale(2.0));
+        world.insert(group, Parent::new(root)); // no Transform: follows root
+        world.insert(leaf, Parent::new(group));
+        world.insert(leaf, at(3.0));
+        world.insert(loose, at(5.0));
+        [root, group, leaf, loose]
+    };
+    let mut ws = propagating(&ecs, Nothing);
+    ws.step();
+    {
+        let world = ecs.world();
+        assert_eq!(world_x(&world, root), Some(1.0));
+        assert_eq!(world_x(&world, group), Some(1.0));
+        assert_eq!(world_x(&world, leaf), Some(7.0), "1 + 2 × 3: the parent's scale applies");
+        assert_eq!(world_x(&world, loose), Some(5.0));
+    }
 
     // Unparented and untransformed: no world transform any more.
-    world.remove::<Parent>(group);
-    propagate_transforms(&mut world);
+    ecs.world_mut().remove::<Parent>(group);
+    ws.step();
+    let world = ecs.world();
     assert!(world.get::<WorldTransform>(group).is_none());
     assert_eq!(world_x(&world, leaf), Some(3.0));
 }
 
 #[test]
 fn only_changed_world_transforms_are_written() {
-    let mut world = World::new();
-    let [a, b] = [world.spawn(), world.spawn()];
-    world.insert(a, at(1.0));
-    world.insert(b, at(2.0));
-    propagate_transforms(&mut world);
+    let ecs = Ecs::new();
+    let [a, b] = {
+        let mut world = ecs.world_mut();
+        let [a, b] = [world.spawn(), world.spawn()];
+        world.insert(a, at(1.0));
+        world.insert(b, at(2.0));
+        [a, b]
+    };
+    let mut ws = propagating(&ecs, Nothing);
     let mut delta = DatabaseDelta::<(WorldTransform,)>::new();
-    world.collect(&mut delta); // the first: everything
+    ws.step();
+    ecs.world_mut().collect(&mut delta); // the first: everything
+    assert_eq!(delta.changes::<WorldTransform>().unwrap().len(), 2);
 
-    propagate_transforms(&mut world);
-    world.collect(&mut delta);
+    ws.step();
+    ecs.world_mut().collect(&mut delta);
     assert!(delta.is_empty(), "nothing moved, nothing written");
 
-    world.insert(a, at(4.0));
-    propagate_transforms(&mut world);
-    world.collect(&mut delta);
+    ecs.world_mut().insert(a, at(4.0));
+    ws.step();
+    ecs.world_mut().collect(&mut delta);
     let changes: Vec<_> = delta.changes::<WorldTransform>().unwrap().iter().map(|(e, _)| e).collect();
     assert_eq!(changes, [a]);
+    let _ = b;
 }
 
 /// Moves every root one unit along x each step.
@@ -203,7 +270,7 @@ impl Block for Slide {
 }
 
 #[test]
-fn after_writes_runs_in_the_same_step_as_the_writes() {
+fn propagate_follows_the_game_a_step_later() {
     let ecs = Ecs::new();
     let (root, child) = {
         let mut world = ecs.world_mut();
@@ -213,13 +280,13 @@ fn after_writes_runs_in_the_same_step_as_the_writes() {
         world.insert(child, at(10.0));
         (root, child)
     };
-    let parallel = EcsParallel::new(&ecs, Slide::default()).after_writes(propagate_transforms);
-    let mut ws = Workstream::build(Phased::new(Nothing, parallel, Nothing)).unwrap();
+    let mut ws = propagating(&ecs, Slide::default());
     ws.step();
     ws.step();
     let world = ecs.world();
-    assert_eq!(world_x(&world, root), Some(2.0));
-    assert_eq!(world_x(&world, child), Some(12.0), "this step's root, not last step's");
+    assert_eq!(world.get::<Transform>(root).unwrap().translation.x, 2.0);
+    assert_eq!(world_x(&world, root), Some(1.0), "propagated from the start of the step");
+    assert_eq!(world_x(&world, child), Some(11.0));
 }
 
 // ---- dynamic deltas and the registry --------------------------------------------------
@@ -245,14 +312,6 @@ fn a_dynamic_delta_spawns_fresh_instances() {
         assert_eq!(world.get::<Name>(instance[0]).map(Name::as_str), Some("ring"));
     }
     assert_eq!(children(&world, first[0]), [first[1]]);
-
-    // Entities it never made are refused when it can tell (a number past
-    // its own, a later generation).
-    let mut other = World::new();
-    let [_, _, third] = [other.spawn(), other.spawn(), other.spawn()];
-    assert!(!scene.set(third, Name::new("x")));
-    other.despawn(third);
-    assert!(!scene.set(other.spawn(), Name::new("x")), "index 2, generation 1");
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -280,9 +339,15 @@ fn registered_types_are_read_by_name() {
     assert_eq!(delta.get::<Transform>(e).unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
 
     let value = |s: &str| toml::from_str::<toml::Table>(s).unwrap().into();
-    assert_eq!(registry.set(&mut delta, e, "Spinn", value("speed = 1.0")), Err(ComponentError::Unknown("Spinn".into())));
+    assert_eq!(
+        registry.set(&mut delta, e, "Spinn", value("speed = 1.0")),
+        Err(ComponentError::Unknown("Spinn".into()))
+    );
     let invalid = registry.set(&mut delta, e, "Spin", value("sped = 1.0")).unwrap_err();
-    assert!(matches!(&invalid, ComponentError::Invalid { name, message } if name == "Spin" && message.contains("sped")), "{invalid}");
+    assert!(
+        matches!(&invalid, ComponentError::Invalid { name, message } if name == "Spin" && message.contains("sped")),
+        "{invalid}"
+    );
     assert!(matches!(registry.add::<Name>("Spin"), Err(ComponentError::NameTaken { .. })));
 
     assert!(ComponentRegistry::global().read().unwrap().contains("Transform"), "the global one has the builtins");

@@ -897,3 +897,11 @@ delta".** (Owner.) `EcsLoad` → `DatabaseLoad`, `EcsStore` →
 change with them: nothing stores them). Everywhere, docs and history
 included. Not renamed (not asked): the crate `enso-ecs`, `Ecs`,
 `EcsParallel`, `EcsWork`, and "ECS" for the world itself.
+
+**2026-12-03: scenes, ECS (owner).** `Propagate` runs as a block before
+database store (not inside it): `WorldTransform` follows `Transform` a
+step later. **All workstreams use the same entity identifiers**: one
+process-wide allocator, deltas apply under the sender's ids (no
+`EntityMap`, no `mirrored`); a world owns what it spawned (frees the id
+on despawn) and mirrors what it adopted. This replaces the receivers'
+entity maps of the earlier render-delta work. See scenes.md §4, §4b.

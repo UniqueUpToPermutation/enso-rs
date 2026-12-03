@@ -4,8 +4,8 @@
 
 use enso_ecs::{Ecs, World};
 use enso_visual::{
-    GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Param, Pose, RenderDelta, RenderSceneGlobals, RenderSet,
-    TextString, Transform,
+    GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Param, Pose, RenderDelta, RenderSceneGlobals, TextString,
+    Transform,
     enso_asset::{ContentPort, Material, Mesh, Registry, Resource, Shader, ShaderData, ShaderKind, mesh::MeshData},
     glam::{Vec3, Vec4},
     static_mesh::MeshDraw,
@@ -109,7 +109,7 @@ fn removing_a_part_keeps_the_object_and_despawning_removes_it() {
     assert_eq!(pair.queries.meshes.len(), 0);
     {
         let world = pair.render.world();
-        let here = world.mirrored::<RenderSet>(thing).unwrap();
+        let here = thing; // the same id in every world
         assert_eq!(world.get::<Pose>(here).unwrap().joints().len(), 2);
         assert_eq!(world.get::<TextString>(here).unwrap().as_str(), "hello");
     }
