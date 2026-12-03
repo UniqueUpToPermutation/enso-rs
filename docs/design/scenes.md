@@ -89,10 +89,16 @@ scene = "scenes/tree.scene.toml"
 
 ## 2. The asset (S2, S3, Proposal)
 
-- `Scene` (front end: entity names, so code can find "cube" in an
-  instance) and `SceneData` (the database as a `DatabaseDelta<SceneSet>`:
-  entities numbered in file order, the first delta of a world holding
-  them).
+- `Scene` (front end: entity names and parents, so code can find
+  "cube"); its data is a `DynamicDelta` (entities numbered in file
+  order, components of any registered type).
+- **Built:** `Scene`, `SceneImporter`, `Prefab`, `Instantiate`,
+  `SceneBridge`, `SceneBackend` are in enso-ecs (enso-asset can't depend
+  on it; the data is an ECS type). Components are read at **load**, not
+  build: the build's program (enso-content-builder) doesn't know a
+  project's components. A `Resource<T>` field reads from a path through
+  the loading thread's current `LoadContext` (`LoadContext::enter`), so
+  a scene's assets load with it, and its data holds them.
 - Content's `Load<SceneImporter>` mails `Loaded<Scene>` (tag
   `Scene::LOADED`); the sim workstream has a `SceneBridge` block (its
   `GpuBridge`) that stores each scene's delta as a `SceneBackend` in the
@@ -106,6 +112,16 @@ scene = "scenes/tree.scene.toml"
   remapped, and the root gets `Prefab { scene: Resource<Scene> }` (S5).
   A scene not loaded yet: the instance waits (staged until its backend
   is there) (or fails: **Open**).
+- **Built:** the instance is an entity of its own (the placeholder
+  `instantiate` returns, made in its own stage after spawns and before
+  writes, so the same step can give it a `Transform`), with the
+  `Prefab`; the scene's roots become its children. **Any** new `Prefab`
+  does this (a store, `Instantiate`, a nested `[entity.Prefab]` in a
+  file): the world marks the entity, and database store expands marked
+  entities at the end of every step whose scene data is there (waiting
+  otherwise; a failed scene leaves the instance empty). Nesting stops
+  at `MAX_SCENE_DEPTH` (32), so a scene that holds itself ends.
+  Despawning the instance takes its entities.
 - Nested `Instance` components in a file are expanded the same way.
 
 ## 4. The hierarchy (S6, Proposal)
@@ -192,9 +208,9 @@ scene's first frame never shows half its assets).
    queue beside its inbox); without content, `ContentPort::direct_in`.
    Importers match a name suffix (`material.toml`); the content browser
    too (`ContentSchema::kind_for_file`).
-3. **Scenes**: `Scene` asset + `SceneImporter`; content serves them;
-   the sim's `SceneBridge` (backends) and `Out<Instantiate>` (database
-   store); `Prefab`.
+3. **Scenes** (done): `Scene` asset + `SceneImporter`; content serves
+   them; the sim's `SceneBridge` (backends, in `SimParallel`) and
+   `Out<Instantiate>` (database store); `Prefab`.
 4. **The sim**: game blocks (S8), `scene = ...` (S7), `fixed_dt`; the
    renderer draws `WorldTransform` (S11).
 5. **enso-examples** (render-blocks.md step 5): the six scenes as

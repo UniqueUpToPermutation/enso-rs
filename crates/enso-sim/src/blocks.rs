@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, SHOULD_LOOP, Waited, Workstream};
-use enso_ecs::{Ecs, Query, Store};
+use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream};
+use enso_ecs::{Ecs, EcsParallel, Query, SceneBridge, Store};
 use enso_visual::{
     MaterialValues, RenderDelta, RenderSceneGlobals,
     runtime::{DRAWN, FRAME_DELTA},
@@ -20,7 +20,8 @@ pub fn workstream(settings: &SimSettings) -> Result<Workstream, enso_block::Buil
 
 /// The sim workstream on `ecs` (the sim's world, holding the scene):
 /// [`SimBegin`] waits for a delta and times the step; in Parallel, database load,
-/// [`SimWork`] (the clock, for now) and database store, which makes this step's
+/// [`SimParallel`] ([`SimWork`], the clock, and [`SceneBridge`], the
+/// loaded scenes) and database store, which makes this step's
 /// [`RenderDelta`]; [`Publish`] mails it to the renderer and keeps the
 /// workstream looping.
 ///
@@ -49,7 +50,30 @@ pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, 
             }
         }
     }
-    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), SimWork::default(), Publish::new(settings)))
+    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), SimParallel::default(), Publish::new(settings)))
+}
+
+/// The sim workstream's root.
+pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
+
+/// The Parallel phase's blocks: [`SimWork`] (the clock) and
+/// [`SceneBridge`] (keeps the scenes content loads, so instances can be
+/// made of them). The game's blocks join them here.
+#[derive(Default)]
+pub struct SimParallel {
+    pub work: Child<SimWork>,
+    pub scenes: Child<SceneBridge>,
+}
+
+impl Ports for SimParallel {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+}
+
+impl Block for SimParallel {
+    fn register(&mut self, r: &mut Registrar) {
+        self.work = r.child("work", SimWork::default());
+        self.scenes = r.child("scenes", SceneBridge::default());
+    }
 }
 
 /// The Begin phase: decides when a step starts and provides what it needs.
@@ -136,9 +160,8 @@ impl Block for SimBegin {
     }
 }
 
-/// The Parallel phase: for now, the clock: the scene's time
-/// ([`RenderSceneGlobals::time`]) is the step's. Game blocks will join it (its
-/// own type, so `engine.parallel::<SimWork>(id)` keeps working).
+/// The clock, in the Parallel phase ([`SimParallel`]): the scene's time
+/// ([`RenderSceneGlobals::time`]) is the step's.
 #[derive(Ports, Default)]
 pub struct SimWork {
     #[input(requests = SIM_STEP)]

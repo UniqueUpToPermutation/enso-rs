@@ -190,16 +190,16 @@ impl Importer for SceneImporter {
                 }
                 for (component, value) in &item.components {
                     registry.set(&mut delta, id, component, value.clone()).map_err(|err| {
-                        let who = item.name.as_ref().map_or(format!("entity {}", entity + 1), |n| format!("entity `{n}`"));
+                        let who =
+                            item.name.as_ref().map_or(format!("entity {}", entity + 1), |n| format!("entity `{n}`"));
                         invalid(format!("{who}: {err}"))
                     })?;
                 }
             }
             Ok::<_, ContentError>(())
         })?;
-        let front = Scene {
-            entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect(),
-        };
+        let front =
+            Scene { entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect() };
         Ok((front, delta))
     }
 }

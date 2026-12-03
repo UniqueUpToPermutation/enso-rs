@@ -26,8 +26,8 @@ impl Importers {
     }
 
     /// enso's importers: textures (`png`, `jpg`, `jpeg`), fonts (`ttf`,
-    /// `otf`), shaders (`wgsl`), materials (`material.toml`) and meshes
-    /// (`mesh.toml`).
+    /// `otf`), shaders (`wgsl`), materials (`material.toml`), meshes
+    /// (`mesh.toml`) and scenes (`scene.toml`).
     pub fn builtin() -> Self {
         let mut importers = Self::new();
         importers.add::<enso_asset::import::TextureImporter>();
@@ -35,6 +35,7 @@ impl Importers {
         importers.add::<enso_asset::import::ShaderImporter>();
         importers.add::<enso_asset::import::MaterialImporter>();
         importers.add::<enso_asset::import::MeshImporter>();
+        importers.add::<enso_ecs::SceneImporter>();
         importers
     }
 

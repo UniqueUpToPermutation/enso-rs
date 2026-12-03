@@ -182,7 +182,8 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 │                      draws; End: Repeat
 ├── enso:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
 │                      provides SIM_STEP { index, dt, time }; Parallel: database load, SimWork
-│                      (the clock), database store (makes the delta);
+│                      (the clock), SceneBridge (scenes), database store (makes the delta,
+│                      expands new prefabs);
 │                      End: Publish mails the delta (FRAME_DELTA), Repeat
 ├── enso:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase
 └── sound card thread  steps the audio workstream (not a runtime thread)

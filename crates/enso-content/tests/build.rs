@@ -374,3 +374,43 @@ fn materials_and_meshes_build_from_files_and_load_what_they_name() {
     assert_eq!(shaders_loaded.drain().map(|l| l.path.to_string()).collect::<Vec<_>>(), ["shaders/lit.wgsl"]);
     assert_eq!(crate_mesh.get().unwrap().indices, 36);
 }
+
+#[test]
+fn scenes_build_and_load_the_scenes_they_nest() {
+    use enso_ecs::{Name, Prefab, Scene};
+
+    let root = scratch("scenes");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("scenes/tree.scene.toml"), "[[entity]]\nname = \"trunk\"\n");
+    write(
+        &content.join("scenes/main.scene.toml"),
+        "[[entity]]\nname = \"ground\"\n[entity.Transform]\ntranslation = [0.0, -1.0, 0.0]\n\
+         [[entity]]\nname = \"tree\"\nparent = \"ground\"\n[entity.Prefab]\nscene = \"scenes/tree.scene.toml\"\n",
+    );
+    write(&content.join("scenes/broken.scene.toml"), "[[entity]]\nparent = \"nobody\"\n");
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["scenes/main.scene.toml", "scenes/tree.scene.toml"]);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let scenes = ContentPort::<Scene>::from_engine(&engine).expect("a scene loader");
+    let loaded = engine.listen_tag(Scene::LOADED, Delivery::Queue(8)).unwrap();
+
+    let main = registry.load(&scenes, "scenes/main.scene.toml");
+    engine.step_all();
+    engine.step_all(); // the nested scene, requested while main loaded, may wait a step
+    assert_eq!(main.get().unwrap().find("tree"), Some(1));
+    let messages: Vec<_> = loaded.drain().collect();
+    let paths: Vec<&str> = messages.iter().map(|l| &*l.path).collect();
+    assert_eq!(paths, ["scenes/main.scene.toml", "scenes/tree.scene.toml"]);
+    let data = &messages[0].result.as_ref().unwrap().data;
+    let tree = data.entities().nth(1).unwrap();
+    assert_eq!(data.get::<Name>(tree), Some(&Name::new("tree")));
+    let nested = &data.get::<Prefab>(tree).unwrap().scene;
+    assert_eq!(nested.path(), "scenes/tree.scene.toml");
+    assert!(nested.is_loaded(), "held by the scene's data");
+}

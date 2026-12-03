@@ -17,7 +17,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `Asset` is an `enso_asset::Asset` front end, `enso_asset::Texture` or
   `Font`, and its data, `TextureData` or `FontData`),
   `ContentError`, `Importers` (`builtin()` = texture, font, shader,
-  material, mesh; `add::<I>()`). `AnyImporter::handles(file_name)`
+  material, mesh, scene (`enso_ecs::SceneImporter`: content depends on
+  enso-ecs for it); `add::<I>()`). `AnyImporter::handles(file_name)`
   matches a **name suffix** (`enso_asset::import::handles`), so an
   extension may have several parts (`material.toml`). An
   `Importer` gets its four blocks for free through `AnyImporter` (the

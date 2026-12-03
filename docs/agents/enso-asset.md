@@ -81,7 +81,12 @@ depend on this crate and find each other by its tags.
   `load::<T>(path)` → `Resource<T>` (checks the path; an error if no
   port loads `T`); clones share the ports; `Default` = global registry,
   no ports). The port is cloned out before loading: a direct port runs
-  its importer inside, which may load again.
+  its importer inside, which may load again. `enter(f)` makes it the
+  thread's current context while `f` runs (a thread-local, restored on
+  the way out, nesting), `current()` reads it: **`Resource<T>`
+  implements serde** (`Serialize`: its path; `Deserialize`: a path,
+  loaded through `current()`, an error without one), so components with
+  asset fields read from scene files.
   - `material.rs`: `MaterialImporter` (`material.toml` → `material`,
   config `materials.toml`, no params): the file is checked (fields,
   paths, defaults: a number or 2–4 numbers → `ParamValue`) and kept as

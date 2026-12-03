@@ -13,6 +13,9 @@ license.workspace = true
 enso-block.workspace = true
 # Front ends, Resource<T>, the registry, and the load/release messages.
 enso-asset.workspace = true
+# Scenes are a kind of content (SceneImporter): their data is an ECS
+# DynamicDelta, so the importer lives in enso-ecs, which content serves.
+enso-ecs.workspace = true
 enso-engine.workspace = true
 # The parameter schema (`--describe`) is a protocol type.
 enso-protocol.workspace = true

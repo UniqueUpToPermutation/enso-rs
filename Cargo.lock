@@ -1342,6 +1342,7 @@ dependencies = [
  "enso-asset",
  "enso-block",
  "enso-core",
+ "enso-ecs",
  "enso-engine",
  "enso-protocol",
  "enso-vscode",

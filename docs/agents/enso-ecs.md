@@ -75,6 +75,20 @@ blocks, port marks, order edges and `MergeMode::Drain`
   idempotent for the same type, `NameTaken` for another;
   `global()` = `LazyLock<RwLock<_>>` with the builtins (`Transform`)),
   `ComponentError { Unknown, Invalid { name, message }, NameTaken }`.
+- `scene.rs` (scenes.md §1–3): `Scene` (front end: `entities:
+  Vec<SceneEntity { name, parent }>`, `find(name)`; `Asset` with data
+  `DynamicDelta`, tags `enso_ecs::scene::*`), `SceneImporter`
+  (`scene.toml` → `scene`, config `scenes.toml`; `read` checks the shape:
+  only `[[entity]]`, names unique, `parent` by name, components are
+  tables, no cycles; compiled = the table re-serialised; `load` spawns
+  one delta entity per file entity, sets `Name`, `Parent`, then each
+  component through `ComponentRegistry::global()` inside
+  `cx.enter(..)`; errors name the entity), `Prefab { scene }`
+  (registered builtin), `Unexpanded { depth }` (crate-private marker),
+  `MAX_SCENE_DEPTH` = 32, `SceneBackend { Loaded(Arc<DynamicDelta>),
+  Failed(Arc<str>) }` (asset section, by the scene's key), `SceneBridge`
+  (Parallel block: inboxes requesting `Scene::LOADED`/`RELEASE`, output
+  `AssetStore<SceneBackend>`).
 - `world.rs`: `World` (spawn, despawn (removes from every storage), `get_mut` (direct changes),
   insert/remove/get, `storage::<T>()`, `entities()`, `dropped()`). **Change
   tracking**: `watch::<S>()` adds a `Watch` (per type of the set, a log of
@@ -93,7 +107,13 @@ blocks, port marks, order edges and `MergeMode::Drain`
   the new parent's `Children`, made on first child); `remove` of a
   `Parent` unlinks; `insert`/`remove` of `Children` are refused;
   `despawn` despawns the `Children` first (recursively), then unlinks
-  from its parent. `Children` changes are touched, so watches see them.
+  from its parent. `Children` changes are touched, so watches see them. **Prefabs**: `insert` of a `Prefab` whose scene differs from the
+  entity's old one adds `Unexpanded { depth: 0 }`; `remove` of it drops
+  the marker. `expand_prefabs()` loops until nothing changes: for each
+  marked entity, its scene's `SceneBackend` (missing: keep waiting;
+  failed, or no `Prefab`: unmark), `data.spawn_into(self)`, roots
+  (entities without a `Parent`) parented to the entity, nested markers
+  get `depth + 1`; nothing past `MAX_SCENE_DEPTH`.
 - `delta.rs`: `ComponentSet` (tuples of 1–12 `Component + Clone`; `Columns`
   = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...,
   `Logs` = a watch's entity and asset-key logs),
@@ -112,16 +132,22 @@ blocks, port marks, order edges and `MergeMode::Drain`
   with `refresh_from(&ecs)` outside a workstream; capacity kept), `QueryView` (`query.view()` borrows the world: `iter()`, `get()`).
   `Marked for Query<Q>` carries `QueryInfo { port: PortType, refresh }`.
 - `store.rs`: `Store<T>` (`set`, `remove`), `Spawn` (`spawn()` → a
-  placeholder), `Despawn`; `Merge` supporting only `Single`/`Drain` (copy
+  placeholder), `Despawn`, `Instantiate` (`instantiate(&scene, parent)`
+  → placeholder; stage `Instantiate`, between Spawn and Write: every
+  instance's entity first (one may parent another), then `Prefab` and
+  `Parent`); `Merge` supporting only `Single`/`Drain` (copy
   is a no-op: never used). `Marked` carries `StoreInfo { port, stage,
-  apply }`; stages Spawn < Write < Despawn. `Resolve` maps this step's
+  apply }`; stages Spawn < Instantiate < Write < Despawn. `Resolve` maps this step's
   placeholders to real entities.
 - `blocks.rs`: `DatabaseLoad`, `DatabaseStore` (late blocks, scope Tree, filtering
   pins by `Unlinked::phase`), `EcsParallel<W>` (children `main`, `database store`,
   `database load`, in that registration order; `r.order(load, store)`;
 ),
   `phased(ecs, begin, work, end)` = `Phased<B, EcsParallel<W>, E>`.
-- Tests: `tests/ecs.rs`, `tests/assets.rs`, `tests/hierarchy.rs`.
+- Tests: `tests/ecs.rs`, `tests/assets.rs`, `tests/hierarchy.rs`,
+  `tests/scenes.rs`; allocator reuse and `adopt` in `entity.rs`'s unit
+  tests (on a private `Allocator`: tests running alongside share the
+  global one, so integration tests can't count on an index coming back).
 
 ## How a step goes
 
@@ -142,7 +168,8 @@ blocks, port marks, order edges and `MergeMode::Drain`
    stage: spawns (placeholder → entity), writes (`insert` / `remove`; for
    a placeholder not spawned this step, or a dead entity: dropped and
    counted), despawns (last, so a despawned entity's writes vanish with
-   it; not counted). Then it `collect`s each
+   it; not counted). Then `world.expand_prefabs()` (new `Prefab`s whose
+   scene is here), then it `collect`s each
    `DatabaseDelta<S>` output.
 5. **End**: may take the delta (`#[input(take)] In<DatabaseDelta<S>>`) and mail
    it; `Io::replace` hands database store an emptied one to fill next.

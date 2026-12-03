@@ -9,9 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enso_block::{Block, Delivery, Engine, In, Interrupter, Io, MailReceiver, Phased, Ports, Repeat, Workstream};
-use enso_ecs::{EcsParallel, Entity, Query};
-use enso_sim::{Publish, SimBegin, SimSettings, SimWork};
+use enso_block::{Block, Delivery, Engine, In, Interrupter, Io, MailReceiver, Ports, Repeat, Workstream};
+use enso_ecs::{Entity, Query};
+use enso_sim::{SimParallel, SimRoot, SimSettings};
 use enso_visual::{
     MaterialValues, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{ContentPort, Material, Mesh, Registry, Shader, ShaderData, ShaderKind, mesh::MeshData},
@@ -83,7 +83,7 @@ fn nothing_more(receiver: &MailReceiver<RenderDelta>) {
 fn sim(settings: &SimSettings) -> (Running, MailReceiver<RenderDelta>, enso_block::MailSender<RenderDelta>) {
     let mut engine = Engine::new();
     let id = engine.add("sim", enso_sim::workstream(settings).unwrap());
-    let end = engine.root::<Phased<SimBegin, EcsParallel<SimWork>, Publish>>(id).unwrap().end;
+    let end = engine.root::<SimRoot>(id).unwrap().end;
     let out = engine.get(end).unwrap().render_delta;
     let deltas = engine.listen(out, Delivery::Queue(16)).unwrap();
     let drawn = engine.sender_tag(DRAWN).unwrap();
@@ -205,8 +205,11 @@ fn sim_and_renderer_step_each_other() {
     let draw = Draw { globals: In::default(), times: times.clone(), frames: frames.clone() };
     let root = enso_ecs::phased(&scene, AwaitDeltas::default(), draw, Repeat::default());
     let render = engine.add("render", Workstream::build(root).unwrap());
-    assert!(engine.unresolved_tags().is_empty(), "{:?}", engine.unresolved_tags());
-    assert!(engine.parallel::<SimWork>(sim).is_ok());
+    // No content here: only the scene bridge's mail from it goes unmatched.
+    let unresolved = engine.unresolved_tags();
+    assert!(unresolved.iter().all(|u| u.path.starts_with("sim/parallel/main/scenes/")), "{unresolved:?}");
+    let parallel = engine.parallel::<SimParallel>(sim).unwrap();
+    assert!(engine.get(parallel.work).is_ok() && engine.get(parallel.scenes).is_ok());
 
     let render = Running::start(engine.take(render).unwrap());
     let sim = Running::start(engine.take(sim).unwrap());

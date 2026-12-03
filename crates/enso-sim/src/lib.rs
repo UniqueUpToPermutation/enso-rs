@@ -11,7 +11,8 @@
 //!         measure dt ── SIM_STEP                                   (joins every delta,
 //!         the emptied delta (None: none yet) ── EMPTY_RENDER_DELTA keeps the newest,
 //!  Parallel   database load: the queries                                     returns the one before)
-//!         SimWork: the clock (the scene's time)                    Parallel: database load applies them
+//!         SimParallel: SimWork, the clock (the scene's time),      Parallel: database load applies them
+//!         and SceneBridge, the scenes content loaded
 //!         Database store: the step's writes; what changed in                   ▲
 //!         the scene (RenderSet), as a RenderDelta                         │
 //!  End    Publish: take it (giving database store the emptied                  │
@@ -46,7 +47,7 @@
 mod blocks;
 mod module;
 
-pub use blocks::{Publish, SimBegin, SimWork, workstream, workstream_with};
+pub use blocks::{Publish, SimBegin, SimParallel, SimRoot, SimWork, workstream, workstream_with};
 pub use module::{SimModule, SimSettings};
 
 use enso_block::Tag;

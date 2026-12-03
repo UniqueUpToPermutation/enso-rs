@@ -19,7 +19,10 @@ colour, and material values) and every later one only the time.
   from Begin for End to hand database store.
 - `blocks.rs`: `workstream(&SimSettings)` (a new ECS) /
   `workstream_with(&settings, &ecs)` = `enso_ecs::phased(ecs, SimBegin,
-  SimWork, Publish)`; makes the scene entity (`RenderSceneGlobals` with the
+  SimParallel, Publish)` (`SimRoot`); `SimParallel` is a container with
+  children `work` (`SimWork`) and `scenes` (`enso_ecs::SceneBridge`:
+  `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
+  section; its tags go unmatched without content, a warning). Makes the scene entity (`RenderSceneGlobals` with the
   settings' clear colour, `MaterialValues`) if the ECS has none, else sets
   its clear colour. The three blocks.
 - `module.rs`: `SimSettings` (`deltas`, serde alias `worlds` for old
@@ -55,7 +58,8 @@ n − 1 steps ahead of the renderer.
      can't work. (The render module used to send a first delta of its
      own, which came back too and had to be dropped here; since
      2026-12-02 its first step simply doesn't wait.)
-2. **Parallel:** database load (queries); **`SimWork`**, the clock: reads
+2. **Parallel:** database load (queries); `SceneBridge` (scene
+   backends); **`SimWork`**, the clock: reads
    `SIM_STEP` and `Query<(RenderSceneGlobals,)>` (`globals`), stores
    `RenderSceneGlobals` with the step's time (output `globals` too: field
    `set_globals`, labelled like the input it updates); database store applies it, then collects what changed in
@@ -88,7 +92,8 @@ n − 1 steps ahead of the renderer.
 - **A returned delta is refilled the step after it comes back:** database
   store fills the delta Publish handed it the step before. Only the
   buffer waits; each step's changes go out in that step.
-- **Game blocks go in Parallel, next to `SimWork`:** anything they give a
+- **Game blocks go in Parallel, next to `SimWork`** (children of
+  `SimParallel`, scenes.md step 4): anything they give a
   `RenderSet` component (with stores) reaches the renderer by itself.
 - enso-engine can't host this module (enso-visual depends on it, and the
   sim needs `RenderSet`), hence the crate.

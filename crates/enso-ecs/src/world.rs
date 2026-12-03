@@ -9,9 +9,9 @@ use enso_asset::AssetKey;
 
 use crate::{
     AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend, SparseSet,
-    scene::{MAX_SCENE_DEPTH, Unexpanded},
     delta::Logs,
     entity::{Adopted, Entities},
+    scene::{MAX_SCENE_DEPTH, Unexpanded},
     storage::AnyStorage,
 };
 

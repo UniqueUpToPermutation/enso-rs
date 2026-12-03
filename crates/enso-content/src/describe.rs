@@ -13,6 +13,7 @@ use enso_asset::{
 /// Nothing to set: the file says everything.
 impl ImporterProperties for MaterialImporter {}
 impl ImporterProperties for MeshImporter {}
+impl ImporterProperties for enso_ecs::SceneImporter {}
 
 use crate::Importers;
 
@@ -179,7 +180,7 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh"]);
+        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh", "scene"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);

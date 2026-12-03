@@ -55,7 +55,9 @@ fn a_scene_file_is_checked_when_it_builds() {
     assert!(err("title = \"x\"").contains("`title`"));
     assert!(err("[[entity]]\nname = \"a\"\n[[entity]]\nname = \"a\"").contains("taken"));
     assert!(err("[[entity]]\nparent = \"nobody\"").contains("`nobody`"));
-    assert!(err("[[entity]]\nname = \"a\"\nparent = \"b\"\n[[entity]]\nname = \"b\"\nparent = \"a\"").contains("ancestor"));
+    assert!(
+        err("[[entity]]\nname = \"a\"\nparent = \"b\"\n[[entity]]\nname = \"b\"\nparent = \"a\"").contains("ancestor")
+    );
     assert!(err("[[entity]]\nname = \"a\"\nTransform = 1").contains("[entity.Transform]"));
 }
 
@@ -103,7 +105,9 @@ fn ring_and_box() -> DynamicDelta {
 }
 
 fn named(world: &World, name: &str) -> Vec<Entity> {
-    world.storage::<Name>().map_or(Vec::new(), |s| s.iter().filter(|(_, n)| n.as_str() == name).map(|(e, _)| e).collect())
+    world
+        .storage::<Name>()
+        .map_or(Vec::new(), |s| s.iter().filter(|(_, n)| n.as_str() == name).map(|(e, _)| e).collect())
 }
 
 /// Instantiates `scene` once, placed at x = 5 the same step.
@@ -186,7 +190,8 @@ fn scenes_nest_and_a_scene_in_itself_stops() {
     assert_eq!(world.get::<Parent>(holder), Some(&Parent::new(e)), "the inner scene under the outer's entity");
 
     // A scene holding itself: placeholder data first, then the real one.
-    let looping = registry.insert(&ContentPort::made_in_code(|_| {}), "gen:loop", Scene::default(), DynamicDelta::new());
+    let looping =
+        registry.insert(&ContentPort::made_in_code(|_| {}), "gen:loop", Scene::default(), DynamicDelta::new());
     let mut data = DynamicDelta::new();
     let me = data.spawn();
     data.set(me, Prefab::new(looping.clone()));
@@ -203,7 +208,8 @@ fn the_scene_bridge_keeps_loaded_scenes_until_released() {
     let registry = Registry::new();
     let ecs = Ecs::new();
     let mut engine = Engine::new();
-    let id = engine.add("sim", Workstream::build(enso_ecs::phased(&ecs, Nothing, SceneBridge::default(), Nothing)).unwrap());
+    let id =
+        engine.add("sim", Workstream::build(enso_ecs::phased(&ecs, Nothing, SceneBridge::default(), Nothing)).unwrap());
     // The bridge asks for content's mail (requests the tags): send to its inboxes.
     let bridge = engine.parallel::<SceneBridge>(id).unwrap();
     let (loaded, released) = (bridge.loaded, bridge.released);
