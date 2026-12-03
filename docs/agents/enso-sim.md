@@ -74,8 +74,8 @@ n − 1 steps ahead of the renderer.
 ## Gotchas
 
 - **Deltas are never skipped or duplicated:** each holds changes no other
-  has. The render inbox holds `DELTA_CAPACITY` (64) and a full inbox
-  drops the oldest, hence the upper bound on `deltas`.
+  has. The render inbox never drops one (mailboxes are lossless), so
+  `deltas` has no upper bound.
 - **No renderer, no progress:** without the `render` module nothing
   returns deltas, so after n steps the sim parks until shutdown (the
   build warns that `FRAME_DELTA` has no receiver). Fine for now; a

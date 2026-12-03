@@ -338,7 +338,12 @@ pub(crate) fn compile(
                     .and_then(|p| p.ports.get(i as usize)?.as_ref())
                     .filter(|old| old.kind == InterfaceKind::Inbox && old.type_id == port.type_id)
                     .and_then(|old| old.mailbox.clone());
-                mailbox[i as usize] = Some(reused.unwrap_or_else(|| (fns.make_mailbox)(port.delivery)));
+                let mailbox_here = reused.unwrap_or_else(|| (fns.make_mailbox)(port.delivery, realtime));
+                if realtime {
+                    // The real-time thread reads it: never grow it there.
+                    (fns.make_fixed)(&*mailbox_here);
+                }
+                mailbox[i as usize] = Some(mailbox_here);
                 inboxes.push(i);
             }
             InterfaceKind::Outbox if realtime && fns.drops => {

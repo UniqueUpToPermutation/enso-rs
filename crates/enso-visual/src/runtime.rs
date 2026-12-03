@@ -55,8 +55,8 @@
 //!   frame once warm, but for components owning memory): Begin keeps the
 //!   newest delta it received (emptied) and mails the one it held before
 //!   back to whoever provides [`DRAWN`]. Holding one keeps the sim's
-//!   pacing: with n deltas, it runs at most n − 1 frames ahead. At most
-//!   [`DELTA_CAPACITY`] may be on their way at once.
+//!   pacing: with n deltas, it runs at most n − 1 frames ahead. The inbox
+//!   never drops one (mailboxes are lossless), however many are on their way.
 //! - **Not redrawn on its own:** a resize (or an uncovered window) shows
 //!   the last frame until the next delta comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
@@ -87,10 +87,9 @@ pub const FRAME_DELTA: Tag<RenderDelta> = Tag::named("enso_visual::render::frame
 /// refill.
 pub const DRAWN: Tag<RenderDelta> = Tag::named("enso_visual::render::drawn");
 
-/// How many deltas the render inbox holds. A full inbox drops its oldest
-/// message, and a dropped delta loses its changes, so a sender must never
-/// have more than this many on their way (the sim's `deltas` is checked
-/// against it).
+/// The render inbox's capacity. It never drops a delta (a dropped delta
+/// would lose its changes): the render workstream isn't real-time, so its
+/// mailboxes grow as needed and this is only their size if one were fixed.
 pub const DELTA_CAPACITY: usize = 64;
 
 /// Make the `render` module available to `config/engine.toml`.
