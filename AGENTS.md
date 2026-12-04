@@ -133,10 +133,10 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/render-delta.md](docs/design/render-delta.md): **render frame deltas**: the sim sends
   only what changed; the render workstream keeps the scene in its ECS and its blocks query it
   (first slice built; resources in deltas and a retained GPU side still to come)
-- [design/render-blocks.md](docs/design/render-blocks.md): **the renderer as blocks** (draft):
+- [design/render-blocks.md](docs/design/render-blocks.md): **the renderer as blocks** (built):
   pass blocks recording render bundles, `Compose`, `GpuUploader`, every kind an asset, examples per block,
   engine examples in `enso-examples`
-- [design/assets.md](docs/design/assets.md): **assets by path** (draft): front-end structs in
+- [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in
   counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuUploader`
 - [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): database load/store blocks built last,
   query and store pins, sparse sets

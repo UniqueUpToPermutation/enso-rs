@@ -21,7 +21,8 @@ world.insert(scene, RenderSceneGlobals { time, clear_color })  // one entity (th
 world.insert(e, Camera { eye, target, ..Default::default() })  // the first entity's with one
 world.insert(e, Sky::new(sky_material))                        // likewise
 world.insert(e, MeshDraw::new(cube.clone(), material.clone()).with_color(c))
-world.insert(e, transform)                       // own component; none = identity
+world.insert(e, transform)                       // local; the sim's PropagateTransforms makes the
+                                                 // WorldTransform drawn by (none: identity)
 world.insert(e, SkinnedDraw::new(mesh, skeleton, material)); world.insert(e, Pose::new(joints))
 world.insert(e, TextDraw::new(font, material).with_size(0.5)); world.insert(e, TextString::new("C#"))
 world.insert(e, SpriteDraw::new(material).with_billboard(Billboard::Upright))

@@ -994,3 +994,8 @@ which would read as the `SIM_CLOCK` tag it consumes); `scenes`
 (`DefaultScene`, unchanged); `propagate` (`Propagate`) → `propagate
 transforms` (`PropagateTransforms`, owner's name). `SimParallel`'s
 fields follow the labels.
+
+**2026-12-03: render-blocks done (step 6, docs).** The three agent pages
+checked against the code; render-blocks.md and assets.md marked built
+(their proposals kept as written, *Built so far* recording where the
+build differs: the GPU from `Target`'s `CONTEXT`, not a `GPU` tag).

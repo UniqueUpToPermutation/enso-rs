@@ -1,6 +1,7 @@
 # Design: assets by path
 
-**Status:** draft (2026-12-03). The owner's decisions are under
+**Status:** built (2026-12-03): steps 1–3 here, step 4 as
+[render-blocks.md](render-blocks.md). The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Replaces R5 of [render-delta.md](render-delta.md)
 (resources described on an entity) and builds on [ecs.md](ecs.md).
@@ -93,6 +94,11 @@ speaks paths (`LoadRequest { path }`).
   §4's `enso_content::port` and the old `runtime::find` are gone. Load
   requests can't be lost: mailboxes are lossless (decisions.md,
   2026-12-03).
+- **Step 4 (2026-12-03): the renderer's side**, grown into
+  [render-blocks.md](render-blocks.md): `GpuUploader` and a backend per
+  kind, draw components holding `Resource`s, every kind an asset (meshes,
+  shaders and materials too, not only textures and fonts), no IDs or
+  `create_*` left. Its docs pass (step 5 here) is render-blocks' step 6.
 
 ## 1. The shape
 

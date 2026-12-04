@@ -1,6 +1,8 @@
 # Design: the renderer as blocks
 
-**Status:** draft (2026-12-03). The owner's decisions are under
+**Status:** built (2026-12-03): every step of §7. *Built so far* says
+where the build differs from the proposals below, which are kept as
+written. The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Continues [assets.md](assets.md) (its step 4,
 the renderer's side, becomes this document) and replaces the
@@ -77,12 +79,19 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   in the sim; `cargo run -p enso-examples --example <name>`. Golden-tested
   headless: the project's content and sim modules, a render workstream
   drawing offscreen, stepped by hand on one thread at `fixed_dt` 1/60.
-  Their images match the old ones but for moving things, a step behind
-  (`PropagateTransforms`; new golden images, for the owner to review). On the way:
+  Their images match the old ones (within the tolerance; `sprites` is
+  0.1% off, overlapping translucent dots drawn in another order), once
+  `PropagateTransforms` lost its step of lag (new golden images, for the
+  owner to review). On the way:
   `Camera` and `Sky` became components, draw components read from scene
   files, `SkeletonImporter`, `World::place_new`. Not ported: `notes`'
   live MIDI input, and shader hot reload in the window. enso-visual's six
   scene examples are gone.
+- **Step 6 (2026-12-03): docs.** enso-visual.md, enso-asset.md and
+  enso-content.md checked against the code (paths, types, the
+  `GpuUploader` rename); AGENTS.md's rules already describe the blocks
+  (the `Renderer`-trait and private-subrenderer rules went in step 3);
+  this document and assets.md marked built; decisions.
 
 ## 1. The render workstream (Proposal)
 
@@ -117,7 +126,8 @@ render  (phased, with an ECS)
   texture (headless, for golden images: enso-visual's examples and the
   engine examples alike).
 - **The GPU** (device, queue) comes by mail (`OpenGpu`, tag `GPU`) to
-  whoever needs it: `GpuUploader`, the passes, `Compose`.
+  whoever needs it: `GpuUploader`, the passes, `Compose`. *(As built:
+  from `Target`'s `CONTEXT` output instead; see Built so far, step 3.)*
 
 ## 2. Backends (Proposal)
 
@@ -227,3 +237,4 @@ In enso-asset, beside `Texture` and `Font`:
 5. **enso-examples** (V3): the six scenes on the engine, golden.
 6. Docs: enso-visual.md, enso-asset.md, enso-content.md, AGENTS.md (the
    `Renderer`-trait and private-subrenderer rules rewritten), decisions.
+   *(All six done, 2026-12-03.)*
