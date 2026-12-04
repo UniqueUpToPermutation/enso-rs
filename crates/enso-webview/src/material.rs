@@ -407,10 +407,17 @@ impl MaterialInspector {
         legend(ui);
         ui.separator();
 
-        let Some(graph) = self.graph().cloned() else {
+        let Some(mut graph) = self.graph().cloned() else {
             ui.weak("Nothing to draw: the file didn't parse (see Errors).");
             return;
         };
+        // A body's places are in the file's `[layout]` too, under its
+        // node's id (`light/diffuse`).
+        if let Some(prefix) = self.layout_prefix().filter(|p| !p.is_empty())
+            && let Some(root) = self.inspection.as_ref().and_then(|i| i.graph.as_ref())
+        {
+            graph.layout = layout_under(&root.layout, &prefix);
+        }
         let marked = if self.mode == Mode::Authored && self.crumbs.is_empty() { self.marked.clone() } else { None };
         // The view keeps its own nodes (where they were dragged): give it
         // the graph only when it changed.
@@ -452,14 +459,15 @@ impl MaterialInspector {
         }
     }
 
-    /// Save where the nodes are into the file's `[layout]`: only the file's
-    /// own graph (not a compiled stage, a function's or a body inside it).
+    /// Save where the nodes are into the file's `[layout]`: the file's own
+    /// graph's, or a body's in it under its prefix ([`Self::layout_prefix`]);
+    /// not a compiled stage's or a called function's.
     fn save_layout(&mut self, layout: &[(String, [f32; 2])]) {
-        if self.mode != Mode::Authored || !self.crumbs.is_empty() {
-            return;
-        }
+        let Some(prefix) = self.layout_prefix() else { return };
         let Some(before) = self.text.clone() else { return };
-        match with_layout(&before, layout) {
+        let layout: Vec<(String, [f32; 2])> =
+            layout.iter().map(|(name, at)| (format!("{prefix}{name}"), *at)).collect();
+        match with_layout(&before, &layout) {
             Ok(after) if after != before => {
                 self.text = Some(after.clone());
                 self.post(&MaterialRequest::Edit { before, after });
@@ -467,6 +475,24 @@ impl MaterialInspector {
             Ok(_) => {}
             Err(err) => self.error = Some(format!("couldn't save where the nodes are: {err}")),
         }
+    }
+
+    /// What the names of the graph shown's places start with in the file's
+    /// `[layout]`: nothing in the file's own graph, `light/` in node
+    /// `light`'s body (`light/inner/` in a body in that). `None` where the
+    /// file doesn't place things: a compiled stage, a function's graph
+    /// (its own file).
+    fn layout_prefix(&self) -> Option<String> {
+        if self.mode != Mode::Authored {
+            return None;
+        }
+        self.crumbs
+            .iter()
+            .map(|crumb| match crumb {
+                Crumb::Body(id) => Some(format!("{id}/")),
+                Crumb::Function(_) => None,
+            })
+            .collect()
     }
 
     /// The name of the graph shown, for the view (the same name: the same
@@ -696,6 +722,11 @@ fn typed(ui: &mut Ui, ty: &str) {
         enso_ui::type_icon(ui, ty);
         ui.monospace(ty);
     });
+}
+
+/// The entries of `layout` under `prefix` (`light/`), without it.
+fn layout_under(layout: &[(String, [f32; 2])], prefix: &str) -> Vec<(String, [f32; 2])> {
+    layout.iter().filter_map(|(name, at)| Some((name.strip_prefix(prefix)?.to_owned(), *at))).collect()
 }
 
 fn signature(function: &enso_protocol::material::InspectedFunction) -> String {
@@ -974,7 +1005,18 @@ mod tests {
         let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
         assert_eq!((sent["type"].as_str(), sent["before"].as_str()), (Some("edit"), Some(text)));
         assert!(sent["after"].as_str().unwrap().contains("base = [10.0, -5.0]"));
-        // Inside a function's graph, or a compiled stage: not the file's.
+        // In a body: under its node's id, and read back from there.
+        app.crumbs = vec![Crumb::Body("light".into())];
+        app.save_layout(&[("diffuse".into(), [7.0, 8.0])]);
+        let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
+        assert!(sent["after"].as_str().unwrap().contains("\"light/diffuse\" = [7.0, 8.0]"));
+        let root = [("light/diffuse".to_owned(), [7.0, 8.0]), ("light".to_owned(), [1.0, 2.0])];
+        assert_eq!(layout_under(&root, "light/"), [("diffuse".to_owned(), [7.0, 8.0])]);
+        // Inside a function's graph (its own file), or a compiled stage: not here.
+        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        app.save_layout(&[("base".into(), [99.0, 99.0])]);
+        assert_eq!(app.take_outgoing(), Vec::<String>::new());
+        app.crumbs.clear();
         app.mode = Mode::Compiled(0);
         app.save_layout(&[("base".into(), [99.0, 99.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new());

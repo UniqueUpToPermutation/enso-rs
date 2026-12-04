@@ -350,7 +350,9 @@ offset = "up"            # vertex: added to the object-space position
   inspector (`base = [320, 80]`; also a function file's); the compiler
   ignores it. The inspector writes it when nodes are moved, naming every
   box it draws: nodes by id, `output`, parameters and stage inputs by
-  name, a constant `"<node>.<input>"`, a swizzle `"<source>.<part>"`.
+  name, a constant `"<node>.<input>"`, a swizzle `"<source>.<part>"`;
+  inside a `for_each`'s body the same, after the node's id
+  (`"light/diffuse"`).
 
 ### 2.2 A material function
 

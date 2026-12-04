@@ -669,9 +669,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     inside an expanded call, nor its `default` nodes. Letting go of a
     move (no button down, a named box not where it was built or last
     reported, `report_moves`) gives `GraphEvent::Moved` with **every**
-    named box's place, rounded. The app, in the file's own graph only
-    (authored, no crumbs), writes them into `[layout]` with `toml_edit`
-    (`with_layout`: other entries and the rest of the file kept, dotted
+    named box's place, rounded. The app, in the file's own graph or a
+    body in it (authored; owner, 2026-12-04: moves inside a `for_each`
+    weren't kept), writes them into `[layout]` with `toml_edit`, a body's
+    under its node's id (`"light/diffuse"`, `"light/item"`;
+    `layout_prefix`, read back with `layout_under`; not in a called
+    function's graph, which is its own file; `with_layout`: other entries and the rest of the file kept, dotted
     names quoted) over the text the extension sent with the inspection
     (`inspection { inspection, text }`, the editor document's), and posts
     `edit { before, after }`. `materialPanel.js` applies it to the custom
