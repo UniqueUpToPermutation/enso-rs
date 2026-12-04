@@ -1,0 +1,76 @@
+// @ts-check
+// `npm test`: the material preview's process side (materialPreview.js),
+// with Node standing in for enso-material-preview.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert");
+const preview = require("../materialPreview");
+
+test("runs the project's enso-material-preview on the material", () => {
+  const args = preview.previewArgs("materials/a.material.toml", "/p/content", undefined);
+  assert.deepStrictEqual(args.slice(-6), [
+    "enso-preview", "--bin", "enso-material-preview", "--", "/p/content", "materials/a.material.toml",
+  ]);
+  assert.strictEqual(args[0], "run");
+});
+
+test("lines come whole, however they're split", () => {
+  const lines = new preview.Lines();
+  assert.deepStrictEqual(lines.push('{"a":'), []);
+  assert.deepStrictEqual(lines.push('1}\r\n\n{"b"'), ['{"a":1}']);
+  assert.deepStrictEqual(lines.push(":2}\n"), ['{"b":2}']);
+});
+
+// A stand-in preview: says it loaded, answers each command with a frame
+// naming it, and exits when stdin closes.
+const STAND_IN = `
+process.stdout.write(JSON.stringify({ type: "loaded", domain: "mesh" }) + "\\n");
+let rest = "";
+process.stdin.on("data", (d) => {
+  const parts = (rest + d).split("\\n");
+  rest = parts.pop();
+  for (const p of parts) process.stdout.write(JSON.stringify({ type: "frame", jpeg: JSON.parse(p).type }) + "\\n");
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+/** @param {string} script @param {(events: any[]) => boolean} until */
+function run(script, until) {
+  /** @type {any[]} */
+  const events = [];
+  /** @type {(value?: any) => void} */
+  let done = () => {};
+  const finished = new Promise((resolve) => (done = resolve));
+  const handle = preview.startPreview({
+    command: process.execPath,
+    args: ["-e", script],
+    cwd: process.cwd(),
+    onEvent: (event) => {
+      events.push(event);
+      if (until(events)) done();
+    },
+  });
+  return { handle, events, finished };
+}
+
+test("events come from stdout, commands go to stdin, and it stops", async () => {
+  const { handle, events, finished } = run(STAND_IN, (e) => e.some((x) => x.type === "stopped"));
+  handle.send({ type: "home" });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  handle.stop();
+  await finished;
+  assert.deepStrictEqual(events, [
+    { type: "loaded", domain: "mesh" },
+    { type: "frame", jpeg: "home" },
+    { type: "stopped" },
+  ]);
+});
+
+test("a failed start says why, from stderr", async () => {
+  const { events, finished } = run('console.error("error: could not compile"); process.exit(101)', (e) =>
+    e.some((x) => x.type === "stopped"),
+  );
+  await finished;
+  assert.deepStrictEqual(events, [{ type: "stopped", message: "error: could not compile" }]);
+});

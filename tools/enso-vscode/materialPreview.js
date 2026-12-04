@@ -1,0 +1,112 @@
+// @ts-check
+// The material inspector's live preview: the project's enso run as
+// `enso-material-preview <content folder> <material>` (crates/enso-preview),
+// which draws the material with the real renderer offscreen and streams
+// frames back. JSON lines both ways: commands on its stdin, events on its
+// stdout (`loaded`, `frame`, `error`; see crates/enso-preview/src/lib.rs).
+// No `vscode` import, so it's testable with plain Node (`npm test`); the
+// panel side is materialPanel.js.
+"use strict";
+
+const { spawn } = require("child_process");
+const { cargoManifest } = require("./projects");
+
+/** How many of the last stderr lines to show when the preview stops (cargo's error). */
+const STDERR_LINES = 12;
+
+/**
+ * The arguments of `cargo` that run the preview of `material` (its path in
+ * the content folder `contentRoot`) with project `project`'s enso, run in
+ * the project.
+ * @param {string} material @param {string} contentRoot @param {string} [project]
+ */
+function previewArgs(material, contentRoot, project) {
+  return [
+    "run", "--quiet", "--manifest-path", cargoManifest(project),
+    "-p", "enso-preview", "--bin", "enso-material-preview", "--", contentRoot, material,
+  ];
+}
+
+/**
+ * Splits a stream into lines: `push` a chunk, get the whole lines it
+ * completed (a line may come in pieces).
+ */
+class Lines {
+  constructor() {
+    this.rest = "";
+  }
+  /** @param {string} chunk @returns {string[]} */
+  push(chunk) {
+    const parts = (this.rest + chunk).split("\n");
+    this.rest = parts.pop() || "";
+    return parts.map((line) => line.replace(/\r$/, "")).filter((line) => line.trim() !== "");
+  }
+}
+
+/**
+ * Start a preview process: `command` with `args` in `cwd`. Each event it
+ * prints goes to `onEvent`; when it ends, `onEvent({ type: "stopped",
+ * message })` (`message`: the last of stderr, if it failed). Returns how to
+ * send it a command and how to stop it.
+ * @param {{ command: string, args: string[], cwd: string, onEvent: (event: any) => void, log?: (line: string) => void }} options
+ * @returns {{ send: (command: any) => void, stop: () => void }}
+ */
+function startPreview({ command, args, cwd, onEvent, log = () => {} }) {
+  const child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  let stopped = false;
+  let ended = false;
+  /** @type {string[]} */
+  const stderr = [];
+  const out = new Lines();
+  const err = new Lines();
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (/** @type {string} */ chunk) => {
+    for (const line of out.push(chunk)) {
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        log(`material preview: ${line}`);
+        continue;
+      }
+      if (!ended) onEvent(event);
+    }
+  });
+  child.stderr.on("data", (/** @type {string} */ chunk) => {
+    for (const line of err.push(chunk)) {
+      log(`material preview: ${line}`);
+      stderr.push(line);
+      if (stderr.length > STDERR_LINES) stderr.shift();
+    }
+  });
+  // Writing to a process that's gone: its exit says why.
+  child.stdin.on("error", () => {});
+  const end = (/** @type {string | undefined} */ message) => {
+    if (ended) return;
+    ended = true;
+    onEvent(message ? { type: "stopped", message } : { type: "stopped" });
+  };
+  child.on("error", (e) => end(`couldn't run ${command}: ${e.message}`));
+  // "close", not "exit": after its last output.
+  child.on("close", (code, signal) => {
+    if (stopped || code === 0) end(undefined);
+    else end(stderr.join("\n") || `the preview stopped (${signal || `exit code ${code}`})`);
+  });
+  return {
+    send(message) {
+      if (!ended && child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n");
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      // Closing stdin ends it; the kill is for one stuck building or drawing.
+      child.stdin.end();
+      setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      }, 2000).unref();
+    },
+  };
+}
+
+module.exports = { previewArgs, Lines, startPreview };

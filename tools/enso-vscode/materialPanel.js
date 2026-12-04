@@ -6,12 +6,15 @@
 // (crates/enso-webview/src/material.rs). This side asks the project's enso
 // to describe the file (`enso-content-builder --inspect`, content.js) and
 // sends the result over, and asks again whenever it or a function file of
-// its content folder changes. Message formats: the doc comment at the top of material.rs.
+// its content folder changes. A material's live preview is a process of
+// its own, run while the inspector shows it (materialPreview.js). Message
+// formats: the doc comment at the top of material.rs.
 "use strict";
 
 const vscode = require("vscode");
 const path = require("path");
 const content = require("./content");
+const materialPreview = require("./materialPreview");
 const projects = require("./projects");
 const { webviewHtml } = require("./webviewHtml");
 
@@ -143,10 +146,41 @@ function attach(context, panel, document, dir, rel, file, log) {
   watcher.onDidCreate(changed);
   watcher.onDidDelete(changed);
 
+  // The live preview: run while the view wants it (`preview_start` …
+  // `preview_stop`) and the tab is visible (hidden, it's stopped, and
+  // started again when shown). Functions have none.
+  let wantPreview = false;
+  /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
+  let previewing;
+  const startPreview = () => {
+    if (previewing || disposed || !wantPreview || !panel.visible || !file.endsWith(".material.toml")) return;
+    post({ type: "preview", event: { type: "starting" } });
+    const handle = materialPreview.startPreview({
+      command: "cargo",
+      args: materialPreview.previewArgs(file, root, dir),
+      cwd: dir,
+      // Only the running one's (a stopped one's last words come late).
+      onEvent: (event) => {
+        if (previewing !== handle || disposed) return;
+        if (event && event.type === "stopped") previewing = undefined;
+        post({ type: "preview", event });
+      },
+      log: (line) => log.appendLine(line),
+    });
+    previewing = handle;
+  };
+  const stopPreview = () => {
+    const handle = previewing;
+    previewing = undefined;
+    if (handle) handle.stop();
+  };
+  panel.onDidChangeViewState(() => (panel.visible ? startPreview() : stopPreview()));
+
   panel.onDidDispose(() => {
     disposed = true;
     clearTimeout(timer);
     watcher.dispose();
+    stopPreview();
   });
   panel.webview.onDidReceiveMessage(async (message) => {
     switch (message && message.type) {
@@ -156,6 +190,18 @@ function attach(context, panel, document, dir, rel, file, log) {
         return;
       case "refresh":
         run();
+        return;
+      case "preview_start":
+        wantPreview = true;
+        startPreview();
+        return;
+      case "preview_stop":
+        wantPreview = false;
+        stopPreview();
+        return;
+      case "preview":
+        // A command for the preview process (a frame shown, a value, the camera).
+        if (previewing && message.command && typeof message.command.type === "string") previewing.send(message.command);
         return;
       case "error":
         log.appendLine(`material inspector: ${message.message}`);

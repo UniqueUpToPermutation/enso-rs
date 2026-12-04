@@ -620,6 +620,16 @@ content browser or the Projects tree (*Inspect Material*).
   - the extension runs it again when the material, or a function it
     uses, changes.
 
+- **Preview** (owner, 2026-12-04; built): a panel beside the tabs, on
+  by default for a material: the material drawn by the real renderer on
+  a stand-in scene for its domain (a material ball on a floor, a swaying
+  skinned tube, sprites, text, the sky itself), turned by dragging. It
+  is a process of its own (`enso-material-preview`, crates/enso-preview;
+  the webview can't run wgpu), streaming frames. Saving the material or
+  a function redraws it, a new shader or another domain included;
+  Bindings' values can be changed for it (not the file). See
+  docs/agents/enso-preview.md.
+
 Moving nodes is saved into `[layout]` (owner, 2026-12-04). Editing the
 graph itself in the inspector (wiring, adding nodes, writing the TOML
 back) is a later step; the format allows it, since every node has an id.

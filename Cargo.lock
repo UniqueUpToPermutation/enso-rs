@@ -1425,6 +1425,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "enso-preview"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "enso-block",
+ "enso-ecs",
+ "enso-visual",
+ "glam 0.34.2",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "enso-protocol"
 version = "0.1.0"
 dependencies = [

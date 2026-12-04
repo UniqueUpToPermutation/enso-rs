@@ -27,6 +27,7 @@
 pub mod content;
 pub mod history;
 pub mod inspect;
+pub mod live_preview;
 pub mod material;
 pub mod preview;
 pub mod properties;

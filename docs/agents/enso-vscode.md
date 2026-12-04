@@ -575,6 +575,29 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   know) → inspect again after 300 ms. One run at a time; a change during
   one queues one more. `busy` shows a spinner; a failed run
   (`error { message }`, cargo's last lines) keeps the last inspection.
+- **The live preview** (owner, 2026-12-04; `materialPreview.js`,
+  `enso-webview/src/live_preview.rs`, the process: docs/agents/enso-preview.md).
+  The view posts `preview_start` when a material's inspection arrives
+  (on by default; the header's *Preview* toggle posts `preview_stop`,
+  and a function never has one). The panel runs `cargo run --quiet
+  --manifest-path <.enso's> -p enso-preview --bin enso-material-preview
+  -- <content folder> <file>` in the project (`startPreview`: JSON lines
+  each way, `Lines` splitting chunks) while the view wants it **and the
+  tab is visible** (`onDidChangeViewState`: hidden, it's stopped; shown,
+  started again), and kills it with the panel. Its events go to the view
+  as `preview { event }`, plus the panel's own `starting` and `stopped {
+  message? }` (the last stderr lines: cargo's build error); events of a
+  process already replaced are dropped. The view's `preview { command }`
+  goes to its stdin. `LivePreview` (a right panel, resizable) decodes the
+  newest JPEG into one texture each frame and then acknowledges it
+  (`frame`), so the process draws only as fast as frames are shown;
+  dragging the image sends `orbit`, a double-click or *Home* `home`. In
+  **Bindings** each `f32`/`vec2`/`vec3`/`vec4` parameter gets an editor
+  while the preview is on (`DragValue`s; a colour button for a vec3 or
+  vec4, linear), a ↺ back to the file's value, and *Reset values*; the
+  values are the preview's only and are sent again to a restarted
+  process (`starting`); a new inspection drops those whose parameter is
+  gone or changed type (`keep_parameters`, a `reset` each).
 - **The app** (`MaterialInspector`): tabs Graph / Bindings / Shader /
   Errors. The graph is enso-ui's `MaterialGraphView`
   (`enso-ui/src/material_graph.rs`, egui-snarl; owner, 2026-12-04: "very

@@ -26,7 +26,8 @@ behind Rust/Cargo choices briefly when you make them.
 | `crates/enso-engine` | Working (first slice): projects (`enso.toml`, `config/engine.toml`, `content/`, `crates/`), `Module` trait + `Registry`, `Runtime` (startup workstream on the entry thread, then one thread per workstream, shutdown workstream after they stop; any failure skips the main loop; shared block `Engine`; a module may own the host loop), modules hand each other things by tag in startup/shutdown blocks (e.g. the window), `audio` module, project template + `enso-project` tool |
 | `crates/enso-content` | Working (first slice): importers (from enso-asset: textures, fonts, generated shaders, graph materials sharing them through a registry, meshes; from enso-ecs: scenes; matched by name suffix), a block graph per build (defaults → TOML overrides → compile), MD5 manifest so only what changed rebuilds, `enso-content-builder`; at run time the `content` workstream (per importer a `Load` block filling the registry's `Resource`s and mailing `Loaded<T>`, failures included, and a `Releases` block mailing `Release<T>`; `Inserts` for skeletons, made in code; one `LoadContext` shared by the loaders, so a material loads its shader) and `content` module |
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the client that sends `Engine::snapshot`s to VS Code |
-| `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webviews (WebAssembly) running `GraphView`, the content browser (asset tiles with previews), a Properties view (the selected block's details, or the content TOML settings in a property inspector) and the material inspector (a material's graph, bindings, shader and errors, from `enso-content-builder --inspect`) |
+| `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webviews (WebAssembly) running `GraphView`, the content browser (asset tiles with previews), a Properties view (the selected block's details, or the content TOML settings in a property inspector) and the material inspector (a material's graph, bindings, shader and errors, from `enso-content-builder --inspect`; a live Preview panel streamed from `enso-material-preview`, Bindings' values editable for it) |
+| `crates/enso-preview` | Working: the material preview, `enso-material-preview`: a material drawn by the real renderer offscreen on a stand-in scene for its domain (a material ball, a swaying tube, sprites, text, the sky), JPEG frames and commands as JSON lines, hot reload (the material and its functions, another domain too), parameter values for the preview only |
 | ECS in the sim (blocks in its Parallel), `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
 | `third_party/` | Vendored egui-snarl + egui-scale, ported to egui 0.37. See its README |
 
@@ -47,6 +48,7 @@ cargo run -p enso-vscode --example demo             # a small engine for the VS 
 cargo run -p enso-engine --bin enso-project -- new <dir> --name <name>   # create a project
 cargo run -p enso-content --bin enso-content-builder -- <content> <out>   # compile content (no args: the project here)
 cargo run -p enso-content --bin enso-content-builder -- --describe       # the importers' settings as JSON (for editors)
+cargo run -p enso-preview --bin enso-material-preview -- <content> <material>   # the inspector's live preview (JSON lines)
 cargo xtask webview                                 # build the extension's WebAssembly graph viewer
 (cd tools/enso-vscode && npm test)                  # extension tests (Node, no dependencies)
 cargo doc -p enso-visual --no-deps --open           # browse the public API
@@ -121,6 +123,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-sim.md](docs/agents/enso-sim.md): the sim workstream, how frame deltas circulate with the renderer
 - [enso-examples.md](docs/agents/enso-examples.md): the example scenes as engine projects, game blocks, the headless golden harness
 - [enso-content.md](docs/agents/enso-content.md): importers, the build graph, culling by checksum, KTX2, the content workstream
+- [enso-preview.md](docs/agents/enso-preview.md): the material preview process: its scenes, protocol, hot reload, parameter values
 - [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
 - [dependency-notes.md](docs/agents/dependency-notes.md): API gotchas in wgpu 30 / glam 0.34 / winit 0.30
 - [workflow.md](docs/agents/workflow.md): verifying changes, Windows shell quirks, git conventions

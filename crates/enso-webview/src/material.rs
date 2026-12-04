@@ -27,7 +27,23 @@
 //!                                                   a function's file, content-relative,
 //!                                                   instead of this one, its text
 //!                                                   read first with `read`)
+//! view → extension   preview_start                 (show the live preview: the
+//!                                                   extension runs `enso-material-preview`)
+//!                    preview_stop                  (hidden: it stops it)
+//!                    preview { command }           (for the preview process: `frame` (the
+//!                                                   last one shown), `set { name, value }`,
+//!                                                   `reset { name? }`, `orbit { yaw, pitch }`,
+//!                                                   `home`)
+//! extension → view   preview { event }             (from it: `starting`, `loaded { domain }`,
+//!                                                   `frame { width, height, jpeg }`,
+//!                                                   `error { message }`, `stopped { message? }`)
 //! ```
+//!
+//! **The preview** ([`LivePreview`]) is a panel on the right of a
+//! material's inspector, on by default: the material drawn by the real
+//! renderer on a stand-in scene for its domain, redrawn when the file (or a
+//! function) is saved. The values of Bindings' parameters can be changed
+//! there for the preview (not the file).
 //!
 //! **The graph tab** is enso-ui's [`MaterialGraphView`] (egui-snarl): every
 //! pin with its type's icon and colour; every value's source a node of its
@@ -51,6 +67,7 @@ use enso_protocol::material::{
 use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
 
+use crate::live_preview::{LivePreview, PreviewCommand, PreviewEvent, editable, value_editor};
 use crate::preview::{Preview, Previews};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -74,6 +91,10 @@ pub enum MaterialMessage {
         data: Option<String>,
         #[serde(default)]
         error: Option<String>,
+    },
+    /// From the live preview's process (or about it).
+    Preview {
+        event: PreviewEvent,
     },
     #[serde(other)]
     Unknown,
@@ -99,6 +120,11 @@ pub enum MaterialRequest {
         path: Option<String>,
         before: String,
         after: String,
+    },
+    PreviewStart,
+    PreviewStop,
+    Preview {
+        command: PreviewCommand,
     },
 }
 
@@ -153,6 +179,9 @@ pub struct MaterialInspector {
     files: HashMap<String, String>,
     /// Moves to save into a function's file once its text has been read.
     pending: Vec<(String, FileChange)>,
+    live: LivePreview,
+    /// Whether a material shows the preview (the header's toggle).
+    want_preview: bool,
 }
 
 /// Where the graph shown saves its places: a file (`None` the one
@@ -226,6 +255,8 @@ impl Default for MaterialInspector {
             outgoing: Vec::new(),
             files: HashMap::new(),
             pending: Vec::new(),
+            live: LivePreview::default(),
+            want_preview: true,
         }
     }
 }
@@ -251,6 +282,7 @@ impl MaterialInspector {
                 }
                 self.inspection = Some(*inspection);
                 self.stale = true;
+                self.preview_follows();
                 // Where we were may be gone (a node renamed): back out of
                 // what no longer resolves.
                 while !self.crumbs.is_empty() && self.graph().is_none() {
@@ -271,13 +303,39 @@ impl MaterialInspector {
                 self.function_text(path, data, error)
             }
             Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
+            Ok(MaterialMessage::Preview { event }) => self.live.receive(event),
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
         }
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
+        self.post_preview_commands();
         std::mem::take(&mut self.outgoing)
+    }
+
+    /// The live preview's commands, in the order asked.
+    fn post_preview_commands(&mut self) {
+        for command in self.live.take_commands() {
+            self.post(&MaterialRequest::Preview { command });
+        }
+    }
+
+    /// The preview on for a material (unless turned off), off for a
+    /// function; its values only for the parameters there still are.
+    fn preview_follows(&mut self) {
+        let Some(inspection) = &self.inspection else { return };
+        let on = self.want_preview && inspection.function.is_none();
+        self.live.keep_parameters(&inspection.parameters);
+        // Before a stop: they're for the running process.
+        self.post_preview_commands();
+        if on && !self.live.is_on() {
+            self.live.turn_on();
+            self.post(&MaterialRequest::PreviewStart);
+        } else if !on && self.live.is_on() {
+            self.live.turn_off();
+            self.post(&MaterialRequest::PreviewStop);
+        }
     }
 
     fn post(&mut self, request: &MaterialRequest) {
@@ -330,6 +388,17 @@ impl MaterialInspector {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         egui::Panel::top("material-header").show(ui, |ui| self.header(ui));
+        if self.live.is_on() {
+            egui::Panel::right("material-preview").resizable(true).default_size(340.0).size_range(160.0..=1000.0).show(
+                ui,
+                |ui| {
+                    if self.live.ui(ui) {
+                        self.live.turn_on();
+                        self.post(&MaterialRequest::PreviewStart);
+                    }
+                },
+            );
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
@@ -381,6 +450,16 @@ impl MaterialInspector {
             ui.label(RichText::new(&path).strong());
             ui.weak(facts.join(" · "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !function {
+                    let shown = self.live.is_on();
+                    let toggle = ui.selectable_label(shown, "Preview").on_hover_text(
+                        "The material drawn by the engine, live (a process of its own; Bindings' values change it)",
+                    );
+                    if toggle.clicked() {
+                        self.want_preview = !shown;
+                        self.preview_follows();
+                    }
+                }
                 if ui.button("Refresh").clicked() {
                     // Textures too: they're read once otherwise.
                     self.previews.retain(|_| false);
@@ -774,16 +853,42 @@ impl MaterialInspector {
             });
             return;
         }
-        ui.heading("Parameters");
+        ui.horizontal(|ui| {
+            ui.heading("Parameters");
+            if self.live.has_values() && ui.button("Reset values").clicked() {
+                self.live.reset(None);
+            }
+        });
         if inspection.parameters.is_empty() {
             ui.weak("None.");
+        } else if self.live.is_on() {
+            ui.weak("Changing a value changes the preview only; the file keeps its defaults.");
         }
+        let preview = self.live.is_on();
         egui::Grid::new("parameters").striped(true).show(ui, |ui| {
             for p in &inspection.parameters {
                 ui.label(RichText::new(&p.name).strong());
                 typed(ui, &p.ty);
-                ui.monospace(if p.default.is_empty() { "(white)" } else { &p.default });
-                ui.weak(if p.per == "instance" { "per instance" } else { "" });
+                let default = p.value.as_ref().map(|v| v.values.clone()).filter(|v| editable(&p.ty) == Some(v.len()));
+                match default {
+                    Some(default) if preview => {
+                        let set = self.live.value(&p.name).map(<[f32]>::to_vec);
+                        let mut value = set.clone().unwrap_or(default);
+                        if value_editor(ui, &mut value) {
+                            self.live.set(&p.name, value);
+                        }
+                        ui.weak(if p.per == "instance" { "per instance" } else { "" });
+                        if set.is_some()
+                            && ui.small_button("↺").on_hover_text(format!("Back to the file's {}", p.default)).clicked()
+                        {
+                            self.live.reset(Some(&p.name));
+                        }
+                    }
+                    _ => {
+                        ui.monospace(if p.default.is_empty() { "(white)" } else { &p.default });
+                        ui.weak(if p.per == "instance" { "per instance" } else { "" });
+                    }
+                }
                 ui.end_row();
             }
         });
@@ -1266,6 +1371,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
+        app.take_outgoing(); // the preview's start
         app.save_layout(&[("base".into(), [0.0, 0.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new(), "where it already is: nothing to save");
         app.save_layout(&[("base".into(), [10.0, -5.0])]);
@@ -1324,6 +1430,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
+        app.take_outgoing(); // the preview's start
         app.reset_layout();
         let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
         assert_eq!((sent["type"].as_str(), sent["after"].as_str()), (Some("edit"), Some(reset.as_str())));
@@ -1355,6 +1462,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
+        app.take_outgoing(); // the preview's start
         app.crumbs = vec![Crumb::Body("light".into())];
         app.save_comment(GraphEvent::SetComment {
             id: "n".into(),
@@ -1375,9 +1483,45 @@ mod tests {
     }
 
     #[test]
+    fn a_material_is_previewed_with_the_values_set_in_bindings() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        app.receive(INSPECTION);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
+        app.receive(r#"{"type":"preview","event":{"type":"loaded","domain":"mesh"}}"#);
+        app.tab = Tab::Bindings;
+        frame(&ctx, &mut app);
+        // What Bindings' editor does: the value to the process.
+        app.live.set("tint", vec![0.0, 1.0, 0.0]);
+        assert_eq!(
+            app.take_outgoing(),
+            [r#"{"type":"preview","command":{"type":"set","name":"tint","value":[0.0,1.0,0.0]}}"#]
+        );
+        frame(&ctx, &mut app);
+
+        // Turned off in the header; a function has none.
+        app.want_preview = false;
+        app.preview_follows();
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_stop"}"#]);
+        app.want_preview = true;
+        app.preview_follows();
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
+        app.receive(
+            r#"{"type":"inspection","inspection":{"path":"functions/f.function.toml",
+            "function":{"path":"functions/f","inputs":[],"outputs":[]}}}"#,
+        );
+        assert_eq!(
+            app.take_outgoing(),
+            [r#"{"type":"preview","command":{"type":"reset","name":"tint"}}"#, r#"{"type":"preview_stop"}"#]
+        );
+        assert!(!app.live.is_on());
+    }
+
+    #[test]
     fn links_ask_the_extension() {
         let mut app = MaterialInspector::new();
         app.receive(INSPECTION);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#], "a material's preview starts");
         app.post(&MaterialRequest::Open { path: "materials/twin.material.toml".into() });
         app.post(&MaterialRequest::Refresh);
         assert_eq!(

@@ -1,0 +1,360 @@
+//! The stand-in scene a material is previewed on, by its domain (which pass
+//! draws it): a material ball on a floor (mesh), a swaying tube (skinned),
+//! sprites (sprite), sample text (text), or the sky itself (sky). Lit by
+//! a key and a fill light, before a soft studio backdrop.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use enso_ecs::{Entity, World};
+use enso_visual::{
+    Camera, InstanceValues, Light, Pose, Sky, TextString, Transform,
+    enso_asset::{
+        Material, Resource, ShaderKind, Skeleton,
+        mesh::{MeshData, SkinnedMeshData, Vertex},
+    },
+    glam::{EulerRot, Quat, Vec2, Vec3, Vec4},
+    skinned_mesh::SkinnedDraw,
+    sprite::{Billboard, SpriteDraw},
+    static_mesh::MeshDraw,
+    text::{TextAlign, TextDraw},
+};
+
+use crate::assets::Assets;
+
+/// Where the camera looks from, around what it looks at: dragged in the
+/// preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Orbit {
+    /// Around the vertical, radians (0: from +Z).
+    pub yaw: f32,
+    /// Above the horizontal, radians.
+    pub pitch: f32,
+}
+
+impl Orbit {
+    /// Where the camera starts for a domain: a three-quarter view from
+    /// above of a mesh; text and sprites straight on (text lies in a
+    /// plane); the sky, from the middle, looking a little up.
+    pub fn home(kind: ShaderKind) -> Self {
+        match kind {
+            ShaderKind::Mesh | ShaderKind::Skinned => Self { yaw: 0.6, pitch: 0.35 },
+            ShaderKind::Sprite | ShaderKind::Text => Self { yaw: 0.0, pitch: 0.08 },
+            ShaderKind::Sky => Self { yaw: 0.0, pitch: 0.25 },
+        }
+    }
+
+    /// Turned by `yaw` and `pitch` (radians), the pitch kept short of
+    /// straight up and down.
+    pub fn turn(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = (self.yaw + yaw).rem_euclid(TAU);
+        self.pitch = (self.pitch + pitch).clamp(-1.4, 1.4);
+    }
+
+    /// The direction from what's looked at to the eye.
+    fn back(&self) -> Vec3 {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        Vec3::new(sy * cp, sp, cy * cp)
+    }
+}
+
+/// The scene for one material: the entities made for it, and what moves.
+pub(crate) struct Stage {
+    pub kind: ShaderKind,
+    /// Everything spawned for it (despawned for another domain).
+    entities: Vec<Entity>,
+    /// What draws the material (instance values go on these).
+    pub drawn: Vec<Entity>,
+    /// The tube's skeleton (it sways), skinned only.
+    sway: Option<(Entity, Resource<Skeleton>)>,
+    /// What the camera looks at, and from how far.
+    focus: Vec3,
+    distance: f32,
+}
+
+/// The preview's own assets, made once (each domain uses some).
+pub(crate) struct Props {
+    studio: Resource<Material>,
+    floor: Resource<Material>,
+    floor_mesh: Resource<enso_visual::enso_asset::Mesh>,
+    ball: Resource<enso_visual::enso_asset::Mesh>,
+}
+
+impl Props {
+    pub fn new(assets: &Assets, own: &std::path::Path) -> Result<Self, String> {
+        let compile = |file: &str| {
+            assets.compile(own, &format!("materials/{file}")).map_err(|err| format!("the preview's {file}: {err}"))
+        };
+        Ok(Self {
+            studio: assets.insert_material("studio", compile("studio.material.toml")?),
+            floor: assets.insert_material("floor", compile("floor.material.toml")?),
+            floor_mesh: assets.mesh("floor", disc(6.0, 64)),
+            ball: assets.mesh("ball", material_ball()),
+        })
+    }
+}
+
+impl Stage {
+    /// The scene for `material`, drawn by the pass of `kind`, in `world`
+    /// (`scene`: the entity with what belongs to the whole scene).
+    pub fn new(
+        kind: ShaderKind,
+        material: &Resource<Material>,
+        props: &Props,
+        assets: &Assets,
+        world: &mut World,
+        scene: Entity,
+    ) -> Result<Self, String> {
+        let mut stage =
+            Self { kind, entities: Vec::new(), drawn: Vec::new(), sway: None, focus: Vec3::ZERO, distance: 3.0 };
+        let mut spawn = |world: &mut World, transform: Transform| {
+            let entity = world.spawn();
+            world.insert(entity, transform);
+            stage.entities.push(entity);
+            entity
+        };
+        // The backdrop and lights (a sky material is its own backdrop).
+        if kind != ShaderKind::Sky {
+            world.insert(scene, Sky::new(props.studio.clone()));
+            // A warm key light from above and to the left, a cool fill
+            // from the right: shading reads from every side.
+            let key = spawn(world, Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, -0.6, -0.9, 0.0)));
+            world.insert(key, Light::directional(Vec3::new(1.0, 0.95, 0.88), 1.0));
+            let fill = spawn(world, Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 2.2, -0.35, 0.0)));
+            world.insert(fill, Light::directional(Vec3::new(0.55, 0.65, 0.9), 0.35));
+        }
+        let floor = |world: &mut World, spawn: &mut dyn FnMut(&mut World, Transform) -> Entity| {
+            let floor = spawn(world, Transform::IDENTITY);
+            world.insert(floor, MeshDraw::new(props.floor_mesh.clone(), props.floor.clone()));
+        };
+        match kind {
+            ShaderKind::Mesh => {
+                floor(world, &mut spawn);
+                let ball = spawn(world, Transform::IDENTITY);
+                world.insert(ball, MeshDraw::new(props.ball.clone(), material.clone()));
+                stage.drawn.push(ball);
+                (stage.focus, stage.distance) = (Vec3::new(0.0, 0.62, 0.0), 3.0);
+            }
+            ShaderKind::Skinned => {
+                floor(world, &mut spawn);
+                let (joints, length) = (10, 2.4);
+                let skeleton = assets.skeleton("chain", Skeleton::chain(joints, length))?;
+                let mesh = assets.mesh("tube", SkinnedMeshData::tube(0.2, length, 24, 48, joints));
+                let tube = spawn(world, Transform::IDENTITY);
+                world.insert(tube, SkinnedDraw::new(mesh, skeleton.clone(), material.clone()));
+                stage.drawn.push(tube);
+                stage.sway = Some((tube, skeleton));
+                (stage.focus, stage.distance) = (Vec3::new(0.0, 1.2, 0.0), 4.4);
+            }
+            ShaderKind::Sprite => {
+                // One large, facing the camera; smaller ones beside and
+                // behind it, tinted (one half see-through): blending shows
+                // where they overlap. No floor: glows read on the backdrop.
+                let big = spawn(world, Transform::from_translation(Vec3::new(0.0, 0.75, 0.0)));
+                world.insert(big, sprite(material, 1.5, Vec4::ONE));
+                stage.drawn.push(big);
+                for (x, y, z, tint) in [
+                    (-1.05, 0.35, -0.5, Vec4::new(1.0, 0.6, 0.5, 1.0)),
+                    (1.05, 0.35, -0.5, Vec4::new(0.5, 0.75, 1.0, 1.0)),
+                    (0.55, 1.3, -0.8, Vec4::new(0.7, 1.0, 0.6, 0.5)),
+                ] {
+                    let small = spawn(world, Transform::from_translation(Vec3::new(x, y, z)));
+                    world.insert(small, sprite(material, 0.8, tint));
+                    stage.drawn.push(small);
+                }
+                (stage.focus, stage.distance) = (Vec3::new(0.0, 0.75, 0.0), 3.6);
+            }
+            ShaderKind::Text => {
+                let font = assets.font("NotoSans-Regular.ttf");
+                for (y, size, text) in [(1.0, 0.55, "Aa Bb Cc"), (0.45, 0.32, "enso 0123 !?")] {
+                    let line = spawn(world, Transform::from_translation(Vec3::new(0.0, y, 0.0)));
+                    let mut draw = TextDraw::new(font.clone(), material.clone());
+                    (draw.size, draw.align) = (size, TextAlign::Center);
+                    world.insert(line, draw);
+                    world.insert(line, TextString::new(text));
+                    stage.drawn.push(line);
+                }
+                (stage.focus, stage.distance) = (Vec3::new(0.0, 0.72, 0.0), 4.2);
+            }
+            ShaderKind::Sky => {
+                world.insert(scene, Sky::new(material.clone()));
+                // The camera turns where it stands: `distance` is how far
+                // it looks.
+                (stage.focus, stage.distance) = (Vec3::ZERO, 1.0);
+            }
+        }
+        Ok(stage)
+    }
+
+    /// Take the scene down (for another domain's).
+    pub fn remove(self, world: &mut World) {
+        for entity in self.entities {
+            world.despawn(entity);
+        }
+    }
+
+    /// Move what moves at `time` (seconds), looking from `orbit`, with
+    /// `instance` values on what draws the material.
+    pub fn update(&self, world: &mut World, scene: Entity, time: f64, orbit: Orbit, instance: &InstanceValues) {
+        let camera = match self.kind {
+            // The sky: from the middle, looking out (up as the pitch grows);
+            // dragging turns the view.
+            ShaderKind::Sky => {
+                let back = orbit.back();
+                let look = Vec3::new(-back.x, back.y, -back.z);
+                Camera { eye: Vec3::ZERO, target: look, fov_y: 70f32.to_radians(), ..Camera::default() }
+            }
+            _ => Camera {
+                eye: self.focus + orbit.back() * self.distance,
+                target: self.focus,
+                fov_y: 40f32.to_radians(),
+                ..Camera::default()
+            },
+        };
+        world.insert(scene, camera);
+        for &entity in &self.drawn {
+            if world.get::<InstanceValues>(entity) != Some(instance) {
+                world.insert(entity, instance.clone());
+            }
+        }
+        if let Some((tube, skeleton)) = &self.sway
+            && let Some(rest) = skeleton.get().map(|s| s.rest_pose.clone())
+        {
+            // A slow sway: each joint bends a little (the bends add up
+            // along the chain), a wave running up it.
+            let t = time as f32;
+            let joints = rest
+                .iter()
+                .enumerate()
+                .map(|(j, rest)| {
+                    let phase = t * 1.3 - j as f32 * 0.35;
+                    let bend = Quat::from_euler(EulerRot::XYZ, 0.035 * phase.sin(), 0.0, 0.05 * (phase * 0.8).sin());
+                    Transform { rotation: rest.rotation * bend, ..*rest }
+                })
+                .collect();
+            world.insert(*tube, Pose::new(joints));
+        }
+    }
+}
+
+fn sprite(material: &Resource<Material>, size: f32, color: Vec4) -> SpriteDraw {
+    let mut draw = SpriteDraw::new(material.clone());
+    (draw.size, draw.color, draw.billboard) = (Vec2::splat(size), color, Billboard::Camera);
+    draw
+}
+
+// ---- geometry -------------------------------------------------------------------
+
+/// A flat round floor of `radius`, facing up, centred on the origin, its
+/// UVs its x and z (in metres).
+fn disc(radius: f32, around: u32) -> MeshData {
+    let mut mesh = MeshData::default();
+    mesh.vertices.push(Vertex::new(Vec3::ZERO, Vec3::Y, Vec2::ZERO));
+    for k in 0..around {
+        let a = k as f32 / around as f32 * TAU;
+        let at = Vec3::new(a.cos(), 0.0, -a.sin()) * radius;
+        mesh.vertices.push(Vertex::new(at, Vec3::Y, Vec2::new(at.x, at.z)));
+    }
+    for k in 0..around {
+        // Counter-clockwise seen from above.
+        mesh.indices.extend([0, 1 + k, 1 + (k + 1) % around]);
+    }
+    mesh.compute_tangents();
+    mesh
+}
+
+/// The material ball: a sphere (radius 0.5) on a short stand on a round
+/// base, all turned from one profile. The sphere has the UVs a sphere has
+/// (u around, v up), so textures wrap it as they would a sphere.
+fn material_ball() -> MeshData {
+    // The profile, bottom to top: (radius, height) points in runs; a run is
+    // smooth, and a new run starts at a hard edge.
+    let sphere_at = |a: f32| (0.5 * a.cos(), 0.62 + 0.5 * a.sin());
+    let base = vec![(0.0, 0.0), (0.42, 0.0)];
+    let rim = vec![(0.42, 0.0), (0.42, 0.05)];
+    let shoulder: Vec<(f32, f32)> = (0..=6)
+        .map(|k| {
+            // A quarter round from the base's side in to its top.
+            let a = k as f32 / 6.0 * FRAC_PI_2;
+            (0.34 + 0.08 * a.cos(), 0.05 + 0.06 * a.sin())
+        })
+        .collect();
+    let top = vec![(0.34, 0.11), (0.13, 0.11)];
+    let stem = vec![(0.13, 0.11), (0.09, 0.17)];
+    // From where the stem meets it to the pole.
+    let meet = (0.09f32 / 0.5).acos();
+    let sphere: Vec<(f32, f32)> = (0..=40)
+        .map(|k| sphere_at(-meet + (FRAC_PI_2 + meet) * k as f32 / 40.0))
+        .map(|(r, y)| (r.max(0.0), y))
+        .collect();
+    let sphere_v = |y: f32| ((y - 0.12) / 1.0).clamp(0.0, 1.0);
+    let mut mesh = MeshData::default();
+    for run in [base, rim, shoulder, top, stem] {
+        lathe(&mut mesh, &run, 48, |_, y| y);
+    }
+    lathe(&mut mesh, &sphere, 48, |_, y| sphere_v(y));
+    mesh.compute_tangents();
+    mesh
+}
+
+/// `run` (a smooth profile: (radius, height) points, bottom to top) turned
+/// around the vertical in `around` steps, added to `mesh`; `v` gives a
+/// point's texture v.
+fn lathe(mesh: &mut MeshData, run: &[(f32, f32)], around: u32, v: impl Fn(f32, f32) -> f32) {
+    let first = mesh.vertices.len() as u32;
+    let normal_2d = |k: usize| {
+        // Across the run at point k: perpendicular to its neighbours' line,
+        // outwards.
+        let (a, b) = (run[k.saturating_sub(1)], run[(k + 1).min(run.len() - 1)]);
+        let (dr, dy) = (b.0 - a.0, b.1 - a.1);
+        Vec2::new(dy, -dr).normalize_or(Vec2::X)
+    };
+    for (k, &(r, y)) in run.iter().enumerate() {
+        let n = normal_2d(k);
+        for step in 0..=around {
+            let a = step as f32 / around as f32 * TAU;
+            let (s, c) = a.sin_cos();
+            let position = Vec3::new(r * s, y, r * c);
+            let normal = Vec3::new(n.x * s, n.y, n.x * c);
+            mesh.vertices.push(Vertex::new(position, normal, Vec2::new(step as f32 / around as f32, 1.0 - v(r, y))));
+        }
+    }
+    let ring = around + 1;
+    for k in 0..run.len() as u32 - 1 {
+        for step in 0..around {
+            let (a, b) = (first + k * ring + step, first + k * ring + step + 1);
+            let (c, d) = (a + ring, b + ring);
+            // Counter-clockwise seen from outside.
+            mesh.indices.extend([a, b, d, a, d, c]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ball_sits_on_the_floor_and_faces_out() {
+        let ball = material_ball();
+        let low = ball.vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        let high = ball.vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        assert!(low.abs() < 1e-6 && (high - 1.12).abs() < 1e-3, "{low} {high}");
+        // Every triangle faces away from the axis (or down, at the base).
+        for t in ball.indices.chunks(3) {
+            let p = |i: u32| Vec3::from(ball.vertices[i as usize].position);
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let face = (b - a).cross(c - a);
+            if face.length() < 1e-9 {
+                continue;
+            }
+            let centre = (a + b + c) / 3.0;
+            let normal = Vec3::from(ball.vertices[t[0] as usize].normal);
+            assert!(face.dot(normal) > 0.0, "a triangle at {centre} winds against its normal");
+        }
+        let floor = disc(1.0, 8);
+        let t = &floor.indices[..3];
+        let p = |i: u32| Vec3::from(floor.vertices[i as usize].position);
+        assert!((p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).y > 0.0, "the floor faces up");
+    }
+}

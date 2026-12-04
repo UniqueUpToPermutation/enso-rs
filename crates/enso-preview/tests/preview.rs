@@ -1,0 +1,153 @@
+//! The preview drawing the example projects' materials, one per domain,
+//! offscreen (a GPU adapter is needed, as for the golden tests); hot
+//! reload, parameter values, and another domain after a reload.
+//!
+//! `ENSO_PREVIEW_OUT=<dir>` saves each frame there as a PNG, to look at.
+
+use std::path::{Path, PathBuf};
+
+use enso_preview::{Command, Image, Preview, domain_name};
+
+const SIZE: (u32, u32) = (256, 256);
+
+fn content(project: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../enso-examples/projects").join(project).join("content")
+}
+
+fn save(name: &str, image: &Image) {
+    let Some(dir) = std::env::var_os("ENSO_PREVIEW_OUT") else { return };
+    let path = Path::new(&dir).join(format!("{name}.png"));
+    image::save_buffer(&path, &image.pixels, image.width, image.height, image::ExtendedColorType::Rgba8).unwrap();
+}
+
+/// A few frames in (backends are built on the first steps).
+fn settle(preview: &mut Preview) -> Image {
+    let mut image = None;
+    for k in 0..4 {
+        image = Some(preview.render(1.0 + k as f64 / 30.0).unwrap());
+    }
+    image.unwrap()
+}
+
+/// The pixel at (x, y), 0..1 across and down.
+fn at(image: &Image, x: f32, y: f32) -> [u8; 3] {
+    let (px, py) = ((x * image.width as f32) as u32, (y * image.height as f32) as u32);
+    let i = ((py * image.width + px) * 4) as usize;
+    [image.pixels[i], image.pixels[i + 1], image.pixels[i + 2]]
+}
+
+/// How much of the frame's upper part (above the floor's horizon) isn't
+/// backdrop: differs from its row's left end.
+fn drawn_above_the_horizon(image: &Image) -> f32 {
+    let (mut drawn, mut all) = (0, 0);
+    for row in 1..30 {
+        let y = row as f32 / 100.0;
+        let backdrop = at(image, 0.01, y);
+        for column in 0..100 {
+            all += 1;
+            drawn += usize::from(differs(at(image, column as f32 / 100.0, y), backdrop) > 30);
+        }
+    }
+    drawn as f32 / all as f32
+}
+
+fn differs(a: [u8; 3], b: [u8; 3]) -> u32 {
+    a.iter().zip(b).map(|(x, y)| x.abs_diff(y) as u32).sum()
+}
+
+#[test]
+fn each_domain_draws_its_stand_in_scene() {
+    for (name, project, material, domain) in [
+        ("mesh", "static_mesh", "materials/blob.material.toml", "mesh"),
+        ("lit_mesh", "lights", "materials/ridged.material.toml", "mesh"),
+        ("skinned", "tentacles", "materials/tentacle.material.toml", "skinned"),
+        ("sprite", "sprites", "materials/orb.material.toml", "sprite"),
+        ("text", "text", "materials/title.material.toml", "text"),
+        ("sky", "sky", "materials/sky.material.toml", "sky"),
+    ] {
+        let mut preview = Preview::new(&content(project), material, SIZE).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(domain_name(preview.domain()), domain);
+        let image = settle(&mut preview);
+        save(name, &image);
+        if domain == "sky" {
+            // The sky fills it all: it differs from top to bottom.
+            let seen = differs(at(&image, 0.5, 0.1), at(&image, 0.5, 0.9));
+            assert!(seen > 30, "{name}: the same colour top and bottom?");
+        } else {
+            // Above the horizon a row of backdrop is one colour: what
+            // differs from its row's left end was drawn.
+            let drawn = drawn_above_the_horizon(&image);
+            assert!(drawn > 0.01, "{name}: nothing drawn? ({:.3} of the upper frame)", drawn);
+        }
+    }
+}
+
+#[test]
+fn values_set_in_the_inspector_change_the_frame() {
+    // The blob's glow colour: green.
+    let mut preview = Preview::new(&content("static_mesh"), "materials/blob.material.toml", SIZE).unwrap();
+    let before = settle(&mut preview);
+    preview.command(Command::Set { name: "glow_color".into(), value: vec![0.0, 1.0, 0.0] });
+    let after = settle(&mut preview);
+    save("mesh_green", &after);
+    let changed = before.pixels.chunks(4).zip(after.pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(changed > 100, "{changed} pixels changed");
+    // Back to the file's.
+    preview.command(Command::Reset { name: None });
+    let reset = settle(&mut preview);
+    let left = before.pixels.chunks(4).zip(reset.pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(left < changed / 10, "{left} pixels still differ");
+}
+
+#[test]
+fn a_changed_file_is_drawn_again_even_as_another_domain() {
+    let dir = std::env::temp_dir().join(format!("enso-preview-{}", std::process::id()));
+    let materials = dir.join("materials");
+    std::fs::create_dir_all(&materials).unwrap();
+    let file = materials.join("m.material.toml");
+    let mesh = |color: &str| format!("domain = \"mesh\"\n[output]\ncolor = {color}\n");
+    std::fs::write(&file, mesh("[1.0, 0.0, 0.0]")).unwrap();
+
+    let mut preview = Preview::new(&dir, "materials/m.material.toml", SIZE).unwrap();
+    assert_eq!(preview.reload_if_changed(), None, "nothing changed yet");
+    let red = settle(&mut preview);
+    save("reload_red", &red);
+    // The ball's middle: red.
+    let [r, g, _] = at(&red, 0.5, 0.45);
+    assert!(r > 150 && g < 60, "{:?}", at(&red, 0.5, 0.45));
+
+    // Another structure (a parameter: another shader), saved.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let param = "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [0.0, 0.0, 1.0] }\n[output]\ncolor = \"tint\"\n";
+    std::fs::write(&file, param).unwrap();
+    touch_later(&file);
+    assert_eq!(preview.reload_if_changed(), Some(Ok(())));
+    let blue = settle(&mut preview);
+    save("reload_blue", &blue);
+    let [r, _, b] = at(&blue, 0.5, 0.45);
+    assert!(b > 150 && r < 60, "{:?}", at(&blue, 0.5, 0.45));
+
+    // Broken: an error, the last good one still drawn.
+    std::fs::write(&file, "domain = \"mesh\"\n[output]\ncolor = \"nowhere\"\n").unwrap();
+    touch_later(&file);
+    assert!(matches!(preview.reload_if_changed(), Some(Err(_))));
+    assert_eq!(at(&settle(&mut preview), 0.5, 0.45), at(&blue, 0.5, 0.45));
+
+    // Another domain: the sky's scene.
+    std::fs::write(&file, "domain = \"sky\"\n[output]\ncolor = [0.0, 1.0, 0.0]\n").unwrap();
+    touch_later(&file);
+    assert_eq!(preview.reload_if_changed(), Some(Ok(())));
+    assert_eq!(domain_name(preview.domain()), "sky");
+    let sky = settle(&mut preview);
+    save("reload_sky", &sky);
+    let [r, g, b] = at(&sky, 0.1, 0.1);
+    assert!(g > 150 && r < 60 && b < 60, "{:?}", at(&sky, 0.1, 0.1));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A modified time later than the last one seen (file systems may keep
+/// only coarse times).
+fn touch_later(file: &Path) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(later).unwrap();
+}

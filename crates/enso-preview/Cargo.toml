@@ -1,0 +1,26 @@
+[package]
+name = "enso-preview"
+description = "The material preview: a material drawn by the real renderer, offscreen, on a stand-in scene for its domain (a material ball, a swaying tube, sprites, text, the sky); frames streamed to the VS Code material inspector."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+# Run by the extension (tools/enso-vscode/materialPreview.js) through cargo.
+name = "enso-material-preview"
+path = "src/bin/enso-material-preview.rs"
+
+[dependencies]
+# The renderer's blocks, stepped by hand on an offscreen target, as
+# enso-visual's examples and enso-examples' golden tests do.
+enso-visual.workspace = true
+enso-block.workspace = true
+enso-ecs.workspace = true
+glam.workspace = true
+log.workspace = true
+# The protocol (JSON lines) and frames (JPEG, base64).
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+image.workspace = true

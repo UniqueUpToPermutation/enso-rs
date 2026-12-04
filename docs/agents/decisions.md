@@ -1276,3 +1276,30 @@ remember the sizes by node key so the next re-inspection starts right
 (no jump every save). A new graph is fitted after that second layout.
 Headless tests can't draw the extension's fonts, so the test gives the
 view the sizes it should have drawn.
+
+**2026-12-04: the material preview is a process of its own, streaming
+frames (owner: "a material preview window … run the engine inside of
+it"; chose "Helper process, streamed").** The inspector is a webview
+drawing with WebGL2 (glow); wgpu 30 has no WebGL backend and the renderer
+uses threads, so the engine can't run in it. Agent's choices:
+- **A new crate, `enso-preview`**, binary `enso-material-preview`, run by
+  the extension through the project's cargo like `enso-content-builder`
+  (the project's own enso draws it). It steps the render workstream by
+  hand on an offscreen target, as the golden tests do, and sends 512²
+  JPEG frames (base64 in JSON lines, ~20 KB) only once the last one was
+  shown (`frame`): no flooding, and nothing drawn while the tab is
+  hidden (the extension stops it then, too).
+- **Our own material ball** (a lathe: base, stem, sphere), not
+  Blender's, whose asset isn't ours to ship. Each domain has a stand-in
+  scene: the ball on a checker floor (mesh), a swaying tube (skinned),
+  sprites without a floor (an additive one washes out on it), two lines
+  of text, and for a sky the material itself, looked out at.
+- **Hot reload by polling** the material's and every function file's
+  modified time every 250 ms, compiling again and mailing the result
+  under the same key (the uploader rebuilds the backend: a new shader
+  for the same `Resource`); another domain builds the other scene. A
+  broken file sends an error and keeps the last good material.
+- **Values edited in Bindings are the preview's only** (the file keeps
+  its defaults): a material parameter through `MaterialValues`, a
+  per-instance one through the drawn entities' `InstanceValues`.
+- On by default for a material (a toggle in the header turns it off).
