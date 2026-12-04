@@ -541,7 +541,8 @@ handler), or *Inspect* above a function's graph opened from a material
 `MaterialInspection::function` (path, inputs, outputs); `parameters` are
 its inputs (`per = "input"`, defaults: a value, a stage input, or empty =
 required); no `compiled`. The app then shows the signature in the header,
-an *Inputs and outputs* tab instead of Bindings and Shader, and no stage
+an *Inputs and outputs* tab instead of Bindings and Shader (each type with
+its graph icon, `enso_ui::type_icon`, as the Bindings tab's), and no stage
 colours (a function's stages are its caller's).
 Opened by *Inspect Material* on a `.material.toml`: the Projects view's
 file menu (`viewItem == contentFile` and `resourceFilename` ending

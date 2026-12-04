@@ -531,7 +531,7 @@ impl MaterialInspector {
             egui::Grid::new("inputs").striped(true).show(ui, |ui| {
                 for p in &inspection.parameters {
                     ui.label(RichText::new(&p.name).strong());
-                    ui.monospace(&p.ty);
+                    typed(ui, &p.ty);
                     if p.default.is_empty() {
                         ui.weak("required");
                     } else {
@@ -545,7 +545,7 @@ impl MaterialInspector {
             egui::Grid::new("outputs").striped(true).show(ui, |ui| {
                 for (name, ty) in &function.outputs {
                     ui.label(RichText::new(name).strong());
-                    ui.monospace(ty);
+                    typed(ui, ty);
                     ui.end_row();
                 }
             });
@@ -558,7 +558,7 @@ impl MaterialInspector {
         egui::Grid::new("parameters").striped(true).show(ui, |ui| {
             for p in &inspection.parameters {
                 ui.label(RichText::new(&p.name).strong());
-                ui.monospace(&p.ty);
+                typed(ui, &p.ty);
                 ui.monospace(if p.default.is_empty() { "(white)" } else { &p.default });
                 ui.weak(if p.per == "instance" { "per instance" } else { "" });
                 ui.end_row();
@@ -574,7 +574,7 @@ impl MaterialInspector {
         egui::Grid::new("slots").striped(true).show(ui, |ui| {
             for slot in &compiled.slots {
                 ui.monospace(&slot.field);
-                ui.monospace(&slot.ty);
+                typed(ui, &slot.ty);
                 match &slot.parameter {
                     Some(name) => ui.label(RichText::new(name).strong()),
                     None => ui.weak(slot_name(slot)),
@@ -679,6 +679,15 @@ fn with_layout(text: &str, layout: &[(String, [f32; 2])]) -> Result<String, Stri
         }
     }
     Ok(doc.to_string())
+}
+
+/// A type in a table: its icon (as on the graph's pins), then its name.
+fn typed(ui: &mut Ui, ty: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        enso_ui::type_icon(ui, ty);
+        ui.monospace(ty);
+    });
 }
 
 fn signature(function: &enso_protocol::material::InspectedFunction) -> String {

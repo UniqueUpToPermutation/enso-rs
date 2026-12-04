@@ -1106,6 +1106,15 @@ fn draw_type_icon(ui: &Ui, words: &CanvasText, rect: Rect, ty: &str) {
     }
 }
 
+/// A type's icon as a widget, outside the graph (a table's type column):
+/// the graph's icon and colour, the type and what it is on hover.
+pub fn type_icon(ui: &mut Ui, ty: &str) -> egui::Response {
+    icons::install(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON + 2.0), Sense::hover());
+    draw_type_icon(ui, &CanvasText::new(ui, ui.layer_id()), rect, ty);
+    response.on_hover_text(format!("{}: {}", if ty.is_empty() { "?" } else { ty }, type_doc(ty)))
+}
+
 /// What a type icon means, for its tooltip.
 fn type_doc(ty: &str) -> &'static str {
     match ty {
