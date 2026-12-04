@@ -87,7 +87,7 @@ M18. **An input a material leaves to a function's default is a slot**
     type (icon and colour); constants, parameters and stage inputs are
     nodes (a colour swatch for a vec3/vec4, a texture's picture); a
     node has all its outputs. Nodes look like the workstream viewer's
-    (the op on top, its name and stage under it). Columns by depth or
+    (the op on top, its stage under it), each node's name above its box. Columns by depth or
     `[layout]`; stage as written (feeding `interpolate` or a vertex
     output: per vertex); function calls expand in place, and functions
     and bodies open on their own; a toggle to the compiled stages.

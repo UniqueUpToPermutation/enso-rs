@@ -585,19 +585,25 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     and lights have square pins. Hover: the type and what it is.
   - **Nodes look like the workstream viewer's** (owner: the same
     design; shared code in `enso_ui::canvas`): one box with no shadow, an
-    icon and the **op on top** (`mul`, `glow`), the **name under it** with
-    the stage it runs in (`base · per pixel`; stages as written; none
-    inside a function, whose stages are its caller's), pins on the box's
+    icon and the **op on top** (`mul`, `glow`), the stage it runs in under
+    it (`per pixel`; stages as written; none inside a function, whose
+    stages are its caller's; no empty line without one), pins on the box's
     edge, each label as far from its pin as in the workstream viewer and
     the type icon inward of it. Icons: `symbol-method` built-in op,
     `symbol-namespace` function call or `for_each`, `symbol-constant`,
-    `symbol-parameter`, `sign-out` the outputs.
+    `symbol-parameter`, `sign-out` the outputs. **Names go above the
+    box** (owner, 2026-12-04: "put the names above all of the nodes and
+    make them bigger … just for materials … with the exception of inputs
+    and outputs"): every named node's and parameter's (`ViewNode::name`),
+    centred, at `NAME_SIZE` (16 px; the subtitle was 11), drawn in
+    `final_node_rect`; stage inputs (whose title is their name) and the
+    outputs node have none. The workstream viewer is unchanged.
   - **Small nodes** (owner, 2026-12-04): a **primitive op** (arithmetic
     as `+ − × ÷`, comparisons as `< ≤ = …`, one- or two-input math by
     name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
     `compact_title`) is drawn small: its symbol in the middle of the box
-    (drawn in `final_node_rect`, once snarl has sized it), the name above
-    the box if the file named it, no pin labels or type icons (the
+    (drawn in `final_node_rect`, once snarl has sized it), its name above
+    the box like every node's, no pin labels or type icons (the
     tooltips say them). A **symbol** (`+ − × ÷`, comparisons; `is_symbol`)
     is drawn big in a **circle** (owner, 2026-12-04; the frame's corner
     radius maxed and its margins making it as tall as wide,

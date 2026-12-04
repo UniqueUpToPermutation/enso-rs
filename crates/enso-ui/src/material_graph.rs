@@ -43,7 +43,7 @@ use enso_protocol::material::{
 use crate::{
     canvas::{
         CanvasText, HEADER_HEIGHT, NODE_INSET, NodeHeader, PIN_LABEL_SIZE, PIN_RADIUS, ROW_HEIGHT, SUBTITLE_SIZE,
-        TITLE_SIZE, node_frame, node_stroke, square,
+        SUBTITLE_TOP, TITLE_SIZE, TITLE_TOP, node_frame, node_stroke, square,
     },
     icons,
 };
@@ -162,8 +162,13 @@ pub struct ViewNode {
     icon: char,
     /// What it is (`mul`, `glow`, `constant`, `parameter`).
     title: String,
-    /// Which (`base · per pixel`, `[1.0, 0.5, 0.0]`, `tint`).
+    /// Under the title, inside the box: where it runs (`per pixel`), a
+    /// parameter's note, a default's value.
     subtitle: String,
+    /// Its name in the file (`base`, `tint`), drawn above the box, big;
+    /// empty for what has none (inline nodes, constants, swizzles) and
+    /// for stage inputs and the outputs, whose title says it.
+    name: String,
     /// The title's hover text.
     tip: String,
     kind: Kind,
@@ -514,11 +519,11 @@ impl<'a> Builder<'a, '_> {
             let compact = if function || node.body.is_some() { None } else { compact_title(&node.op) };
             let name = (!inline).then_some(node.id.as_str());
             let stage = stage_name(&node.stages);
-            let subtitle = match (compact.is_some(), name, stage) {
-                (true, name, _) => name.unwrap_or_default().to_owned(),
-                (false, Some(name), Some(stage)) => format!("{name} · {stage}"),
-                (false, Some(name), None) => name.to_owned(),
-                (false, None, stage) => stage.unwrap_or_default().to_owned(),
+            // The name goes above the box; inside, under the op, only the
+            // stage (a small op shows neither: its tooltip says the stage).
+            let subtitle = match (compact.is_some(), stage) {
+                (false, Some(stage)) => stage.to_owned(),
+                _ => String::new(),
             };
             let mut tip = match (function, node.doc.is_empty()) {
                 (true, _) => format!("function {}", node.op),
@@ -541,6 +546,7 @@ impl<'a> Builder<'a, '_> {
             let node = ViewNode {
                 key,
                 icon: if function || node.body.is_some() { icons::SYMBOL_NAMESPACE } else { icons::SYMBOL_METHOD },
+                name: name.unwrap_or_default().to_owned(),
                 title: compact.clone().unwrap_or_else(|| short_op(&node.op)),
                 subtitle,
                 tip,
@@ -574,6 +580,7 @@ impl<'a> Builder<'a, '_> {
             let node = ViewNode {
                 key: "outputs".to_owned(),
                 icon: icons::SIGN_OUT,
+                name: String::new(),
                 title: "output".to_owned(),
                 subtitle: String::new(),
                 tip: "What the graph makes".to_owned(),
@@ -640,6 +647,7 @@ impl<'a> Builder<'a, '_> {
         let at = self.source(key, |key| ViewNode {
             key,
             icon: icons::SYMBOL_METHOD,
+            name: String::new(),
             title: swizzle_title(&part),
             subtitle: String::new(),
             tip: format!("{}: part of a value ({})", path_note(path), port.source),
@@ -689,6 +697,7 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("const:{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     icon: icons::SYMBOL_CONSTANT,
+                    name: String::new(),
                     title: value_text(value),
                     subtitle: String::new(),
                     tip: format!("constant {}: {}", value_text(value), value.ty),
@@ -716,6 +725,7 @@ impl<'a> Builder<'a, '_> {
                             let at = self.source(format!("default:{call_key}.{name}"), |key| ViewNode {
                                 key,
                                 icon: icons::SYMBOL_CONSTANT,
+                                name: String::new(),
                                 title: "default".to_owned(),
                                 subtitle: format!("{name} = {default}"),
                                 tip: format!("{}'s input {name}, left to its default", call.id),
@@ -741,12 +751,9 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("param:{name}"), |key| ViewNode {
                     key,
                     icon: icons::SYMBOL_PARAMETER,
+                    name: info.name.clone(),
                     title: if info.kind.is_empty() { "parameter".to_owned() } else { info.kind.clone() },
-                    subtitle: if info.note.is_empty() {
-                        info.name.clone()
-                    } else {
-                        format!("{} {}", info.name, info.note)
-                    },
+                    subtitle: info.note.clone(),
                     tip: format!("{}: {}", info.name, info.ty),
                     outputs: source_pin(&info.ty, format!("{}: {}", info.name, info.ty)),
                     kind: Kind::Parameter(info),
@@ -778,6 +785,7 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("input:{name}"), |key| ViewNode {
                     key,
                     icon: icons::SIGN_IN,
+                    name: String::new(),
                     title: name.clone(),
                     subtitle: String::new(),
                     tip: format!("{name}: {what}"),
@@ -827,6 +835,14 @@ fn text_width(text: &str, size: f32) -> f32 {
     text.chars().count() as f32 * size * 0.55
 }
 
+/// A node's name's size, over its box (bigger than the subtitle it was).
+const NAME_SIZE: f32 = TITLE_SIZE + 2.0;
+
+/// Room a node's name takes over its box, for laying out.
+fn name_room(node: &ViewNode) -> f32 {
+    if node.name.is_empty() { 0.0 } else { NAME_SIZE + 6.0 }
+}
+
 /// Rough size of a node before snarl measures it.
 fn estimated_size(node: &ViewNode) -> Vec2 {
     if node.compact {
@@ -838,14 +854,11 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
             // A symbol: a circle.
             _ if is_symbol(&node.title) => {
                 let d = circle_diameter(node);
-                return vec2(d, d + if node.subtitle.is_empty() { 0.0 } else { 14.0 });
+                return vec2(d, d + name_room(node));
             }
             // A primitive op: its icon and name in the middle, its own
             // name above.
-            _ => vec2(
-                text_width(&node.title, TITLE_SIZE) + ICON + 18.0,
-                if node.subtitle.is_empty() { 0.0 } else { 14.0 },
-            ),
+            _ => vec2(text_width(&node.title, TITLE_SIZE) + ICON + 18.0, name_room(node)),
         };
         return vec2(header.x.max(24.0) + 2.0 * COMPACT_INSET, header.y + rows * (ROW_HEIGHT + 3.0) + 8.0);
     }
@@ -867,8 +880,8 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
         }
         _ => (0.0, 0.0),
     };
-    let w = (header + buttons).max(row).max(body_w) + 2.0 * NODE_INSET;
-    vec2(w, HEADER_HEIGHT + rows as f32 * (ROW_HEIGHT + 3.0) + body_h + 8.0)
+    let w = (header + buttons).max(row).max(body_w).max(text_width(&node.name, NAME_SIZE)) + 2.0 * NODE_INSET;
+    vec2(w, HEADER_HEIGHT + rows as f32 * (ROW_HEIGHT + 3.0) + body_h + 8.0 + name_room(node))
 }
 
 /// How one scope is laid out: each member's place in it, and its size.
@@ -1618,7 +1631,11 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let header = NodeHeader { icon: view.icon, title: &view.title, subtitle: &view.subtitle };
-        let size = header.size(ui.painter());
+        let mut size = header.size(ui.painter());
+        if view.subtitle.is_empty() {
+            // No line under the title: the pins start after it.
+            size.y -= SUBTITLE_TOP - TITLE_TOP;
+        }
         let mut toggle = false;
         let mut open = None;
         ui.horizontal(|ui| {
@@ -1749,12 +1766,22 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
     fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, snarl: &mut Snarl<ViewNode>) {
         self.rects.insert(node, rect);
         let view = &snarl[node];
+        let words = self.words(ui);
+        if !view.name.is_empty() {
+            // Its name above the box, centred.
+            let font = FontId::proportional(NAME_SIZE);
+            words.text(
+                rect.center_top() - vec2(0.0, 3.0),
+                Align2::CENTER_BOTTOM,
+                &view.name,
+                font,
+                ui.visuals().text_color(),
+            );
+        }
         if !view.compact || one_line(view) {
             return;
         }
-        // A primitive op: its symbol in the middle, its name (if the file
-        // gave one) above the box.
-        let words = self.words(ui);
+        // A primitive op: its symbol in the middle.
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         if is_symbol(&view.title) {
             words.text(rect.center(), Align2::CENTER_CENTER, &view.title, symbol_font(), text);
@@ -1766,10 +1793,6 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             let icon_font = FontId::proportional(ICON);
             words.text(pos2(left + ICON / 2.0, y), Align2::CENTER_CENTER, view.icon, icon_font, weak);
             words.text(pos2(left + ICON + 4.0, y), Align2::LEFT_CENTER, &view.title, op_name_font(), text);
-        }
-        if !view.subtitle.is_empty() {
-            let font = FontId::proportional(SUBTITLE_SIZE);
-            words.text(rect.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &view.subtitle, font, weak);
         }
         let id = egui::Id::unique(("enso-material-node-tip", &view.key));
         ui.interact(rect, id, Sense::hover()).on_hover_text(with_errors(&view.tip, &view.errors));
@@ -1909,9 +1932,14 @@ mod tests {
         // A primitive op: small, its symbol over its name; the rest: the op
         // on top, the name and stage under it.
         let base = &nodes[at("node:base")];
-        assert_eq!((base.title.as_str(), base.subtitle.as_str(), base.compact), ("×", "base", true));
+        assert_eq!((base.title.as_str(), base.name.as_str(), base.compact), ("×", "base", true));
+        assert_eq!(base.subtitle, "", "a small op's stage is in its tooltip");
         let lit = &nodes[at("node:lit")];
-        assert_eq!((lit.title.as_str(), lit.subtitle.as_str(), lit.compact), ("glow", "lit · per pixel", false));
+        assert_eq!((lit.title.as_str(), lit.name.as_str(), lit.compact), ("glow", "lit", false));
+        assert_eq!(lit.subtitle, "per pixel");
+        assert_eq!(nodes[at("param:tint")].name, "tint");
+        assert_eq!(nodes[at("input:uv")].name, "", "a stage input's title is its name");
+        assert_eq!(nodes[at("outputs")].name, "");
         // A function's outputs, each a pin.
         assert_eq!(nodes[at("node:lit")].outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
         // The constant, the parameter and the stage input are nodes.
