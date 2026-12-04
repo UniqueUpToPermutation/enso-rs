@@ -1226,3 +1226,14 @@ layout").** Agent's choices: it resets the graph shown, not the whole
 file (a body's or a called function's places stay; each has its own
 button once opened), free comments included, without asking: it's one
 edit to the document, so the editor's Undo restores it.
+
+**2026-12-04: no overlaps in the default layout (owner: "have the layout
+engine avoid overlapping nodes", with a screenshot: names on the box
+above, a comment over its neighbours).** Agent's choices: the layout
+places bands, not boxes: a node's name (drawn over its box, so it was
+counted at the wrong end) and the comments on it are above the box in
+its band, and comments widen their column. Several comments on one box
+stack. Checked over every material and function in the repo, bodies
+too (153 overlaps before, none after, by estimated sizes); the unit test
+`nothing_laid_out_overlaps_names_and_comments_included` keeps it so.
+Saved places aren't moved: what the owner put somewhere stays there.

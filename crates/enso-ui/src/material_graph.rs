@@ -991,12 +991,20 @@ fn place_comments(built: &Built, positions: &mut [Pos2]) {
         .map(|k| positions[k].y + estimated_size(&built.nodes[k]).y)
         .fold(0.0f32, f32::max);
     let mut next = pos2(0.0, bottom + 2.0 * GAP);
+    let mut stacked: HashMap<usize, f32> = HashMap::new();
     for (k, node) in built.nodes.iter().enumerate() {
         let Kind::Comment { on, .. } = &node.kind else { continue };
         let size = estimated_size(node);
         positions[k] = match (on, node.position) {
-            (Some(name), _) => match built.nodes.iter().position(|n| names(n, name)) {
-                Some(t) => above(positions[t], size, !built.nodes[t].name.is_empty()),
+            (Some(name), _) => match comment_target(built, name) {
+                // A box's comments stack up from it, the first lowest
+                // (the room `layout` left above it).
+                Some(t) => {
+                    let under = stacked.entry(t).or_default();
+                    let at = above(positions[t], size, !built.nodes[t].name.is_empty()) - vec2(0.0, *under);
+                    *under += size.y + COMMENT_GAP;
+                    at
+                }
                 None => next,
             },
             (None, Some(at)) => at,
@@ -1007,6 +1015,27 @@ fn place_comments(built: &Built, positions: &mut [Pos2]) {
             }
         };
     }
+}
+
+/// The box comment `name` (its `node`) is on, if shown.
+fn comment_target(built: &Built, name: &str) -> Option<usize> {
+    built.nodes.iter().position(|n| !is_comment(n) && names(n, name))
+}
+
+/// What a box takes beyond itself, for laying out: above it, its name and
+/// the comments on it (stacked); its comments' width.
+fn room_above(built: &Built) -> Vec<(f32, f32)> {
+    let mut room: Vec<(f32, f32)> = built.nodes.iter().map(|n| (name_room(n), 0.0)).collect();
+    for node in &built.nodes {
+        if let Kind::Comment { on: Some(name), .. } = &node.kind
+            && let Some(t) = comment_target(built, name)
+        {
+            let size = estimated_size(node);
+            room[t].0 += size.y + COMMENT_GAP;
+            room[t].1 = room[t].1.max(size.x);
+        }
+    }
+    room
 }
 
 /// Rough size of a node before snarl measures it.
@@ -1075,6 +1104,7 @@ struct Arranged {
 fn layout(built: &Built) -> Vec<Pos2> {
     let scopes = built.scope_group.len();
     let mut arranged = vec![Arranged::default(); scopes];
+    let room = room_above(built);
     // An expanded function's scope comes after the scope it's in.
     for s in (0..scopes).rev() {
         let members: Vec<Member> = (0..built.nodes.len())
@@ -1083,8 +1113,14 @@ fn layout(built: &Built) -> Vec<Pos2> {
             .chain((0..built.groups.len()).filter(|&g| built.groups[g].parent == s).map(Member::Group))
             .collect();
         let index: HashMap<Member, usize> = members.iter().enumerate().map(|(k, m)| (*m, k)).collect();
+        // A node's band: its name and comments over the box, so nothing
+        // laid out lands on them (its estimated size has its name's room).
         let size = |m: Member| match m {
-            Member::Node(k) => estimated_size(&built.nodes[k]),
+            Member::Node(k) => {
+                let (above, wide) = room[k];
+                let own = estimated_size(&built.nodes[k]);
+                vec2(own.x.max(wide), own.y + above - name_room(&built.nodes[k]))
+            }
             Member::Group(g) => arranged[built.groups[g].scope].size + vec2(2.0 * GROUP_PAD, GROUP_HEADER + GROUP_PAD),
         };
         let edges: Vec<(usize, usize)> = built
@@ -1166,13 +1202,18 @@ fn layout(built: &Built) -> Vec<Pos2> {
         let mut total = Vec2::ZERO;
         let places = (0..n)
             .map(|k| {
-                let mut at = vec2(x[column[k]], y[k]);
+                // The box under its band's name and comments.
+                let over = match members[k] {
+                    Member::Node(i) => room[i].0,
+                    Member::Group(_) => 0.0,
+                };
+                let mut at = vec2(x[column[k]], y[k] + over);
                 if let Member::Node(i) = members[k]
                     && let Some(p) = built.nodes[i].position
                 {
                     at = p.to_vec2();
                 }
-                total = total.max(at + sizes[k]);
+                total = total.max(at + sizes[k] - vec2(0.0, over));
                 (members[k], at)
             })
             .collect();
@@ -1618,10 +1659,14 @@ impl MaterialGraphView {
     /// Each comment on a box just above it (and its name), from where
     /// both were last drawn: it moves with the box.
     fn keep_comments_on_their_boxes(&mut self) {
+        // A box's comments stack up from it, the first lowest.
+        let mut stacked: HashMap<NodeId, f32> = HashMap::new();
         for &(comment, target) in &self.attached {
             let (Some(c), Some(t)) = (self.rects.get(&comment), self.rects.get(&target)) else { continue };
             let named = self.snarl.get_node(target).is_some_and(|n| !n.name.is_empty());
-            let at = above(t.min, c.size(), named);
+            let under = stacked.entry(target).or_default();
+            let at = above(t.min, c.size(), named) - vec2(0.0, *under);
+            *under += c.height() + COMMENT_GAP;
             if let Some(info) = self.snarl.get_node_info_mut(comment) {
                 info.pos = at;
             }
@@ -2628,6 +2673,79 @@ mod tests {
         // A new inspection of the same graph keeps it so.
         view.set_graph("m", &graph(), &GraphContext::default());
         assert_eq!(view.node("node:base").unwrap().1, fresh[at(&built, "node:base")]);
+    }
+
+    /// What's drawn where, as laid out: each box, the name over it, each
+    /// comment; the pairs that overlap.
+    fn overlaps(built: &Built, place: &[Pos2]) -> Vec<(String, String)> {
+        let mut drawn: Vec<(String, Rect)> = Vec::new();
+        for (k, node) in built.nodes.iter().enumerate() {
+            let size = estimated_size(node);
+            if is_comment(node) {
+                drawn.push((node.key.clone(), Rect::from_min_size(place[k], size)));
+                continue;
+            }
+            let room = name_room(node);
+            let own = Rect::from_min_size(place[k], size - vec2(0.0, room));
+            drawn.push((node.key.clone(), own));
+            if room > 0.0 {
+                let wide = text_width(&node.name, NAME_SIZE);
+                let name = Rect::from_center_size(own.center_top() - vec2(0.0, room / 2.0), vec2(wide, room));
+                drawn.push((format!("{} (name)", node.key), name));
+            }
+        }
+        let mut found = Vec::new();
+        for (a, (ka, ra)) in drawn.iter().enumerate() {
+            for (kb, rb) in &drawn[a + 1..] {
+                if ra.shrink(0.5).intersects(rb.shrink(0.5)) {
+                    found.push((ka.clone(), kb.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn nothing_laid_out_overlaps_names_and_comments_included() {
+        let from = |node: &str| Some(PortSource::Node { node: node.into(), output: "out".into(), path: vec![] });
+        let constant =
+            |v: f32| Some(PortSource::Constant { value: InspectedValue { ty: "f32".into(), values: vec![v] } });
+        let named = |id: &str, op: &str, inputs| node(id, op, inputs, vec![out("out", "f32")]);
+        let two =
+            |a: Option<PortSource>, b: Option<PortSource>| vec![port("a", "f32", "a", a), port("b", "f32", "b", b)];
+        // Named nodes stacked in one column, each read by the next column,
+        // and comments (one long, two on one box) above them.
+        let graph = InspectedGraph {
+            nodes: vec![
+                named("bands", "add", two(constant(0.8), param("k"))),
+                named("diffuse", "add", two(constant(0.2), param("k"))),
+                named("rim", "pow", two(param("k"), constant(3.0))),
+                named("lit", "mul", two(from("bands"), from("diffuse"))),
+                named("glow", "mul", two(from("rim"), from("lit"))),
+            ],
+            outputs: vec![port("color", "f32", "glow", from("glow"))],
+            layout: Vec::new(),
+            comments: vec![
+                InspectedComment {
+                    id: "long".into(),
+                    text: "A rim of the draw's colour where the surface turns away, much wider than the box".into(),
+                    node: Some("diffuse".into()),
+                },
+                InspectedComment {
+                    id: "one".into(),
+                    text: "Stripes along the length.".into(),
+                    node: Some("rim".into()),
+                },
+                InspectedComment { id: "two".into(), text: "And another.".into(), node: Some("rim".into()) },
+                InspectedComment { id: "free".into(), text: "What it is.".into(), node: None },
+            ],
+        };
+        let built = build(&graph, &GraphContext::default(), &HashSet::new());
+        let place = layout(&built);
+        assert_eq!(overlaps(&built, &place), Vec::<(String, String)>::new());
+        // The two on `rim` stack, the first lowest, both above its name.
+        let (one, two, rim) = (at(&built, "comment:one"), at(&built, "comment:two"), at(&built, "node:rim"));
+        assert!(place[two].y < place[one].y && place[one].y < place[rim].y - name_room(&built.nodes[rim]));
     }
 
     #[test]

@@ -654,7 +654,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     the end, not with the sources), and in its column level with the
     middle of what it feeds. A node nothing reads keeps its depth (one
     right of the deepest node it reads); in an expanded call, which has
-    no outputs node, it ends the box. `[layout]` wins. Nodes can be dragged (kept while
+    no outputs node, it ends the box. Nothing laid out overlaps (owner,
+    2026-12-04): each node takes a band of its column, its name and the
+    comments on it (stacked, the first lowest) over its box
+    (`room_above`), and a column is as wide as its comments too; by the
+    estimated sizes, so a box much bigger than its estimate can still
+    reach a neighbour. `[layout]` wins. Nodes can be dragged (kept while
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again. *Reset layout*
