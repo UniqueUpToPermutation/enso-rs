@@ -19,6 +19,8 @@
 //! written to the file.
 
 mod assets;
+pub mod encode;
+pub mod network;
 mod stage;
 
 use std::{
@@ -28,7 +30,7 @@ use std::{
     time::SystemTime,
 };
 
-use enso_block::{Engine, MailSender, Workstream};
+use enso_block::{Engine, MailSender, Workstream, WorkstreamId};
 use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     Gpu, InstanceValues, MaterialValues, OffscreenTarget, Param, Passes, RenderDelta, RenderSceneGlobals, Target,
@@ -66,6 +68,8 @@ pub enum Command {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
+    /// Stop (the network workstream says it when stdin closes).
+    Quit,
     #[serde(other)]
     Unknown,
 }
@@ -83,6 +87,7 @@ pub enum Event {
 }
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
+#[derive(Debug, Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -105,7 +110,8 @@ impl Image {
 pub struct Preview {
     content: PathBuf,
     path: String,
-    engine: Engine,
+    /// Its workstream in the engine it was given.
+    render: WorkstreamId,
     frames: MailSender<RenderDelta>,
     assets: Assets,
     gpu: Gpu,
@@ -129,16 +135,18 @@ pub struct Preview {
 
 impl Preview {
     /// Preview the material `path` of the content folder `content`,
-    /// drawing `width` × `height`.
-    pub fn new(content: &Path, path: &str, (width, height): (u32, u32)) -> Result<Self, String> {
+    /// drawing `width` × `height`, with a render workstream added to
+    /// `engine` (which [`Self::render`] steps; the engine's others are
+    /// its owner's).
+    pub fn new(engine: &mut Engine, content: &Path, path: &str, (width, height): (u32, u32)) -> Result<Self, String> {
         let gpu = Gpu::new_blocking(Gpu::create_instance(), None).map_err(|err| format!("no GPU adapter: {err}"))?;
         let offscreen = Arc::new(OffscreenTarget::new(&gpu, width, height, wgpu::TextureFormat::Rgba8UnormSrgb));
-        let mut engine = Engine::new();
         let root =
             enso_visual::runtime::root(&Ecs::new(), Target::offscreen(gpu.clone(), offscreen.clone()), Passes::ALL);
         let render = engine.add("render", Workstream::build(root).map_err(|err| err.to_string())?);
+        engine.set_icon(render, "device-camera").map_err(|err| err.to_string())?;
         let frames = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
-        let assets = Assets::new(&engine, render, content, &own_content())?;
+        let assets = Assets::new(engine, render, content, &own_content())?;
         let props = Props::new(&assets, &own_content())?;
         let current = assets.compile(content, path)?;
         let kind = kind_of(&current)?;
@@ -156,7 +164,7 @@ impl Preview {
         let mut preview = Self {
             content: content.to_owned(),
             path: path.to_owned(),
-            engine,
+            render,
             frames,
             assets,
             gpu,
@@ -174,12 +182,6 @@ impl Preview {
         };
         preview.watched = preview.watch();
         Ok(preview)
-    }
-
-    /// The block engine drawing it (its render workstream), to show in
-    /// VS Code's Workstreams.
-    pub fn engine(&self) -> &Engine {
-        &self.engine
     }
 
     /// The domain it's drawn as.
@@ -203,7 +205,7 @@ impl Preview {
             Command::Reset { name: None } => self.values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
             Command::Home => self.orbit = Orbit::home(self.stage.kind),
-            Command::Set { .. } | Command::Frame | Command::Unknown => {}
+            Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
     }
 
@@ -235,8 +237,9 @@ impl Preview {
         Ok(())
     }
 
-    /// Draw the scene at `time` (seconds) and read it back.
-    pub fn render(&mut self, time: f64) -> Result<Image, String> {
+    /// Draw the scene at `time` (seconds) and read it back: one step of
+    /// its render workstream in `engine` (the one it was made with).
+    pub fn render(&mut self, engine: &mut Engine, time: f64) -> Result<Image, String> {
         {
             let mut world = self.sim.world_mut();
             let (material_values, instance_values) = self.values();
@@ -251,7 +254,8 @@ impl Preview {
             self.frames.send(delta);
         }
         self.assets.release_dropped();
-        self.engine.step_all();
+        engine.workstream_mut(self.render).ok_or("the render workstream was taken out of the engine")?.step();
+        engine.collect_garbage();
         let pixels = self.offscreen.read_pixels(&self.gpu).map_err(|err| format!("reading the frame back: {err}"))?;
         let (width, height) = self.size;
         Ok(Image { width, height, pixels })

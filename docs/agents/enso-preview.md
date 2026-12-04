@@ -25,7 +25,8 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdin, commands** (`Command`): `frame` (the last frame was shown:
   draw the next), `set { name, value }` (1–4 numbers), `reset { name? }`
   (one, or all, back to the file's), `orbit { yaw, pitch }` (radians,
-  added), `home`.
+  added), `home`, `quit` (the network workstream says it to the main
+  thread when stdin closes; also accepted on stdin).
 - **stdout, events** (`Event`): `loaded { domain }` (at the start and
   after each reload), `frame { width, height, jpeg }` (base64), `error {
   message }`.
@@ -40,17 +41,68 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   build the extension runs, because the RGBA → RGB pass and the image
   crate's (generic, so compiled here) JPEG encoder ran unoptimised. So
   `[profile.dev.package.enso-preview] opt-level = 3` (uncapped it then
-  makes ~580 frames a second), and encoding runs on a thread of its own
-  (`encode_frames`), overlapping the next frame's drawing.
+  makes ~580 frames a second), and encoding runs in a workstream on a
+  thread of its own (`encode`), overlapping the next frame's drawing.
 - It runs until stdin closes. Warnings go to stderr (the extension's
   log); `log::error!`s (the renderer's: a shader that doesn't build) are
-  sent as `error` events by the binary's logger.
+  mailed to the network workstream as `error` events by the binary's
+  logger (to stderr before it's up).
+
+## Workstreams
+
+The process is one block engine with three workstreams (owner,
+2026-12-05: "move everything related to networking into a networking
+workstream with blocks … your jpeg encoder should be visible as a block
+in its own workstream too"), all shown under VS Code's Workstreams:
+
+```text
+ render   (main thread, stepped once per frame by `Preview::render`)
+ network  (its own thread)                    encode (its own thread)
+ ├─ begin     AwaitTraffic                    ├─ begin     AwaitFrames
+ ├─ parallel  Network                         ├─ parallel  JpegEncoder ──mail──▶ network
+ │  ├─ commands  ReadCommands ──mail──▶ main  └─ end       Repeat
+ │  ├─ events    WriteEvents  (stdout)
+ │  └─ vscode    PublishEngine (RemoteClient)
+ └─ end       Repeat
+```
+
+- **network** (`src/network.rs`): everything to and from the outside.
+  One inbox, `Traffic`: a block waits on one inbox at a time
+  (`Io::wait`), so lines read from stdin, events to write (the
+  encoder's frames, the main thread's `loaded` and errors) and engine
+  snapshots to publish all come in there. Begin waits with no time
+  limit and sorts them onto tagged outputs the Parallel blocks take.
+  `ReadCommands` mails `Command`s to the main thread (`engine.listen`);
+  a line it can't read goes to `WriteEvents` (linked by `Network`) as an
+  `error`. The blocking stdin read is a thread (`read_stdin`) posting
+  each line (`Traffic::Line`, then `Closed`) into that inbox, as
+  enso-io's MIDI inputs post from theirs: a block mustn't block.
+- **encode** (`src/encode.rs`): `AwaitFrames` hands on **every** frame
+  (not `AwaitMail`, which keeps only the newest: a frame skipped would
+  never be acknowledged, and the preview would stall with it in flight).
+  `JpegEncoder` mails each as a `frame` event to the network's inbox
+  (`engine.connect_mail`); one that fails is an `error` and goes back
+  as `unsent`, which the main thread counts as acknowledged.
+- **The main thread** owns the engine: adds the network and encode
+  workstreams, starts each on a thread (`Running`: step while
+  `should_loop`, until halted; as enso-engine's runtime), then lets
+  `Preview::new` add render. Its loop drains the commands, watches the
+  files, mails the engine's snapshot when `revision()` changes, and
+  draws when a frame is due and fewer than two are in flight (sleeping
+  until then; 1 ms polls while waiting for an acknowledgement, since a
+  `MailReceiver` can't be waited on). `quit` halts and interrupts the
+  threads and joins them: it ends ~20 ms after stdin closes.
+- Tests: `network::tests` (lines → commands, a bad line → an error
+  line, closed → `quit` once), `encode::tests` (every frame encoded and
+  written by the network). Stepped by hand there: each workstream only
+  once it has mail, since Begin waits for it with no time limit.
 
 ## Under Workstreams
 
 Like a running engine (and `enso-content-builder`), the binary connects
-to the VS Code extension with enso-vscode's `RemoteClient` and publishes
-its block engine (the render workstream) when it changes (owner,
+to the VS Code extension with enso-vscode's `RemoteClient` (in the
+network workstream's `PublishEngine`) and publishes
+its block engine (all three workstreams) when it changes (owner,
 2026-12-04: "have the engine of this helper process displayed under
 workstreams"). The extension starts it with `ENSO_VSCODE` set to where
 its window listens (`enso.host`, `enso.port`); run by hand, the default
@@ -60,11 +112,12 @@ replaces its disconnected predecessor in the list.
 
 ## Files
 
-- `src/lib.rs`: `Preview` (`new(content, path, size)`, `command`,
-  `reload_if_changed`, `reload`, `render(time) -> Image`), `Command`,
-  `Event`, `Image::jpeg`. Built like enso-visual's example harness: a
-  `Gpu`, an `OffscreenTarget`, `runtime::root(…, Target::offscreen,
-  Passes::ALL)` as a workstream stepped by hand; the scene in a sim
+- `src/lib.rs`: `Preview` (`new(engine, content, path, size)`,
+  `command`, `reload_if_changed`, `reload`, `render(engine, time) ->
+  Image`), `Command`, `Event`, `Image::jpeg`. Built like enso-visual's
+  example harness: a `Gpu`, an `OffscreenTarget`, `runtime::root(…,
+  Target::offscreen, Passes::ALL)` as a workstream added to the engine
+  it's given, and stepped by hand (only that one); the scene in a sim
   `World`, sent each frame as the `RenderDelta` of what changed.
 - `src/assets.rs`: `Assets`: what content would do. The previewed
   material is compiled with `load_file::<MaterialImporter>` from the
@@ -84,10 +137,9 @@ replaces its disconnected predecessor in the list.
     from the origin.
   Every other scene has the studio sky (`content/materials/studio`), a
   key and a fill light. `Orbit::home(kind)` is each domain's start.
-- `src/bin/enso-material-preview.rs`: the loop (commands on a reader
-  thread through a channel; `recv_timeout` paces it), the encoder
-  thread (frames in flight counted in an `AtomicU32` the two threads
-  share), the logger.
+- `src/network.rs`, `src/encode.rs`: the workstreams (above).
+- `src/bin/enso-material-preview.rs`: the main thread (above), the
+  workstream threads (`Running`), the logger.
 - `tests/preview.rs`: each example project's material per domain draws
   something; a `set` changes the frame and `reset` restores it; a file
   changed to another structure (a parameter: another shader), broken

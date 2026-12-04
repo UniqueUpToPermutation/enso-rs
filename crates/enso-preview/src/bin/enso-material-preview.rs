@@ -1,39 +1,51 @@
 //! `enso-material-preview <content folder> <material>`: the material
 //! preview for the VS Code material inspector (see the crate's docs).
 //! JSON lines: commands on stdin, events on stdout (frames, errors). Runs
-//! until stdin closes. Its engine shows under VS Code's Workstreams (at
-//! `ENSO_VSCODE`, else the default address; `ENSO_VSCODE=off` doesn't
-//! connect).
+//! until stdin closes.
+//!
+//! One block engine, three workstreams, all shown under VS Code's
+//! Workstreams (at `ENSO_VSCODE`, else the default address;
+//! `ENSO_VSCODE=off` doesn't connect):
+//! - **render**, stepped here, on the main thread, once per frame;
+//! - **network** (its own thread): commands in, events out, the engine's
+//!   structure to VS Code;
+//! - **encode** (its own thread): the frames as JPEG, mailed to the
+//!   network.
 
 use std::{
-    io::{BufRead, Write},
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-        mpsc,
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
-use base64::Engine as _;
-use enso_preview::{Command, Event, Image, Preview, domain_name};
+use enso_block::{Engine, Interrupter, MailSender, WorkstreamId};
+use enso_preview::{
+    Command, Event, Preview, domain_name,
+    encode::{EncodeHandles, add_encoder},
+    network::{NetworkHandles, Traffic, add_network, read_stdin},
+};
 
 /// Pixels on a side (the inspector scales the frame to fit).
 const SIZE: u32 = 512;
 /// At most this many frames a second (and only while fewer than
 /// [`IN_FLIGHT`] are waiting to be shown).
 const FPS: f64 = 60.0;
-/// Frames sent and not yet shown, at most: two, so the next is drawn while
+/// Frames drawn and not yet shown, at most: two, so the next is drawn while
 /// the last is on its way (one would wait out the round trip each frame).
 const IN_FLIGHT: u32 = 2;
 const JPEG_QUALITY: u8 = 85;
 /// How often to look for changed files.
 const WATCH: Duration = Duration::from_millis(250);
+/// Waiting for a frame to be shown: look again this soon.
+const POLL: Duration = Duration::from_millis(1);
 
 fn main() {
     // Render errors (a shader that doesn't build) are logged by the
-    // renderer: they go to the inspector too.
+    // renderer: they go to the inspector too (once the network's up).
     log::set_logger(&ERRORS).ok();
     log::set_max_level(log::LevelFilter::Warn);
 
@@ -43,26 +55,48 @@ fn main() {
         std::process::exit(2);
     };
 
-    let commands = read_commands();
-    let mut preview = match Preview::new(&PathBuf::from(content), &material, (SIZE, SIZE)) {
+    let mut engine = Engine::new();
+    // Named by the material, so a restarted preview replaces its
+    // predecessor in VS Code's list.
+    let vscode = enso_vscode::address_from_env().map(|address| (address, format!("material preview · {material}")));
+    let (network, encoder) = match add_workstreams(&mut engine, vscode) {
+        Ok(handles) => handles,
+        Err(message) => {
+            // Nothing to say it with but stderr (the extension's log).
+            eprintln!("error: the preview's workstreams: {message}");
+            std::process::exit(1);
+        }
+    };
+    *ERRORS.traffic.lock().unwrap_or_else(|e| e.into_inner()) = Some(network.traffic.clone());
+    read_stdin(network.traffic.clone());
+    let mut running = Running::default();
+    for id in [network.id, encoder.id] {
+        running.start(&mut engine, id);
+    }
+    let say = |event: Event| network.traffic.send(Traffic::Send(event));
+    // The engine as it is, to VS Code (again whenever it changes).
+    let mut published = None;
+    let mut publish = |engine: &Engine| {
+        if published != Some(engine.revision()) {
+            published = Some(engine.revision());
+            network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+        }
+    };
+
+    let mut preview = match Preview::new(&mut engine, &PathBuf::from(content), &material, (SIZE, SIZE)) {
         Ok(preview) => preview,
         Err(message) => {
-            send(&Event::Error { message });
+            say(Event::Error { message });
+            publish(&engine);
             // Keep the error on screen until the inspector closes us.
-            while commands.recv().is_ok() {}
+            while !network.commands.drain().any(|c| c == Command::Quit) {
+                thread::sleep(WATCH);
+            }
+            running.stop();
             return;
         }
     };
-    send(&Event::Loaded { domain: domain_name(preview.domain()) });
-
-    // Its engine under VS Code's Workstreams, as a running engine's: at
-    // `ENSO_VSCODE` (the extension sets it to where it listens), named by
-    // the material, so a restarted preview replaces its predecessor there.
-    let remote = enso_vscode::address_from_env().map(|address| {
-        let app = format!("material preview · {material}");
-        enso_vscode::RemoteClient::with_options(address, enso_vscode::ClientOptions { app, ..Default::default() })
-    });
-    let mut published = None;
+    say(Event::Loaded { domain: domain_name(preview.domain()) });
 
     let start = Instant::now();
     // When the next frame is due: on a fixed clock (a frame late doesn't
@@ -70,120 +104,110 @@ fn main() {
     let period = Duration::from_secs_f64(1.0 / FPS);
     let mut next_frame = Instant::now();
     let mut last_watch = Instant::now();
-    // Frames drawn and not yet shown (the inspector says `frame` for each),
-    // the encoder's included.
-    let in_flight = Arc::new(AtomicU32::new(0));
-    let encoder = encode_frames(in_flight.clone());
+    // Frames drawn and not yet shown (the inspector says `frame` for each).
+    let mut in_flight = 0u32;
     loop {
-        let waiting = in_flight.load(Ordering::Relaxed) >= IN_FLIGHT;
-        let wait = if waiting { WATCH } else { next_frame.saturating_duration_since(Instant::now()) };
-        let mut next = match commands.recv_timeout(wait) {
-            Ok(command) => Some(command),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        };
-        while let Some(command) = next.take().or_else(|| commands.try_recv().ok()) {
+        for command in network.commands.drain() {
             match command {
-                Command::Frame => {
-                    // At most down to 0 (a stray `frame`): `try_update`
-                    // retries if the encoder changed it meanwhile.
-                    let _ = in_flight.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                Command::Frame => in_flight = in_flight.saturating_sub(1),
+                Command::Quit => {
+                    running.stop();
+                    return;
                 }
                 other => preview.command(other),
             }
         }
+        // A frame that failed to encode won't be shown: as good as shown.
+        in_flight = in_flight.saturating_sub(encoder.unsent.drain().count() as u32);
         if last_watch.elapsed() >= WATCH {
             last_watch = Instant::now();
             match preview.reload_if_changed() {
-                Some(Ok(())) => send(&Event::Loaded { domain: domain_name(preview.domain()) }),
-                Some(Err(message)) => send(&Event::Error { message }),
+                Some(Ok(())) => say(Event::Loaded { domain: domain_name(preview.domain()) }),
+                Some(Err(message)) => say(Event::Error { message }),
                 None => {}
             }
         }
+        publish(&engine);
         let now = Instant::now();
-        let due = now >= next_frame;
-        if in_flight.load(Ordering::Relaxed) >= IN_FLIGHT || !due {
+        if in_flight >= IN_FLIGHT {
+            thread::sleep(POLL);
             continue;
         }
-        // Only when the engine changed (it's built once; cheap to ask).
-        if let Some(remote) = &remote
-            && published != Some(preview.engine().revision())
-        {
-            remote.publish(&preview.engine().snapshot());
-            published = Some(preview.engine().revision());
+        if now < next_frame {
+            // Commands meanwhile are for the next frame anyway.
+            thread::sleep(next_frame - now);
+            continue;
         }
         // A frame behind (waiting to be shown): from now, not a burst.
         next_frame = (next_frame + period).max(now);
-        match preview.render(start.elapsed().as_secs_f64()) {
+        match preview.render(&mut engine, start.elapsed().as_secs_f64()) {
             Ok(image) => {
-                in_flight.fetch_add(1, Ordering::Relaxed);
-                // The encoder gone (it can't be, but): nothing to send.
-                let _ = encoder.send(image);
+                in_flight += 1;
+                encoder.frames.send(image);
             }
-            Err(message) => send(&Event::Error { message }),
+            Err(message) => say(Event::Error { message }),
         }
     }
 }
 
-/// Frames sent to the returned channel are encoded (JPEG, base64) and sent
-/// as [`Event::Frame`]s, on a thread of their own: encoding takes longer
-/// than drawing, and so overlaps the next frame's. One that fails is an
-/// [`Event::Error`], and no longer in flight.
-fn encode_frames(in_flight: Arc<AtomicU32>) -> mpsc::Sender<Image> {
-    let (sender, receiver) = mpsc::channel::<Image>();
-    std::thread::spawn(move || {
-        for image in receiver {
-            match image.jpeg(JPEG_QUALITY) {
-                Ok(jpeg) => {
-                    let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                    send(&Event::Frame { width: image.width, height: image.height, jpeg });
-                }
-                Err(message) => {
-                    in_flight.fetch_sub(1, Ordering::Relaxed);
-                    send(&Event::Error { message: format!("encoding a frame: {message}") });
+/// The network and encode workstreams, added to `engine` and linked.
+fn add_workstreams(
+    engine: &mut Engine,
+    vscode: Option<(String, String)>,
+) -> Result<(NetworkHandles, EncodeHandles), String> {
+    let network = add_network(engine, Box::new(std::io::stdout()), vscode)?;
+    let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
+    Ok((network, encoder))
+}
+
+/// Workstreams stepped on threads of their own, as enso-engine's runtime
+/// does: step while asked, until stopped.
+#[derive(Default)]
+struct Running {
+    halt: Arc<AtomicBool>,
+    threads: Vec<(thread::JoinHandle<()>, Interrupter)>,
+}
+
+impl Running {
+    fn start(&mut self, engine: &mut Engine, id: WorkstreamId) {
+        let Some(mut workstream) = engine.take(id) else { return };
+        let label = engine.workstreams().find(|(w, _)| *w == id).map_or("?", |(_, label)| label).to_owned();
+        let interrupter = workstream.interrupter();
+        let halt = self.halt.clone();
+        let step = move || {
+            while !halt.load(Ordering::Relaxed) {
+                workstream.step();
+                if !workstream.should_loop() {
+                    break;
                 }
             }
+        };
+        match thread::Builder::new().name(format!("enso-preview:{label}")).spawn(step) {
+            Ok(handle) => self.threads.push((handle, interrupter)),
+            Err(err) => eprintln!("error: no thread for {label}: {err}"),
         }
-    });
-    sender
-}
+    }
 
-/// Commands from stdin, read on a thread of their own; the channel closes
-/// when stdin does (the inspector is gone).
-fn read_commands() -> mpsc::Receiver<Command> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Command>(&line) {
-                Ok(command) => {
-                    if sender.send(command).is_err() {
-                        break;
-                    }
-                }
-                Err(err) => send(&Event::Error { message: format!("a command the preview can't read: {err}") }),
-            }
+    /// Halt them (waking any waiting for mail) and wait until they have.
+    fn stop(&mut self) {
+        self.halt.store(true, Ordering::Relaxed);
+        for (_, interrupter) in &self.threads {
+            interrupter.interrupt();
         }
-    });
-    receiver
+        for (handle, _) in self.threads.drain(..) {
+            let _ = handle.join();
+        }
+    }
 }
 
-/// One event, as a line on stdout.
-fn send(event: &Event) {
-    let Ok(line) = serde_json::to_string(event) else { return };
-    let mut out = std::io::stdout().lock();
-    // The inspector gone: nothing to tell.
-    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+/// Errors logged (by the renderer), sent to the inspector as
+/// [`Event::Error`]s through the network workstream; warnings (and errors
+/// before it's up) to stderr, the extension's log.
+struct Errors {
+    traffic: Mutex<Option<MailSender<Traffic>>>,
 }
 
-/// Errors logged (by the renderer), sent as [`Event::Error`]; warnings to
-/// stderr (the extension's log).
-struct Errors;
-
-static ERRORS: Errors = Errors;
+static ERRORS: Errors = Errors { traffic: Mutex::new(None) };
 
 impl log::Log for Errors {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -191,10 +215,14 @@ impl log::Log for Errors {
     }
 
     fn log(&self, record: &log::Record) {
-        match record.level() {
-            log::Level::Error => send(&Event::Error { message: record.args().to_string() }),
-            _ => eprintln!("{}: {}", record.level(), record.args()),
+        if record.level() == log::Level::Error {
+            let traffic = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(traffic) = traffic.as_ref() {
+                traffic.send(Traffic::Send(Event::Error { message: record.args().to_string() }));
+                return;
+            }
         }
+        eprintln!("{}: {}", record.level(), record.args());
     }
 
     fn flush(&self) {}

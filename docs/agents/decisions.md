@@ -1353,3 +1353,19 @@ binary connects like any engine (enso-vscode's `RemoteClient`), named
 the list; the extension passes its own listening address in
 `ENSO_VSCODE`, so the preview finds the window that started it even on
 another port.
+
+**2026-12-05: the preview's networking and JPEG encoding as workstreams
+of blocks (owner: "move everything related to networking into a
+networking workstream with blocks … your jpeg encoder should be visible
+as a block in its own workstream too").** The binary owns the engine;
+`Preview` adds only `render`. Agent's choices:
+- **network**: one inbox for everything (`Traffic`), since a block waits
+  on one inbox at a time; Begin sorts, Parallel reads commands, writes
+  events, publishes to VS Code. The blocking stdin read stays a thread
+  posting into that inbox (a block mustn't block; enso-io's MIDI inputs
+  do the same).
+- **encode**: its own Begin rather than `AwaitMail`, which keeps only the
+  newest message: every frame must be encoded, or one in flight would
+  never be acknowledged.
+- The main thread polls commands (1 ms while waiting for an
+  acknowledgement): a `MailReceiver` can't be waited on. Still 60 fps.

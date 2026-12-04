@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use enso_block::Engine;
 use enso_preview::{Command, Image, Preview, domain_name};
 
 const SIZE: (u32, u32) = (256, 256);
@@ -20,11 +21,23 @@ fn save(name: &str, image: &Image) {
     image::save_buffer(&path, &image.pixels, image.width, image.height, image::ExtendedColorType::Rgba8).unwrap();
 }
 
+/// A preview and the engine it draws with.
+struct Previewing {
+    engine: Engine,
+    preview: Preview,
+}
+
+fn preview(content: &Path, material: &str) -> Result<Previewing, String> {
+    let mut engine = Engine::new();
+    let preview = Preview::new(&mut engine, content, material, SIZE)?;
+    Ok(Previewing { engine, preview })
+}
+
 /// A few frames in (backends are built on the first steps).
-fn settle(preview: &mut Preview) -> Image {
+fn settle(p: &mut Previewing) -> Image {
     let mut image = None;
     for k in 0..4 {
-        image = Some(preview.render(1.0 + k as f64 / 30.0).unwrap());
+        image = Some(p.preview.render(&mut p.engine, 1.0 + k as f64 / 30.0).unwrap());
     }
     image.unwrap()
 }
@@ -65,9 +78,9 @@ fn each_domain_draws_its_stand_in_scene() {
         ("text", "text", "materials/title.material.toml", "text"),
         ("sky", "sky", "materials/sky.material.toml", "sky"),
     ] {
-        let mut preview = Preview::new(&content(project), material, SIZE).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(domain_name(preview.domain()), domain);
-        let image = settle(&mut preview);
+        let mut p = preview(&content(project), material).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(domain_name(p.preview.domain()), domain);
+        let image = settle(&mut p);
         save(name, &image);
         if domain == "sky" {
             // The sky fills it all: it differs from top to bottom.
@@ -85,16 +98,16 @@ fn each_domain_draws_its_stand_in_scene() {
 #[test]
 fn values_set_in_the_inspector_change_the_frame() {
     // The blob's glow colour: green.
-    let mut preview = Preview::new(&content("static_mesh"), "materials/blob.material.toml", SIZE).unwrap();
-    let before = settle(&mut preview);
-    preview.command(Command::Set { name: "glow_color".into(), value: vec![0.0, 1.0, 0.0] });
-    let after = settle(&mut preview);
+    let mut p = preview(&content("static_mesh"), "materials/blob.material.toml").unwrap();
+    let before = settle(&mut p);
+    p.preview.command(Command::Set { name: "glow_color".into(), value: vec![0.0, 1.0, 0.0] });
+    let after = settle(&mut p);
     save("mesh_green", &after);
     let changed = before.pixels.chunks(4).zip(after.pixels.chunks(4)).filter(|(a, b)| a != b).count();
     assert!(changed > 100, "{changed} pixels changed");
     // Back to the file's.
-    preview.command(Command::Reset { name: None });
-    let reset = settle(&mut preview);
+    p.preview.command(Command::Reset { name: None });
+    let reset = settle(&mut p);
     let left = before.pixels.chunks(4).zip(reset.pixels.chunks(4)).filter(|(a, b)| a != b).count();
     assert!(left < changed / 10, "{left} pixels still differ");
 }
@@ -108,9 +121,9 @@ fn a_changed_file_is_drawn_again_even_as_another_domain() {
     let mesh = |color: &str| format!("domain = \"mesh\"\n[output]\ncolor = {color}\n");
     std::fs::write(&file, mesh("[1.0, 0.0, 0.0]")).unwrap();
 
-    let mut preview = Preview::new(&dir, "materials/m.material.toml", SIZE).unwrap();
-    assert_eq!(preview.reload_if_changed(), None, "nothing changed yet");
-    let red = settle(&mut preview);
+    let mut p = preview(&dir, "materials/m.material.toml").unwrap();
+    assert_eq!(p.preview.reload_if_changed(), None, "nothing changed yet");
+    let red = settle(&mut p);
     save("reload_red", &red);
     // The ball's middle: red.
     let [r, g, _] = at(&red, 0.5, 0.45);
@@ -121,8 +134,8 @@ fn a_changed_file_is_drawn_again_even_as_another_domain() {
     let param = "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [0.0, 0.0, 1.0] }\n[output]\ncolor = \"tint\"\n";
     std::fs::write(&file, param).unwrap();
     touch_later(&file);
-    assert_eq!(preview.reload_if_changed(), Some(Ok(())));
-    let blue = settle(&mut preview);
+    assert_eq!(p.preview.reload_if_changed(), Some(Ok(())));
+    let blue = settle(&mut p);
     save("reload_blue", &blue);
     let [r, _, b] = at(&blue, 0.5, 0.45);
     assert!(b > 150 && r < 60, "{:?}", at(&blue, 0.5, 0.45));
@@ -130,15 +143,15 @@ fn a_changed_file_is_drawn_again_even_as_another_domain() {
     // Broken: an error, the last good one still drawn.
     std::fs::write(&file, "domain = \"mesh\"\n[output]\ncolor = \"nowhere\"\n").unwrap();
     touch_later(&file);
-    assert!(matches!(preview.reload_if_changed(), Some(Err(_))));
-    assert_eq!(at(&settle(&mut preview), 0.5, 0.45), at(&blue, 0.5, 0.45));
+    assert!(matches!(p.preview.reload_if_changed(), Some(Err(_))));
+    assert_eq!(at(&settle(&mut p), 0.5, 0.45), at(&blue, 0.5, 0.45));
 
     // Another domain: the sky's scene.
     std::fs::write(&file, "domain = \"sky\"\n[output]\ncolor = [0.0, 1.0, 0.0]\n").unwrap();
     touch_later(&file);
-    assert_eq!(preview.reload_if_changed(), Some(Ok(())));
-    assert_eq!(domain_name(preview.domain()), "sky");
-    let sky = settle(&mut preview);
+    assert_eq!(p.preview.reload_if_changed(), Some(Ok(())));
+    assert_eq!(domain_name(p.preview.domain()), "sky");
+    let sky = settle(&mut p);
     save("reload_sky", &sky);
     let [r, g, b] = at(&sky, 0.1, 0.1);
     assert!(g > 150 && r < 60 && b < 60, "{:?}", at(&sky, 0.1, 0.1));
