@@ -58,14 +58,22 @@ pub const PROJECT_VAR: &str = "ENSO_PROJECT";
 /// `ENSO_PROJECT`, else the one containing the current directory (so
 /// `cargo run -p app` works from anywhere in the project).
 pub fn main(registry: Registry) -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let start = std::env::args_os()
         .nth(1)
         .or_else(|| std::env::var_os(PROJECT_VAR))
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    let project = match Project::find(&start) {
+    run_project(&start, registry)
+}
+
+/// Run the project containing `start` until the process is stopped: what
+/// [`main`] does once it knows where. For programs that know their
+/// project (examples).
+pub fn run_project(start: &std::path::Path, registry: Registry) -> ExitCode {
+    // Already set up (a second run in one process): keep it.
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
+    let project = match Project::find(start) {
         Ok(project) => project,
         Err(err) => {
             eprintln!("error: {err}");

@@ -83,7 +83,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   the resource until the message is sent, so a release always follows
   its `Loaded`. `Releases<T>` (per asset kind; outbox `released:
   Release<T>`, tag `RELEASE`): each step, `registry.take_released::<T>()`.
-  `Inserts<T>`: the loader of a kind made only in code (skeleton):
+  `Inserts<T>`: the loader of a kind made only in code (skeletons, when
+  the importers don't include `SkeletonImporter`):
   passes inserts on, fails (and logs) a load from a file. The path check
   is `enso_asset::import::check_path`. **The workstream's
   `LoadContext`:** `Load::new(out, &cx)` / `Inserts::new(&cx)` put a port
@@ -96,8 +97,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `paced(Every)`, a `pace` child registered first (no inputs, so it runs
   first each step and sleeps until the tick), then per importer a
   `Load<I>` child (key `Key::named(KIND)`, label the kind) and a
-  `Releases<I::Asset>` child (`"<kind> release"`), then the same pair
-  (`Inserts<T>`, `Releases<T>`) for `Skeleton`. One `LoadContext` (its
+  `Releases<I::Asset>` child (`"<kind> release"`), then, if no importer
+  is of kind `skeleton`, the same pair (`Inserts<T>`, `Releases<T>`) for
+  `Skeleton`. One `LoadContext` (its
   registry) is shared by all the loaders. Its registry is the global
   one (`with_registry` for tests). Find a loader by tag:
   `ContentPort::<Texture>::from_engine(&engine)` (the old

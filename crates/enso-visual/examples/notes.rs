@@ -148,11 +148,11 @@ impl Example for Notes {
         self.take_input(time, sim);
 
         let t = time as f32;
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.15).sin() * 2.0, 4.5, 8.0),
             target: Vec3::new(0.0, 0.6, 0.0),
             ..Default::default()
-        };
+        });
 
         // Shared knobs: the glow colour drifts, the decay breathes.
         let glow = hue(0.55 + t * 0.03).truncate();

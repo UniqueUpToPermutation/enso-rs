@@ -99,6 +99,10 @@ depend on this crate and find each other by its tags.
   paths, defaults: a number or 2–4 numbers → `ParamValue`) and kept as
   TOML; `load` loads the shader and textures through the context.
   `BlendMode` reads as `"opaque" | "alpha" | "additive"`.
+  - `skeleton.rs`: `SkeletonImporter` (`skeleton.toml` → `skeleton`,
+  config `skeletons.toml`): `primitive = "chain"`, `joints`, `length`
+  (`Skeleton::chain`, pairs with the `tube` mesh); compiling checks and
+  keeps the TOML, loading builds the skeleton and its `data()`.
   - `mesh.rs`: `MeshImporter` (`mesh.toml` → `mesh`, config
   `meshes.toml`): the source is a primitive (`primitive = "cube" |
   "quad" | "sphere" | "tube"`, internally tagged, unknown fields

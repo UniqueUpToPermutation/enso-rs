@@ -17,7 +17,9 @@ let material = Material::new(lit).with_texture(checker).with_blend(BlendMode::Al
 // Fonts: Font::split(FontAtlas) → registry.insert(&font_port, path, font, data)
 
 // The scene: components on entities of an ECS world (the sim's)
-world.insert(scene, RenderSceneGlobals { time, camera, clear_color, sky: Some(sky_material) })  // one entity
+world.insert(scene, RenderSceneGlobals { time, clear_color })  // one entity (the sim's)
+world.insert(e, Camera { eye, target, ..Default::default() })  // the first entity's with one
+world.insert(e, Sky::new(sky_material))                        // likewise
 world.insert(e, MeshDraw::new(cube.clone(), material.clone()).with_color(c))
 world.insert(e, transform)                       // own component; none = identity
 world.insert(e, SkinnedDraw::new(mesh, skeleton, material)); world.insert(e, Pose::new(joints))
@@ -65,7 +67,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
 | `src/compose.rs` | `Compose` block (Parallel, last): one render pass, bundles in draw order, depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
-| `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases |
+| `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
 | `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
@@ -276,9 +278,10 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    with white, defaults checked against the shader's layout (warnings),
    uniform buffer.
 2. **Database load:** both deltas applied; pins refreshed.
-3. **`Frame`:** camera, time, clear colour and sky from the scene's
+3. **`Frame`:** time and clear colour from the scene's
    `RenderSceneGlobals` (the `globals` query's one match; defaults if
-   none); `delta_time` = the scene's time minus the last drawn one's;
+   none), the camera from the first `Camera` (`cameras` query; default
+   if none), the sky from the first `Sky` (`skies`); `delta_time` = the scene's time minus the last drawn one's;
    globals uniform written. Per material backend: its default bytes,
    then the scene's `MaterialValues` for it, uploaded if the bytes
    changed.
@@ -329,8 +332,11 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   per frame): a value set in `MaterialValues` stays until set again or
   `reset`; else the
   default from `Material::with_param` (or 0).
-- The camera, clear colour and sky (`RenderSceneGlobals`) persist until the
-  sim changes them;
+- The camera, clear colour and sky persist until the sim changes them.
+  **Camera and sky are components of their own** (2026-12-03), not
+  fields of `RenderSceneGlobals`: the sim's `SimWork` writes the globals
+  every step (the time), and a store writes a whole component, so a game
+  writing the camera there would lose to it, or overwrite the time;
   switching to another sky material is a cut (no crossfade).
 - Blended things in one batch draw in the order their objects first got
   their draw component in the render ECS (storage order; a removal swaps

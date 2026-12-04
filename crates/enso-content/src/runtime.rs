@@ -7,8 +7,8 @@
 //! ├─ pace             Every            sleeps until the next step (`rate` a second)
 //! ├─ texture          Load<texture>    requests: LoadRequest<Texture> ──▶ loaded: Loaded<Texture>
 //! ├─ texture release  Releases<Texture>                               ──▶ released: Release<Texture>
-//! ├─ ...              a pair per importer (shader, font, material, mesh, ...)
-//! ├─ skeleton         Inserts<Skeleton>  the kinds made in code only: inserts
+//! ├─ ...              a pair per importer (shader, font, material, mesh, skeleton, scene)
+//! ├─ skeleton         Inserts<Skeleton>  only without the skeleton importer: inserts
 //! └─ skeleton release Releases<Skeleton> passed on, no files
 //! ```
 //!
@@ -112,7 +112,10 @@ impl Block for Content {
         for importer in &self.importers.list {
             importer.add_online(r, self.out.clone(), &cx);
         }
-        add_made_in_code::<Skeleton>(r, &cx);
+        // Skeletons have an importer among the builtins; without it, they're made in code only.
+        if !self.importers.list.iter().any(|i| i.kind() == Skeleton::KIND) {
+            add_made_in_code::<Skeleton>(r, &cx);
+        }
     }
 }
 

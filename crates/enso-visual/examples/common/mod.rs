@@ -31,7 +31,7 @@ use std::{
 use enso_block::{Engine, MailSender, Workstream};
 use enso_ecs::{Component, Ecs, Entity, World, WorldTransform};
 use enso_visual::{
-    MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Target, Transform,
+    Camera, MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Sky, Target, Transform,
     enso_asset::{
         Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, ShaderData,
         Skeleton, Texture, TextureData, TextureFormat,
@@ -105,9 +105,19 @@ impl Sim<'_> {
         self.world.despawn(entity);
     }
 
-    /// Time, camera, clear colour, sky.
+    /// Time, clear colour.
     pub fn globals(&mut self) -> &mut RenderSceneGlobals {
         self.get_mut(self.scene)
+    }
+
+    /// Look through `camera` (on the scene's entity).
+    pub fn set_camera(&mut self, camera: Camera) {
+        self.world.insert(self.scene, camera);
+    }
+
+    /// Draw `material` behind everything (on the scene's entity).
+    pub fn set_sky(&mut self, material: Resource<Material>) {
+        self.world.insert(self.scene, Sky::new(material));
     }
 
     /// Material parameters.

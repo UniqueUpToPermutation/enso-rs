@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use enso_asset::{AssetKey, Material, Resource};
-use enso_ecs::{Component, DatabaseDelta, Query, WorldTransform};
+use enso_ecs::{Component, ComponentError, ComponentRegistry, DatabaseDelta, Query, WorldTransform};
 use glam::Vec4;
 
 use crate::{
@@ -44,8 +44,25 @@ impl Component for TextDraw {}
 /// [`rest_pose`](crate::skinned_mesh::SkeletonDesc::rest_pose) and change
 /// what moves). Missing trailing joints use the rest pose; without a pose,
 /// the rest pose is drawn.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// In a scene file: `[entity.Pose]`, empty (the game fills it) or with
+/// `joints = [{ translation = [..] }, ..]`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(from = "PoseFile")]
 pub struct Pose(Vec<Transform>);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoseFile {
+    #[serde(default)]
+    joints: Vec<Transform>,
+}
+
+impl From<PoseFile> for Pose {
+    fn from(file: PoseFile) -> Self {
+        Self(file.joints)
+    }
+}
 
 impl Pose {
     pub fn new(joints: Vec<Transform>) -> Self {
@@ -72,8 +89,44 @@ impl Component for Pose {}
 
 /// What a text says ([`TextDraw`] says how it looks): drawn once an entity
 /// has both.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// In a scene file: `[entity.TextString]` with `text = "..."`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(from = "TextFile")]
 pub struct TextString(String);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextFile {
+    text: String,
+}
+
+impl From<TextFile> for TextString {
+    fn from(file: TextFile) -> Self {
+        Self(file.text)
+    }
+}
+
+/// Colours' default in scene files.
+pub(crate) fn white() -> glam::Vec4 {
+    glam::Vec4::ONE
+}
+
+/// Register the scene's components that scene files can hold
+/// (`MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`,
+/// `Pose`, `Camera`, `Sky`) in `registry`, under their type names. [`register`](crate::register)
+/// does it for the global one.
+pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), ComponentError> {
+    registry.add::<MeshDraw>("MeshDraw")?;
+    registry.add::<SkinnedDraw>("SkinnedDraw")?;
+    registry.add::<SpriteDraw>("SpriteDraw")?;
+    registry.add::<TextDraw>("TextDraw")?;
+    registry.add::<TextString>("TextString")?;
+    registry.add::<Pose>("Pose")?;
+    registry.add::<Camera>("Camera")?;
+    registry.add::<Sky>("Sky")?;
+    Ok(())
+}
 
 impl TextString {
     pub fn new(text: impl Into<String>) -> Self {
@@ -139,28 +192,44 @@ impl InstanceValues {
 
 impl Component for InstanceValues {}
 
-/// What belongs to the whole scene: one entity has it (a scene without one
-/// draws with the defaults).
+/// What belongs to the whole scene, kept by the sim: one entity has it (a
+/// scene without one draws with the defaults). The camera and the sky are
+/// components of their own ([`Camera`], [`Sky`]), so a game sets them
+/// without touching the time the sim sets each step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderSceneGlobals {
     /// Simulation time, in seconds (`globals.time` in shaders).
     pub time: f64,
-    pub camera: Camera,
     /// Linear RGBA, visible wherever nothing is drawn. Unused while a sky
     /// covers the screen.
     pub clear_color: Vec4,
-    /// A material whose shader is of kind `sky`, drawn behind everything
-    /// (once it has a backend).
-    pub sky: Option<Resource<Material>>,
 }
 
 impl Default for RenderSceneGlobals {
     fn default() -> Self {
-        Self { time: 0.0, camera: Camera::default(), clear_color: Vec4::new(0.0, 0.0, 0.0, 1.0), sky: None }
+        Self { time: 0.0, clear_color: Vec4::new(0.0, 0.0, 0.0, 1.0) }
     }
 }
 
 impl Component for RenderSceneGlobals {}
+
+/// The sky: a material whose shader is of kind `sky`, drawn behind
+/// everything (once it has a backend). The first entity's with one.
+///
+/// In a scene file: `[entity.Sky]` with `material = "..."`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sky {
+    pub material: Resource<Material>,
+}
+
+impl Sky {
+    pub fn new(material: Resource<Material>) -> Self {
+        Self { material }
+    }
+}
+
+impl Component for Sky {}
 
 /// Values set for materials' `struct Material` fields, by name (the rest
 /// use the materials' defaults). On the entity with [`RenderSceneGlobals`].
@@ -209,6 +278,8 @@ pub type RenderSet = (
     InstanceValues,
     RenderSceneGlobals,
     MaterialValues,
+    Camera,
+    Sky,
 );
 
 /// What changed in the scene since the previous frame: the message from
@@ -220,6 +291,10 @@ pub type RenderDelta = DatabaseDelta<RenderSet>;
 
 /// The scene-wide values (one match: the entity with them).
 pub type GlobalsQuery = Query<(RenderSceneGlobals, Option<MaterialValues>)>;
+/// Cameras (the first is looked through).
+pub type CameraQuery = Query<(Camera,)>;
+/// Skies (the first is drawn).
+pub type SkyQuery = Query<(Sky,)>;
 /// Static meshes.
 pub type MeshQuery = Query<(MeshDraw, Option<WorldTransform>, Option<InstanceValues>)>;
 /// Skinned meshes.

@@ -93,11 +93,11 @@ impl Example for Sprites {
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
         // Orbit high above: the upright trees should still stand straight.
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.25).sin() * 6.5, 4.5, (t * 0.25).cos() * 6.5),
             target: Vec3::new(0.0, 0.6, 0.0),
             ..Default::default()
-        };
+        });
 
         // The ring spins: its spin is part of the sprite, so the sprite
         // changes (and is sent again).

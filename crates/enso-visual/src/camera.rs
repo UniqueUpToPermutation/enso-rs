@@ -1,7 +1,12 @@
 use glam::{Mat4, Vec3, camera};
 
-/// A perspective camera, part of the scene ([`RenderSceneGlobals::camera`](crate::RenderSceneGlobals::camera)).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A perspective camera: a component of the scene. The renderer looks
+/// through the first entity's that has one (none: the default).
+///
+/// In a scene file: `[entity.Camera]` with any of `eye`, `target`, `up`,
+/// `fov_y` (radians), `near`, `far`; the rest as the default.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
@@ -42,3 +47,5 @@ impl Camera {
         self.projection(aspect) * self.view()
     }
 }
+
+impl enso_ecs::Component for Camera {}

@@ -23,7 +23,8 @@ pub use pass::SpritePass;
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
 /// How a sprite is oriented.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Billboard {
     /// Oriented by the transform: the quad lies in its local XY plane,
     /// facing +Z.
@@ -50,7 +51,12 @@ impl Billboard {
 /// Placed by the object's transform: its position and scale (and, for
 /// [`Billboard::Fixed`], rotation). Its fields reach the shader as
 /// `SpriteIn` (see [`PRELUDE`]).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In a scene file: `[entity.SpriteDraw]` with `material` (a path); the
+/// rest as [`new`](Self::new) sets them unless given (`billboard =
+/// "fixed" | "camera" | "upright"`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields, from = "SpriteFile")]
 pub struct SpriteDraw {
     /// Its shader must be of kind `sprite`.
     pub material: Resource<Material>,
@@ -67,6 +73,34 @@ pub struct SpriteDraw {
     pub uv_rect: [f32; 4],
     pub color: Vec4,
     pub billboard: Billboard,
+}
+
+/// [`SpriteDraw`] as a scene file has it: unset fields as `new` sets them.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpriteFile {
+    material: Resource<Material>,
+    size: Option<Vec2>,
+    anchor: Option<Vec2>,
+    spin: Option<f32>,
+    uv_rect: Option<[f32; 4]>,
+    color: Option<Vec4>,
+    billboard: Option<Billboard>,
+}
+
+impl From<SpriteFile> for SpriteDraw {
+    fn from(file: SpriteFile) -> Self {
+        let new = Self::new(file.material);
+        Self {
+            size: file.size.unwrap_or(new.size),
+            anchor: file.anchor.unwrap_or(new.anchor),
+            spin: file.spin.unwrap_or(new.spin),
+            uv_rect: file.uv_rect.unwrap_or(new.uv_rect),
+            color: file.color.unwrap_or(new.color),
+            billboard: file.billboard.unwrap_or(new.billboard),
+            material: new.material,
+        }
+    }
 }
 
 impl SpriteDraw {

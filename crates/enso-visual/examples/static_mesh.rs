@@ -70,10 +70,10 @@ impl Example for StaticMesh {
     /// One simulation tick: the scene at time `t`.
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.2).sin() * 7.0, 3.0, (t * 0.2).cos() * 7.0),
             ..Default::default()
-        };
+        });
 
         for (i, &cube) in self.cubes.iter().enumerate() {
             let f = i as f32 / CUBE_COUNT as f32;

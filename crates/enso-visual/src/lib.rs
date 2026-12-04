@@ -79,8 +79,8 @@ pub use gpu::{Gpu, GpuError};
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
-    GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals, RenderSet,
-    SkinnedQuery, SpriteQuery, TextQuery, TextString,
+    CameraQuery, GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
+    RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::GLOBALS_WGSL;
 pub use skinned_mesh::SkinnedPass;
@@ -92,8 +92,15 @@ pub use text::TextPass;
 
 /// Make the `render` module available to `config/engine.toml` (see
 /// [`runtime`]).
+///
+/// Also registers the scene's components with the global
+/// [`ComponentRegistry`](enso_ecs::ComponentRegistry), so scene files can
+/// hold them ([`register_components`]).
 pub fn register(registry: &mut enso_engine::Registry) {
     runtime::register(registry);
+    let mut components = enso_ecs::ComponentRegistry::global().write().unwrap_or_else(|p| p.into_inner());
+    // Twice (a second engine in the process) is fine: the names are taken by these types.
+    let _ = register_components(&mut components);
 }
 
 // Let downstream crates use exactly our versions of these without adding

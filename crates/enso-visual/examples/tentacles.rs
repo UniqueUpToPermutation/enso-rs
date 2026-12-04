@@ -56,7 +56,7 @@ impl Example for Tentacles {
         // The sky, and where each tentacle stands, never change. Only poses
         // do (see `simulate`).
         let sim = &mut setup.sim;
-        sim.globals().sky = Some(sky);
+        sim.set_sky(sky);
         let mut tentacles = Vec::new();
         for k in 0..COUNT {
             let f = k as f32 / COUNT as f32;
@@ -76,11 +76,11 @@ impl Example for Tentacles {
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.1).sin() * 7.0, 3.5, (t * 0.1).cos() * 7.0),
             target: Vec3::new(0.0, 1.4, 0.0),
             ..Default::default()
-        };
+        });
 
         for (k, &tentacle) in self.tentacles.iter().enumerate() {
             let phase = k as f32 * 1.3;

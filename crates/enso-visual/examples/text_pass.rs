@@ -48,7 +48,7 @@ impl Example for TextPassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.05, 0.06, 0.10, 1.0);
-        sim.globals().camera = Camera { eye: Vec3::new(0.0, 0.0, 6.0), target: Vec3::ZERO, ..Default::default() };
+        sim.set_camera(Camera { eye: Vec3::new(0.0, 0.0, 6.0), target: Vec3::ZERO, ..Default::default() });
 
         let text = |sim: &mut Sim<'_>, draw: TextDraw, string: &str, at: Vec3| {
             let entity = sim.spawn();

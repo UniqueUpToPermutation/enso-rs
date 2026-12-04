@@ -208,12 +208,18 @@ ports); the blocks become children of `SimParallel`, linked by tag
   out together; what's named goes first. Failures settle too (and show
   as failures), so nothing waits forever.
 
-## 7. Registered components (S10, Proposal)
+## 7. Registered components (S10, Built)
 
 - `ComponentRegistry` (global, like the asset registry): a type
   registers under a name (`registry.add::<MeshDraw>("MeshDraw")`), with
-  serde. Engine crates register their own (enso-visual its draws, enso-ecs
-  `Name`, `Parent`, `Prefab`); a project registers its own.
+  serde. Engine crates register their own (enso-ecs `Transform`,
+  `Prefab`; enso-visual, in `enso_visual::register`: `MeshDraw`,
+  `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`,
+  `Camera`, `Sky`); a project registers its own (in its game fn).
+- `Camera` and `Sky` are components (not fields of the sim's
+  `RenderSceneGlobals`, which holds the time and clear colour): a scene
+  declares its camera, and a game moves it without racing the sim's
+  time.
 - **`DynamicDelta`**: a delta whose columns are type-erased (one per
   registered type present), deserialized from a scene file and applied
   to a world by the same rules as `DatabaseDelta<S>` (entities mapped,

@@ -51,7 +51,7 @@ impl Example for SkyExample {
 
         // The sky and the cubes (their colours) never change.
         let sim = &mut setup.sim;
-        sim.globals().sky = Some(sky.clone());
+        sim.set_sky(sky.clone());
         let cubes = (0..CUBE_COUNT)
             .map(|i| {
                 let f = i as f32 / CUBE_COUNT as f32;
@@ -66,11 +66,11 @@ impl Example for SkyExample {
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.2).sin() * 6.0, 1.5, (t * 0.2).cos() * 6.0),
             target: Vec3::new(0.0, 1.0, 0.0),
             ..Default::default()
-        };
+        });
 
         // The sun circles slowly, low over the horizon.
         let azimuth = -1.4 + t * 0.15;

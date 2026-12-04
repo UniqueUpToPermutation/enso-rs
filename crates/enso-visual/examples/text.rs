@@ -72,7 +72,7 @@ impl Example for TextExample {
         // Everything but the ring's motion and light never changes: the
         // sky, both lines of text, and the note names' strings and colours.
         let sim = &mut setup.sim;
-        sim.globals().sky = Some(sky);
+        sim.set_sky(sky);
         let title_text = sim.spawn();
         sim.set(
             title_text,
@@ -111,11 +111,11 @@ impl Example for TextExample {
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         let t = time as f32;
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new((t * 0.15).sin() * 1.5, 1.0, 6.5),
             target: Vec3::new(0.0, 0.1, 0.0),
             ..Default::default()
-        };
+        });
 
         // A ring of note names turning slowly; a "playhead" lights them in turn.
         for (k, &note) in self.notes.iter().enumerate() {

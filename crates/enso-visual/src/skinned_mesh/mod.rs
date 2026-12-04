@@ -30,13 +30,18 @@ pub const PRELUDE: &str = include_str!("prelude.wgsl");
 /// An object's skinned mesh (a component of the scene), drawn where its
 /// transform puts it, in its [`Pose`](crate::Pose). Not drawn until its
 /// mesh, skeleton and material have backends.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In a scene file: `[entity.SkinnedDraw]` with `mesh`, `skeleton`,
+/// `material` (paths) and `color` (default white).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkinnedDraw {
     /// Of skinned vertices.
     pub mesh: Resource<Mesh>,
     pub skeleton: Resource<SkeletonAsset>,
     /// Its shader must be of kind `skinned`.
     pub material: Resource<Material>,
+    #[serde(default = "crate::scene::white")]
     pub color: Vec4,
 }
 

@@ -11,7 +11,7 @@ use glam::Vec4;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    GlobalsQuery, MaterialBackend, RenderContext, RenderSceneGlobals,
+    CameraQuery, GlobalsQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     target::{CONTEXT, FrameTarget, TARGET},
 };
@@ -71,6 +71,10 @@ pub struct Frame {
     #[input]
     pub globals: In<GlobalsQuery>,
     #[input]
+    pub cameras: In<CameraQuery>,
+    #[input]
+    pub skies: In<SkyQuery>,
+    #[input]
     pub materials: In<Assets<MaterialBackend>>,
     #[output(provides = FRAME)]
     pub frame: Out<Option<FrameInfo>>,
@@ -124,7 +128,8 @@ impl Block for Frame {
         let delta_time = state.last_time.map_or(0.0, |last| (time - last).max(0.0));
         state.last_time = Some(time);
         let aspect = target.width as f32 / target.height.max(1) as f32;
-        let camera = &scene.camera;
+        let camera = io.read(self.cameras).view().iter().next().map(|(_, (camera,))| *camera).unwrap_or_default();
+        let sky = io.read(self.skies).view().iter().next().map(|(_, (sky,))| sky.material.key());
         let view = camera.view();
         let view_proj = camera.projection(aspect) * view;
         let uniform = GlobalsUniform {
@@ -158,7 +163,7 @@ impl Block for Frame {
             globals: state.bind_group.clone(),
             width: target.width,
             height: target.height,
-            sky: scene.sky.as_ref().map(|sky| sky.key()),
+            sky,
             clear_color: scene.clear_color,
         });
     }

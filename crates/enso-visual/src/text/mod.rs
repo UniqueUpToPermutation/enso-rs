@@ -34,7 +34,8 @@ pub use pass::TextPass;
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
 /// Horizontal alignment of each line around the text's origin.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TextAlign {
     #[default]
     Left,
@@ -48,15 +49,27 @@ pub enum TextAlign {
 /// baseline, at the alignment point; text runs along +X with +Y up. Its
 /// glyphs reach the shader as `GlyphIn` (see [`PRELUDE`]). Drawn once its
 /// font and material have backends.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In a scene file: `[entity.TextDraw]` with `font`, `material` (paths),
+/// `color` (white), `size` (1) and `align` (`"left"`, `"center"`,
+/// `"right"`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TextDraw {
     pub font: Resource<Font>,
     /// Its shader must be of kind `text`.
     pub material: Resource<Material>,
+    #[serde(default = "crate::scene::white")]
     pub color: Vec4,
     /// Height of one em, in world units.
+    #[serde(default = "one")]
     pub size: f32,
+    #[serde(default)]
     pub align: TextAlign,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl TextDraw {

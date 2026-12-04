@@ -930,3 +930,14 @@ naming each other go out together; each message is sent before its
 resource is settled (`Loaded::announce`/`Settle`), so a settled asset's
 mail is already in the renderer's inbox when a scene naming it arrives.
 
+**2026-12-03: `Camera` and `Sky` are components (agent, for scenes
+step 5).** They were fields of `RenderSceneGlobals`, which `SimWork`
+stores every step (the time): a game block storing the camera there the
+same step would race it (a store writes the whole component; the last
+wins). Now the renderer looks through the first `Camera` and draws the
+first `Sky`; scene files can declare both. The enso-visual examples set
+them on the scene entity (`Sim::set_camera`, `set_sky`); golden images
+unchanged. Also: draw components read from scene files (registered by
+`enso_visual::register`), a `SkeletonImporter` (`chain`), and
+`enso_engine::run_project`.
+

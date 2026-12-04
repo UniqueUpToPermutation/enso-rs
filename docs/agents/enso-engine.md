@@ -107,7 +107,9 @@ runtime and its threads, the project template.
   `check <folder>` (also reports the link). The extension runs `cargo run -q -p enso-engine --bin
   enso-project -- new ...` from the enso source folder.
 - `lib.rs`: `main(registry)`: a project app's main. Project = first arg,
-  else `ENSO_PROJECT`, else found from the current directory.
+  else `ENSO_PROJECT`, else found from the current directory; then
+  `run_project(start, registry)` (for programs that know their project:
+  enso-examples).
 
 ## Rules and gotchas
 

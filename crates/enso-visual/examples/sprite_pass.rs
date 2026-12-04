@@ -52,11 +52,11 @@ impl Example for SpritePassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.03, 0.06, 1.0);
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::new(0.0, 3.5, 6.0),
             target: Vec3::new(0.0, 0.5, 0.0),
             ..Default::default()
-        };
+        });
 
         // Fixed: the ring lies flat (the quad's XY plane turned onto XZ).
         let ring = sim.spawn();

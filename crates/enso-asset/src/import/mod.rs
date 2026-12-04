@@ -11,6 +11,7 @@ pub mod material;
 pub mod mesh;
 mod params;
 pub mod shader;
+pub mod skeleton;
 pub mod texture;
 
 use std::path::{Component, Path, PathBuf};
@@ -25,6 +26,7 @@ pub use material::{MaterialImporter, MaterialParams};
 pub use mesh::{MeshImporter, MeshParams};
 pub use params::{apply_overrides, params_for};
 pub use shader::{ShaderImporter, ShaderParams};
+pub use skeleton::{SkeletonImporter, SkeletonParams};
 pub use texture::{TextureImporter, TextureParams};
 
 /// Anything that can go wrong compiling or loading content.

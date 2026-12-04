@@ -23,11 +23,16 @@ pub const PRELUDE: &str = include_str!("prelude.wgsl");
 /// `InstanceIn` (see [`PRELUDE`]); its shader's `struct Instance` values
 /// are the object's [`InstanceValues`](crate::InstanceValues). Not drawn
 /// until its mesh and material have backends.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In a scene file: `[entity.MeshDraw]` with `mesh`, `material` (paths)
+/// and `color` (default white).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MeshDraw {
     pub mesh: Resource<Mesh>,
     /// Its shader must be of kind `mesh`.
     pub material: Resource<Material>,
+    #[serde(default = "crate::scene::white")]
     pub color: Vec4,
 }
 

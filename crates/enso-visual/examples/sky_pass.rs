@@ -38,13 +38,13 @@ impl Example for SkyPassExample {
                 .with_param("zenith", Vec3::new(0.08, 0.15, 0.40)),
         );
         let sim = &mut setup.sim;
-        sim.globals().sky = Some(sky.clone());
+        sim.set_sky(sky.clone());
         // Looking a little above the horizon, towards the sun.
-        sim.globals().camera = Camera {
+        sim.set_camera(Camera {
             eye: Vec3::ZERO,
             target: Vec3::new(0.0, 0.25, -1.0),
             ..Default::default()
-        };
+        });
         Self { sky, sun_dir: Param::new("sun_dir") }
     }
 

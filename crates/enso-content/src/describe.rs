@@ -7,12 +7,13 @@ use serde::Serialize;
 
 use enso_asset::{
     ShaderKind,
-    import::{FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, TextureImporter},
+    import::{FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, SkeletonImporter, TextureImporter},
 };
 
 /// Nothing to set: the file says everything.
 impl ImporterProperties for MaterialImporter {}
 impl ImporterProperties for MeshImporter {}
+impl ImporterProperties for SkeletonImporter {}
 impl ImporterProperties for enso_ecs::SceneImporter {}
 
 use crate::Importers;
@@ -180,7 +181,7 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh", "scene"]);
+        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh", "skeleton", "scene"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);
