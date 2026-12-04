@@ -977,10 +977,12 @@ const COMMENT_WIDTH: f32 = 220.0;
 /// Between a comment and the box it's on (above its name).
 const COMMENT_GAP: f32 = 6.0;
 
-/// Where a comment on a box whose top left is `target` (and that has a
-/// name over it or not) goes: just above, its size `size`.
-fn above(target: Pos2, size: Vec2, named: bool) -> Pos2 {
-    target - vec2(0.0, size.y + COMMENT_GAP + if named { NAME_SIZE + 6.0 } else { 0.0 })
+/// Where a comment on box `target` (with a name over it or not) goes: just
+/// above, its size `size`; one wider than the box ends where it does (a
+/// box sits at the right of its column, which is as wide as its comments).
+fn above(target: Rect, size: Vec2, named: bool) -> Pos2 {
+    let x = target.min.x.min(target.max.x - size.x);
+    pos2(x, target.min.y - size.y - COMMENT_GAP - if named { NAME_SIZE + 6.0 } else { 0.0 })
 }
 
 /// Comments, after the rest is laid out: on a box, above it; free, where
@@ -1001,7 +1003,10 @@ fn place_comments(built: &Built, positions: &mut [Pos2]) {
                 // (the room `layout` left above it).
                 Some(t) => {
                     let under = stacked.entry(t).or_default();
-                    let at = above(positions[t], size, !built.nodes[t].name.is_empty()) - vec2(0.0, *under);
+                    let target = &built.nodes[t];
+                    let own = estimated_size(target) - vec2(0.0, name_room(target));
+                    let at = above(Rect::from_min_size(positions[t], own), size, !target.name.is_empty())
+                        - vec2(0.0, *under);
                     *under += size.y + COMMENT_GAP;
                     at
                 }
@@ -1036,6 +1041,30 @@ fn room_above(built: &Built) -> Vec<(f32, f32)> {
         }
     }
     room
+}
+
+/// Where things in a column go, in order, each `heights[k]` tall (gap
+/// included), as near where each wants to be (`wanted[k]`, its top) as
+/// they can be without overlapping: the least squared distance from it, by
+/// pooling neighbours that push into each other (isotonic regression). A
+/// crowd spreads around where it wants to be, rather than everything
+/// after the first pushed down.
+fn settle(wanted: &[f32], heights: &[f32]) -> Vec<f32> {
+    // With `start[k]` the height of everything above k, k's top less it
+    // must not go down the column: fit that, pooling blocks out of order.
+    let start: Vec<f32> = heights.iter().scan(0.0, |at, h| Some(std::mem::replace(at, *at + h))).collect();
+    let mut blocks: Vec<(f32, usize)> = Vec::new(); // (sum, count)
+    for (w, s) in wanted.iter().zip(&start) {
+        blocks.push((w - s, 1));
+        while let [.., (a, n), (b, m)] = blocks[..]
+            && a / n as f32 > b / m as f32
+        {
+            blocks.pop();
+            *blocks.last_mut().unwrap() = (a + b, n + m);
+        }
+    }
+    let shift = blocks.iter().flat_map(|&(sum, count)| std::iter::repeat_n(sum / count as f32, count));
+    shift.zip(&start).map(|(z, s)| z + s).collect()
 }
 
 /// Roughly how far below the top of a node's box its pin `row` (of
@@ -1252,11 +1281,26 @@ fn layout(built: &Built) -> Vec<Pos2> {
                     break;
                 }
             }
-            let mut below = 0.0f32;
-            for (k, want) in here {
-                y[k] = want.map_or(below, |w| w.1).max(below);
-                below = y[k] + sizes[k].y + GAP;
+            // Each as near where it wants to be as the others let it (up
+            // as well as down); those that want nowhere under them.
+            let placed: Vec<(usize, f32)> = here.iter().filter_map(|&(k, w)| Some((k, w?.1))).collect();
+            let heights: Vec<f32> = placed.iter().map(|&(k, _)| sizes[k].y + GAP).collect();
+            let wanted: Vec<f32> = placed.iter().map(|&(_, w)| w).collect();
+            let mut below = f32::MIN;
+            for (&(k, _), at) in placed.iter().zip(settle(&wanted, &heights)) {
+                y[k] = at;
+                below = at + sizes[k].y + GAP;
             }
+            below = below.max(0.0);
+            for &(k, _) in here.iter().filter(|(_, w)| w.is_none()) {
+                y[k] = below;
+                below += sizes[k].y + GAP;
+            }
+        }
+        // From the top (a column may have moved up past it).
+        let top = y.iter().copied().fold(f32::INFINITY, f32::min);
+        if top.is_finite() {
+            y.iter_mut().for_each(|y| *y -= top);
         }
         let mut total = Vec2::ZERO;
         let places = (0..n)
@@ -1266,7 +1310,14 @@ fn layout(built: &Built) -> Vec<Pos2> {
                     Member::Node(i) => room[i].0,
                     Member::Group(_) => 0.0,
                 };
-                let mut at = vec2(x[column[k]], y[k] + over);
+                // Its box against the right of its column, next to what it
+                // feeds (its comments, maybe wider, end there too).
+                let wide = match members[k] {
+                    Member::Node(i) => estimated_size(&built.nodes[i]).x,
+                    Member::Group(_) => sizes[k].x,
+                };
+                let right = x[column[k]] + width[column[k]] - wide;
+                let mut at = vec2(right, y[k] + over);
                 if let Member::Node(i) = members[k]
                     && let Some(p) = built.nodes[i].position
                 {
@@ -1724,7 +1775,7 @@ impl MaterialGraphView {
             let (Some(c), Some(t)) = (self.rects.get(&comment), self.rects.get(&target)) else { continue };
             let named = self.snarl.get_node(target).is_some_and(|n| !n.name.is_empty());
             let under = stacked.entry(target).or_default();
-            let at = above(t.min, c.size(), named) - vec2(0.0, *under);
+            let at = above(*t, c.size(), named) - vec2(0.0, *under);
             *under += c.height() + COMMENT_GAP;
             if let Some(info) = self.snarl.get_node_info_mut(comment) {
                 info.pos = at;
@@ -2645,7 +2696,9 @@ mod tests {
         assert!(place[at("node:lit")].x < place[at("node:base")].x);
         let rgb = at("swizzle:node:lit#0.rgb");
         assert!(place[at("node:lit")].x < place[rgb].x && place[rgb].x < place[at("node:base")].x);
-        assert_eq!(place[at("const:node:base.b")].x, place[rgb].x, "just left of base");
+        // In one column, against its right (next to what they feed).
+        let right = |k: usize| place[k].x + estimated_size(&built.nodes[k]).x;
+        assert_eq!(right(at("const:node:base.b")), right(rgb), "just left of base");
         assert!(place[at("outputs")].x > place[at("node:base")].x);
     }
 
@@ -2665,16 +2718,18 @@ mod tests {
         let built = build(&graph, &GraphContext::default(), &HashSet::new());
         let at = |key: &str| at(&built, key);
         let place = layout(&built);
-        let center = |key: &str| place[at(key)].y + estimated_size(&built.nodes[at(key)]).y / 2.0;
         // `late` reads only a parameter, but the output reads it: it sits
         // beside `mid`, just left of the output, not at the start.
-        assert_eq!(place[at("node:late")].x, place[at("node:mid")].x);
+        let right = |key: &str| place[at(key)].x + estimated_size(&built.nodes[at(key)]).x;
+        assert_eq!(right("node:late"), right("node:mid"), "one column, against its right");
         assert!(place[at("node:early")].x < place[at("node:mid")].x);
         assert!(place[at("node:mid")].x < place[at("outputs")].x);
         // The parameter is left of the first member reading it.
         assert!(place[at("param:tint")].x < place[at("node:early")].x);
-        // Alone in its column, `early` is level with what it feeds.
-        assert_eq!(center("node:early"), center("node:mid"));
+        // Its wire nearly flat: its output near `mid`'s input (it shares
+        // its column with `tint`'s copy for `late`, so the two make room).
+        let pin = |key: &str| place[at(key)].y + pin_offset(&built.nodes[at(key)], 0, 1);
+        assert!((pin("node:early") - pin("node:mid")).abs() < GAP, "{} {}", pin("node:early"), pin("node:mid"));
     }
 
     #[test]
@@ -2807,7 +2862,7 @@ mod tests {
         assert!(place[two].y < place[one].y && place[one].y < place[rim].y - name_room(&built.nodes[rim]));
     }
 
-    /// Pairs of wires between the same two columns (by x) that swap
+    /// Pairs of wires between the same two columns that swap
     /// order: crossings that a different order could avoid.
     fn crossings(built: &Built, place: &[Pos2]) -> Vec<(String, String)> {
         let pin = |node: usize, row: usize, output: bool| {
@@ -2821,7 +2876,9 @@ mod tests {
             .filter(|((a, _), (b, _))| built.nodes[*a].scope == 0 && built.nodes[*b].scope == 0)
             .map(|&((a, o), (b, i))| {
                 let name = format!("{}->{}.{i}", built.nodes[a].key, built.nodes[b].key);
-                (place[a].x, pin(a, o, true), place[b].x, pin(b, i, false), name)
+                // Columns by their right edge, which their members share.
+                let right = |k: usize| place[k].x + estimated_size(&built.nodes[k]).x;
+                (right(a), pin(a, o, true), right(b), pin(b, i, false), name)
             })
             .collect();
         let mut found = Vec::new();
@@ -2870,6 +2927,18 @@ mod tests {
         assert_eq!(crossings(&built, &place), Vec::<(String, String)>::new());
         assert!(place[at(&built, "param:base_color")].y < place[at(&built, "node:light")].y);
         assert_eq!(overlaps(&built, &place), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn a_crowded_column_spreads_around_where_it_wants_to_be() {
+        // Room: all where they want.
+        assert_eq!(settle(&[0.0, 100.0, 300.0], &[50.0, 50.0, 50.0]), [0.0, 100.0, 300.0]);
+        // Three wanting one place: spread around it, not all pushed under.
+        assert_eq!(settle(&[100.0, 100.0, 100.0], &[50.0, 50.0, 50.0]), [50.0, 100.0, 150.0]);
+        // A tall one first doesn't push the rest away from where they want.
+        let at = settle(&[0.0, 10.0, 200.0], &[300.0, 20.0, 20.0]);
+        assert!(at[1] >= at[0] + 300.0 && at[2] >= at[1] + 20.0);
+        assert!(at[0] < 0.0, "the tall one moves up some: {at:?}");
     }
 
     #[test]
@@ -3036,7 +3105,11 @@ mod tests {
         );
         let placed = layout(&built);
         let (base, why_at) = (placed[at(&built, "node:base")], placed[at(&built, "comment:why")]);
-        assert!(why_at.y < base.y && why_at.x == base.x, "above its box: {why_at:?} {base:?}");
+        // Above it, starting where it does, or ending there if wider.
+        let ends = |k: usize, at: Pos2| at.x + estimated_size(&built.nodes[k]).x;
+        let (why, base_k) = (at(&built, "comment:why"), at(&built, "node:base"));
+        let lined_up = why_at.x == base.x || (ends(why, why_at) - ends(base_k, base)).abs() < 0.5;
+        assert!(why_at.y < base.y && lined_up, "above its box: {why_at:?} {base:?}");
         assert_eq!(placed[at(&built, "comment:placed")], pos2(-50.0, -60.0));
         let lowest =
             (0..built.nodes.len()).filter(|&k| !is_comment(&built.nodes[k])).map(|k| placed[k].y).fold(0.0, f32::max);

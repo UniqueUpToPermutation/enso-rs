@@ -654,8 +654,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     the end, not with the sources). A column is ordered by where its
     wires land (the input pins they go to, `pin_offset`; owner: "avoid
     trivially uncrossable connections"), then neighbours swapped while
-    that crosses fewer wires; each node's output level with its pins, so
-    the wire runs flat. A node nothing reads keeps its depth (one
+    that crosses fewer wires. Each node wants its output level with its
+    pins (a flat wire); a column is then placed as near that as it can
+    be without overlaps, up as well as down (`settle`: isotonic
+    regression, so a crowd spreads around where it wants to be instead of
+    pushing everything after it down; owner: the sky's "large blocks
+    aren't laid out properly"). A box sits against the right of its
+    column, next to what it feeds, a wider comment ending where it does. A node nothing reads keeps its depth (one
     right of the deepest node it reads); in an expanded call, which has
     no outputs node, it ends the box. Nothing laid out overlaps (owner,
     2026-12-04): each node takes a band of its column, its name and the

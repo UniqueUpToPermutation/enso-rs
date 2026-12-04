@@ -1249,3 +1249,18 @@ crosses fewer wires (adjacent exchange, not a full crossing minimiser).
 Over every graph in the repo: 209 crossings between the same two columns
 before, 30 after, the rest where any order crosses (a rotation's
 `x·c − y·s`, a node feeding both above and below another).
+
+**2026-12-04: columns placed as a whole, boxes to the right (owner: the
+sky's "large blocks aren't laid out properly").** Filling a column top
+down, each node where it wanted or under the last, let one tall block
+push everything after it far below what it feeds. Agent's choices:
+- **Isotonic regression per column** (`settle`, pool adjacent
+  violators): the order kept, no overlaps, the least squared distance
+  from where each wants to be; exact and linear. Nodes move up too, so
+  a scope is shifted to start at 0 afterwards.
+- **Boxes against the right of their column**, so a small node in a
+  column widened by a big one stays by its reader; a wider comment
+  ends where its box does, inside the column.
+- Over every graph in the repo, by estimated sizes: total wire drop
+  76,437 → 50,541 px (sky 4,592 → 2,725), no overlaps, crossings
+  30 → 34 (ties that fall the other way once nodes move).
