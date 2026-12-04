@@ -615,8 +615,11 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
     value, with the `symbol-constant` icon before it and its type's icon
     after (owner: "put icons back on constants and inputs"). A
-    **stage input** is just its name (owner, 2026-12-04: "just have the
-    name of the variable"); its pin's colour and tooltip give the type.
+    **stage input** is one line: its name and its type's icon (owner,
+    2026-12-04). A **function's input** (`bumps` in `ridged`; a parameter
+    of kind `input`) is one line too: `sign-in`, its name, its type's
+    icon, its default in the tooltip; a material's parameter stays a box
+    (its default or texture shown).
   - **Inline nodes have no name** (owner: "we don't name intermediate
     values like this"): a node written inline (`slope.a.x`) shows only
     its op (and stage); its id is in the tooltip, for errors naming it.

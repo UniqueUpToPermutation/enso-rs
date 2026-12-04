@@ -748,13 +748,28 @@ impl<'a> Builder<'a, '_> {
                     ty: base_ty(path),
                     ..ParamInfo::default()
                 });
+                // A function's input (`bumps`) is one line, as a stage
+                // input (owner, 2026-12-04): icon, name, type icon; its
+                // default in the tooltip. A material's parameter is a box.
+                let input = info.kind == "input";
+                let mut tip = format!("{}: {}", info.name, info.ty);
+                if input {
+                    tip = format!("input {tip}");
+                    if let Some(value) = &info.value {
+                        tip.push_str(&format!("\ndefault {}", value_text(value)));
+                    }
+                }
                 let at = self.source(format!("param:{name}"), |key| ViewNode {
                     key,
-                    icon: icons::SYMBOL_PARAMETER,
-                    name: info.name.clone(),
-                    title: if info.kind.is_empty() { "parameter".to_owned() } else { info.kind.clone() },
-                    subtitle: info.note.clone(),
-                    tip: format!("{}: {}", info.name, info.ty),
+                    icon: if input { icons::SIGN_IN } else { icons::SYMBOL_PARAMETER },
+                    name: if input { String::new() } else { info.name.clone() },
+                    title: match (input, info.kind.is_empty()) {
+                        (true, _) => info.name.clone(),
+                        (false, true) => "parameter".to_owned(),
+                        (false, false) => info.kind.clone(),
+                    },
+                    subtitle: if input { String::new() } else { info.note.clone() },
+                    tip,
                     outputs: source_pin(&info.ty, format!("{}: {}", info.name, info.ty)),
                     kind: Kind::Parameter(info),
                     inputs: Vec::new(),
@@ -762,7 +777,7 @@ impl<'a> Builder<'a, '_> {
                     marked: false,
                     position: None,
                     scope: 0,
-                    compact: false,
+                    compact: input,
                     save: Some(name.clone()),
                 });
                 Some((at, 0))
@@ -849,8 +864,10 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
         let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
         let header = match &node.kind {
             Kind::Constant { value } if swatch(value).is_some() => vec2(36.0 + ICON + 4.0, 20.0),
-            Kind::Input => vec2(text_width(&node.title, PIN_LABEL_SIZE) + 6.0, 20.0),
-            Kind::Constant { .. } | Kind::Swizzle => vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0),
+            Kind::Parameter(_) => vec2(text_width(&node.title, PIN_LABEL_SIZE) + 2.0 * ICON + 17.0, 20.0),
+            Kind::Constant { .. } | Kind::Input | Kind::Swizzle => {
+                vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0)
+            }
             // A symbol: a circle.
             _ if is_symbol(&node.title) => {
                 let d = circle_diameter(node);
@@ -1438,7 +1455,7 @@ impl Viewer<'_> {
 /// or value), a stage input (its name), a swizzle (its part); each with its
 /// type's icon.
 fn one_line(node: &ViewNode) -> bool {
-    node.compact && matches!(node.kind, Kind::Constant { .. } | Kind::Input | Kind::Swizzle)
+    node.compact && matches!(node.kind, Kind::Constant { .. } | Kind::Input | Kind::Swizzle | Kind::Parameter(_))
 }
 
 /// A primitive op's symbol (`×`, `≤`), big in its circle.
@@ -1482,17 +1499,14 @@ impl Viewer<'_> {
     fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        // A stage input is just its name (owner, 2026-12-04): its pin's
-        // colour and the tooltip give the type.
-        let input = view.kind == Kind::Input;
-        let kind_icon = matches!(view.kind, Kind::Constant { .. }).then_some(view.icon);
+        // A stage input: its name and type icon (owner, 2026-12-04); a
+        // constant and a function's input also say what they are, first.
+        let kind_icon = matches!(view.kind, Kind::Constant { .. } | Kind::Parameter(_)).then_some(view.icon);
         let row = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             // Laid out from the pin leftwards: type icon, content, what it is.
-            if !input {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-                draw_type_icon(ui, &words, rect, &pin.ty);
-            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+            draw_type_icon(ui, &words, rect, &pin.ty);
             match &view.kind {
                 Kind::Constant { value } => match swatch(value) {
                     Some(color) => {
@@ -1712,7 +1726,7 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
     }
 
     fn has_body(&mut self, node: &ViewNode) -> bool {
-        matches!(node.kind, Kind::Parameter(_))
+        matches!(node.kind, Kind::Parameter(_)) && !one_line(node)
     }
 
     fn show_body(
@@ -2107,6 +2121,22 @@ mod tests {
 
         view.set_graph("other", &graph(), &cx);
         assert_ne!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
+    }
+
+    #[test]
+    fn a_functions_input_is_one_line_a_materials_parameter_a_box() {
+        let input = vec![ParamInfo { kind: "input".into(), ..params().remove(0) }];
+        let built = build(&graph(), &GraphContext { parameters: &input, ..Default::default() }, &HashSet::new());
+        let tint = &built.nodes[at(&built, "param:tint")];
+        assert!(one_line(tint));
+        assert_eq!((tint.title.as_str(), tint.name.as_str(), tint.icon), ("tint", "", icons::SIGN_IN));
+        assert!(tint.tip.contains("default [0.2, 0.4, 0.8]"), "{}", tint.tip);
+
+        let params = params();
+        let built = build(&graph(), &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
+        let tint = &built.nodes[at(&built, "param:tint")];
+        assert!(!one_line(tint));
+        assert_eq!(tint.name, "tint");
     }
 
     #[test]
