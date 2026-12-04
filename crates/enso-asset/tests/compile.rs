@@ -114,6 +114,27 @@ color = { op = "engine:functions/lambert", base_color = [1.0, 1.0, 1.0], normal 
     assert_eq!(m.uniforms.len(), 1, "the call's base_color only: {:?}", m.uniforms);
 }
 
+/// M18 (the owner, 2026-12-04): an input a material leaves to its
+/// default is the material's constant, a slot: leaving it out or giving
+/// a value shares a shader. Defaults of calls inside a function stay
+/// that function's code.
+#[test]
+fn a_default_a_material_leaves_out_is_a_slot() {
+    let rim = |power: &str| {
+        compiled(&format!("domain = \"mesh\"\n[output]\ncolor = {{ op = \"engine:functions/rim\"{power} }}\n"))
+    };
+    let (left_out, given) = (rim(""), rim(", power = 8.0"));
+    assert_eq!(left_out.key, given.key, "one shader");
+    assert_eq!(left_out.uniforms.len(), 1, "power, a slot: {:?}", left_out.uniforms);
+    assert_eq!(left_out.uniforms[0].value, enso_asset::graph::Constant::F32(3.0), "its default");
+
+    // blinn_phong's inputs left out are slots; what its body computes isn't.
+    let blinn = compiled(
+        "domain = \"mesh\"\n[output]\ncolor = { op = \"engine:functions/blinn_phong\", base_color = [1.0, 1.0, 1.0] }\n",
+    );
+    assert_eq!(blinn.uniforms.len(), 3, "base_color, specular, shininess: {:?}", blinn.uniforms);
+}
+
 #[test]
 fn interpolate_moves_work_to_the_vertex_stage() {
     let m = compiled(

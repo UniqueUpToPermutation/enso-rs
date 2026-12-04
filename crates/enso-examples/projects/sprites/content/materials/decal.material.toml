@@ -1,5 +1,5 @@
-# A sprite: functions/sprite. Every input is passed (a value left to a
-# function's default is part of its code), so all sprites share a shader.
+# A sprite: functions/sprite. Inputs left to their defaults are the
+# material's constants (slots), so all sprites share a shader.
 domain = "sprite"
 blend = "alpha"
 
@@ -7,7 +7,7 @@ blend = "alpha"
 image = { type = "texture", default = "textures/ring.png" }
 
 [nodes]
-s = { op = "functions/sprite", image = "image", cutoff = 0.0, emissive = 0.0 }
+s = { op = "functions/sprite", image = "image" }
 
 [output]
 color   = "s.color"

@@ -9,7 +9,7 @@ outline_px    = { type = "f32", default = 1.5 }
 energy        = { type = "f32", default = 0.0, per = "instance" }
 
 [nodes]
-t = { op = "functions/glow_text", outline_color = "outline_color", outline_px = "outline_px", energy = "energy", wave = 0.0 }
+t = { op = "functions/glow_text", outline_color = "outline_color", outline_px = "outline_px", energy = "energy" }
 
 [output]
 color   = "t.color"

@@ -1037,8 +1037,9 @@ material without a vertex graph uses its domain's default vertex stage,
 WGSL in the renderer (M17). Agent's choices: a direct port compiles as a
 build does and keeps shared outputs in its `LoadContext`, so a graph
 material loads without content (enso-visual's examples); an input left
-to a function's default is the function's constant, so the example
-projects pass every input to share a shader; texture slots may have
+to a function's default was the function's constant (so materials
+leaving different inputs out got different shaders: the owner then
+decided, M18, that it's the material's, a slot); texture slots may have
 gaps (`None`: white); `ShaderImporter` stays only to load the
 registry's compiled shaders; a `.wgsl` file in content is a warning.
 The examples' graphs compute what their shaders did, so every golden

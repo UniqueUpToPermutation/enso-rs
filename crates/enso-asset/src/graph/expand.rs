@@ -154,7 +154,13 @@ fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(
         let id = format!("{}/{}", call.id, input.name);
         match (call.input(&input.name), &input.default) {
             (Some(given), _) => out.push(value(id, rename(given), call.from_function)),
-            (None, Some(InputDefault::Value(default))) => out.push(value(id, Input::Constant(*default), true)),
+            // A default stands for what the caller left out: a material's
+            // call makes it the material's constant (a slot, so materials
+            // that leave different inputs to defaults share a shader: M18);
+            // a call inside a function keeps it that function's.
+            (None, Some(InputDefault::Value(default))) => {
+                out.push(value(id, Input::Constant(*default), call.from_function));
+            }
             (None, Some(InputDefault::Stage(stage))) => {
                 // Its own node (`lit/position.default`), so an input named
                 // as the stage input it defaults to (`uv = "uv"`) works.

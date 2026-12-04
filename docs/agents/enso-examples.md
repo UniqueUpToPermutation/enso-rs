@@ -12,10 +12,8 @@ meshes, skeletons, textures, fonts, material functions) plus a module of
 **Every material is a graph** (materials.md step 7): no WGSL. Where
 materials of a project share a graph it is a project function
 (`lights`: `functions/ridged`, `sprites`: `functions/sprite`, `text`:
-`functions/glow_text`), and each material passes **every** input, so
-they share one shader: an input left to a function's default is a
-constant of the function, part of its code, while a material's own
-constants are slots. Each graph computes what its hand-written shader
+`functions/glow_text`); the materials share one shader per function, since
+an input a material leaves to its default is a slot (materials.md M18). Each graph computes what its hand-written shader
 did, so the golden images didn't change. They replaced enso-visual's six scene examples
 (2026-12-03), which now has only one example per pass block.
 

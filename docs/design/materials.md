@@ -61,6 +61,10 @@ M17. **A material without a vertex graph uses the renderer's default
     vertex stage** for its domain, written in WGSL in the renderer
     (2026-12-04): the compiler then writes only `fs_main`. Such shaders
     differ only in their fragment stage.
+M18. **An input a material leaves to a function's default is a slot**,
+    as if the material had written the value (2026-12-04): materials
+    leaving different inputs to defaults share a shader. Defaults of
+    calls inside a function stay that function's code.
 
 ## Built so far
 
@@ -85,10 +89,11 @@ M17. **A material without a vertex graph uses the renderer's default
     packs each draw's `struct Instance` from the material's defaults.
     `MaterialBackend::params()` lists them by name.
   - **enso-examples' projects are graphs** (no `.wgsl` left there), the
-    golden images unchanged. Shared graphs are project functions, and
-    materials pass every input: **an input left to a function's
-    default is the function's constant**, part of its code, so two
-    materials leaving different inputs to defaults get two shaders.
+    golden images unchanged. Shared graphs are project functions. At
+    first an input left to a function's default was the function's
+    constant, part of its code, so materials leaving different inputs
+    to defaults got different shaders; since M18 it's the material's
+    constant, a slot, and they share one.
   - **enso-visual's examples are graphs too** (`examples/materials/`),
     loaded without content: a direct port (`import::load_file`) compiles
     with a real `CompileContext` and keeps the shared shader in the
@@ -303,7 +308,8 @@ offset = "up"            # vertex: added to the object-space position
   is a parameter without a name, whose value is the constant. Only a
   material's own constants: a function's constants (π, the 0.04 in
   Fresnel) are the same everywhere it's used, so they stay in the code
-  and cost no sharing.
+  and cost no sharing. An input a material's call leaves to its
+  default counts as the material's (M18): a slot.
 - **`interpolate`** (`{ op = "interpolate", value = "..." }`): its input
   is computed per vertex and interpolated across the triangle, as
   Unreal's *Vertex Interpolator*. The only way to choose a stage, and
