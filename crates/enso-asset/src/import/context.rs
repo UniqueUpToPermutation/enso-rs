@@ -8,13 +8,15 @@ use std::{
 };
 
 use super::{ContentError, check_path};
-use crate::{Asset, ContentPort, Registry, Resource};
+use crate::{Asset, ContentPort, Dependency, Registry, Resource};
 
 type Ports = RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>;
 
 thread_local! {
     /// The context `Resource`s read with serde load through.
     static CURRENT: RefCell<Option<LoadContext>> = const { RefCell::new(None) };
+    /// What [`LoadContext::load`] hands out inside [`LoadContext::recording`].
+    static RECORDING: RefCell<Option<Vec<Dependency>>> = const { RefCell::new(None) };
 }
 
 /// What [`Importer::load`](super::Importer::load) gets besides the bytes:
@@ -91,7 +93,33 @@ impl LoadContext {
         // here), and that takes the lock again.
         let port =
             self.port::<T>().ok_or_else(|| ContentError::Invalid(format!("{path}: nothing loads a {}", T::KIND)))?;
-        Ok(self.registry.load(&port, path))
+        let resource = self.registry.load(&port, path);
+        RECORDING.with(|r| {
+            if let Some(list) = r.borrow_mut().as_mut() {
+                list.push(Dependency::from(&resource));
+            }
+        });
+        Ok(resource)
+    }
+
+    /// Run `f` (an importer's `load`), and every resource any context's
+    /// [`load`](Self::load) gave out on this thread meanwhile: the assets
+    /// the file named. Content holds the asset back until they've all
+    /// settled. Nests: an inner recording keeps its own.
+    pub fn recording<R>(f: impl FnOnce() -> R) -> (R, Vec<Dependency>) {
+        struct Restore(Option<Option<Vec<Dependency>>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(outer) = self.0.take() {
+                    RECORDING.with(|r| *r.borrow_mut() = outer);
+                }
+            }
+        }
+        let mut restore = Restore(Some(RECORDING.with(|r| r.borrow_mut().replace(Vec::new()))));
+        let result = f();
+        let outer = restore.0.take().expect("set above");
+        let recorded = RECORDING.with(|r| std::mem::replace(&mut *r.borrow_mut(), outer));
+        (result, recorded.unwrap_or_default())
     }
 
     /// Run `f` with `self` as this thread's current context: a

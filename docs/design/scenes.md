@@ -163,8 +163,10 @@ and instantiates it once loaded (`DefaultScene`, in `SimParallel`). Its
 time starts then: `SIM_STEP` (what game blocks request) and the scene's
 `RenderSceneGlobals::time` stay 0 until that step and count from it;
 `SIM_CLOCK` is the sim's own, from its first step. So a scene's first
-frame never shows half its entities; its assets (meshes, materials) may
-still be arriving, and draw as they come (see §9).
+frame never shows half of it: **content sends a scene only once every
+asset it names has settled** (owner, 2026-12-03; loaded or failed, and
+their mail sent first), so its meshes and materials reach the renderer
+before its entities do.
 
 `fixed_dt = 0.02` makes every step after the first that long, whatever
 the wall clock says: the same steps give the same scene (golden tests).
@@ -196,6 +198,15 @@ ports); the blocks become children of `SimParallel`, linked by tag
   when the file loads: `Importer::load` gets a `LoadContext` that turns
   a path into a `Resource<T>` through the registry and the content's
   ports. A file's assets load with it, and are held by it.
+- **A file waits for what it names** (owner, 2026-12-03): content
+  records the resources a load hands out (`LoadContext::recording`, as
+  `Dependency`s) and keeps the file back until each has settled. Each
+  message is sent before its resource is settled
+  (`Loaded::announce` → send → `Settle::apply`), so whatever is settled
+  has its mail out. Since a file is settled only after what it names,
+  waiting is transitive. Files naming each other (a scene in itself) go
+  out together; what's named goes first. Failures settle too (and show
+  as failures), so nothing waits forever.
 
 ## 7. Registered components (S10, Proposal)
 
@@ -236,11 +247,6 @@ ports); the blocks become children of `SimParallel`, linked by tag
    render, on one thread) into an offscreen target.
 
 ## 9. Open
-
-- The default scene starts (its time, its entities) when its own data
-  is here, not its assets': a mesh still loading draws a few frames
-  later. Waiting for every asset a scene holds would need the registry
-  to say which a resource holds (`DynamicDelta` is type-erased).
 
 - An instance of a scene that hasn't loaded yet: wait (staged until it
   loads), the agent's default.

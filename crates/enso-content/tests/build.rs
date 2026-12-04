@@ -389,8 +389,14 @@ fn scenes_build_and_load_the_scenes_they_nest() {
          [[entity]]\nname = \"tree\"\nparent = \"ground\"\n[entity.Prefab]\nscene = \"scenes/tree.scene.toml\"\n",
     );
     write(&content.join("scenes/broken.scene.toml"), "[[entity]]\nparent = \"nobody\"\n");
+    // Scenes naming each other: they wait for each other, so go out together.
+    write(&content.join("scenes/ping.scene.toml"), "[[entity]]\n[entity.Prefab]\nscene = \"scenes/pong.scene.toml\"\n");
+    write(&content.join("scenes/pong.scene.toml"), "[[entity]]\n[entity.Prefab]\nscene = \"scenes/ping.scene.toml\"\n");
     let report = run(&content, &out);
-    assert_eq!(report.compiled, ["scenes/main.scene.toml", "scenes/tree.scene.toml"]);
+    assert_eq!(
+        report.compiled,
+        ["scenes/main.scene.toml", "scenes/ping.scene.toml", "scenes/pong.scene.toml", "scenes/tree.scene.toml"]
+    );
     assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
 
     let registry = Registry::new();
@@ -402,15 +408,74 @@ fn scenes_build_and_load_the_scenes_they_nest() {
 
     let main = registry.load(&scenes, "scenes/main.scene.toml");
     engine.step_all();
-    engine.step_all(); // the nested scene, requested while main loaded, may wait a step
+    assert!(!main.is_loaded(), "waiting for the scene it names, requested while it loaded");
+    assert_eq!(loaded.drain().count(), 0);
+    engine.step_all();
     assert_eq!(main.get().unwrap().find("tree"), Some(1));
     let messages: Vec<_> = loaded.drain().collect();
     let paths: Vec<&str> = messages.iter().map(|l| &*l.path).collect();
-    assert_eq!(paths, ["scenes/main.scene.toml", "scenes/tree.scene.toml"]);
-    let data = &messages[0].result.as_ref().unwrap().data;
+    assert_eq!(paths, ["scenes/tree.scene.toml", "scenes/main.scene.toml"], "what's named goes first");
+    let data = &messages[1].result.as_ref().unwrap().data;
     let tree = data.entities().nth(1).unwrap();
     assert_eq!(data.get::<Name>(tree), Some(&Name::new("tree")));
     let nested = &data.get::<Prefab>(tree).unwrap().scene;
     assert_eq!(nested.path(), "scenes/tree.scene.toml");
     assert!(nested.is_loaded(), "held by the scene's data");
+
+    let ping = registry.load(&scenes, "scenes/ping.scene.toml");
+    engine.step_all();
+    engine.step_all();
+    assert!(ping.is_loaded(), "a cycle doesn't wait for itself");
+    let paths: Vec<_> = loaded.drain().map(|l| l.path).collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+}
+
+/// A component holding an asset, as draws do.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Model {
+    #[allow(dead_code)]
+    mesh: enso_asset::Resource<Mesh>,
+}
+impl enso_ecs::Component for Model {}
+
+#[test]
+fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
+    use enso_ecs::{ComponentRegistry, Scene};
+
+    let _ = ComponentRegistry::global().write().unwrap().add::<Model>("Model");
+    let root = scratch("scene-waits");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("meshes/box.mesh.toml"), "primitive = \"cube\"\nsize = 1.0\n");
+    write(
+        &content.join("scenes/room.scene.toml"),
+        "[[entity]]\n[entity.Model]\nmesh = \"meshes/box.mesh.toml\"\n\
+         [[entity]]\n[entity.Model]\nmesh = \"meshes/missing.mesh.toml\"\n",
+    );
+    assert!(run(&content, &out).failed.is_empty());
+
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let scenes = ContentPort::<Scene>::from_engine(&engine).unwrap();
+    let scene_mail = engine.listen_tag(Scene::LOADED, Delivery::Queue(8)).unwrap();
+    let mesh_mail = engine.listen_tag(Mesh::LOADED, Delivery::Queue(8)).unwrap();
+
+    let room = registry.load(&scenes, "scenes/room.scene.toml");
+    let mut steps = 0;
+    while !room.is_loaded() {
+        assert_eq!(scene_mail.drain().count(), 0, "nothing sent while a mesh it names is pending");
+        engine.step_all();
+        steps += 1;
+        assert!(steps < 5, "the scene never went out");
+    }
+    // By the time the scene is settled, both meshes' mail is out (one
+    // loaded, one failed: failures don't hold a scene back).
+    let meshes: Vec<_> = mesh_mail.drain().map(|l| (l.path, l.result.is_ok())).collect();
+    assert_eq!(meshes.len(), 2, "{meshes:?}");
+    assert!(meshes.iter().any(|(p, ok)| &**p == "meshes/box.mesh.toml" && *ok));
+    assert!(meshes.iter().any(|(p, ok)| &**p == "meshes/missing.mesh.toml" && !*ok));
+    assert_eq!(scene_mail.drain().count(), 1);
 }

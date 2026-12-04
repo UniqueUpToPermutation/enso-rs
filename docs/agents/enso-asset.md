@@ -19,6 +19,8 @@ depend on this crate and find each other by its tags.
   key, path, atomic state, `OnceLock` front end and error; `get`,
   `state`, `is_loaded`, `error`; loaders call `fulfil`/`fail`, which
   settle once), `WeakResource<T>`. `Inner`'s `Drop` tells the registry.
+  `Dependency`: a counted resource of any kind (`Arc<dyn AnyInner>`:
+  `key`, `path`, `kind`, `state`, `is_settled`), from `&Resource<T>`.
 - `registry.rs`: `registry()` (a `LazyLock`), `Registry` (`Arc<Shared>`;
   `new()` for tests): `load` (live resource, else a new one and a
   `LoadRequest::Load`), `insert` (generated: fulfilled at once,
@@ -29,7 +31,9 @@ depend on this crate and find each other by its tags.
 - `message.rs`: `LoadRequest<T>` (`Load(weak)` / `Insert(weak, data)`),
   `Loaded<T> { key, path, result }` (sent for failures too; `result` is
   `Contents { front: Arc<T>, data: Arc<T::Data> }` or the error;
-  `Loaded::settle` / `inserted` make one; a kept `Loaded` holds a copy of
+  `Loaded::settle` / `inserted` make one; `Loaded::announce` makes one
+  and returns the settling as a `Settle<T>` to `apply` after sending
+  (content does: what's settled has its mail out); a kept `Loaded` holds a copy of
   the front end, so its resources too: backends keep only data),
   `Release<T>
   { key, path }`, `ContentPort<T>`: a `MailSender<LoadRequest<T>>`
@@ -81,7 +85,10 @@ depend on this crate and find each other by its tags.
   `load::<T>(path)` → `Resource<T>` (checks the path; an error if no
   port loads `T`); clones share the ports; `Default` = global registry,
   no ports). The port is cloned out before loading: a direct port runs
-  its importer inside, which may load again. `enter(f)` makes it the
+  its importer inside, which may load again. `LoadContext::recording(f)`
+  → `(R, Vec<Dependency>)`: every resource any context's `load` gave out
+  on this thread while `f` ran (a thread-local; nests, each keeping its
+  own). `enter(f)` makes it the
   thread's current context while `f` runs (a thread-local, restored on
   the way out, nesting), `current()` reads it: **`Resource<T>`
   implements serde** (`Serialize`: its path; `Deserialize`: a path,

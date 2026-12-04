@@ -918,3 +918,15 @@ to `SimParallel` with `child_boxed`; `GameFn` is `Rc` (modules aren't
 `ContentPort::from_engine`: content must come before the sim, or the
 sim fails to configure. `RenderSet` holds `WorldTransform` instead of
 `Transform`: the renderer draws what `Propagate` made.
+
+**2026-12-03: content waits for what a file names (owner).** "The
+content workstream should wait before sending out the scene until all
+of the constituent assets have been loaded." Agent's choices: it applies
+to every kind (a material waits for its shader and textures too); the
+names are recorded as the load hands them out (`LoadContext::recording`,
+`Dependency`), since a scene's data is type-erased; a failed asset
+counts as settled (it shows as a failure; nothing waits forever); files
+naming each other go out together; each message is sent before its
+resource is settled (`Loaded::announce`/`Settle`), so a settled asset's
+mail is already in the renderer's inbox when a scene naming it arrives.
+

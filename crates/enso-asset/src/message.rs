@@ -63,6 +63,23 @@ pub struct Loaded<T: Asset> {
     pub result: Result<Contents<T>, Arc<str>>,
 }
 
+/// The settling [`Loaded::announce`] leaves to do.
+#[must_use = "the resource stays pending until it's applied"]
+pub struct Settle<T: Asset> {
+    resource: Resource<T>,
+    outcome: Result<T, Arc<str>>,
+}
+
+impl<T: Asset> Settle<T> {
+    /// Fulfil the resource, or fail it.
+    pub fn apply(self) {
+        match self.outcome {
+            Ok(front) => self.resource.fulfil(front),
+            Err(err) => self.resource.fail(err),
+        };
+    }
+}
+
 /// What a load gave: the front end (as the resource has it) and the data.
 ///
 /// The front end is a copy, and counts: a material's keeps its shader and
@@ -89,19 +106,25 @@ impl<T: Asset> Loaded<T> {
     /// **For loaders:** fulfil `resource` with `front` (or fail it), and
     /// the message saying so.
     pub fn settle(resource: &Resource<T>, result: Result<(T, T::Data), String>) -> Self {
-        let result = match result {
-            Ok((front, data)) => {
-                let contents = Contents { front: Arc::new(front.clone()), data: Arc::new(data) };
-                resource.fulfil(front);
-                Ok(contents)
-            }
+        let (message, settle) = Self::announce(resource, result);
+        settle.apply();
+        message
+    }
+
+    /// **For loaders:** the message, and the settling of `resource` left
+    /// to do: send the message first, then [`apply`](Settle::apply), so
+    /// whoever sees the resource settled knows its mail is already in the
+    /// inboxes (the renderer's, say).
+    pub fn announce(resource: &Resource<T>, result: Result<(T, T::Data), String>) -> (Self, Settle<T>) {
+        let (result, outcome) = match result {
+            Ok((front, data)) => (Ok(Contents { front: Arc::new(front.clone()), data: Arc::new(data) }), Ok(front)),
             Err(err) => {
                 let err: Arc<str> = err.into();
-                resource.fail(err.clone());
-                Err(err)
+                (Err(err.clone()), Err(err))
             }
         };
-        Self { key: resource.key(), path: resource.path().into(), result }
+        let message = Self { key: resource.key(), path: resource.path().into(), result };
+        (message, Settle { resource: resource.clone(), outcome })
     }
 
     /// **For loaders:** an inserted resource (already fulfilled) and its

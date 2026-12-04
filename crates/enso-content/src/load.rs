@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use enso_asset::{Asset, ContentPort, LoadRequest, Loaded, Registry, Release, import::LoadContext};
+use enso_asset::{
+    Asset, AssetKey, ContentPort, Dependency, LoadRequest, Loaded, Registry, Release, Resource, import::LoadContext,
+};
 use enso_block::{Block, Inbox, Io, Outbox, Ports};
 
 use crate::{ContentError, Importer};
@@ -65,6 +67,15 @@ fn take<T: Asset>(queue: &Queue<T>) -> Vec<LoadRequest<T>> {
 /// file names (a material's shader) are requested there, queued, and
 /// served with the mail, this step if its loader runs later, else the next.
 ///
+/// **A file is sent once what it names has settled:** a scene whose
+/// meshes are still loading waits (re-checked each step), so whoever gets
+/// its `Loaded` finds every asset it holds loaded or failed, and their
+/// mail already sent. Files waiting on each other (a scene naming itself,
+/// two naming each other) go out together.
+///
+/// Each message is sent before its resource is settled, so a resource
+/// seen settled has its mail in the inboxes.
+///
 /// Reading is synchronous (blocks.md decision 12), so it's in a
 /// workstream of its own, never the audio one.
 #[derive(Ports)]
@@ -72,6 +83,10 @@ pub struct Load<I: Importer> {
     out: PathBuf,
     cx: LoadContext,
     queue: Queue<I::Asset>,
+    /// Loaded, waiting for what they name. Kept across rebuilds: one lost
+    /// would never be sent.
+    #[state]
+    waiting: Vec<Waiting<I::Asset>>,
     #[inbox(provides = <I::Asset as Asset>::LOAD)]
     pub requests: Inbox<LoadRequest<I::Asset>>,
     #[outbox(provides = <I::Asset as Asset>::LOADED)]
@@ -89,6 +104,7 @@ impl<I: Importer> Load<I> {
             out: out.into(),
             cx: cx.clone(),
             queue,
+            waiting: Vec::new(),
             requests: Inbox::default(),
             loaded: Outbox::default(),
             _importer: PhantomData,
@@ -96,25 +112,96 @@ impl<I: Importer> Load<I> {
     }
 }
 
+/// A file loaded, not sent yet: what it named hasn't all settled.
+struct Waiting<T: Asset> {
+    /// Held until its message is sent: if this was the last reference,
+    /// its release comes after its `Loaded`.
+    resource: Resource<T>,
+    result: Result<(T, T::Data), String>,
+    named: Vec<Dependency>,
+}
+
 impl<I: Importer> Block for Load<I> {
     fn process(&mut self, io: &Io) {
         let queued = take(&self.queue);
         for request in io.receive(self.requests).chain(queued) {
-            // Held until its message is sent: if this was the last
-            // reference, its release comes after its `Loaded`.
             let Some(resource) = request.resource().upgrade() else { continue };
-            let message = match request {
-                LoadRequest::Insert(_, data) => Loaded::inserted(&resource, data),
+            match request {
+                LoadRequest::Insert(_, data) => io.send(self.loaded, Loaded::inserted(&resource, data)),
                 LoadRequest::Load(_) => {
-                    let result = load::<I>(&self.out, resource.path(), &self.cx).map_err(|err| err.to_string());
+                    let (result, named) = LoadContext::recording(|| load::<I>(&self.out, resource.path(), &self.cx));
+                    let result = result.map_err(|err| err.to_string());
                     if let Err(err) = &result {
                         log::error!("content: {} {}: {err}", I::KIND, resource.path());
                     }
-                    Loaded::settle(&resource, result)
+                    let settled = result.is_err() || named.iter().all(Dependency::is_settled);
+                    if settled && self.waiting.is_empty() {
+                        // The usual case: sent now, in the order asked.
+                        let (message, settle) = Loaded::announce(&resource, result);
+                        io.send(self.loaded, message);
+                        settle.apply();
+                    } else {
+                        self.waiting.push(Waiting { resource, result, named });
+                    }
                 }
-            };
-            io.send(self.loaded, message);
-            drop(resource);
+            }
+        }
+        if self.waiting.is_empty() {
+            return;
+        }
+        let ready = ready(&self.waiting);
+        let (send, wait): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.waiting).into_iter().zip(ready).partition(|(_, ready)| *ready);
+        self.waiting = wait.into_iter().map(|(w, _)| w).collect();
+        let mut send: Vec<_> = send.into_iter().map(|(w, _)| Some(w)).collect();
+        while send.iter().any(Option::is_some) {
+            // Those naming none still to send go first (a cycle: all at once).
+            let unsent = |key: AssetKey| send.iter().flatten().any(|w| w.resource.key() == key);
+            let first: Vec<bool> = send
+                .iter()
+                .map(|w| {
+                    w.as_ref().is_some_and(|w| w.named.iter().all(|d| d.key() == w.resource.key() || !unsent(d.key())))
+                })
+                .collect();
+            let none = !first.contains(&true);
+            for (slot, first) in send.iter_mut().zip(first) {
+                if (first || none)
+                    && let Some(waiting) = slot.take()
+                {
+                    let (message, settle) = Loaded::announce(&waiting.resource, waiting.result);
+                    io.send(self.loaded, message);
+                    settle.apply();
+                }
+            }
+        }
+    }
+}
+
+/// Which of `waiting` can be sent: those whose named assets have all
+/// settled, or are themselves waiting here and can be sent (so a cycle
+/// goes out together). The largest such set: start from every one whose
+/// other names have settled, and drop those naming one dropped, until
+/// none changes.
+fn ready<T: Asset>(waiting: &[Waiting<T>]) -> Vec<bool> {
+    let here = |key: AssetKey| waiting.iter().position(|w| w.resource.key() == key);
+    let mut ready: Vec<bool> = waiting
+        .iter()
+        .map(|w| w.result.is_err() || w.named.iter().all(|d| d.is_settled() || here(d.key()).is_some()))
+        .collect();
+    loop {
+        let mut changed = false;
+        for i in 0..waiting.len() {
+            if ready[i] && waiting[i].result.is_ok() {
+                let blocked =
+                    waiting[i].named.iter().any(|d| !d.is_settled() && here(d.key()).is_some_and(|j| !ready[j]));
+                if blocked {
+                    ready[i] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return ready;
         }
     }
 }

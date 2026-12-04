@@ -70,11 +70,18 @@ library and the `enso-content-builder` executable (`src/bin/`).
   ([design/assets.md](../design/assets.md)): `Load<I>` (inbox `requests:
   LoadRequest<I::Asset>`, tag `Asset::LOAD`, fed by the registry through a
   `ContentPort`; outbox `loaded: Loaded<I::Asset>`, tag `LOADED`): upgrades
-  the request's weak resource (gone: skipped), reads the file, `fulfil`s
-  the front end or `fail`s it (logged), and mails `Loaded { key, path,
-  result }` either way (never retried); an `Insert` (generated) is passed
-  on. It holds the resource until the message is sent, so a release always
-  follows its `Loaded`. `Releases<T>` (per asset kind; outbox `released:
+  the request's weak resource (gone: skipped), reads the file inside
+  `LoadContext::recording` (the `Dependency`s it named), and mails
+  `Loaded { key, path, result }` either way (failures logged, never
+  retried), **then** settles the resource (`Loaded::announce` →
+  `send` → `Settle::apply`); an `Insert` (generated) is passed on. **A
+  file whose named assets haven't all settled waits** (`#[state]
+  waiting`, re-checked each step; content is paced): `ready()` takes the
+  largest set whose names are settled or waiting here too (a cycle goes
+  out together), and sends what's named first. With nothing waiting and
+  nothing pending, a load goes out at once, in request order. It holds
+  the resource until the message is sent, so a release always follows
+  its `Loaded`. `Releases<T>` (per asset kind; outbox `released:
   Release<T>`, tag `RELEASE`): each step, `registry.take_released::<T>()`.
   `Inserts<T>`: the loader of a kind made only in code (skeleton):
   passes inserts on, fails (and logs) a load from a file. The path check

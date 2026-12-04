@@ -127,8 +127,8 @@ n − 1 steps ahead of the renderer.
   `SIM_STEP` (and the scene's `RenderSceneGlobals::time`) from the step
   the default scene was made. Game blocks use `SIM_STEP`, so what they
   move agrees with the shaders' time.
-- **The default scene's own assets may still be loading** when it's
-  made (its time starts when its data is here, not its meshes'): the
-  renderer draws each as it arrives.
+- **The default scene comes whole:** content sends a scene only once
+  the assets it names have settled (their mail first), so its first
+  frame has its meshes and materials.
 - enso-engine can't host this module (enso-visual depends on it, and the
   sim needs `RenderSet`), hence the crate.

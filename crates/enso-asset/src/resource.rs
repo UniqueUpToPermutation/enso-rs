@@ -60,6 +60,78 @@ impl<T: Asset> Inner<T> {
     pub(crate) fn new(key: AssetKey, path: Arc<str>, shared: Arc<Shared>) -> Self {
         Self { key, path, state: AtomicU8::new(PENDING), front: OnceLock::new(), error: OnceLock::new(), shared }
     }
+
+    fn load_state(&self) -> LoadState {
+        match self.state.load(Ordering::Acquire) {
+            LOADED => LoadState::Loaded,
+            FAILED => LoadState::Failed,
+            _ => LoadState::Pending,
+        }
+    }
+}
+
+/// What [`Dependency`] reads of a resource of any kind.
+trait AnyInner: Send + Sync {
+    fn key(&self) -> AssetKey;
+    fn path(&self) -> &str;
+    fn kind(&self) -> &'static str;
+    fn state(&self) -> LoadState;
+}
+
+impl<T: Asset> AnyInner for Inner<T> {
+    fn key(&self) -> AssetKey {
+        self.key
+    }
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn kind(&self) -> &'static str {
+        T::KIND
+    }
+    fn state(&self) -> LoadState {
+        self.load_state()
+    }
+}
+
+/// A [`Resource`] of any kind, counted like one: an asset another one's
+/// file named while it loaded ([`LoadContext::recording`](crate::import::LoadContext::recording)).
+/// Content holds an asset back until each of these has settled.
+#[derive(Clone)]
+pub struct Dependency(Arc<dyn AnyInner>);
+
+impl Dependency {
+    pub fn key(&self) -> AssetKey {
+        self.0.key()
+    }
+
+    pub fn path(&self) -> &str {
+        self.0.path()
+    }
+
+    pub fn kind(&self) -> &'static str {
+        self.0.kind()
+    }
+
+    pub fn state(&self) -> LoadState {
+        self.0.state()
+    }
+
+    /// Loaded or failed: nothing more will happen to it.
+    pub fn is_settled(&self) -> bool {
+        self.state() != LoadState::Pending
+    }
+}
+
+impl fmt::Debug for Dependency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {:?} ({:?})", self.kind(), self.path(), self.state())
+    }
+}
+
+impl<T: Asset> From<&Resource<T>> for Dependency {
+    fn from(resource: &Resource<T>) -> Self {
+        Self(resource.0.clone())
+    }
 }
 
 impl<T: Asset> Drop for Inner<T> {
@@ -90,11 +162,7 @@ impl<T: Asset> Resource<T> {
     }
 
     pub fn state(&self) -> LoadState {
-        match self.0.state.load(Ordering::Acquire) {
-            LOADED => LoadState::Loaded,
-            FAILED => LoadState::Failed,
-            _ => LoadState::Pending,
-        }
+        self.0.load_state()
     }
 
     pub fn is_loaded(&self) -> bool {

@@ -146,8 +146,9 @@ impl Block for SimParallel {
 /// scene's time starts that step, the step its entities are made. With no
 /// scene, it has started from the first step.
 ///
-/// The scene's own assets (its meshes, materials) may still be loading
-/// then: the renderer draws each once it's here.
+/// Content sends a scene only once the assets it names have settled, and
+/// their mail went first: its meshes and materials reach the renderer
+/// before its entities.
 #[derive(Ports, Default)]
 pub struct DefaultScene {
     #[input]
