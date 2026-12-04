@@ -21,6 +21,7 @@ use enso_sim::Game;
 use glam::Vec4;
 
 pub mod headless;
+pub mod lights;
 pub mod notes;
 pub mod sky;
 pub mod sprites;

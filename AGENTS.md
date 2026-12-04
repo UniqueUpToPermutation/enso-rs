@@ -37,7 +37,7 @@ cargo check                                         # fast type-check, use const
 cargo clippy --all-targets                          # keep it warning-free
 cargo test --workspace                              # unit tests + headless golden-image test per example
 cargo xtask golden                                  # review golden-image failures, accept new images
-cargo run -p enso-examples --example static_mesh   # an engine project in a window (also: sky, tentacles, text, sprites, notes)
+cargo run -p enso-examples --example static_mesh   # an engine project in a window (also: sky, tentacles, text, sprites, notes, lights)
 cargo run -p enso-visual --example mesh_pass        # one pass block in a window; Esc quits
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI

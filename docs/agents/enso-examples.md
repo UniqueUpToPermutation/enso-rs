@@ -2,7 +2,10 @@
 
 enso's example scenes as **engine projects** (render-blocks.md V3,
 scenes.md step 5): `static_mesh`, `sky`, `tentacles`, `text`, `sprites`,
-`notes`. Each is a project folder (content: a scene file, materials,
+`notes`, and `lights` (materials.md step 4: a sun and three lamps, all
+`[entity.Light]`s in the scene file; each lamp an entity with a bulb
+`MeshDraw` and a point `Light`, circled by the game; ridged shapes lit
+along their tangents, by a hand-written shader until materials step 7). Each is a project folder (content: a scene file, materials,
 meshes, skeletons, textures, fonts, shaders) plus a module of **game
 blocks** in the sim. They replaced enso-visual's six scene examples
 (2026-12-03), which now has only one example per pass block.
@@ -50,6 +53,11 @@ cargo xtask golden                             # review failures (examples/golde
   `examples/golden/<scene>.png` (tolerances as enso-visual's).
 
 ## Gotchas
+
+- **Lights are scene entities** too (`[entity.Light]`): placed by their
+  entity's transform (a directional one shines along its `-Z`, so
+  `rotation_degrees` aims it). An entity can be both a lamp's bulb and
+  its light. Only the first 16 reach shaders, directional first.
 
 - **Camera and sky** are scene entities' components (`[entity.Camera]`,
   `[entity.Sky]`): game blocks write `Camera` (keeping the file's

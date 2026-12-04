@@ -1,0 +1,3 @@
+shader = "shaders/lit.wgsl"
+[defaults]
+bumps = 3.0
