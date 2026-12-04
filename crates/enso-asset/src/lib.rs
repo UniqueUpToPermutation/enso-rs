@@ -48,6 +48,7 @@
 //! backends) share; they find each other by the tags, not by name.
 
 mod font;
+pub mod graph;
 pub mod import;
 mod key;
 mod material;

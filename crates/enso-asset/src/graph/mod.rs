@@ -1,0 +1,84 @@
+//! **Material graphs** (docs/design/materials.md): materials and material
+//! functions as graphs of nodes, read from TOML and checked.
+//!
+//! ```toml
+//! # materials/brick.material.toml
+//! domain = "mesh"
+//!
+//! [parameters]
+//! tint   = { type = "vec3", default = [1.0, 0.9, 0.8] }
+//! albedo = { type = "texture", default = "textures/brick.png" }
+//!
+//! [nodes]
+//! texel = { op = "sample", texture = "albedo", uv = "uv" }
+//! base  = { op = "mul", a = "texel.rgb", b = "tint" }
+//!
+//! [output]
+//! color = "base"
+//! ```
+//!
+//! - [`MaterialGraph::parse`] and [`FunctionGraph::parse`] read a file
+//!   (its shape: keys, constants, references; nodes written inline get ids
+//!   of their own).
+//! - [`check_material`] and [`check_function`] check the graph: every
+//!   reference resolved (a node and its outputs, a parameter or input, a
+//!   stage input such as `uv`, a light's field, a swizzle), every node
+//!   typed ([`ops`] for the built-in ones, [`Functions`] for the
+//!   functions it calls), `for_each` bodies, cycles. They return each
+//!   node's types ([`Typed`]), or every error found.
+//!
+//! Errors are values ([`GraphError`]), each naming the node and input it's
+//! about, so the inspector can mark them and a broken material fails alone.
+
+mod check;
+mod file;
+pub mod ops;
+mod types;
+
+use std::fmt;
+
+pub use check::{Functions, NoFunctions, OUT, Signature, Typed, check_function, check_material, domain_outputs};
+pub use file::{
+    FunctionGraph, FunctionInput, Graph, Input, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
+    is_function_path, is_identifier,
+};
+pub use types::{Constant, Type};
+
+/// A problem with a graph: the node and input it's about, when it's about
+/// one (`node` is `"output"` for the graph's outputs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphError {
+    pub node: Option<String>,
+    pub input: Option<String>,
+    pub message: String,
+}
+
+impl GraphError {
+    /// About the file, not one node.
+    pub fn file(message: impl Into<String>) -> Self {
+        Self { node: None, input: None, message: message.into() }
+    }
+
+    /// About node `node`.
+    pub fn node(node: &str, message: impl Into<String>) -> Self {
+        Self { node: Some(node.to_owned()), input: None, message: message.into() }
+    }
+
+    /// About input `input` of node `node`.
+    pub fn at(node: &str, input: &str, message: impl Into<String>) -> Self {
+        Self { node: Some(node.to_owned()), input: Some(input.to_owned()), message: message.into() }
+    }
+}
+
+impl fmt::Display for GraphError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.node.as_deref(), self.input.as_deref()) {
+            (Some("output"), Some(input)) => write!(f, "output `{input}`: {}", self.message),
+            (Some(node), Some(input)) => write!(f, "node `{node}`, input `{input}`: {}", self.message),
+            (Some(node), None) => write!(f, "node `{node}`: {}", self.message),
+            _ => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for GraphError {}

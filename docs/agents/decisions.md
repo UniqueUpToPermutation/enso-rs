@@ -1010,3 +1010,12 @@ constants are slots too. Built-in functions are embedded (`engine:`
 paths). Lights: directional and point components, the first 16 in a
 storage buffer. Meshes get tangents. Loops are graphs: a `for_each` node
 folds its body over a list (the owner's idea; the fold is the agent's).
+
+**2026-12-03: materials step 1, the graph model (agent's choices).** In
+`enso_asset::graph`. Reading and checking report every problem, each
+naming node and input; a node whose input failed isn't reported again.
+Nodes written inline are hoisted as `<owner>.<input>`, an id no
+reference can spell. A node may shadow a stage input (`uv = { op = "uv"
+}`), not a parameter. No `split` op: swizzles split, `append` joins. An
+f32 `color` widens to grey (as Unreal); a vec4 `color` and an `opacity`
+together are refused.

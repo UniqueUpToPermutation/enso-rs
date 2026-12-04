@@ -1,0 +1,535 @@
+//! Material and function files, read into graphs (docs/design/materials.md
+//! §2). Reading checks the shape of the file (its keys, constants,
+//! references, ids); whether the graph makes sense is
+//! [`check`](super::check)'s.
+
+use std::fmt;
+
+use super::{Constant, GraphError, Type};
+use crate::{BlendMode, ShaderKind};
+
+/// A `.material.toml` file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialGraph {
+    /// Which pass draws it (`domain` in the file).
+    pub domain: ShaderKind,
+    pub blend: BlendMode,
+    pub double_sided: bool,
+    pub parameters: Vec<Parameter>,
+    /// The nodes, and the domain's outputs wired to them.
+    pub graph: Graph,
+    /// Where the inspector draws each node (`[layout]`, optional): not
+    /// read by the compiler.
+    pub layout: Vec<(String, [f32; 2])>,
+}
+
+/// A material's knob: set by name, from the file (its default) and from
+/// code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parameter {
+    pub name: String,
+    /// `f32`, `vec2`..`vec4`, `bool` or `texture`.
+    pub ty: Type,
+    pub default: ParamDefault,
+    /// For an editor's slider (`range = [0.0, 1.0]`).
+    pub range: Option<[f32; 2]>,
+    pub per: Per,
+}
+
+/// A parameter's default: a value, or a texture by path (`None`: white).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamDefault {
+    Value(Constant),
+    Texture(Option<String>),
+}
+
+/// Whose a parameter is: the material's (one value for every draw) or
+/// each draw's (`per = "instance"`: a `struct Instance` field).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Per {
+    #[default]
+    Material,
+    Instance,
+}
+
+/// A `.function.toml` file: a graph between typed inputs and outputs,
+/// used in a material (or another function) as a node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionGraph {
+    pub inputs: Vec<FunctionInput>,
+    pub outputs: Vec<(String, Type)>,
+    pub graph: Graph,
+}
+
+/// One of a function's inputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionInput {
+    pub name: String,
+    pub ty: Type,
+    /// Used when a node leaves the input out.
+    pub default: Option<Constant>,
+}
+
+/// Nodes, and outputs wired to them. A `for_each` node's body is one too,
+/// whose only output is `acc`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Graph {
+    /// In file order (TOML tables are sorted by key), then the nodes
+    /// written inline, each after the node it's inside.
+    pub nodes: Vec<Node>,
+    pub output: Vec<(String, Input)>,
+}
+
+impl Graph {
+    pub fn node(&self, id: &str) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+/// A node: an op and its inputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    /// Its name in the file. A node written inline (`x = { op = "dot", .. }`)
+    /// gets `<owner>.<input>` (`n_dot_l.x`), which no reference can spell,
+    /// so it can't clash.
+    pub id: String,
+    /// A built-in op (`"mul"`), or a function's path
+    /// (`"functions/lambert"`, `"engine:functions/cook_torrance"`).
+    pub op: String,
+    /// By name, sorted.
+    pub inputs: Vec<(String, Input)>,
+    /// A `for_each`'s body.
+    pub body: Option<Graph>,
+    /// Written inline in another node's input.
+    pub inline: bool,
+}
+
+impl Node {
+    /// Whether `op` names a function (a path) rather than a built-in op.
+    pub fn calls_function(&self) -> bool {
+        is_function_path(&self.op)
+    }
+
+    pub fn input(&self, name: &str) -> Option<&Input> {
+        self.inputs.iter().find(|(n, _)| n == name).map(|(_, i)| i)
+    }
+}
+
+/// Whether an op is a function's path: it has a `/` or a `:`.
+pub fn is_function_path(op: &str) -> bool {
+    op.contains('/') || op.contains(':')
+}
+
+/// Where an input's value comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    Constant(Constant),
+    Ref(Ref),
+}
+
+/// A reference: `base` (a node, a parameter, a function's input, a stage
+/// input, or `item`/`acc` in a body), then a path: a node's output, a
+/// light's field, a swizzle (`"lit.color"`, `"item.color"`, `"texel.rgb"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Ref {
+    pub base: String,
+    pub path: Vec<String>,
+}
+
+impl Ref {
+    /// A reference to a node (or anything else) by name, with no path.
+    pub fn to(base: impl Into<String>) -> Self {
+        Self { base: base.into(), path: Vec::new() }
+    }
+
+    /// From its text: identifiers separated by dots.
+    pub fn parse(text: &str) -> Result<Ref, String> {
+        let mut parts = text.split('.');
+        let base = parts.next().unwrap_or_default();
+        if !is_identifier(base) {
+            return Err(format!("`{text}` isn't a reference (`node`, `node.output`, `param.xyz`)"));
+        }
+        let path: Vec<String> = parts.map(str::to_owned).collect();
+        if let Some(bad) = path.iter().find(|p| !is_identifier(p)) {
+            return Err(format!("`{text}`: `{bad}` isn't a name"));
+        }
+        Ok(Ref { base: base.to_owned(), path })
+    }
+}
+
+impl fmt::Display for Ref {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.base)?;
+        for part in &self.path {
+            write!(f, ".{part}")?;
+        }
+        Ok(())
+    }
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// ---- reading -------------------------------------------------------------------
+
+impl MaterialGraph {
+    /// Read a material file. Every problem found is returned, not only the
+    /// first.
+    pub fn parse(text: &str) -> Result<MaterialGraph, Vec<GraphError>> {
+        let table = parse_table(text)?;
+        let mut errors = Vec::new();
+        let mut domain = None;
+        let (mut blend, mut double_sided) = (BlendMode::default(), false);
+        let mut parameters = Vec::new();
+        let mut graph = Graph::default();
+        let mut layout = Vec::new();
+        for (key, value) in &table {
+            match key.as_str() {
+                "domain" => match value.as_str().map(str::parse::<ShaderKind>) {
+                    Some(Ok(kind)) => domain = Some(kind),
+                    _ => errors.push(GraphError::file(format!(
+                        "`domain` is one of {}",
+                        quoted(ShaderKind::ALL.iter().map(|k| k.name()))
+                    ))),
+                },
+                "blend" => match value.clone().try_into::<BlendMode>() {
+                    Ok(b) => blend = b,
+                    Err(_) => errors.push(GraphError::file("`blend` is \"opaque\", \"alpha\" or \"additive\"")),
+                },
+                "double_sided" => match value.as_bool() {
+                    Some(b) => double_sided = b,
+                    None => errors.push(GraphError::file("`double_sided` is true or false")),
+                },
+                "parameters" => match value.as_table() {
+                    Some(t) => parameters = read_parameters(t, &mut errors),
+                    None => errors.push(GraphError::file("`[parameters]` is a table")),
+                },
+                "nodes" => match value.as_table() {
+                    Some(t) => graph.nodes = read_nodes(t, &mut errors),
+                    None => errors.push(GraphError::file("`[nodes]` is a table")),
+                },
+                "output" => match value.as_table() {
+                    Some(t) => read_output(t, &mut graph, &mut errors),
+                    None => errors.push(GraphError::file("`[output]` is a table")),
+                },
+                "layout" => match value.as_table() {
+                    Some(t) => layout = read_layout(t, &mut errors),
+                    None => errors.push(GraphError::file("`[layout]` is a table")),
+                },
+                other => errors.push(GraphError::file(format!(
+                    "unknown key `{other}` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout])"
+                ))),
+            }
+        }
+        if domain.is_none() && !errors.iter().any(|e| e.message.contains("`domain`")) {
+            errors.push(GraphError::file(format!(
+                "no `domain`: which pass draws it ({})",
+                quoted(ShaderKind::ALL.iter().map(|k| k.name()))
+            )));
+        }
+        match domain {
+            Some(domain) if errors.is_empty() => {
+                Ok(MaterialGraph { domain, blend, double_sided, parameters, graph, layout })
+            }
+            _ => Err(errors),
+        }
+    }
+}
+
+impl FunctionGraph {
+    /// Read a function file. Every problem found is returned.
+    pub fn parse(text: &str) -> Result<FunctionGraph, Vec<GraphError>> {
+        let table = parse_table(text)?;
+        let mut errors = Vec::new();
+        let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+        let mut graph = Graph::default();
+        for (key, value) in &table {
+            match (key.as_str(), value.as_table()) {
+                ("inputs", Some(t)) => inputs = read_function_inputs(t, &mut errors),
+                ("outputs", Some(t)) => {
+                    for (name, ty) in t {
+                        match read_type(ty, name, &mut errors) {
+                            Some(ty) => outputs.push((name.clone(), ty)),
+                            None => continue,
+                        }
+                    }
+                }
+                ("nodes", Some(t)) => graph.nodes = read_nodes(t, &mut errors),
+                ("output", Some(t)) => read_output(t, &mut graph, &mut errors),
+                ("inputs" | "outputs" | "nodes" | "output", None) => {
+                    errors.push(GraphError::file(format!("`[{key}]` is a table")))
+                }
+                (other, _) => errors.push(GraphError::file(format!(
+                    "unknown key `{other}` (a function has [inputs], [outputs], [nodes], [output])"
+                ))),
+            }
+        }
+        if outputs.is_empty() && errors.is_empty() {
+            errors.push(GraphError::file("no `[outputs]`: a function gives at least one"));
+        }
+        for (name, _) in &outputs {
+            if !graph.output.iter().any(|(n, _)| n == name) {
+                errors.push(GraphError::at("output", name, format!("output `{name}` isn't wired in `[output]`")));
+            }
+        }
+        for (name, _) in &graph.output {
+            if !outputs.iter().any(|(n, _)| n == name) {
+                errors.push(GraphError::at("output", name, format!("`{name}` isn't one of the `[outputs]`")));
+            }
+        }
+        if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph }) } else { Err(errors) }
+    }
+}
+
+fn parse_table(text: &str) -> Result<toml::Table, Vec<GraphError>> {
+    text.parse::<toml::Table>().map_err(|err| vec![GraphError::file(err.message().to_owned())])
+}
+
+fn quoted<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names.map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")
+}
+
+fn read_type(value: &toml::Value, owner: &str, errors: &mut Vec<GraphError>) -> Option<Type> {
+    let ty = value.as_str().and_then(Type::parse);
+    if ty.is_none() {
+        errors.push(GraphError::file(format!(
+            "`{owner}`: the type is one of {}",
+            quoted(Type::ALL.iter().map(|t| t.name()))
+        )));
+    }
+    ty
+}
+
+fn read_parameters(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Parameter> {
+    let mut out = Vec::new();
+    for (name, value) in table {
+        let fail =
+            |message: String| GraphError { node: None, input: None, message: format!("parameter `{name}`: {message}") };
+        if !is_identifier(name) {
+            errors.push(fail("not a name (letters, digits, `_`)".into()));
+            continue;
+        }
+        let Some(t) = value.as_table() else {
+            errors.push(fail("a table: `{ type = \"f32\", default = 0.5 }`".into()));
+            continue;
+        };
+        let ty = match t.get("type").and_then(|v| v.as_str()).and_then(Type::parse) {
+            Some(ty @ (Type::F32 | Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Bool | Type::Texture)) => ty,
+            _ => {
+                errors.push(fail("`type` is \"f32\", \"vec2\", \"vec3\", \"vec4\", \"bool\" or \"texture\"".into()));
+                continue;
+            }
+        };
+        let mut parameter = Parameter { name: name.clone(), ty, default: zero(ty), range: None, per: Per::Material };
+        for (key, value) in t {
+            match key.as_str() {
+                "type" => {}
+                "default" if ty == Type::Texture => match value.as_str() {
+                    Some(path) => parameter.default = ParamDefault::Texture(Some(path.to_owned())),
+                    None => errors.push(fail("a texture's `default` is a path".into())),
+                },
+                "default" => match Constant::from_toml(value) {
+                    Some(c) if c.ty() == ty => parameter.default = ParamDefault::Value(c),
+                    _ => errors.push(fail(format!("`default` isn't a {ty}"))),
+                },
+                "range" => match Constant::from_toml(value) {
+                    Some(Constant::Vec2(r)) if ty == Type::F32 => parameter.range = Some([r.x, r.y]),
+                    _ => errors.push(fail("`range` is two numbers, for an f32".into())),
+                },
+                "per" => match value.as_str() {
+                    Some("material") => parameter.per = Per::Material,
+                    Some("instance") if ty != Type::Texture => parameter.per = Per::Instance,
+                    _ => errors.push(fail("`per` is \"material\" or \"instance\" (not for textures)".into())),
+                },
+                other => errors.push(fail(format!("unknown key `{other}` (type, default, range, per)"))),
+            }
+        }
+        out.push(parameter);
+    }
+    out
+}
+
+/// A parameter's default when the file gives none: zero, false, white.
+fn zero(ty: Type) -> ParamDefault {
+    match ty {
+        Type::Texture => ParamDefault::Texture(None),
+        Type::Bool => ParamDefault::Value(Constant::Bool(false)),
+        Type::Vec2 => ParamDefault::Value(Constant::Vec2(glam::Vec2::ZERO)),
+        Type::Vec3 => ParamDefault::Value(Constant::Vec3(glam::Vec3::ZERO)),
+        Type::Vec4 => ParamDefault::Value(Constant::Vec4(glam::Vec4::ZERO)),
+        _ => ParamDefault::Value(Constant::F32(0.0)),
+    }
+}
+
+fn read_function_inputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<FunctionInput> {
+    let mut out = Vec::new();
+    for (name, value) in table {
+        if !is_identifier(name) {
+            errors.push(GraphError::file(format!("input `{name}`: not a name")));
+            continue;
+        }
+        let (ty, default) = match value {
+            toml::Value::String(_) => (read_type(value, name, errors), None),
+            toml::Value::Table(t) => {
+                if let Some(other) = t.keys().find(|k| *k != "type" && *k != "default") {
+                    errors.push(GraphError::file(format!("input `{name}`: unknown key `{other}` (type, default)")));
+                }
+                let ty = t.get("type").and_then(|v| read_type(v, name, errors));
+                let default = t.get("default").map(Constant::from_toml);
+                match (ty, default) {
+                    (Some(ty), Some(Some(c))) if c.ty() == ty => (Some(ty), Some(c)),
+                    (Some(ty), Some(_)) => {
+                        errors.push(GraphError::file(format!("input `{name}`: `default` isn't a {ty}")));
+                        (None, None)
+                    }
+                    (ty, None) => (ty, None),
+                    (None, _) => (None, None),
+                }
+            }
+            _ => {
+                errors.push(GraphError::file(format!(
+                    "input `{name}`: a type (`\"vec3\"`) or `{{ type = .., default = .. }}`"
+                )));
+                (None, None)
+            }
+        };
+        if let Some(ty) = ty {
+            out.push(FunctionInput { name: name.clone(), ty, default });
+        }
+    }
+    out
+}
+
+/// A graph's `[nodes]`: each a table, with nodes written inline hoisted
+/// next to the node they're in.
+fn read_nodes(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for (id, value) in table {
+        if !is_identifier(id) {
+            errors.push(GraphError::node(id, "not a name (letters, digits, `_`)"));
+            continue;
+        }
+        match value.as_table() {
+            Some(t) => {
+                if let Some(node) = read_node(id, t, false, &mut nodes, errors) {
+                    nodes.push(node);
+                }
+            }
+            None => errors.push(GraphError::node(id, "a node is a table: `{ op = \"mul\", a = .., b = .. }`")),
+        }
+    }
+    nodes
+}
+
+/// One node; the nodes written inline in it go to `hoisted` first.
+fn read_node(
+    id: &str,
+    table: &toml::Table,
+    inline: bool,
+    hoisted: &mut Vec<Node>,
+    errors: &mut Vec<GraphError>,
+) -> Option<Node> {
+    let Some(op) = table.get("op").and_then(|v| v.as_str()).filter(|op| !op.is_empty()) else {
+        errors.push(GraphError::node(id, "no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)"));
+        return None;
+    };
+    let mut node = Node { id: id.to_owned(), op: op.to_owned(), inputs: Vec::new(), body: None, inline };
+    let mut body_output = None;
+    for (key, value) in table {
+        match key.as_str() {
+            "op" => {}
+            "body" => match value.as_table() {
+                Some(t) => node.body = Some(Graph { nodes: read_nodes(t, errors), output: Vec::new() }),
+                None => errors.push(GraphError::at(id, "body", "a `for_each`'s body is a table of nodes")),
+            },
+            "output" => match value.as_table() {
+                Some(t) => body_output = Some(t),
+                None => errors.push(GraphError::at(id, "output", "a `for_each`'s output is a table (`acc = ..`)")),
+            },
+            name => {
+                if !is_identifier(name) {
+                    errors.push(GraphError::at(id, name, "not a name"));
+                    continue;
+                }
+                if let Some(input) = read_input(value, &format!("{id}.{name}"), hoisted, errors, id, name) {
+                    node.inputs.push((name.to_owned(), input));
+                }
+            }
+        }
+    }
+    match (&mut node.body, body_output) {
+        (Some(body), Some(output)) => {
+            for (name, value) in output {
+                let owner = format!("output.{name}");
+                if let Some(input) = read_input(value, &owner, &mut body.nodes, errors, id, name) {
+                    body.output.push((name.clone(), input));
+                }
+            }
+        }
+        (Some(_), None) => errors.push(GraphError::node(id, "a body needs an `[output]` (`acc = ..`)")),
+        (None, Some(_)) => errors.push(GraphError::at(id, "output", "only a node with a `body` has an output table")),
+        (None, None) => {}
+    }
+    Some(node)
+}
+
+/// An input's value: a constant, a reference, or a node written inline
+/// (hoisted as `owner`, referred to by that id).
+fn read_input(
+    value: &toml::Value,
+    owner: &str,
+    hoisted: &mut Vec<Node>,
+    errors: &mut Vec<GraphError>,
+    node: &str,
+    input: &str,
+) -> Option<Input> {
+    match value {
+        toml::Value::String(text) => match Ref::parse(text) {
+            Ok(r) => Some(Input::Ref(r)),
+            Err(message) => {
+                errors.push(GraphError::at(node, input, message));
+                None
+            }
+        },
+        toml::Value::Table(t) => {
+            let inner = read_node(owner, t, true, hoisted, errors)?;
+            hoisted.push(inner);
+            Some(Input::Ref(Ref::to(owner)))
+        }
+        other => match Constant::from_toml(other) {
+            Some(c) => Some(Input::Constant(c)),
+            None => {
+                errors.push(GraphError::at(
+                    node,
+                    input,
+                    "a number, 2 to 4 numbers, true/false, a reference (\"node\") or a node ({ op = .. })",
+                ));
+                None
+            }
+        },
+    }
+}
+
+fn read_output(table: &toml::Table, graph: &mut Graph, errors: &mut Vec<GraphError>) {
+    for (name, value) in table {
+        let owner = format!("output.{name}");
+        if let Some(input) = read_input(value, &owner, &mut graph.nodes, errors, "output", name) {
+            graph.output.push((name.clone(), input));
+        }
+    }
+}
+
+fn read_layout(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<(String, [f32; 2])> {
+    let mut out = Vec::new();
+    for (id, value) in table {
+        match Constant::from_toml(value) {
+            Some(Constant::Vec2(p)) => out.push((id.clone(), [p.x, p.y])),
+            _ => errors.push(GraphError::file(format!("layout `{id}`: a position, two numbers"))),
+        }
+    }
+    out
+}

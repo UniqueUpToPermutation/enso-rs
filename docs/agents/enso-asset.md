@@ -11,6 +11,34 @@ depend on this crate and find each other by its tags.
 ## Files
 
 - `lib.rs`: crate docs, re-exports.
+- `graph/` (docs/design/materials.md, step 1): material graphs.
+  - `types.rs`: `Type` (f32, vec2..4, bool, texture, light, lights;
+    `fits`: same, or an f32 widened to a vector), `Constant` (from TOML:
+    a number, 2 to 4 numbers, a bool).
+  - `file.rs`: `MaterialGraph` (domain = `ShaderKind`, blend,
+    double_sided, `Parameter`s, `Graph`, layout), `FunctionGraph`
+    (`FunctionInput`s with optional defaults, outputs, graph), `Graph`
+    (`nodes` sorted by id, each followed by the nodes written inline in
+    it; `output`), `Node` (`id`, `op`, sorted `inputs`, `body` for
+    `for_each`, `inline`), `Input` (`Constant` or `Ref`), `Ref` (`base`
+    and a path: output, light field, swizzle). Reading collects every
+    problem; an inline node's id is `<owner>.<input>` (`n_dot_l.x`,
+    `output.color`), which no reference can spell.
+  - `ops.rs`: `OPS` (name, inputs, a typing `Rule`, doc), `builtin`,
+    `stage_input` (ops without inputs are also names: `"uv"`),
+    `light_field`.
+  - `check.rs`: `check_material`/`check_function` → `Typed` (each node's
+    outputs by scoped id: a body's nodes are `<for_each>/<id>`; a
+    built-in op's one output is `out`) or every `GraphError`.
+    `Functions` (a signature by path; `NoFunctions`; any `Fn`),
+    `domain_outputs`. Names resolve innermost first: a body's `item` and
+    `acc`, its nodes, the graph around it, then parameters (or inputs),
+    then stage inputs; a node may shadow a stage input (`uv = { op =
+    "uv" }`), not a parameter. A failed node isn't reported again by the
+    nodes that use it.
+  - `mod.rs`: `GraphError { node, input, message }` (`node` is
+    `"output"` for the graph's outputs).
+  - Tests: `tests/graph.rs`.
 - `key.rs`: `AssetKey { id, generation }` (`Copy`, not counted): `id`
   names the path for the life of the process, `generation` counts its
   resources (a path loaded again after its release is the next one).

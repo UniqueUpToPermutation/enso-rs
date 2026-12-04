@@ -47,6 +47,21 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
     once for each item of a list (the owner's idea; the shape is the
     agent's, §2.3). Shading models loop over the lights with it.
 
+## Built so far
+
+- **Step 1 (2026-12-03): the graph model** (`enso_asset::graph`, see
+  [enso-asset.md](../agents/enso-asset.md)): `MaterialGraph::parse` and
+  `FunctionGraph::parse` (every problem reported, inline nodes hoisted as
+  `<owner>.<input>`), the built-in ops with their typing rules
+  (`graph::ops`), and `check_material`/`check_function`: references
+  (nodes and their outputs, parameters or inputs, stage inputs, `item`
+  and `acc`, light fields, swizzles), types with f32 widening, `for_each`
+  bodies, function calls through a `Functions` lookup (by signature;
+  loading them is step 2), domain outputs, cycles and name clashes.
+  Differences from §2: no `split` op (a swizzle does it; `append` builds
+  vec4 from vec3 and f32); an f32 `color` widens to grey; a vec4 `color`
+  with `opacity` is an error (its alpha is the opacity).
+
 ## Today
 
 - A `Material` (enso-asset) is one hand-written WGSL `Shader` plus
@@ -176,7 +191,8 @@ color = { op = "mul", a = "base_color", b = "light" }
   - functions: `dot`, `cross`, `normalize`, `length`, `mix`, `clamp`,
     `saturate`, `pow`, `exp`, `sin`, `cos`, `fract`, `floor`, `min`,
     `max`, `step`, `smoothstep`, `reflect`, …;
-  - building and splitting vectors: `vec2..4`, `split`;
+  - building vectors: `vec2..4` (from f32s), `append` (vec3 and f32: a
+    vec4); a swizzle splits them (`"n.xy"`);
   - comparisons and choice: `select` (both sides are computed, then one
     is picked: for cheap per-pixel choices) and `branch` (a real `if`:
     only the side taken runs, so a branch on a parameter, the same for
@@ -247,7 +263,7 @@ unlit.
 
 ## 4. The compiler (Proposal)
 
-In enso-asset, beside the importers (`enso_asset::material::graph`), so
+In enso-asset, beside the importers (`enso_asset::graph`), so
 the content builder, the runtime and the inspector all share it:
 
 1. **Read:** the material, and the functions it names (recorded as

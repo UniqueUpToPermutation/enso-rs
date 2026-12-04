@@ -1,0 +1,257 @@
+//! The built-in ops: their inputs, and the type each gives for the types it
+//! gets (docs/design/materials.md §2.2). `for_each` and functions are
+//! [`check`](super::check)'s; everything else is here.
+
+use super::Type;
+
+/// A built-in op: its name, its inputs (all required), and how it types.
+pub struct Op {
+    pub name: &'static str,
+    pub inputs: &'static [&'static str],
+    rule: Rule,
+    /// What it does, for the inspector and errors.
+    pub doc: &'static str,
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    /// Numeric inputs of one width (an `f32` widens): that type.
+    Same,
+    /// As `Same`, vectors only.
+    SameVector,
+    /// As `Same`, giving an `f32` (`dot`, `distance`, `length`).
+    Reduce,
+    /// Two `vec3`s: a `vec3`.
+    Cross,
+    /// `f32`s: the vector that wide.
+    Construct,
+    /// Two numeric values: one vector, their widths added (at most 4).
+    Append,
+    /// Two `f32`s: a `bool`.
+    Compare,
+    /// `bool`s: a `bool`.
+    Logic,
+    /// `if` a `bool`; `then` and `else` of one type: that type.
+    Choice,
+    /// A texture at a `vec2`: a `vec4`.
+    Sample,
+    /// A light and a `vec3` position: this type.
+    Light(Type),
+    /// No inputs: a value of the stage (`uv`, `time`).
+    Stage(Type),
+}
+
+const fn op(name: &'static str, inputs: &'static [&'static str], rule: Rule, doc: &'static str) -> Op {
+    Op { name, inputs, rule, doc }
+}
+
+const X: &[&str] = &["x"];
+const AB: &[&str] = &["a", "b"];
+
+/// Every built-in op.
+pub static OPS: &[Op] = &[
+    // arithmetic, componentwise; an f32 widens to the other's vector
+    op("add", AB, Rule::Same, "a + b"),
+    op("sub", AB, Rule::Same, "a − b"),
+    op("mul", AB, Rule::Same, "a × b, componentwise"),
+    op("div", AB, Rule::Same, "a ÷ b, componentwise"),
+    op("min", AB, Rule::Same, "the smaller, componentwise"),
+    op("max", AB, Rule::Same, "the larger, componentwise"),
+    op("pow", AB, Rule::Same, "a to the power b"),
+    op("atan2", &["y", "x"], Rule::Same, "the angle of (x, y)"),
+    op("step", &["edge", "x"], Rule::Same, "0 below edge, 1 from it"),
+    op("smoothstep", &["low", "high", "x"], Rule::Same, "0 to 1, smoothly, as x goes from low to high"),
+    op("clamp", &["x", "low", "high"], Rule::Same, "x kept between low and high"),
+    op("mix", &["a", "b", "t"], Rule::Same, "a + (b − a) × t"),
+    op("neg", X, Rule::Same, "−x"),
+    op("abs", X, Rule::Same, "|x|"),
+    op("sign", X, Rule::Same, "−1, 0 or 1"),
+    op("floor", X, Rule::Same, "rounded down"),
+    op("ceil", X, Rule::Same, "rounded up"),
+    op("round", X, Rule::Same, "rounded to the nearest"),
+    op("fract", X, Rule::Same, "x − floor(x)"),
+    op("sqrt", X, Rule::Same, "√x"),
+    op("exp", X, Rule::Same, "eˣ"),
+    op("exp2", X, Rule::Same, "2ˣ"),
+    op("log", X, Rule::Same, "ln x"),
+    op("log2", X, Rule::Same, "log₂ x"),
+    op("sin", X, Rule::Same, "sine (radians)"),
+    op("cos", X, Rule::Same, "cosine (radians)"),
+    op("tan", X, Rule::Same, "tangent (radians)"),
+    op("saturate", X, Rule::Same, "x kept between 0 and 1"),
+    // vectors
+    op("normalize", X, Rule::SameVector, "x scaled to length 1"),
+    op("reflect", &["incident", "normal"], Rule::SameVector, "incident reflected about normal"),
+    op("dot", AB, Rule::Reduce, "a · b"),
+    op("distance", AB, Rule::Reduce, "|a − b|"),
+    op("length", X, Rule::Reduce, "|x|"),
+    op("cross", AB, Rule::Cross, "a × b"),
+    op("vec2", &["x", "y"], Rule::Construct, "a vec2 from two f32s"),
+    op("vec3", &["x", "y", "z"], Rule::Construct, "a vec3 from three f32s"),
+    op("vec4", &["x", "y", "z", "w"], Rule::Construct, "a vec4 from four f32s"),
+    op("append", AB, Rule::Append, "a's components, then b's (vec3 and f32: a vec4)"),
+    // comparisons and choice
+    op("lt", AB, Rule::Compare, "a < b"),
+    op("le", AB, Rule::Compare, "a ≤ b"),
+    op("gt", AB, Rule::Compare, "a > b"),
+    op("ge", AB, Rule::Compare, "a ≥ b"),
+    op("eq", AB, Rule::Compare, "a = b"),
+    op("ne", AB, Rule::Compare, "a ≠ b"),
+    op("and", AB, Rule::Logic, "both"),
+    op("or", AB, Rule::Logic, "either"),
+    op("not", X, Rule::Logic, "the opposite"),
+    op("select", &["if", "then", "else"], Rule::Choice, "then or else, both computed: for cheap choices per pixel"),
+    op("branch", &["if", "then", "else"], Rule::Choice, "then or else, only the one taken computed (an `if`)"),
+    // textures, lights
+    op("sample", &["texture", "uv"], Rule::Sample, "the texture's colour at uv"),
+    op("light_direction", &["light", "position"], Rule::Light(Type::Vec3), "from position towards the light, length 1"),
+    op(
+        "light_attenuation",
+        &["light", "position"],
+        Rule::Light(Type::F32),
+        "how much of the light reaches position (1 for a directional one)",
+    ),
+    // the stage
+    op("interpolate", &["value"], Rule::Same, "computed per vertex, interpolated across the triangle"),
+    op("uv", &[], Rule::Stage(Type::Vec2), "the mesh's texture coordinates"),
+    op("position", &[], Rule::Stage(Type::Vec3), "the vertex's position, in the object's space"),
+    op("normal", &[], Rule::Stage(Type::Vec3), "the vertex's normal, in the object's space"),
+    op("world_position", &[], Rule::Stage(Type::Vec3), "the position in the world"),
+    op("world_normal", &[], Rule::Stage(Type::Vec3), "the normal in the world, length 1"),
+    op("world_tangent", &[], Rule::Stage(Type::Vec3), "the tangent in the world, length 1"),
+    op("world_bitangent", &[], Rule::Stage(Type::Vec3), "the bitangent in the world, length 1"),
+    op("view_dir", &[], Rule::Stage(Type::Vec3), "from the point towards the camera, length 1"),
+    op("camera_position", &[], Rule::Stage(Type::Vec3), "the camera's position in the world"),
+    op("vertex_color", &[], Rule::Stage(Type::Vec4), "the draw's colour (or the vertex's)"),
+    op("screen_uv", &[], Rule::Stage(Type::Vec2), "where on screen, 0 to 1 (fragment only)"),
+    op("time", &[], Rule::Stage(Type::F32), "the scene's time, in seconds"),
+    op("delta_time", &[], Rule::Stage(Type::F32), "the time since the last frame"),
+    op("lights", &[], Rule::Stage(Type::Lights), "the scene's lights, for a for_each"),
+];
+
+/// The built-in op named `name`.
+pub fn builtin(name: &str) -> Option<&'static Op> {
+    OPS.iter().find(|op| op.name == name)
+}
+
+/// The type of a stage input named `name` (`"uv"`, `"time"`), which a
+/// reference may name directly: a built-in op with no inputs.
+pub fn stage_input(name: &str) -> Option<Type> {
+    match builtin(name)?.rule {
+        Rule::Stage(ty) => Some(ty),
+        _ => None,
+    }
+}
+
+/// The fields of a light (`item.color`).
+pub fn light_field(name: &str) -> Option<Type> {
+    match name {
+        "color" | "position" | "direction" => Some(Type::Vec3),
+        "intensity" | "range" => Some(Type::F32),
+        _ => None,
+    }
+}
+
+/// A type error: the input it's about (if one), and what's wrong.
+pub type OpError = (Option<&'static str>, String);
+
+impl Op {
+    /// The type this op gives for `inputs` (its own, in [`Op::inputs`]'s
+    /// order).
+    pub fn type_of(&self, inputs: &[Type]) -> Result<Type, OpError> {
+        let named = || self.inputs.iter().copied().zip(inputs.iter().copied());
+        match self.rule {
+            Rule::Stage(ty) => Ok(ty),
+            Rule::Same => same(named()),
+            Rule::SameVector => {
+                let ty = same(named())?;
+                if ty.is_vector() { Ok(ty) } else { Err((None, format!("`{}` is for vectors, not {ty}", self.name))) }
+            }
+            Rule::Reduce => same(named()).map(|_| Type::F32),
+            Rule::Cross => {
+                expect_all(named(), Type::Vec3)?;
+                Ok(Type::Vec3)
+            }
+            Rule::Construct => {
+                expect_all(named(), Type::F32)?;
+                Ok(Type::float(inputs.len()).expect("vec2..vec4"))
+            }
+            Rule::Append => {
+                let mut width = 0;
+                for (name, ty) in named() {
+                    width += ty.width().ok_or_else(|| (Some(name), format!("a number or vector, not {ty}")))?;
+                }
+                Type::float(width).filter(|_| width > 1).ok_or((None, format!("{width} components: at most 4")))
+            }
+            Rule::Compare => {
+                expect_all(named(), Type::F32)?;
+                Ok(Type::Bool)
+            }
+            Rule::Logic => {
+                expect_all(named(), Type::Bool)?;
+                Ok(Type::Bool)
+            }
+            Rule::Choice => {
+                let (condition, then, otherwise) = (inputs[0], inputs[1], inputs[2]);
+                if condition != Type::Bool {
+                    return Err((Some("if"), format!("a bool, not {condition}")));
+                }
+                if then.is_numeric() && otherwise.is_numeric() {
+                    same([("then", then), ("else", otherwise)].into_iter())
+                } else if then == otherwise && matches!(then, Type::Bool) {
+                    Ok(then)
+                } else {
+                    Err((Some("else"), format!("{otherwise}, but then is {then}")))
+                }
+            }
+            Rule::Sample => {
+                if inputs[0] != Type::Texture {
+                    return Err((Some("texture"), format!("a texture parameter, not {}", inputs[0])));
+                }
+                if inputs[1] != Type::Vec2 {
+                    return Err((Some("uv"), format!("a vec2, not {}", inputs[1])));
+                }
+                Ok(Type::Vec4)
+            }
+            Rule::Light(ty) => {
+                if inputs[0] != Type::Light {
+                    return Err((
+                        Some("light"),
+                        format!("a light (`item` in a for_each over lights), not {}", inputs[0]),
+                    ));
+                }
+                if inputs[1] != Type::Vec3 {
+                    return Err((Some("position"), format!("a vec3, not {}", inputs[1])));
+                }
+                Ok(ty)
+            }
+        }
+    }
+}
+
+/// Numeric inputs of one width (an `f32` widens to the vectors'): that type.
+fn same(inputs: impl Iterator<Item = (&'static str, Type)> + Clone) -> Result<Type, OpError> {
+    let mut width = 1;
+    for (name, ty) in inputs.clone() {
+        match ty.width() {
+            Some(w) => width = width.max(w),
+            None => return Err((Some(name), format!("a number or vector, not {ty}"))),
+        }
+    }
+    for (name, ty) in inputs {
+        if ty.width().is_some_and(|w| w != 1 && w != width) {
+            let wide = Type::float(width).expect("1..=4");
+            return Err((Some(name), format!("{ty} doesn't go with {wide}")));
+        }
+    }
+    Ok(Type::float(width).expect("1..=4"))
+}
+
+fn expect_all(inputs: impl Iterator<Item = (&'static str, Type)>, want: Type) -> Result<(), OpError> {
+    for (name, ty) in inputs {
+        if ty != want {
+            return Err((Some(name), format!("a {want}, not {ty}")));
+        }
+    }
+    Ok(())
+}
