@@ -3,9 +3,10 @@
 //! (`enso_protocol::material`). Read-only for now: it's snarl so that it can
 //! become the material editor (moving nodes already works; wiring will).
 //!
-//! It looks like the workstream viewer ([`GraphView`](crate::GraphView)):
-//! the same node frames, sizes and sharp text ([`crate::canvas`]). What it
-//! adds is about values:
+//! Its nodes are the workstream viewer's ([`GraphView`](crate::GraphView)):
+//! the same box, header and pin labels, from [`crate::canvas`]. On top, the
+//! node's icon and op (`mul`, `glow`); under it, its name and the stage it
+//! runs in (`base · per pixel`). What it adds is about values:
 //!
 //! - **Every pin shows its type**: an icon (dots for `f32`..`vec4`, a
 //!   toggle for `bool`, a picture for `texture`, a struct for a light, a
@@ -17,27 +18,33 @@
 //!   (`uv`, `time`) one node too. A swizzle (`.rgb`) is written on the
 //!   input it feeds.
 //! - **A node has as many outputs as it has** (a function's each).
+//! - **A function's node expands in place** (its **›**): its graph's nodes
+//!   take its place in a frame titled with it, wired straight through (what
+//!   fed the call's inputs feeds the nodes reading them; the nodes making
+//!   its outputs feed what read the call's). Functions inside expand too.
+//!   The frame's title collapses it again, or opens the function's graph
+//!   on its own ([`GraphEvent::Open`], as a `for_each`'s body opens).
 //! - An input left to a function's default has no wire; its default is
-//!   written beside it.
-//! - The title bar is coloured by the stage the node runs in; a node with
-//!   an error is outlined in red, and so is the input the error names.
-//! - A function's node and a `for_each` have an open button: the app
-//!   shows that graph next ([`GraphEvent::Open`]).
+//!   written beside it (expanded: a `default` node).
+//! - A node with an error is outlined in red, and so is the input the
+//!   error names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
-    emath::TSTransform, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Frame, Pos2, Rect, Sense, Stroke, Ui, Vec2, emath::TSTransform, pos2, vec2};
 use egui_snarl::{
     InPin, InPinId, NodeId, OutPin, OutPinId, Snarl,
-    ui::{PinInfo, PinShape, SnarlStyle, SnarlViewer, SnarlWidget},
+    ui::{BackgroundPattern, NodeLayout, PinInfo, PinPlacement, PinShape, SnarlStyle, SnarlViewer, SnarlWidget},
 };
-use enso_protocol::material::{InspectedGraph, InspectedValue, InspectionError, PortSource};
+use enso_protocol::material::{
+    InspectedFunction, InspectedGraph, InspectedNode, InspectedPort, InspectedValue, InspectionError, PortSource,
+};
 
 use crate::{
-    canvas::{CanvasText, NODE_ROUNDING, PIN_LABEL_SIZE, SUBTITLE_SIZE, TITLE_SIZE, square},
+    canvas::{
+        CanvasText, HEADER_HEIGHT, NODE_INSET, NodeHeader, PIN_LABEL_SIZE, PIN_RADIUS, ROW_HEIGHT, SUBTITLE_SIZE,
+        TITLE_SIZE, node_frame, node_stroke, square,
+    },
     icons,
 };
 
@@ -48,7 +55,10 @@ pub struct ParamInfo {
     /// What sources name it (`tint`, `s0`, `texture0`).
     pub name: String,
     pub ty: String,
-    /// Under the title (`parameter`, `per instance`, `← tint`).
+    /// The node's title: `parameter` (when empty), `instance parameter`,
+    /// `input`, `slot`.
+    pub kind: String,
+    /// After the name, under the title (`← tint`).
     pub note: String,
     /// Its default (or this material's value), when it's a value.
     pub value: Option<InspectedValue>,
@@ -65,6 +75,9 @@ pub struct GraphContext<'a> {
     pub errors: &'a [InspectionError],
     /// A node to outline (an error's, clicked in a list).
     pub marked: Option<&'a str>,
+    /// The functions the graph calls, with their graphs: a call to one
+    /// can be expanded.
+    pub functions: &'a [InspectedFunction],
 }
 
 /// Where textures come from: the app reads them (a webview through its
@@ -87,7 +100,8 @@ impl Textures for NoTextures {
 /// What the user asked for in the last [`MaterialGraphView::show`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphEvent {
-    /// Open node `node`: its function's graph, or its body.
+    /// Open node `node` (of the graph given) on its own: its function's
+    /// graph, or its body.
     Open { node: String },
 }
 
@@ -96,6 +110,7 @@ pub enum GraphEvent {
 /// One pin.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct PinView {
+    /// Empty for a source's one output (its type is written instead).
     name: String,
     /// `"vec3"`; empty when unknown.
     ty: String,
@@ -110,11 +125,15 @@ struct PinView {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
-    /// An op or a function call (the node id in the graph).
+    /// An op or a function call.
     Op {
+        /// Its id in its graph.
         id: String,
+        /// A function call whose graph is known: it can expand.
+        expandable: bool,
+        /// A node of the graph given (not inside an expanded function) that
+        /// has a graph of its own (a function's, a body): it can open.
         openable: bool,
-        doc: String,
     },
     Constant {
         value: InspectedValue,
@@ -122,6 +141,8 @@ enum Kind {
     Parameter(ParamInfo),
     /// A stage input, a body's `item`/`acc`, a node around a body.
     Input,
+    /// An expanded function's input left to its default.
+    Default,
     /// The graph's outputs.
     Outputs,
 }
@@ -131,20 +152,71 @@ enum Kind {
 pub struct ViewNode {
     /// Stable across updates of the same graph: positions are kept by it.
     key: String,
+    icon: char,
+    /// What it is (`mul`, `glow`, `constant`, `parameter`).
     title: String,
+    /// Which (`base · per pixel`, `[1.0, 0.5, 0.0]`, `tint`).
     subtitle: String,
+    /// The title's hover text.
+    tip: String,
     kind: Kind,
     inputs: Vec<PinView>,
     outputs: Vec<PinView>,
-    stages: Vec<String>,
     errors: Vec<String>,
     marked: bool,
     /// From the file's `[layout]`.
     position: Option<Pos2>,
+    /// The graph it's in: 0 the one given, others expanded functions'.
+    scope: usize,
 }
 
 /// A wire: (node, output) → (node, input), by index.
 type Wire = ((usize, usize), (usize, usize));
+
+/// An expanded function: the frame around its nodes.
+#[derive(Debug, Clone, PartialEq)]
+struct Group {
+    /// The call's node key (what's expanded).
+    key: String,
+    /// `glow`.
+    title: String,
+    /// The call's id (`lit`).
+    subtitle: String,
+    /// The function's graph's scope.
+    scope: usize,
+    /// The scope the call is in.
+    parent: usize,
+    /// The call's id when it's in the graph given (it can open there).
+    open: Option<String>,
+}
+
+/// What [`build`] makes.
+#[derive(Debug, Default)]
+struct Built {
+    nodes: Vec<ViewNode>,
+    wires: Vec<Wire>,
+    groups: Vec<Group>,
+    /// Per scope: the group it's the inside of (`None` for scope 0).
+    scope_group: Vec<Option<usize>>,
+}
+
+impl Built {
+    /// What stands for node `node` among scope `s`'s members: itself, or
+    /// the expanded function (a member of `s`) it's inside of.
+    fn member_in(&self, s: usize, node: usize) -> Option<Member> {
+        let mut scope = self.nodes[node].scope;
+        if scope == s {
+            return Some(Member::Node(node));
+        }
+        loop {
+            let g = self.scope_group[scope]?;
+            if self.groups[g].parent == s {
+                return Some(Member::Group(g));
+            }
+            scope = self.groups[g].parent;
+        }
+    }
+}
 
 /// The swizzle or field path after a source, as written (`.rgb`).
 fn path_note(path: &[String]) -> String {
@@ -176,13 +248,76 @@ fn swatch(value: &InspectedValue) -> Option<Color32> {
     }
 }
 
-/// The view's nodes and wires for `graph`.
-fn build(graph: &InspectedGraph, cx: &GraphContext<'_>) -> (Vec<ViewNode>, Vec<Wire>) {
-    let mut nodes: Vec<ViewNode> = Vec::new();
-    let mut wires: Vec<Wire> = Vec::new();
-    let errors_of =
-        |id: &str| -> Vec<&InspectionError> { cx.errors.iter().filter(|e| e.node.as_deref() == Some(id)).collect() };
-    let pins = |id: &str, ports: &[enso_protocol::material::InspectedPort]| -> Vec<PinView> {
+/// Whether an op names a function (a path) rather than a built-in op.
+fn is_function(op: &str) -> bool {
+    op.contains('/') || op.contains(':')
+}
+
+/// An op as titled: a function by its name (`engine:functions/lambert` →
+/// `lambert`).
+fn short_op(op: &str) -> String {
+    op.rsplit(['/', ':']).next().unwrap_or(op).to_owned()
+}
+
+/// Where a node runs, as its subtitle says it.
+fn stage_name(stages: &[String]) -> Option<&'static str> {
+    let vertex = stages.iter().any(|s| s == "vertex");
+    let fragment = stages.iter().any(|s| s == "fragment");
+    match (vertex, fragment) {
+        (true, true) => Some("per vertex and pixel"),
+        (true, false) => Some("per vertex"),
+        (false, true) => Some("per pixel"),
+        (false, false) => None,
+    }
+}
+
+/// A source's one output: no name (its type is written instead).
+fn source_pin(ty: &str, tip: String) -> Vec<PinView> {
+    vec![PinView { ty: ty.to_owned(), tip, ..PinView::default() }]
+}
+
+/// One graph being built: the given one, or an expanded function's.
+struct Scope<'a> {
+    /// Before its nodes' ids in their keys (`lit/` inside call `lit`).
+    prefix: String,
+    graph: &'a InspectedGraph,
+    /// The call it's the inside of, and the scope that call is in.
+    call: Option<(usize, &'a InspectedNode)>,
+}
+
+struct Builder<'a, 'c> {
+    cx: &'c GraphContext<'a>,
+    expanded: &'c HashSet<String>,
+    scopes: Vec<Scope<'a>>,
+    out: Built,
+    by_key: HashMap<String, usize>,
+}
+
+/// The view's nodes, wires and frames for `graph`, with the function
+/// calls (node keys) in `expanded` expanded.
+fn build<'a>(graph: &'a InspectedGraph, cx: &GraphContext<'a>, expanded: &HashSet<String>) -> Built {
+    let mut b = Builder { cx, expanded, scopes: Vec::new(), out: Built::default(), by_key: HashMap::new() };
+    b.scopes.push(Scope { prefix: String::new(), graph, call: None });
+    b.out.scope_group.push(None);
+    b.add_nodes(0);
+    for s in 0..b.scopes.len() {
+        b.add_wires(s);
+    }
+    b.out
+}
+
+impl<'a> Builder<'a, '_> {
+    fn function_graph(&self, path: &str) -> Option<&'a InspectedGraph> {
+        self.cx.functions.iter().find(|f| f.path == path)?.graph.as_ref()
+    }
+
+    fn errors_of(&self, id: &str) -> Vec<&'a InspectionError> {
+        self.cx.errors.iter().filter(|e| e.node.as_deref() == Some(id)).collect()
+    }
+
+    /// Pins for `ports`, of node `id` (errors only name the given graph's).
+    fn pins(&self, id: &str, ports: &[InspectedPort], root: bool) -> Vec<PinView> {
+        let errors = if root { self.errors_of(id) } else { Vec::new() };
         ports
             .iter()
             .map(|p| {
@@ -196,227 +331,412 @@ fn build(graph: &InspectedGraph, cx: &GraphContext<'_>) -> (Vec<ViewNode>, Vec<W
                     ) => path_note(path),
                     Some(PortSource::Constant { .. }) => String::new(),
                 };
-                let ty = if p.ty.is_empty() { "?".to_owned() } else { p.ty.clone() };
+                let ty = if p.ty.is_empty() { "?" } else { &p.ty };
                 PinView {
                     name: p.name.clone(),
                     ty: p.ty.clone(),
                     note,
                     tip: format!("{}: {ty}\n← {}", p.name, p.source),
-                    error: errors_of(id)
-                        .into_iter()
-                        .find(|e| e.input.as_deref() == Some(&p.name))
-                        .map(|e| e.message.clone()),
+                    error: errors.iter().find(|e| e.input.as_deref() == Some(&p.name)).map(|e| e.message.clone()),
                 }
             })
             .collect()
-    };
-
-    // The graph's own nodes, then its outputs.
-    for node in &graph.nodes {
-        let openable = node.body.is_some() || node.op.contains('/') || node.op.contains(':');
-        let title = if node.id == node.op { node.op.clone() } else { node.id.clone() };
-        nodes.push(ViewNode {
-            key: format!("node:{}", node.id),
-            subtitle: if node.id == node.op { String::new() } else { node.op.clone() },
-            title,
-            kind: Kind::Op { id: node.id.clone(), openable, doc: node.doc.clone() },
-            inputs: pins(&node.id, &node.inputs),
-            outputs: node
-                .outputs
-                .iter()
-                .map(|o| PinView {
-                    name: o.name.clone(),
-                    ty: o.ty.clone(),
-                    tip: format!("{}: {}", o.name, if o.ty.is_empty() { "?" } else { &o.ty }),
-                    ..PinView::default()
-                })
-                .collect(),
-            stages: node.stages.clone(),
-            errors: errors_of(&node.id).into_iter().filter(|e| e.input.is_none()).map(|e| e.message.clone()).collect(),
-            marked: cx.marked == Some(node.id.as_str()),
-            position: node.position.map(|[x, y]| pos2(x, y)),
-        });
     }
-    let outputs_index = nodes.len();
-    nodes.push(ViewNode {
-        key: "outputs".to_owned(),
-        title: "outputs".to_owned(),
-        subtitle: String::new(),
-        kind: Kind::Outputs,
-        inputs: pins("output", &graph.outputs),
-        outputs: Vec::new(),
-        stages: Vec::new(),
-        errors: errors_of("output").into_iter().filter(|e| e.input.is_none()).map(|e| e.message.clone()).collect(),
-        marked: cx.marked == Some("output"),
-        position: None,
-    });
 
-    // A source node, shared by key (a parameter, a stage input), or one
-    // per use (a constant).
-    let mut by_key: HashMap<String, usize> = HashMap::new();
-    let mut source = |nodes: &mut Vec<ViewNode>, key: String, make: &dyn Fn() -> ViewNode| -> usize {
-        *by_key.entry(key).or_insert_with(|| {
-            nodes.push(make());
-            nodes.len() - 1
-        })
-    };
-    let consumers: Vec<(usize, Vec<enso_protocol::material::InspectedPort>)> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(k, n)| (k, n.inputs.clone()))
-        .chain([(outputs_index, graph.outputs.clone())])
-        .collect();
-    for (to, ports) in consumers {
-        let owner = nodes[to].key.clone();
-        for (input, port) in ports.iter().enumerate() {
-            let Some(from) = &port.from else { continue };
-            let base_ty = |path: &[String]| if path.is_empty() { port.ty.clone() } else { String::new() };
-            let (node, output) = match from {
-                PortSource::Node { node, output, .. } => {
-                    let Some(at) = graph.nodes.iter().position(|n| n.id == *node) else { continue };
-                    let Some(out) = graph.nodes[at].outputs.iter().position(|o| o.name == *output) else { continue };
-                    (at, out)
-                }
-                PortSource::Constant { value } => {
-                    let value = value.clone();
-                    let key = format!("const:{owner}.{}", port.name);
-                    let at = source(&mut nodes, key.clone(), &|| ViewNode {
-                        key: key.clone(),
-                        title: value_text(&value),
-                        subtitle: format!("constant · {}", value.ty),
-                        kind: Kind::Constant { value: value.clone() },
-                        inputs: Vec::new(),
-                        outputs: vec![PinView {
-                            ty: value.ty.clone(),
-                            tip: format!("{}: {}", value_text(&value), value.ty),
-                            ..PinView::default()
-                        }],
-                        stages: Vec::new(),
-                        errors: Vec::new(),
-                        marked: false,
-                        position: None,
-                    });
-                    (at, 0)
-                }
-                PortSource::Parameter { name, path } => {
-                    let info = cx.parameters.iter().find(|p| p.name == *name).cloned().unwrap_or_else(|| ParamInfo {
-                        name: name.clone(),
-                        ty: base_ty(path),
-                        ..ParamInfo::default()
-                    });
-                    let key = format!("param:{name}");
-                    let at = source(&mut nodes, key.clone(), &|| ViewNode {
-                        key: key.clone(),
-                        title: info.name.clone(),
-                        subtitle: if info.note.is_empty() {
-                            format!("parameter · {}", info.ty)
-                        } else {
-                            format!("{} · {}", info.note, info.ty)
-                        },
-                        kind: Kind::Parameter(info.clone()),
-                        inputs: Vec::new(),
-                        outputs: vec![PinView {
-                            ty: info.ty.clone(),
-                            tip: format!("{}: {}", info.name, info.ty),
-                            ..PinView::default()
-                        }],
-                        stages: Vec::new(),
-                        errors: Vec::new(),
-                        marked: false,
-                        position: None,
-                    });
-                    (at, 0)
-                }
-                PortSource::Stage { name, path } | PortSource::Outer { node: name, path } => {
-                    let outer = matches!(from, PortSource::Outer { .. });
-                    let what = match (outer, name.as_str()) {
-                        (true, _) => "around the body",
-                        (false, "item") => "the light (for_each)",
-                        (false, "acc") => "the value so far (for_each)",
-                        (false, n) if n.starts_with("var") => "varying",
-                        _ => "stage input",
-                    };
-                    let key = format!("input:{name}");
-                    let ty = base_ty(path);
-                    let at = source(&mut nodes, key.clone(), &|| ViewNode {
-                        key: key.clone(),
-                        title: name.clone(),
-                        subtitle: what.to_owned(),
-                        kind: Kind::Input,
-                        inputs: Vec::new(),
-                        outputs: vec![PinView { ty: ty.clone(), tip: name.clone(), ..PinView::default() }],
-                        stages: Vec::new(),
-                        errors: Vec::new(),
-                        marked: false,
-                        position: None,
-                    });
-                    // Learn the type from a reference without a path.
-                    if nodes[at].outputs[0].ty.is_empty() && !ty.is_empty() {
-                        nodes[at].outputs[0].ty = ty.clone();
-                        nodes[at].outputs[0].tip = format!("{name}: {ty}");
-                    }
-                    (at, 0)
-                }
-            };
-            wires.push(((node, output), (to, input)));
+    fn push(&mut self, node: ViewNode) -> usize {
+        self.by_key.insert(node.key.clone(), self.out.nodes.len());
+        self.out.nodes.push(node);
+        self.out.nodes.len() - 1
+    }
+
+    /// A source node, made once per key.
+    fn source(&mut self, key: String, make: impl FnOnce(String) -> ViewNode) -> usize {
+        match self.by_key.get(&key) {
+            Some(&at) => at,
+            None => self.push(make(key)),
         }
     }
-    (nodes, wires)
-}
 
-/// Rough size of a node before snarl measures it, for laying out.
-fn estimated_height(node: &ViewNode) -> f32 {
-    let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
-    let body = match &node.kind {
-        Kind::Parameter(p) if p.texture.is_some() => 80.0,
-        Kind::Parameter(_) | Kind::Constant { .. } => 26.0,
-        _ => 0.0,
-    };
-    44.0 + 20.0 * rows + body
-}
+    /// Scope `s`'s nodes (expanding what's expanded), and in scope 0 the
+    /// outputs.
+    fn add_nodes(&mut self, s: usize) {
+        let graph = self.scopes[s].graph;
+        let prefix = self.scopes[s].prefix.clone();
+        let root = s == 0;
+        for node in &graph.nodes {
+            let key = format!("node:{prefix}{}", node.id);
+            let function = is_function(&node.op);
+            let inner = if function { self.function_graph(&node.op) } else { None };
+            if let Some(inner) = inner
+                && self.expanded.contains(&key)
+            {
+                let scope = self.scopes.len();
+                let group = self.out.groups.len();
+                self.out.groups.push(Group {
+                    key,
+                    title: short_op(&node.op),
+                    subtitle: node.id.clone(),
+                    scope,
+                    parent: s,
+                    open: root.then(|| node.id.clone()),
+                });
+                self.scopes.push(Scope {
+                    prefix: format!("{prefix}{}/", node.id),
+                    graph: inner,
+                    call: Some((s, node)),
+                });
+                self.out.scope_group.push(Some(group));
+                self.add_nodes(scope);
+                continue;
+            }
+            let errors = if root { self.errors_of(&node.id) } else { Vec::new() };
+            let subtitle = match stage_name(&node.stages) {
+                Some(stage) => format!("{} · {stage}", node.id),
+                None => node.id.clone(),
+            };
+            let tip = match (function, node.doc.is_empty()) {
+                (true, _) => format!("function {}", node.op),
+                (false, false) => node.doc.clone(),
+                (false, true) => node.op.clone(),
+            };
+            let node = ViewNode {
+                key,
+                icon: if function || node.body.is_some() { icons::SYMBOL_NAMESPACE } else { icons::SYMBOL_METHOD },
+                title: short_op(&node.op),
+                subtitle,
+                tip,
+                kind: Kind::Op {
+                    id: node.id.clone(),
+                    expandable: inner.is_some(),
+                    openable: root && (function || node.body.is_some()),
+                },
+                inputs: self.pins(&node.id, &node.inputs, root),
+                outputs: node
+                    .outputs
+                    .iter()
+                    .map(|o| PinView {
+                        name: o.name.clone(),
+                        ty: o.ty.clone(),
+                        tip: format!("{}: {}", o.name, if o.ty.is_empty() { "?" } else { &o.ty }),
+                        ..PinView::default()
+                    })
+                    .collect(),
+                errors: errors.iter().filter(|e| e.input.is_none()).map(|e| e.message.clone()).collect(),
+                marked: root && self.cx.marked == Some(node.id.as_str()),
+                position: if root { node.position.map(|[x, y]| pos2(x, y)) } else { None },
+                scope: s,
+            };
+            self.push(node);
+        }
+        if root {
+            let errors = self.errors_of("output");
+            let node = ViewNode {
+                key: "outputs".to_owned(),
+                icon: icons::SIGN_OUT,
+                title: "output".to_owned(),
+                subtitle: String::new(),
+                tip: "What the graph makes".to_owned(),
+                kind: Kind::Outputs,
+                inputs: self.pins("output", &graph.outputs, true),
+                outputs: Vec::new(),
+                errors: errors.iter().filter(|e| e.input.is_none()).map(|e| e.message.clone()).collect(),
+                marked: self.cx.marked == Some("output"),
+                position: None,
+                scope: 0,
+            };
+            self.push(node);
+        }
+    }
 
-const COLUMN: f32 = 260.0;
-const GAP: f32 = 24.0;
-
-/// Where each node goes: columns by depth (a node one right of the deepest
-/// node it reads), a source (constant, parameter, input) just left of the
-/// first node reading it, the outputs last; `[layout]` positions win.
-fn layout(nodes: &[ViewNode], wires: &[Wire]) -> Vec<Pos2> {
-    let n = nodes.len();
-    let mut level = vec![0usize; n];
-    // Longest path (graphs are acyclic; a broken one stops after n rounds).
-    for _ in 0..n {
-        let mut changed = false;
-        for &((from, _), (to, _)) in wires {
-            if level[to] < level[from] + 1 {
-                level[to] = level[from] + 1;
-                changed = true;
+    /// The wires into scope `s`'s nodes (and, in scope 0, the outputs).
+    fn add_wires(&mut self, s: usize) {
+        let graph = self.scopes[s].graph;
+        let prefix = self.scopes[s].prefix.clone();
+        let consumers = graph
+            .nodes
+            .iter()
+            .map(|n| (format!("node:{prefix}{}", n.id), &n.inputs))
+            .chain((s == 0).then(|| ("outputs".to_owned(), &graph.outputs)));
+        for (key, ports) in consumers {
+            // An expanded call has no node: its inside reads its inputs.
+            let Some(&to) = self.by_key.get(&key) else { continue };
+            for (input, port) in ports.iter().enumerate() {
+                let Some(from) = &port.from else { continue };
+                if let Some(source) = self.resolve(s, from, port, &key) {
+                    self.out.wires.push((source, (to, input)));
+                }
             }
         }
-        if !changed {
-            break;
+    }
+
+    /// The node and output that `from` (read by input `port` of node
+    /// `consumer`, in scope `s`) is wired from, made if it's a source.
+    fn resolve(&mut self, s: usize, from: &PortSource, port: &InspectedPort, consumer: &str) -> Option<(usize, usize)> {
+        let base_ty = |path: &[String]| if path.is_empty() { port.ty.clone() } else { String::new() };
+        match from {
+            PortSource::Node { node, output, .. } => {
+                let key = format!("node:{}{node}", self.scopes[s].prefix);
+                if let Some(&at) = self.by_key.get(&key) {
+                    let out = self.out.nodes[at].outputs.iter().position(|o| o.name == *output)?;
+                    return Some((at, out));
+                }
+                // An expanded call: what makes its output inside.
+                let g = self.out.groups.iter().position(|g| g.key == key)?;
+                let inner = self.out.groups[g].scope;
+                let made = self.scopes[inner].graph.outputs.iter().find(|p| p.name == *output)?;
+                self.resolve(inner, made.from.as_ref()?, made, &format!("{key}/output"))
+            }
+            PortSource::Constant { value } => {
+                let at = self.source(format!("const:{consumer}.{}", port.name), |key| ViewNode {
+                    key,
+                    icon: icons::SYMBOL_CONSTANT,
+                    title: "constant".to_owned(),
+                    subtitle: value_text(value),
+                    tip: format!("{}: {}", value_text(value), value.ty),
+                    kind: Kind::Constant { value: value.clone() },
+                    inputs: Vec::new(),
+                    outputs: source_pin(&value.ty, format!("{}: {}", value_text(value), value.ty)),
+                    errors: Vec::new(),
+                    marked: false,
+                    position: None,
+                    scope: s,
+                });
+                Some((at, 0))
+            }
+            PortSource::Parameter { name, path } => {
+                if let Some((outer, call)) = self.scopes[s].call {
+                    // An expanded function's input: what the call gets.
+                    let given = call.inputs.iter().find(|p| p.name == *name)?;
+                    let call_key = format!("node:{}{}", self.scopes[outer].prefix, call.id);
+                    return match &given.from {
+                        Some(from) => self.resolve(outer, from, given, &call_key),
+                        None => {
+                            let default = given.source.trim_start_matches("default ").to_owned();
+                            let at = self.source(format!("default:{call_key}.{name}"), |key| ViewNode {
+                                key,
+                                icon: icons::SYMBOL_CONSTANT,
+                                title: "default".to_owned(),
+                                subtitle: format!("{name} = {default}"),
+                                tip: format!("{}'s input {name}, left to its default", call.id),
+                                kind: Kind::Default,
+                                inputs: Vec::new(),
+                                outputs: source_pin(&given.ty, format!("{name}: {}", given.ty)),
+                                errors: Vec::new(),
+                                marked: false,
+                                position: None,
+                                scope: outer,
+                            });
+                            Some((at, 0))
+                        }
+                    };
+                }
+                let info = self.cx.parameters.iter().find(|p| p.name == *name).cloned().unwrap_or_else(|| ParamInfo {
+                    name: name.clone(),
+                    ty: base_ty(path),
+                    ..ParamInfo::default()
+                });
+                let at = self.source(format!("param:{name}"), |key| ViewNode {
+                    key,
+                    icon: icons::SYMBOL_PARAMETER,
+                    title: if info.kind.is_empty() { "parameter".to_owned() } else { info.kind.clone() },
+                    subtitle: if info.note.is_empty() {
+                        info.name.clone()
+                    } else {
+                        format!("{} {}", info.name, info.note)
+                    },
+                    tip: format!("{}: {}", info.name, info.ty),
+                    outputs: source_pin(&info.ty, format!("{}: {}", info.name, info.ty)),
+                    kind: Kind::Parameter(info),
+                    inputs: Vec::new(),
+                    errors: Vec::new(),
+                    marked: false,
+                    position: None,
+                    scope: 0,
+                });
+                Some((at, 0))
+            }
+            PortSource::Stage { name, path } | PortSource::Outer { node: name, path } => {
+                let outer = matches!(from, PortSource::Outer { .. });
+                let what = match (outer, name.as_str()) {
+                    (true, _) => "around the body",
+                    (false, "item") => "for_each item",
+                    (false, "acc") => "for_each so far",
+                    (false, n) if n.starts_with("var") => "varying",
+                    _ => "stage input",
+                };
+                let ty = base_ty(path);
+                let at = self.source(format!("input:{name}"), |key| ViewNode {
+                    key,
+                    icon: icons::SIGN_IN,
+                    title: what.to_owned(),
+                    subtitle: name.clone(),
+                    tip: format!("{name}: {what}"),
+                    kind: Kind::Input,
+                    inputs: Vec::new(),
+                    outputs: source_pin(&ty, name.clone()),
+                    errors: Vec::new(),
+                    marked: false,
+                    position: None,
+                    scope: 0,
+                });
+                // Learn the type from a reference without a path.
+                let pin = &mut self.out.nodes[at].outputs[0];
+                if pin.ty.is_empty() && !ty.is_empty() {
+                    pin.ty = ty.clone();
+                    pin.tip = format!("{name}: {ty}");
+                }
+                Some((at, 0))
+            }
         }
     }
-    let is_source = |k: usize| matches!(nodes[k].kind, Kind::Constant { .. } | Kind::Parameter(_) | Kind::Input);
-    for k in (0..n).filter(|&k| is_source(k)) {
-        if let Some(first) = wires.iter().filter(|w| w.0.0 == k).map(|w| level[w.1.0]).min() {
-            level[k] = first.saturating_sub(1);
-        }
-    }
-    let outputs = nodes.iter().position(|v| v.kind == Kind::Outputs);
-    if let Some(o) = outputs {
-        level[o] = (0..n).filter(|&k| k != o).map(|k| level[k] + 1).max().unwrap_or(0);
-    }
-    let columns = level.iter().max().map_or(1, |m| m + 1);
-    let mut heights = vec![0.0f32; columns];
-    (0..n)
-        .map(|k| {
-            let at = pos2(level[k] as f32 * COLUMN, heights[level[k]]);
-            heights[level[k]] += estimated_height(&nodes[k]) + GAP;
-            nodes[k].position.unwrap_or(at)
+}
+
+// ---- layout -------------------------------------------------------------------------
+
+/// A thing laid out in a scope: a node, or an expanded function (a box).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Member {
+    Node(usize),
+    Group(usize),
+}
+
+const COLUMN_GAP: f32 = 70.0;
+const GAP: f32 = 20.0;
+/// Inside an expanded function's frame, around its nodes.
+const GROUP_PAD: f32 = 14.0;
+/// An expanded function's frame's title strip.
+const GROUP_HEADER: f32 = 30.0;
+
+/// Rough width of text at a font size (snarl measures nodes only when it
+/// draws them; laying out needs sizes before).
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.55
+}
+
+/// Rough size of a node before snarl measures it.
+fn estimated_size(node: &ViewNode) -> Vec2 {
+    let header =
+        (text_width(&node.title, TITLE_SIZE) + TITLE_SIZE * 1.5).max(text_width(&node.subtitle, SUBTITLE_SIZE));
+    let buttons = if matches!(node.kind, Kind::Op { .. }) { 40.0 } else { 0.0 };
+    let rows = node.inputs.len().max(node.outputs.len()).max(1);
+    let pin = |p: Option<&PinView>| {
+        p.map_or(0.0, |p| {
+            let name = if p.name.is_empty() { &p.ty } else { &p.name };
+            text_width(&format!("{name} {}", p.note), PIN_LABEL_SIZE) + 20.0
         })
-        .collect()
+    };
+    let row = (0..rows).map(|k| pin(node.inputs.get(k)) + pin(node.outputs.get(k)) + 24.0).fold(0.0, f32::max);
+    let (body_w, body_h) = match &node.kind {
+        Kind::Parameter(p) if p.texture.is_some() => (80.0, 96.0),
+        Kind::Parameter(ParamInfo { value: Some(v), .. }) | Kind::Constant { value: v } => {
+            (44.0 + text_width(&value_text(v), SUBTITLE_SIZE), 24.0)
+        }
+        _ => (0.0, 0.0),
+    };
+    let w = (header + buttons).max(row).max(body_w) + 2.0 * NODE_INSET;
+    vec2(w, HEADER_HEIGHT + rows as f32 * (ROW_HEIGHT + 3.0) + body_h + 8.0)
+}
+
+/// How one scope is laid out: each member's place in it, and its size.
+#[derive(Debug, Default, Clone)]
+struct Arranged {
+    places: Vec<(Member, Vec2)>,
+    size: Vec2,
+}
+
+/// Where each node goes. Each graph (the one given, each expanded
+/// function's) in columns by depth (a member one right of the deepest one
+/// it reads), a source (constant, parameter, input, default) just left of
+/// the first member reading it, the outputs last; an expanded function is
+/// one box in its graph, laid out inside the same way. `[layout]`
+/// positions win (in the graph given).
+fn layout(built: &Built) -> Vec<Pos2> {
+    let scopes = built.scope_group.len();
+    let mut arranged = vec![Arranged::default(); scopes];
+    // An expanded function's scope comes after the scope it's in.
+    for s in (0..scopes).rev() {
+        let members: Vec<Member> = (0..built.nodes.len())
+            .filter(|&k| built.nodes[k].scope == s)
+            .map(Member::Node)
+            .chain((0..built.groups.len()).filter(|&g| built.groups[g].parent == s).map(Member::Group))
+            .collect();
+        let index: HashMap<Member, usize> = members.iter().enumerate().map(|(k, m)| (*m, k)).collect();
+        let size = |m: Member| match m {
+            Member::Node(k) => estimated_size(&built.nodes[k]),
+            Member::Group(g) => arranged[built.groups[g].scope].size + vec2(2.0 * GROUP_PAD, GROUP_HEADER + GROUP_PAD),
+        };
+        let edges: Vec<(usize, usize)> = built
+            .wires
+            .iter()
+            .filter_map(|&((a, _), (b, _))| {
+                let (a, b) = (built.member_in(s, a)?, built.member_in(s, b)?);
+                (a != b).then(|| (index[&a], index[&b]))
+            })
+            .collect();
+        let n = members.len();
+        let mut level = vec![0usize; n];
+        // Longest path (graphs are acyclic; a broken one stops after n rounds).
+        for _ in 0..n {
+            let mut changed = false;
+            for &(a, b) in &edges {
+                if level[b] < level[a] + 1 {
+                    level[b] = level[a] + 1;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let is = |k: usize, f: fn(&Kind) -> bool| matches!(members[k], Member::Node(i) if f(&built.nodes[i].kind));
+        let source =
+            |kind: &Kind| matches!(kind, Kind::Constant { .. } | Kind::Parameter(_) | Kind::Input | Kind::Default);
+        for k in (0..n).filter(|&k| is(k, source)) {
+            if let Some(first) = edges.iter().filter(|e| e.0 == k).map(|e| level[e.1]).min() {
+                level[k] = first.saturating_sub(1);
+            }
+        }
+        if let Some(o) = (0..n).find(|&k| is(k, |kind| *kind == Kind::Outputs)) {
+            level[o] = (0..n).filter(|&k| k != o).map(|k| level[k] + 1).max().unwrap_or(0);
+        }
+        let columns = level.iter().max().map_or(1, |m| m + 1);
+        let sizes: Vec<Vec2> = members.iter().map(|m| size(*m)).collect();
+        let mut width = vec![0.0f32; columns];
+        for k in 0..n {
+            width[level[k]] = width[level[k]].max(sizes[k].x);
+        }
+        let x: Vec<f32> = width.iter().scan(0.0, |at, w| Some(std::mem::replace(at, *at + w + COLUMN_GAP))).collect();
+        let mut heights = vec![0.0f32; columns];
+        let mut total = Vec2::ZERO;
+        let places = (0..n)
+            .map(|k| {
+                let c = level[k];
+                let mut at = vec2(x[c], heights[c]);
+                heights[c] += sizes[k].y + GAP;
+                if let Member::Node(i) = members[k]
+                    && let Some(p) = built.nodes[i].position
+                {
+                    at = p.to_vec2();
+                }
+                total = total.max(at + sizes[k]);
+                (members[k], at)
+            })
+            .collect();
+        arranged[s] = Arranged { places, size: total };
+    }
+    let mut positions = vec![Pos2::ZERO; built.nodes.len()];
+    let mut stack = vec![(0usize, Vec2::ZERO)];
+    while let Some((s, origin)) = stack.pop() {
+        for &(member, at) in &arranged[s].places {
+            match member {
+                Member::Node(k) => positions[k] = (origin + at).to_pos2(),
+                Member::Group(g) => {
+                    stack.push((built.groups[g].scope, origin + at + vec2(GROUP_PAD, GROUP_HEADER)));
+                }
+            }
+        }
+    }
+    positions
 }
 
 // ---- types: colours and icons --------------------------------------------------------
@@ -435,7 +755,7 @@ pub fn type_color(ty: &str) -> Color32 {
     }
 }
 
-/// A graph type's pin.
+/// A graph type's pin (no outline, as the workstream viewer's).
 fn type_pin(ty: &str) -> PinInfo {
     let shape = match ty {
         "texture" | "light" | "lights" => PinShape::Square,
@@ -443,7 +763,7 @@ fn type_pin(ty: &str) -> PinInfo {
         _ => PinShape::Circle,
     };
     let color = type_color(ty);
-    PinInfo::default().with_shape(shape).with_fill(color).with_wire_color(color)
+    PinInfo::default().with_shape(shape).with_fill(color).with_wire_color(color).with_stroke(Stroke::NONE)
 }
 
 /// Size of a type icon.
@@ -505,27 +825,36 @@ fn type_doc(ty: &str) -> &'static str {
     }
 }
 
-/// A stage's title bar colour (muted, so the white title reads); `None`
-/// for a node whose stages aren't known (inside a function).
-pub fn stage_color(stages: &[String]) -> Option<Color32> {
-    let vertex = stages.iter().any(|s| s == "vertex");
-    let fragment = stages.iter().any(|s| s == "fragment");
-    match (vertex, fragment) {
-        (true, true) => Some(Color32::from_rgb(110, 80, 140)),
-        (true, false) => Some(Color32::from_rgb(56, 92, 150)),
-        (false, true) => Some(Color32::from_rgb(150, 92, 48)),
-        (false, false) => None,
-    }
-}
-
 // ---- the widget ----------------------------------------------------------------------
+
+/// What [`MaterialGraphView::set_graph`] was given, kept to build again
+/// when a function is expanded or collapsed.
+struct Source {
+    graph: InspectedGraph,
+    parameters: Vec<ParamInfo>,
+    errors: Vec<InspectionError>,
+    marked: Option<String>,
+    functions: Vec<InspectedFunction>,
+}
 
 /// The material graph: see the [module docs](self).
 pub struct MaterialGraphView {
     snarl: Snarl<ViewNode>,
+    source: Option<Source>,
     /// Which graph is shown (the app's name for it): the same graph again
-    /// keeps where its nodes were moved; another starts laid out afresh.
+    /// keeps where its nodes were moved and what's expanded; another starts
+    /// afresh.
     shown: Option<String>,
+    /// Expanded function calls, by node key.
+    expanded: HashSet<String>,
+    /// Where the last layout put each node (by key): a node elsewhere was
+    /// moved by the user, and stays where they put it.
+    auto: HashMap<String, Pos2>,
+    groups: Vec<Group>,
+    /// Per group, the snarl nodes inside it (nested ones too).
+    group_nodes: Vec<Vec<NodeId>>,
+    /// Each node's rect as last drawn (graph space): the frames go around.
+    rects: HashMap<NodeId, Rect>,
     /// Part of the widget's id: a new one is a new view (pan and zoom
     /// reset), for another graph or *Fit*.
     generation: u64,
@@ -537,13 +866,29 @@ impl Default for MaterialGraphView {
     fn default() -> Self {
         let style = SnarlStyle {
             collapsible: Some(false),
-            pin_size: Some(9.0),
+            header_drag_space: Some(Vec2::ZERO),
+            node_layout: Some(NodeLayout { min_pin_row_height: ROW_HEIGHT, ..NodeLayout::coil() }),
+            pin_placement: Some(PinPlacement::Edge),
+            pin_size: Some(2.0 * PIN_RADIUS),
+            pin_stroke: Some(Stroke::NONE),
             wire_width: Some(1.8),
             min_scale: Some(0.1),
             max_scale: Some(3.0),
             ..SnarlStyle::new()
         };
-        Self { snarl: Snarl::new(), shown: None, generation: 0, style, events: Vec::new() }
+        Self {
+            snarl: Snarl::new(),
+            source: None,
+            shown: None,
+            expanded: HashSet::new(),
+            auto: HashMap::new(),
+            groups: Vec::new(),
+            group_nodes: Vec::new(),
+            rects: HashMap::new(),
+            generation: 0,
+            style,
+            events: Vec::new(),
+        }
     }
 }
 
@@ -553,36 +898,70 @@ impl MaterialGraphView {
     }
 
     /// Show `graph`, named `identity` by the app (the same name: the same
-    /// graph, updated; its nodes stay where they were moved).
+    /// graph, updated; its nodes stay where they were moved, what was
+    /// expanded stays expanded).
     pub fn set_graph(&mut self, identity: &str, graph: &InspectedGraph, cx: &GraphContext<'_>) {
-        let (nodes, wires) = build(graph, cx);
-        let auto = layout(&nodes, &wires);
-        let same = self.shown.as_deref() == Some(identity);
-        let kept: HashMap<String, Pos2> =
-            if same { self.snarl.nodes_info().map(|n| (n.value.key.clone(), n.pos)).collect() } else { HashMap::new() };
-        if !same {
+        if self.shown.as_deref() != Some(identity) {
             self.generation += 1;
+            self.expanded.clear();
+            self.auto.clear();
+            self.snarl = Snarl::new();
         }
         self.shown = Some(identity.to_owned());
-        let mut snarl = Snarl::new();
-        let ids: Vec<NodeId> = nodes
-            .into_iter()
-            .zip(auto)
-            .map(|(node, at)| {
-                let at = kept.get(&node.key).copied().unwrap_or(at);
-                snarl.insert_node(at, node)
-            })
+        self.source = Some(Source {
+            graph: graph.clone(),
+            parameters: cx.parameters.to_vec(),
+            errors: cx.errors.to_vec(),
+            marked: cx.marked.map(str::to_owned),
+            functions: cx.functions.to_vec(),
+        });
+        self.rebuild();
+    }
+
+    /// Build the snarl again from the source, keeping moved nodes.
+    fn rebuild(&mut self) {
+        let Some(source) = &self.source else { return };
+        let cx = GraphContext {
+            parameters: &source.parameters,
+            errors: &source.errors,
+            marked: source.marked.as_deref(),
+            functions: &source.functions,
+        };
+        let built = build(&source.graph, &cx, &self.expanded);
+        let auto = layout(&built);
+        let moved: HashMap<String, Pos2> = self
+            .snarl
+            .nodes_info()
+            .filter(|n| self.auto.get(&n.value.key).is_none_or(|at| at.distance(n.pos) > 0.5))
+            .map(|n| (n.value.key.clone(), n.pos))
             .collect();
-        for ((from, output), (to, input)) in wires {
+        self.auto = built.nodes.iter().zip(&auto).map(|(n, at)| (n.key.clone(), *at)).collect();
+        let mut snarl = Snarl::new();
+        let ids: Vec<NodeId> = built
+            .nodes
+            .iter()
+            .zip(auto)
+            .map(|(node, at)| snarl.insert_node(moved.get(&node.key).copied().unwrap_or(at), node.clone()))
+            .collect();
+        for &((from, output), (to, input)) in &built.wires {
             snarl.connect(OutPinId { node: ids[from], output }, InPinId { node: ids[to], input });
         }
+        self.group_nodes = (0..built.groups.len())
+            .map(|g| {
+                (0..built.nodes.len())
+                    .filter(|&k| built.member_in(built.groups[g].parent, k) == Some(Member::Group(g)))
+                    .map(|k| ids[k])
+                    .collect()
+            })
+            .collect();
+        self.groups = built.groups;
         self.snarl = snarl;
+        self.rects.clear();
     }
 
     /// Forget the graph.
     pub fn clear(&mut self) {
-        self.snarl = Snarl::new();
-        self.shown = None;
+        *self = Self { generation: self.generation + 1, ..Self::default() };
     }
 
     /// Show the whole graph again (pan and zoom reset).
@@ -590,16 +969,109 @@ impl MaterialGraphView {
         self.generation += 1;
     }
 
+    /// Expand or collapse function call `key` (a node key).
+    fn toggle(&mut self, key: &str) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(key.to_owned());
+        }
+        self.rebuild();
+    }
+
+    /// Each expanded function's frame, from where its nodes were last drawn
+    /// (an inner frame inside its outer one).
+    fn group_rects(&self) -> Vec<Option<Rect>> {
+        let mut rects: Vec<Option<Rect>> = vec![None; self.groups.len()];
+        // Inner groups come after the group they're in.
+        for g in (0..self.groups.len()).rev() {
+            let nodes = self.group_nodes[g].iter().filter_map(|id| self.rects.get(id).copied());
+            let inner = (0..self.groups.len())
+                .filter(|&h| self.groups[h].parent == self.groups[g].scope)
+                .filter_map(|h| rects[h]);
+            let Some(union) = nodes.chain(inner).reduce(|a, b| a.union(b)) else { continue };
+            rects[g] = Some(Rect::from_min_max(
+                union.min - vec2(GROUP_PAD, GROUP_HEADER),
+                union.max + vec2(GROUP_PAD, GROUP_PAD),
+            ));
+        }
+        rects
+    }
+
     /// Draw it; `textures` gives parameter nodes their pictures.
     pub fn show(&mut self, ui: &mut Ui, textures: &mut dyn Textures) {
         icons::install(ui.ctx());
-        let mut viewer =
-            Viewer { outer: ui.layer_id(), to_global: TSTransform::IDENTITY, textures, events: &mut self.events };
+        let canvas = ui.available_rect_before_wrap();
+        let group_rects = self.group_rects();
+        let mut viewer = Viewer {
+            outer: ui.layer_id(),
+            to_global: TSTransform::IDENTITY,
+            visuals: ui.visuals().clone(),
+            textures,
+            events: &mut self.events,
+            toggles: Vec::new(),
+            rects: &mut self.rects,
+            group_rects: &group_rects,
+        };
         SnarlWidget::new().id_salt(("enso-material-graph", self.generation)).style(self.style).show(
             &mut self.snarl,
             &mut viewer,
             ui,
         );
+        let to_global = viewer.to_global;
+        let mut toggles = std::mem::take(&mut viewer.toggles);
+
+        // The frames' titles, over the graph (in screen space: egui can
+        // only click what's on a layer, and the frames are drawn under the
+        // nodes). Hidden when tiny.
+        let scale = to_global.scaling;
+        if scale >= 0.35 {
+            for (g, rect) in self.group_rects().into_iter().enumerate() {
+                let Some(rect) = rect else { continue };
+                let at = to_global * (rect.left_top() + vec2(GROUP_PAD * 0.6, 6.0));
+                if !canvas.contains(at) {
+                    continue;
+                }
+                let group = &self.groups[g];
+                let size = TITLE_SIZE * scale;
+                egui::Area::new(egui::Id::unique(("enso-material-group", self.generation, &group.key)))
+                    .fixed_pos(at)
+                    .order(egui::Order::Middle)
+                    .constrain(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0 * scale;
+                        ui.horizontal(|ui| {
+                            let title = egui::RichText::new(format!(
+                                "{} {} {}",
+                                icons::CHEVRON_DOWN,
+                                icons::SYMBOL_NAMESPACE,
+                                group.title
+                            ))
+                            .size(size)
+                            .color(ui.visuals().text_color());
+                            let collapse = ui
+                                .add(egui::Label::new(title).sense(Sense::click()))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Collapse: show the call as one node");
+                            if collapse.clicked() {
+                                toggles.push(group.key.clone());
+                            }
+                            ui.label(egui::RichText::new(&group.subtitle).size(SUBTITLE_SIZE * scale).weak());
+                            if let Some(id) = &group.open {
+                                let open = egui::RichText::new(icons::LINK_EXTERNAL.to_string()).size(size).weak();
+                                let open = ui
+                                    .add(egui::Label::new(open).sense(Sense::click()))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Open the function's graph on its own");
+                                if open.clicked() {
+                                    self.events.push(GraphEvent::Open { node: id.clone() });
+                                }
+                            }
+                        });
+                    });
+            }
+        }
+        for key in toggles {
+            self.toggle(&key);
+        }
     }
 
     /// What the user asked for since the last call.
@@ -619,8 +1091,13 @@ struct Viewer<'a> {
     outer: egui::LayerId,
     /// Scene → screen, from snarl, this frame.
     to_global: TSTransform,
+    visuals: egui::Visuals,
     textures: &'a mut dyn Textures,
     events: &'a mut Vec<GraphEvent>,
+    /// Calls to expand or collapse (node keys), once the frame's drawn.
+    toggles: Vec<String>,
+    rects: &'a mut HashMap<NodeId, Rect>,
+    group_rects: &'a [Option<Rect>],
 }
 
 impl Viewer<'_> {
@@ -628,41 +1105,41 @@ impl Viewer<'_> {
         CanvasText::with_transform(ui, self.outer, self.to_global)
     }
 
-    /// A pin's row: its type icon and name (inputs: icon first), its note.
+    /// A Codicon as a button, drawn sharp: whether it was clicked.
+    fn icon_button(&self, ui: &mut Ui, glyph: char, tip: &str) -> bool {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(TITLE_SIZE + 2.0), Sense::click());
+        let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+        self.words(ui).text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(TITLE_SIZE), color);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    }
+
+    /// A pin's row: its name next to the pin (as in the workstream viewer),
+    /// then (inward) its note and its type's icon. A source's one output has
+    /// no name: its type is written.
     fn pin_row(&self, ui: &mut Ui, pin: &PinView, input: bool, wired: bool) {
         let words = self.words(ui);
         let text = ui.visuals().text_color();
         let weak = ui.visuals().weak_text_color();
         let error = ui.visuals().error_fg_color;
         let name_color = if pin.error.is_some() { error } else { text };
-        let row = ui.horizontal(|ui| {
+        // Inputs lay out from the pin rightwards, outputs from the pin
+        // leftwards: either way, first is next to the pin.
+        let row = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let icon = |ui: &mut Ui| {
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-                draw_type_icon(ui, &words, rect, &pin.ty);
-                response.on_hover_text(format!(
-                    "{}: {}",
-                    if pin.ty.is_empty() { "?" } else { &pin.ty },
-                    type_doc(&pin.ty)
-                ));
-            };
             let font = FontId::proportional(PIN_LABEL_SIZE);
-            if input {
-                icon(ui);
-                if !pin.name.is_empty() {
-                    words.label(ui, &pin.name, font.clone(), name_color);
-                }
-                // A swizzle shows on the wire's input; a default, without one.
-                if !pin.note.is_empty() && (wired || pin.note.starts_with("default") || pin.note == "missing") {
-                    let color = if pin.note == "missing" { error } else { weak };
-                    words.label(ui, &pin.note, FontId::proportional(SUBTITLE_SIZE), color);
-                }
+            if pin.name.is_empty() {
+                words.label(ui, if pin.ty.is_empty() { "?" } else { &pin.ty }, font, weak);
             } else {
-                if !pin.name.is_empty() {
-                    words.label(ui, &pin.name, font, name_color);
-                }
-                icon(ui);
+                words.label(ui, &pin.name, font, name_color);
             }
+            // A swizzle shows on the wire's input; a default, without one.
+            if input && !pin.note.is_empty() && (wired || pin.note.starts_with("default") || pin.note == "missing") {
+                let color = if pin.note == "missing" { error } else { weak };
+                words.label(ui, &pin.note, FontId::proportional(SUBTITLE_SIZE), color);
+            }
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+            draw_type_icon(ui, &words, rect, &pin.ty);
+            response.on_hover_text(format!("{}: {}", if pin.ty.is_empty() { "?" } else { &pin.ty }, type_doc(&pin.ty)));
         });
         let mut tip = pin.tip.clone();
         if let Some(err) = &pin.error {
@@ -683,37 +1160,60 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         self.to_global = *to_global;
     }
 
-    fn node_frame(
+    /// The expanded functions' frames, under the nodes (outer first).
+    fn draw_background(
         &mut self,
-        default: Frame,
-        node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        snarl: &Snarl<ViewNode>,
-    ) -> Frame {
-        let node = &snarl[node];
-        let frame = default.corner_radius(CornerRadius::same(NODE_ROUNDING as u8));
-        if !node.errors.is_empty() || node.marked || node.inputs.iter().any(|p| p.error.is_some()) {
-            frame.stroke(Stroke::new(2.0, Color32::from_rgb(230, 80, 80)))
-        } else {
-            frame
+        background: Option<&BackgroundPattern>,
+        viewport: &Rect,
+        snarl_style: &SnarlStyle,
+        style: &egui::Style,
+        painter: &egui::Painter,
+        _snarl: &Snarl<ViewNode>,
+    ) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
+        }
+        let visuals = &style.visuals;
+        for rect in self.group_rects.iter().flatten() {
+            painter.rect(
+                *rect,
+                6.0,
+                visuals.faint_bg_color,
+                visuals.widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), GROUP_HEADER - 4.0));
+            painter.rect_filled(strip, 6.0, visuals.widgets.noninteractive.weak_bg_fill);
         }
     }
 
-    fn header_frame(
+    fn node_frame(
         &mut self,
-        default: Frame,
+        _default: Frame,
         node: NodeId,
         _inputs: &[InPin],
         _outputs: &[OutPin],
         snarl: &Snarl<ViewNode>,
     ) -> Frame {
         let node = &snarl[node];
-        let frame = default.inner_margin(Margin::symmetric(8, 4));
-        match stage_color(&node.stages) {
-            Some(fill) => frame.fill(fill),
-            None => frame,
-        }
+        let stroke = if !node.errors.is_empty() || node.marked || node.inputs.iter().any(|p| p.error.is_some()) {
+            Stroke::new(2.0, Color32::from_rgb(230, 80, 80))
+        } else {
+            node_stroke(&self.visuals, false, false)
+        };
+        node_frame(&self.visuals, stroke)
+    }
+
+    /// No frame of its own: the header is the top of the node's box.
+    fn header_frame(
+        &mut self,
+        _default: Frame,
+        _node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        _snarl: &Snarl<ViewNode>,
+    ) -> Frame {
+        Frame::NONE
     }
 
     fn show_header(
@@ -726,40 +1226,34 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
     ) {
         let view = &snarl[node];
         let words = self.words(ui);
-        let staged = stage_color(&view.stages).is_some();
-        let text = if staged { Color32::WHITE } else { ui.visuals().text_color() };
-        let weak = if staged { Color32::from_white_alpha(190) } else { ui.visuals().weak_text_color() };
+        let header = NodeHeader { icon: view.icon, title: &view.title, subtitle: &view.subtitle };
+        let size = header.size(ui.painter());
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        let mut toggle = false;
         let mut open = None;
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let title = words.label(ui, &view.title, FontId::proportional(TITLE_SIZE), text);
-                let mut tip = view.errors.join("\n");
-                if let Kind::Op { doc, .. } = &view.kind
-                    && !doc.is_empty()
-                {
-                    tip = if tip.is_empty() { doc.clone() } else { format!("{doc}\n{tip}") };
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            header.draw(&words, rect.min, text, weak);
+            let mut tip = view.tip.clone();
+            for error in &view.errors {
+                tip = format!("{tip}\n{error}");
+            }
+            if !tip.is_empty() {
+                response.on_hover_text(tip);
+            }
+            if let Kind::Op { id, expandable, openable } = &view.kind {
+                if *expandable && self.icon_button(ui, icons::CHEVRON_RIGHT, "Expand: show what's inside, in place") {
+                    toggle = true;
                 }
-                if !tip.is_empty() {
-                    title.on_hover_text(tip);
-                }
-                if !view.subtitle.is_empty() {
-                    words.label(ui, &view.subtitle, FontId::proportional(SUBTITLE_SIZE), weak);
-                }
-            });
-            if let Kind::Op { id, openable: true, .. } = &view.kind {
-                let button = ui
-                    .add(egui::Button::new(RichText::new(icons::CHEVRON_RIGHT.to_string()).color(text)).frame(false))
-                    .on_hover_text(if view.subtitle.contains('/') || view.subtitle.contains(':') {
-                        "Open the function's graph"
-                    } else {
-                        "Open its body"
-                    });
-                if button.clicked() {
+                let what = if *expandable { "Open the function's graph on its own" } else { "Open its body" };
+                if *openable && self.icon_button(ui, icons::LINK_EXTERNAL, what) {
                     open = Some(id.clone());
                 }
             }
         });
+        if toggle {
+            self.toggles.push(view.key.clone());
+        }
         if let Some(node) = open {
             self.events.push(GraphEvent::Open { node });
         }
@@ -782,6 +1276,7 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         let view = snarl[pin.id.node].inputs[pin.id.input].clone();
         self.pin_row(ui, &view, true, !pin.remotes.is_empty());
         let info = type_pin(&view.ty);
+        // Unwired (left to a default): hollow, as the workstream viewer's knobs.
         if pin.remotes.is_empty() {
             info.with_fill(Color32::TRANSPARENT).with_stroke(Stroke::new(1.5, type_color(&view.ty)))
         } else {
@@ -860,6 +1355,10 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         }
     }
 
+    fn final_node_rect(&mut self, node: NodeId, rect: Rect, _ui: &mut Ui, _snarl: &mut Snarl<ViewNode>) {
+        self.rects.insert(node, rect);
+    }
+
     // Read-only for now: wiring changes nothing.
     fn connect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
     fn disconnect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
@@ -869,7 +1368,7 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use enso_protocol::material::{InspectedNode, InspectedOutput, InspectedPort};
+    use enso_protocol::material::{InspectedNode, InspectedOutput};
 
     use super::*;
 
@@ -881,26 +1380,30 @@ mod tests {
         InspectedOutput { name: name.into(), ty: ty.into() }
     }
 
-    /// `lit = functions/glow(x: tint)` with outputs y and z; `base = mul(lit.y.rgb, 2.0)`;
-    /// `color = base`, `opacity = uv.x`.
-    fn graph() -> InspectedGraph {
-        let node = |id: &str, op: &str, inputs, outputs| InspectedNode {
+    fn node(id: &str, op: &str, inputs: Vec<InspectedPort>, outputs: Vec<InspectedOutput>) -> InspectedNode {
+        InspectedNode {
             id: id.into(),
             op: op.into(),
             inputs,
             outputs,
             stages: vec!["fragment".into()],
             ..Default::default()
-        };
+        }
+    }
+
+    fn param(name: &str) -> Option<PortSource> {
+        Some(PortSource::Parameter { name: name.into(), path: vec![] })
+    }
+
+    /// `lit = functions/glow(x: tint)` with outputs y and z; `base = mul(lit.y.rgb, [1.0, 0.5, 0.0])`;
+    /// `color = base`, `opacity = uv.x`.
+    fn graph() -> InspectedGraph {
         InspectedGraph {
             nodes: vec![
                 node(
                     "lit",
                     "functions/glow",
-                    vec![
-                        port("x", "vec3", "tint", Some(PortSource::Parameter { name: "tint".into(), path: vec![] })),
-                        port("k", "f32", "default 2.0", None),
-                    ],
+                    vec![port("x", "vec3", "tint", param("tint")), port("k", "f32", "default 2.0", None)],
                     vec![out("y", "vec4"), out("z", "f32")],
                 ),
                 node(
@@ -937,6 +1440,30 @@ mod tests {
         }
     }
 
+    /// `functions/glow(x, k)`: `scaled = mul(x, k)`; `y = scaled`, `z = k`.
+    fn functions() -> Vec<InspectedFunction> {
+        let scaled = node(
+            "scaled",
+            "mul",
+            vec![port("a", "vec3", "x", param("x")), port("b", "f32", "k", param("k"))],
+            vec![out("out", "vec4")],
+        );
+        let output = |name: &str, from| port(name, "", "", from);
+        vec![InspectedFunction {
+            path: "functions/glow".into(),
+            inputs: vec![("x".into(), "vec3".into()), ("k".into(), "f32".into())],
+            outputs: vec![("y".into(), "vec4".into()), ("z".into(), "f32".into())],
+            graph: Some(InspectedGraph {
+                nodes: vec![scaled],
+                outputs: vec![
+                    output("y", Some(PortSource::Node { node: "scaled".into(), output: "out".into(), path: vec![] })),
+                    output("z", param("k")),
+                ],
+            }),
+            error: None,
+        }]
+    }
+
     fn params() -> Vec<ParamInfo> {
         vec![ParamInfo {
             name: "tint".into(),
@@ -946,21 +1473,33 @@ mod tests {
         }]
     }
 
+    fn at(built: &Built, key: &str) -> usize {
+        built.nodes.iter().position(|n| n.key == key).unwrap_or_else(|| panic!("no {key}"))
+    }
+
     #[test]
     fn every_source_is_a_node_and_every_input_a_wire() {
         let params = params();
-        let (nodes, wires) = build(&graph(), &GraphContext { parameters: &params, ..Default::default() });
-        let at = |key: &str| nodes.iter().position(|n| n.key == key).unwrap_or_else(|| panic!("no {key}"));
+        let built = build(&graph(), &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
+        let at = |key: &str| at(&built, key);
+        let nodes = &built.nodes;
+        // The op on top, the name (and stage) under it.
+        assert_eq!(
+            (nodes[at("node:base")].title.as_str(), nodes[at("node:base")].subtitle.as_str()),
+            ("mul", "base · per pixel")
+        );
+        assert_eq!(nodes[at("node:lit")].title, "glow");
         // A function's outputs, each a pin.
         assert_eq!(nodes[at("node:lit")].outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
         // The constant, the parameter and the stage input are nodes.
         let constant = &nodes[at("const:node:base.b")];
-        assert_eq!(constant.title, "[1.0, 0.5, 0.0]");
+        assert_eq!((constant.title.as_str(), constant.subtitle.as_str()), ("constant", "[1.0, 0.5, 0.0]"));
         assert_eq!(constant.outputs[0].ty, "vec3");
         assert!(matches!(nodes[at("param:tint")].kind, Kind::Parameter(ref p) if p.value.is_some()));
-        assert_eq!(nodes[at("input:uv")].subtitle, "stage input");
+        assert_eq!(nodes[at("input:uv")].title, "stage input");
         // Wires: lit.y → base.a (with its swizzle noted), constant → base.b,
         // tint → lit.x, base → color, uv → opacity. The default isn't one.
+        let wires = &built.wires;
         assert!(wires.contains(&((at("node:lit"), 0), (at("node:base"), 0))));
         assert!(wires.contains(&((at("const:node:base.b"), 0), (at("node:base"), 1))));
         assert!(wires.contains(&((at("param:tint"), 0), (at("node:lit"), 0))));
@@ -968,13 +1507,43 @@ mod tests {
         assert_eq!(wires.len(), 5);
         assert_eq!(nodes[at("node:base")].inputs[0].note, ".rgb");
         assert_eq!(nodes[at("node:lit")].inputs[1].note, "default 2.0");
+        // Without the function's graph, it can't expand.
+        assert!(matches!(nodes[at("node:lit")].kind, Kind::Op { expandable: false, openable: true, .. }));
+    }
+
+    #[test]
+    fn an_expanded_function_is_wired_straight_through() {
+        let functions = functions();
+        let cx = GraphContext { functions: &functions, ..Default::default() };
+        let collapsed = build(&graph(), &cx, &HashSet::new());
+        assert!(matches!(collapsed.nodes[at(&collapsed, "node:lit")].kind, Kind::Op { expandable: true, .. }));
+
+        let built = build(&graph(), &cx, &HashSet::from(["node:lit".to_owned()]));
+        let at = |key: &str| at(&built, key);
+        assert!(built.nodes.iter().all(|n| n.key != "node:lit"), "the call is its inside now");
+        assert_eq!(built.groups.len(), 1);
+        assert_eq!((built.groups[0].title.as_str(), built.groups[0].open.as_deref()), ("glow", Some("lit")));
+        let scaled = at("node:lit/scaled");
+        assert_eq!(built.nodes[scaled].scope, built.groups[0].scope);
+        // x ← tint (what the call got); k ← its default, a node; scaled → y → base.a.
+        assert!(built.wires.contains(&((at("param:tint"), 0), (scaled, 0))));
+        let default = at("default:node:lit.k");
+        assert_eq!(built.nodes[default].subtitle, "k = 2.0");
+        assert!(built.wires.contains(&((default, 0), (scaled, 1))));
+        assert!(built.wires.contains(&((scaled, 0), (at("node:base"), 0))));
+        assert_eq!(built.member_in(0, scaled), Some(Member::Group(0)));
+
+        // Laid out as a box: its nodes inside it, between what feeds it and what reads it.
+        let place = layout(&built);
+        assert!(place[at("param:tint")].x < place[scaled].x);
+        assert!(place[scaled].x < place[at("node:base")].x);
     }
 
     #[test]
     fn sources_sit_left_of_what_reads_them_and_outputs_last() {
-        let (nodes, wires) = build(&graph(), &GraphContext::default());
-        let at = |key: &str| nodes.iter().position(|n| n.key == key).unwrap();
-        let place = layout(&nodes, &wires);
+        let built = build(&graph(), &GraphContext::default(), &HashSet::new());
+        let at = |key: &str| at(&built, key);
+        let place = layout(&built);
         assert!(place[at("param:tint")].x < place[at("node:lit")].x);
         assert!(place[at("node:lit")].x < place[at("node:base")].x);
         assert_eq!(place[at("const:node:base.b")].x, place[at("node:lit")].x, "just left of base");
@@ -990,6 +1559,7 @@ mod tests {
         assert_eq!(swatch(&v("vec3", &[1.0, 0.0, 0.0])), Some(Color32::from_rgb(255, 0, 0)));
         assert_eq!(swatch(&v("vec2", &[1.0, 0.0])), None);
         assert_ne!(type_color("vec3"), type_color("f32"));
+        assert_eq!(short_op("engine:functions/lambert"), "lambert");
     }
 
     #[test]
@@ -998,28 +1568,44 @@ mod tests {
             InspectionError { node: Some("base".into()), input: Some("b".into()), message: "wrong".into() },
             InspectionError { node: Some("lit".into()), input: None, message: "broken".into() },
         ];
-        let (nodes, _) = build(&graph(), &GraphContext { errors: &errors, ..Default::default() });
-        let base = nodes.iter().find(|n| n.key == "node:base").unwrap();
+        let built = build(&graph(), &GraphContext { errors: &errors, ..Default::default() }, &HashSet::new());
+        let base = &built.nodes[at(&built, "node:base")];
         assert_eq!(base.inputs[1].error.as_deref(), Some("wrong"));
-        assert_eq!(nodes.iter().find(|n| n.key == "node:lit").unwrap().errors, ["broken"]);
+        assert_eq!(built.nodes[at(&built, "node:lit")].errors, ["broken"]);
+    }
+
+    fn frame(ctx: &egui::Context, view: &mut MaterialGraphView) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| view.show(ui, &mut NoTextures));
+        output.textures_delta.clear();
     }
 
     #[test]
     fn draws_headless_and_keeps_moved_nodes() {
-        let params = params();
-        let cx = GraphContext { parameters: &params, ..Default::default() };
+        let (params, functions) = (params(), functions());
+        let cx = GraphContext { parameters: &params, functions: &functions, ..Default::default() };
         let mut view = MaterialGraphView::new();
         view.set_graph("m", &graph(), &cx);
         let ctx = egui::Context::default();
-        for _ in 0..2 {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| view.show(ui, &mut NoTextures));
-            output.textures_delta.clear();
-        }
+        frame(&ctx, &mut view);
+        frame(&ctx, &mut view);
         // Move a node, update the same graph: it stays; another graph: laid out again.
         let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:base").unwrap().0;
         view.snarl.get_node_info_mut(id).unwrap().pos = pos2(999.0, 999.0);
         view.set_graph("m", &graph(), &cx);
         assert_eq!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
+
+        // Expanding keeps it too, and draws the frame.
+        view.toggle("node:lit");
+        assert!(view.node("node:lit/scaled").is_some());
+        assert_eq!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
+        frame(&ctx, &mut view);
+        frame(&ctx, &mut view);
+        assert!(view.group_rects()[0].is_some(), "the frame goes around what was drawn");
+        view.set_graph("m", &graph(), &cx);
+        assert!(view.node("node:lit/scaled").is_some(), "still expanded after an update");
+        view.toggle("node:lit");
+        assert!(view.node("node:lit").is_some());
+
         view.set_graph("other", &graph(), &cx);
         assert_ne!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
     }

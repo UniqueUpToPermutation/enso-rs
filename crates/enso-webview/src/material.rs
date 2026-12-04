@@ -31,11 +31,11 @@
 //! graph. A toggle shows the compiled stages instead: canonical values,
 //! which is why two materials share a shader.
 
-use egui::{RichText, Sense, Ui, vec2};
+use egui::{RichText, Ui};
 use enso_protocol::material::{
     InspectedGraph, InspectedNode, InspectedParameter, InspectedValue, InspectionError, MaterialInspection,
 };
-use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures, material_graph::stage_color};
+use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
 
 use crate::preview::{Preview, Previews};
@@ -389,7 +389,13 @@ impl MaterialInspector {
         if self.stale || self.shown.as_ref() != Some(&shown) {
             let parameters = self.parameters();
             let errors = self.errors_here().to_vec();
-            let cx = GraphContext { parameters: &parameters, errors: &errors, marked: shown.1.as_deref() };
+            let functions = self.inspection.as_ref().map(|i| i.functions.clone()).unwrap_or_default();
+            let cx = GraphContext {
+                parameters: &parameters,
+                errors: &errors,
+                marked: shown.1.as_deref(),
+                functions: &functions,
+            };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
             self.stale = false;
@@ -429,17 +435,15 @@ impl MaterialInspector {
             let values = compiled.slots.iter().map(|slot| ParamInfo {
                 name: slot.field.clone(),
                 ty: slot.ty.clone(),
-                note: match (&slot.parameter, slot.field.starts_with('i')) {
-                    (Some(p), false) => format!("← {p}"),
-                    (Some(p), true) => format!("per instance ← {p}"),
-                    (None, _) => "constant".to_owned(),
-                },
+                kind: if slot.field.starts_with('i') { "instance slot" } else { "slot" }.to_owned(),
+                note: slot.parameter.as_ref().map_or_else(|| "(a constant)".to_owned(), |p| format!("← {p}")),
                 value: parse_value(&slot.ty, &slot.value),
                 texture: None,
             });
             let textures = compiled.textures.iter().map(|t| ParamInfo {
                 name: t.field.clone(),
                 ty: "texture".to_owned(),
+                kind: "slot".to_owned(),
                 note: format!("← {}", t.parameter),
                 value: None,
                 texture: t.default.clone(),
@@ -458,7 +462,7 @@ impl MaterialInspector {
                     .map(|(name, ty)| ParamInfo {
                         name: name.clone(),
                         ty: ty.clone(),
-                        note: "input".to_owned(),
+                        kind: "input".to_owned(),
                         ..ParamInfo::default()
                     })
                     .collect();
@@ -621,12 +625,13 @@ fn param_info(p: &InspectedParameter) -> ParamInfo {
     ParamInfo {
         name: p.name.clone(),
         ty: p.ty.clone(),
-        note: match p.per.as_str() {
-            "instance" => "per instance",
+        kind: match p.per.as_str() {
+            "instance" => "instance parameter",
             "input" => "input",
             _ => "parameter",
         }
         .to_owned(),
+        note: String::new(),
         value: p.value.clone(),
         texture: (p.ty == "texture" && !p.default.is_empty()).then(|| p.default.clone()),
     }
@@ -667,19 +672,11 @@ impl Textures for PreviewTextures<'_> {
 }
 
 fn legend(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        for (name, stages) in
-            [("per vertex", &["vertex"][..]), ("per pixel", &["fragment"][..]), ("both", &["vertex", "fragment"][..])]
-        {
-            let stages: Vec<String> = stages.iter().map(|s| (*s).to_owned()).collect();
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            if let Some(color) = stage_color(&stages) {
-                ui.painter().rect_filled(rect, 2.0, color);
-            }
-            ui.weak(name);
-        }
-        ui.weak("· › opens a function or for_each · hover a pin's icon for its type · drag to pan, scroll to zoom");
-    });
+    ui.weak(format!(
+        "{} expands a function in place, {} opens it (or a for_each) on its own · hover an icon for its type · drag to pan, scroll to zoom",
+        enso_ui::icons::CHEVRON_RIGHT,
+        enso_ui::icons::LINK_EXTERNAL,
+    ));
 }
 
 #[cfg(test)]

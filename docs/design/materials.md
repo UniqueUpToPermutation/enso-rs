@@ -81,9 +81,11 @@ M18. **An input a material leaves to a function's default is a slot**,
     with the workstream viewer, `enso_ui::canvas`). Every pin shows its
     type (icon and colour); constants, parameters and stage inputs are
     nodes (a colour swatch for a vec3/vec4, a texture's picture); a
-    node has all its outputs. Columns by depth or `[layout]`; colour by
-    stage as written (feeding `interpolate` or a vertex output: per
-    vertex); functions and bodies open; a toggle to the compiled stages.
+    node has all its outputs. Nodes look like the workstream viewer's
+    (the op on top, its name and stage under it). Columns by depth or
+    `[layout]`; stage as written (feeding `interpolate` or a vertex
+    output: per vertex); function calls expand in place, and functions
+    and bodies open on their own; a toggle to the compiled stages.
     The inspection carries what that needs: each port's type and its
     `PortSource`, each node's typed outputs, parameters' values.
   - *Shared with* comes from the output folder's manifest, so it is as of

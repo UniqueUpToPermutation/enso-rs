@@ -1109,3 +1109,19 @@ vector types get drawn dot icons (count = width), the rest Codicons;
 the inspection gained what that needs (ports' types and `PortSource`,
 nodes' typed outputs, parameter values), with the checker recording
 input types.
+
+**2026-12-04: material graph nodes as the workstream viewer's, and
+function calls expand in place (owner: snarl's look "ugly", "why can the
+blocks look like the ones in enso graph", the op on top and the name
+below it; "factor out the shared code"; "for function blocks, I want them
+to be expandable so I can see inside them").** The node's box, header and
+pin-label spacing live in `enso_ui::canvas` (`paint_node`, `node_frame`,
+`NodeHeader`, `NODE_INSET`), used by both views; snarl's header frame,
+drag space, pin outlines and shadow are switched off. Agent's choices:
+the stage moved from a coloured title bar (which the workstream viewer
+doesn't have) into the subtitle (`base · per pixel`); an expanded call
+is replaced by its function's nodes in a frame, wired through, rather
+than shown as a miniature inside the node (wires then reach the nodes
+inside, and nested calls expand the same way); its frame's title is an
+egui `Area` (the only clickable thing over snarl's nodes' layer); opening
+a function on its own stays (a link button) for its inspector and file.

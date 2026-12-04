@@ -31,13 +31,13 @@ use egui::{
 use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema, WorkstreamGraph};
 
 use crate::canvas::{
-    CanvasText, NODE_ROUNDING, PAD, PIN_LABEL_SIZE, PIN_RADIUS as PIN, SUBTITLE_SIZE, TITLE_SIZE, draw_curve, line,
-    node_stroke, type_color,
+    CanvasText, HEADER_HEIGHT, NODE_INSET, NodeHeader, PAD, PIN_LABEL_SIZE, PIN_RADIUS as PIN, ROW_HEIGHT,
+    TITLE_TOP, draw_curve, line, node_stroke, paint_node, type_color,
 };
 
 // Layout metrics, in scene units (pixels at zoom 1).
-const HEADER: f32 = 38.0;
-const ROW: f32 = 18.0;
+const HEADER: f32 = HEADER_HEIGHT;
+const ROW: f32 = ROW_HEIGHT;
 const CHAR: f32 = 7.2;
 const MIN_WIDTH: f32 = 150.0;
 const COLUMN_GAP: f32 = 90.0;
@@ -260,21 +260,10 @@ impl GraphView {
                 }
                 let is_selected = selected == Some(node.block.as_str());
                 let stroke = node_stroke(&visuals, is_selected, response.hovered());
-                painter.rect(node.rect, NODE_ROUNDING, visuals.window_fill, stroke, egui::StrokeKind::Inside);
-                words.text(
-                    node.rect.left_top() + vec2(PAD, 5.0),
-                    Align2::LEFT_TOP,
-                    format!("{} {}", block_icon(block, None), title(block)),
-                    FontId::proportional(TITLE_SIZE),
-                    text,
-                );
-                words.text(
-                    node.rect.left_top() + vec2(PAD, 22.0),
-                    Align2::LEFT_TOP,
-                    format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order),
-                    FontId::proportional(SUBTITLE_SIZE),
-                    weak,
-                );
+                paint_node(&painter, node.rect, &visuals, stroke);
+                let subtitle = format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order);
+                let header = NodeHeader { icon: block_icon(block, None), title: &title(block), subtitle: &subtitle };
+                header.draw(&words, node.rect.left_top() + vec2(NODE_INSET, TITLE_TOP), text, weak);
                 for pin in &node.pins {
                     let Some(interface) = block.interfaces.iter().find(|i| i.id == pin.interface) else { continue };
                     draw_pin(&painter, &words, pin, interface, text, weak);
@@ -847,9 +836,9 @@ fn draw_pin(
         painter.circle_filled(pin.pos, PIN, color);
     }
     let (offset, align) = if pin.input {
-        (vec2(PIN + 5.0, 0.0), Align2::LEFT_CENTER)
+        (vec2(NODE_INSET, 0.0), Align2::LEFT_CENTER)
     } else {
-        (vec2(-PIN - 5.0, 0.0), Align2::RIGHT_CENTER)
+        (vec2(-NODE_INSET, 0.0), Align2::RIGHT_CENTER)
     };
     words.text(
         pin.pos + offset,

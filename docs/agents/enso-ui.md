@@ -58,25 +58,41 @@ and builds for WebAssembly.
   compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
   extension's webview (`enso-webview`); usable in the app too. See
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
-- `canvas.rs`: what the graph views share, so they look alike: sizes
-  (`TITLE_SIZE`, `SUBTITLE_SIZE`, `PIN_LABEL_SIZE`, `PIN_RADIUS`,
-  `NODE_ROUNDING`, `PAD`), `node_stroke`, `CanvasText` (sharp text on a
+- `canvas.rs`: what the graph views share, so their nodes are the same:
+  sizes (`TITLE_SIZE`, `SUBTITLE_SIZE`, `PIN_LABEL_SIZE`, `PIN_RADIUS`,
+  `NODE_ROUNDING`, `PAD`; `NODE_INSET`, pin centre to label and title
+  indent; `TITLE_TOP`, `SUBTITLE_TOP`, `HEADER_HEIGHT`, `ROW_HEIGHT`), the
+  box (`paint_node` for a view that lays nodes out itself, `node_frame`
+  for one whose nodes egui lays out, snarl's with pins on the edge: no
+  shadow, same fill, outline and insets), `NodeHeader { icon, title,
+  subtitle }` (`size`, `draw`), `node_stroke`, `CanvasText` (sharp text on a
   zoomed canvas: `new` for an `egui::Scene`, `with_transform` for snarl,
   which hands its viewer the transform in `current_transform`; `label`
   allocates the zoom-1 size and draws it sharp), `draw_curve`, `line`,
   `type_color` (the workstream viewer's hash colour per Rust type).
 - `material_graph.rs`: `MaterialGraphView`, a material's or function's
   graph from an `enso_protocol::material::InspectedGraph`, on egui-snarl,
-  read-only for now (nodes drag; wiring is a no-op). `set_graph(identity,
-  graph, &GraphContext { parameters: &[ParamInfo], errors, marked })`
-  rebuilds the snarl (keeping dragged positions by node key while
-  `identity` is the same; another identity is a new view, fitted),
-  `fit()`, `show(ui, &mut dyn Textures)` (the app's texture source),
-  `take_events()` (`GraphEvent::Open { node }`). Pure parts, tested
-  without egui: `build` (every source a node: `const:<node>.<input>` per
-  use, `param:<name>` and `input:<name>` shared; wires by pin index) and
-  `layout`. Type colours and icons (`type_color`, `draw_type_icon`) and
-  `stage_color` are here. See
+  read-only for now (nodes drag; wiring is a no-op). Its nodes are drawn
+  with `canvas` (`node_frame`, `NodeHeader`; snarl's own header frame,
+  drag space and shadow switched off). `set_graph(identity, graph,
+  &GraphContext { parameters: &[ParamInfo], errors, marked, functions })`
+  keeps a copy and builds the snarl (keeping nodes the user moved, i.e.
+  not where the last layout put them, and what's expanded, while
+  `identity` is the same; another identity is a new view, fitted);
+  expanding or collapsing a call builds it again. `fit()`, `show(ui, &mut
+  dyn Textures)` (the app's texture source), `take_events()`
+  (`GraphEvent::Open { node }`). Pure parts, tested without egui:
+  `build` (scopes: the graph given and each expanded call's function
+  graph, keys prefixed `<call>/`; every source a node:
+  `const:<node>.<input>` per use, `param:<name>` and `input:<name>`
+  shared, `default:<call>.<input>` for an expanded call's defaulted input;
+  `resolve` wires through expanded calls both ways) and `layout`
+  (compound: each scope in columns, an expanded call one box in its
+  parent's). The frames are painted in `draw_background` from the node
+  rects of the last frame (`final_node_rect`); their titles (collapse,
+  open) are `egui::Area`s over the canvas, since nothing under the nodes
+  can be clicked. Type colours and icons (`type_color`, `draw_type_icon`)
+  are here. See
   [enso-vscode.md](enso-vscode.md#the-material-inspector-enso-webviewsrcmaterialrs-materialpaneljs).
 - `property_inspector.rs`: `PropertyInspector`, a schema-driven editor
   for *layered* settings. Rows are `Property { schema: &PropertySchema

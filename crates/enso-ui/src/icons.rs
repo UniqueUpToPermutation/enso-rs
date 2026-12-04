@@ -126,6 +126,14 @@ pub const CHEVRON_RIGHT: char = '\u{EAB6}';
 pub const SYMBOL_STRUCTURE: char = '\u{EA91}';
 /// A list, such as the scene's lights (`symbol-array`).
 pub const SYMBOL_ARRAY: char = '\u{EA8A}';
+/// A built-in operation (`symbol-method`).
+pub const SYMBOL_METHOD: char = '\u{EA8C}';
+/// A constant (`symbol-constant`).
+pub const SYMBOL_CONSTANT: char = '\u{EB5D}';
+/// A parameter or an input (`symbol-parameter`).
+pub const SYMBOL_PARAMETER: char = '\u{EA92}';
+/// Open somewhere else (`link-external`).
+pub const LINK_EXTERNAL: char = '\u{EB14}';
 
 #[cfg(test)]
 mod tests {
@@ -172,6 +180,10 @@ mod tests {
             CHEVRON_RIGHT,
             SYMBOL_STRUCTURE,
             SYMBOL_ARRAY,
+            SYMBOL_METHOD,
+            SYMBOL_CONSTANT,
+            SYMBOL_PARAMETER,
+            LINK_EXTERNAL,
         ] {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);

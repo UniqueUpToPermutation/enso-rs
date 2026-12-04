@@ -27,6 +27,74 @@ pub const NODE_ROUNDING: f32 = 5.0;
 /// Space inside a node's edges.
 pub const PAD: f32 = 8.0;
 
+/// From a pin's centre (on the node's edge) to its label; also how far a
+/// node's title is indented, so the title and the pin labels line up.
+pub const NODE_INSET: f32 = 10.0;
+/// From a node's top to its title's.
+pub const TITLE_TOP: f32 = 5.0;
+/// From the title's top to the subtitle's.
+pub const SUBTITLE_TOP: f32 = 17.0;
+/// From a node's top to its first pin row.
+pub const HEADER_HEIGHT: f32 = 38.0;
+/// A pin row's height.
+pub const ROW_HEIGHT: f32 = 18.0;
+
+/// A node's box, painted (a view that lays out its own nodes): the same
+/// look as [`node_frame`].
+pub fn paint_node(painter: &egui::Painter, rect: Rect, visuals: &egui::Visuals, stroke: Stroke) {
+    painter.rect(rect, NODE_ROUNDING, visuals.window_fill, stroke, egui::StrokeKind::Inside);
+}
+
+/// A node's box as a frame (a view whose nodes are laid out by egui, such
+/// as egui-snarl's): window colour, outline, rounded, no shadow; content
+/// inset by [`NODE_INSET`] at the sides (so pins on the edge have their
+/// labels where [`paint_node`] views put them) and [`TITLE_TOP`] above.
+pub fn node_frame(visuals: &egui::Visuals, stroke: Stroke) -> egui::Frame {
+    egui::Frame::new()
+        .fill(visuals.window_fill)
+        .stroke(stroke)
+        .corner_radius(NODE_ROUNDING as u8)
+        .inner_margin(egui::Margin { left: NODE_INSET as i8, right: NODE_INSET as i8, top: TITLE_TOP as i8, bottom: 6 })
+}
+
+/// A node's header: its icon and title, and under it a smaller, dimmer
+/// subtitle (the workstream viewer: `MIDI in` over `MidiFilter · #3`; the
+/// material graph: `mul` over `base · per pixel`).
+pub struct NodeHeader<'a> {
+    pub icon: char,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+}
+
+impl NodeHeader<'_> {
+    fn title_text(&self) -> String {
+        format!("{} {}", self.icon, self.title)
+    }
+
+    /// Its size at zoom 1, from the title's top to the first pin row.
+    pub fn size(&self, painter: &egui::Painter) -> Vec2 {
+        let width =
+            |text: String, size: f32| painter.layout_no_wrap(text, FontId::proportional(size), Color32::WHITE).size().x;
+        let w = width(self.title_text(), TITLE_SIZE).max(width(self.subtitle.to_owned(), SUBTITLE_SIZE));
+        vec2(w, HEADER_HEIGHT - TITLE_TOP - 4.0)
+    }
+
+    /// Draw it, the title's top left at `at` (a node's top left +
+    /// (`NODE_INSET`, `TITLE_TOP`)).
+    pub fn draw(&self, words: &CanvasText, at: Pos2, text: Color32, weak: Color32) {
+        words.text(at, Align2::LEFT_TOP, self.title_text(), FontId::proportional(TITLE_SIZE), text);
+        if !self.subtitle.is_empty() {
+            words.text(
+                at + vec2(0.0, SUBTITLE_TOP),
+                Align2::LEFT_TOP,
+                self.subtitle,
+                FontId::proportional(SUBTITLE_SIZE),
+                weak,
+            );
+        }
+    }
+}
+
 /// A node's frame: the window colour, outlined; `selected` in the
 /// selection colour, `hovered` brighter.
 pub fn node_stroke(visuals: &egui::Visuals, selected: bool, hovered: bool) -> Stroke {

@@ -582,8 +582,17 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     `texture`, `symbol-structure` for a light, `symbol-array` for
     `lights`) and the type's colour on the pin and its wires; textures
     and lights have square pins. Hover: the type and what it is.
+  - **Nodes look like the workstream viewer's** (owner: the same
+    design; shared code in `enso_ui::canvas`): one box with no shadow, an
+    icon and the **op on top** (`mul`, `glow`), the **name under it** with
+    the stage it runs in (`base · per pixel`; stages as written; none
+    inside a function, whose stages are its caller's), pins on the box's
+    edge, each label as far from its pin as in the workstream viewer and
+    the type icon inward of it. Icons: `symbol-method` built-in op,
+    `symbol-namespace` function call or `for_each`, `symbol-constant`,
+    `symbol-parameter`, `sign-in` stage input, `sign-out` the outputs.
   - **Every source is a node**, so every input is a wire: a constant gets
-    a node of its own per use (its value as the title; a `vec3`/`vec4`
+    a node of its own per use (`constant` over its value; a `vec3`/`vec4`
     shows its colour, the numbers taken as linear and clamped), a
     parameter one node however many read it (its default: a swatch and
     value, or **the texture itself**, a 72 px thumbnail), a stage input
@@ -597,12 +606,19 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again.
-  - The title bar is coloured by stage (per vertex / per pixel / both /
-    none inside a function, whose stages are its caller's); a built-in
-    op's title has its doc as tooltip. A function call or `for_each` (or
-    compiled `branch`) has a **›** button: it opens its graph or body
-    (`GraphEvent::Open`); breadcrumbs lead back. A toggle switches to the
-    compiled stages, whose parameter nodes are slots (`s0 ← tint`, values
+  - **A function call expands in place** (owner, 2026-12-04: "expandable
+    so I can see inside them"): its **›** replaces the node with its
+    function's nodes in a frame titled `⌄ glow  lit`, wired straight
+    through (what fed the call's input `x` feeds the nodes reading `x`; an
+    input left to its default becomes a `default` node; whatever read the
+    call's output `y` reads the node making it). Calls inside expand too.
+    Clicking the frame's title collapses it. A built-in op's title has
+    its doc as tooltip.
+  - The open button (`link-external`, on a call or `for_each`, or
+    compiled `branch`, of the graph shown; and on an expanded call's
+    frame) opens its graph or body on its own (`GraphEvent::Open`);
+    breadcrumbs lead back. A toggle switches to the
+    compiled stages, whose parameter nodes are slots (`slot` over `s0 ← tint`, values
     parsed from the slot's text) and textures (`texture0 ← albedo`).
   - **Textures** are read through the extension, as the Properties view
     reads previews: `read { path }` → `bytes`, decoded by
