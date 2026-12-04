@@ -82,6 +82,11 @@ M17. **A material without a vertex graph uses the renderer's default
     `MaterialValues`, `InstanceValues` and defaults through them, and
     packs each draw's `struct Instance` from the material's defaults.
     `MaterialBackend::params()` lists them by name.
+  - **enso-examples' projects are graphs** (no `.wgsl` left there), the
+    golden images unchanged. Shared graphs are project functions, and
+    materials pass every input: **an input left to a function's
+    default is the function's constant**, part of its code, so two
+    materials leaving different inputs to defaults get two shaders.
 
 - **Step 1 (2026-12-03): the graph model** (`enso_asset::graph`, see
   [enso-asset.md](../agents/enso-asset.md)): `MaterialGraph::parse` and

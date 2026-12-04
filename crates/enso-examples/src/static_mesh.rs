@@ -45,7 +45,7 @@ pub struct Motion {
     #[output]
     pub set_values: Out<Store<MaterialValues>>,
     blob: Resource<Material>,
-    /// `struct Material` fields of wobble.wgsl.
+    /// Parameters of blob.material.toml.
     glow_color: Param<Vec3>,
     wobble: Param<f32>,
 }

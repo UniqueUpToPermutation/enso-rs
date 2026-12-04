@@ -92,12 +92,12 @@ pub struct Play {
     /// The next melody step to strike.
     melody_step: u64,
     last_strike: [Option<Strike>; KEYS],
-    // note_key.wgsl's `struct Material` and `struct Instance` fields.
+    // key.material.toml's parameters (the last two per instance).
     glow_color: Param<Vec3>,
     decay: Param<f32>,
     velocity: Param<f32>,
     age: Param<f32>,
-    // note_spark.wgsl's `struct Instance` fields.
+    // spark.material.toml's per-instance parameters.
     tint: Param<Vec3>,
     energy: Param<f32>,
 }

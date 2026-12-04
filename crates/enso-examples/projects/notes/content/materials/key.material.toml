@@ -1,4 +1,22 @@
-# Its glow colour and decay are set by the game (src/notes.rs).
-shader = "shaders/note_key.wgsl"
-[defaults]
-base_color = [0.12, 0.12, 0.16]
+# A key that lights up and stretches when struck. The glow colour and decay
+# are set by the game, and per key how hard and how long ago it was struck
+# (src/notes.rs).
+domain = "mesh"
+
+[parameters]
+base_color = { type = "vec3", default = [0.12, 0.12, 0.16] }
+glow_color = { type = "vec3", default = [0.0, 0.0, 0.0] }
+decay      = { type = "f32", default = 0.0 }   # the glow fades as exp(-age * decay)
+velocity   = { type = "f32", default = 0.0, per = "instance" }   # 0..1, how hard
+age        = { type = "f32", default = 0.0, per = "instance" }   # seconds since
+
+[nodes]
+glow    = { op = "mul", a = "velocity", b = { op = "exp", x = { op = "mul", a = { op = "neg", x = "age" }, b = "decay" } } }
+# Stretch upwards from the key's base (the unit cube spans y = -0.5..0.5).
+stretch = { op = "mul", a = { op = "mul", a = { op = "add", a = "position.y", b = 0.5 }, b = "glow" }, b = 2.5 }
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "world_normal", b = { op = "normalize", x = [0.3, 1.0, 0.5] } }, b = 0.0 }, b = 0.7 }, b = 0.3 }
+lit     = { op = "clamp", x = "glow", low = 0.0, high = 1.0 }
+
+[output]
+offset = { op = "vec3", x = 0.0, y = "stretch", z = 0.0 }
+color  = { op = "add", a = { op = "mix", a = { op = "mul", a = "base_color", b = "diffuse" }, b = "glow_color", t = "lit" }, b = { op = "mul", a = { op = "mul", a = "glow_color", b = "lit" }, b = 0.5 } }

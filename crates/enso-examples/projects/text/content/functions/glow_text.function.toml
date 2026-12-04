@@ -1,0 +1,28 @@
+# Text with an outline, a per-letter wave and an "energy" glow.
+
+[inputs]
+outline_color = "vec3"
+outline_px    = "f32"   # the outline's width, in screen pixels
+wave          = { type = "f32", default = 0.0 }   # the travelling wave's height
+energy        = { type = "f32", default = 0.0 }   # 0..1: brightens the fill
+
+[outputs]
+color   = "vec3"
+opacity = "f32"
+offset  = "vec3"
+
+[nodes]
+# Distance to the outline in screen pixels (> 0 inside the letter).
+fill    = { op = "clamp", x = { op = "add", a = "text_distance", b = 0.5 }, low = 0.0, high = 1.0 }
+# Grown by the outline, but never past what the atlas knows (small or
+# edge-on text would otherwise turn into solid boxes).
+outline = { op = "clamp", x = "outline_px", low = 0.0, high = "text_reach" }
+shape   = { op = "clamp", x = { op = "add", a = { op = "add", a = "text_distance", b = "outline" }, b = 0.5 }, low = 0.0, high = 1.0 }
+body    = { op = "mul", a = "vertex_color.rgb", b = { op = "add", a = 1.0, b = { op = "mul", a = "energy", b = 1.5 } } }
+# Each letter bobs with a phase set by its place in the string.
+bob     = { op = "mul", a = { op = "sin", x = { op = "sub", a = { op = "mul", a = "time", b = 3.0 }, b = { op = "mul", a = "glyph_index", b = 0.7 } } }, b = "wave" }
+
+[output]
+color   = { op = "mix", a = "outline_color", b = "body", t = "fill" }
+opacity = { op = "mul", a = "shape", b = "vertex_color.a" }
+offset  = { op = "vec3", x = 0.0, y = "bob", z = 0.0 }

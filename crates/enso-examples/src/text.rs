@@ -25,7 +25,7 @@ pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
 }
 
 /// Each step, at the scene's time: the note names' places and glow
-/// (`energy`, a `struct Instance` field of text_glow.wgsl), and the
+/// (`energy`, a per-instance parameter of the text materials), and the
 /// camera's eye.
 #[derive(Ports)]
 pub struct Ring {

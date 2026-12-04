@@ -1,0 +1,31 @@
+# Lit by the scene's lights, with ridges across u that tilt the normal
+# along the mesh's tangent only (wrong tangents would light them wrongly).
+# Diffuse plus a sharp highlight, over a faint ambient.
+
+[inputs]
+bumps = "f32"   # how many ridges across u's 0..1
+
+[outputs]
+color = "vec3"
+
+[nodes]
+slope  = { op = "mul", a = { op = "cos", x = { op = "mul", a = "uv.x", b = { op = "mul", a = "bumps", b = 6.2831853 } } }, b = 0.6 }
+normal = { op = "normalize", x = { op = "sub", a = "world_normal", b = { op = "mul", a = "world_tangent", b = "slope" } } }
+
+[nodes.light]
+op   = "for_each"
+over = "lights"
+init = [0.02, 0.02, 0.02]
+
+[nodes.light.body]
+dir      = { op = "light_direction", light = "item", position = "world_position" }
+diffuse  = { op = "max", a = { op = "dot", a = "normal", b = "dir" }, b = 0.0 }
+specular = { op = "mul", a = { op = "pow", a = { op = "max", a = { op = "dot", a = "normal", b = { op = "normalize", x = { op = "add", a = "dir", b = "view_dir" } } }, b = 0.0 }, b = 48.0 }, b = 0.5 }
+fade     = { op = "mul", a = "item.intensity", b = { op = "light_attenuation", light = "item", position = "world_position" } }
+next     = { op = "add", a = "acc", b = { op = "mul", a = { op = "mul", a = "item.color", b = "fade" }, b = { op = "add", a = "diffuse", b = "specular" } } }
+
+[nodes.light.output]
+acc = "next"
+
+[output]
+color = { op = "mul", a = "vertex_color.rgb", b = "light" }

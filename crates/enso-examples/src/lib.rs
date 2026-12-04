@@ -1,7 +1,7 @@
 //! enso's example scenes as **engine projects** (render-blocks.md V3,
 //! scenes.md step 5): each is a folder in `projects/` (`enso.toml`,
-//! `config/engine.toml`, `content/` with its scene, materials, meshes,
-//! textures and shaders) and a module here with its **game blocks**, the
+//! `config/engine.toml`, `content/` with its scene, graph materials,
+//! functions, meshes and textures) and a module here with its **game blocks**, the
 //! code that moves it.
 //!
 //! ```text

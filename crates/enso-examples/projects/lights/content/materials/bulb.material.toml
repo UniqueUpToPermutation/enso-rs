@@ -1,1 +1,9 @@
-shader = "shaders/bulb.wgsl"
+# A lamp's bulb: its draw colour, bright, unlit (it is the light), whiter
+# where it faces the camera.
+domain = "mesh"
+
+[nodes]
+facing = { op = "abs", x = { op = "dot", a = "world_normal", b = "view_dir" } }
+
+[output]
+color = { op = "mix", a = "vertex_color.rgb", b = [1.0, 1.0, 1.0], t = { op = "mul", a = { op = "pow", a = "facing", b = 6.0 }, b = 0.6 } }

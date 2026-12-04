@@ -5,9 +5,18 @@ scenes.md step 5): `static_mesh`, `sky`, `tentacles`, `text`, `sprites`,
 `notes`, and `lights` (materials.md step 4: a sun and three lamps, all
 `[entity.Light]`s in the scene file; each lamp an entity with a bulb
 `MeshDraw` and a point `Light`, circled by the game; ridged shapes lit
-along their tangents, by a hand-written shader until materials step 7). Each is a project folder (content: a scene file, materials,
-meshes, skeletons, textures, fonts, shaders) plus a module of **game
-blocks** in the sim. They replaced enso-visual's six scene examples
+along their tangents). Each is a project folder (content: a scene file, materials,
+meshes, skeletons, textures, fonts, material functions) plus a module of
+**game blocks** in the sim.
+
+**Every material is a graph** (materials.md step 7): no WGSL. Where
+materials of a project share a graph it is a project function
+(`lights`: `functions/ridged`, `sprites`: `functions/sprite`, `text`:
+`functions/glow_text`), and each material passes **every** input, so
+they share one shader: an input left to a function's default is a
+constant of the function, part of its code, while a material's own
+constants are slots. Each graph computes what its hand-written shader
+did, so the golden images didn't change. They replaced enso-visual's six scene examples
 (2026-12-03), which now has only one example per pass block.
 
 ```sh

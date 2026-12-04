@@ -1,6 +1,18 @@
-shader = "shaders/text_glow.wgsl"
+# Glowing text: functions/glow_text. Its energy is set per text by the
+# game (src/text.rs).
+domain = "text"
 blend = "alpha"
-[defaults]
-outline_color = [0.05, 0.02, 0.10]
-outline_px = 3.0
-wave = 0.12
+
+[parameters]
+outline_color = { type = "vec3", default = [0.05, 0.02, 0.10] }
+outline_px    = { type = "f32", default = 3.0 }
+wave          = { type = "f32", default = 0.12 }
+energy        = { type = "f32", default = 0.0, per = "instance" }
+
+[nodes]
+t = { op = "functions/glow_text", outline_color = "outline_color", outline_px = "outline_px", energy = "energy", wave = "wave" }
+
+[output]
+color   = "t.color"
+opacity = "t.opacity"
+offset  = "t.offset"

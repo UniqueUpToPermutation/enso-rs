@@ -1,5 +1,15 @@
-# Cut out: texels under `cutoff` alpha are discarded.
-shader = "shaders/sprite.wgsl"
-textures = ["textures/tree.png"]
-[defaults]
-cutoff = 0.5
+# A sprite: functions/sprite. Every input is passed (a value left to a
+# function's default is part of its code), so all sprites share a shader.
+domain = "sprite"
+blend = "opaque"
+
+[parameters]
+image = { type = "texture", default = "textures/tree.png" }
+cutoff = { type = "f32", default = 0.5 }   # texels under this alpha are cut out
+
+[nodes]
+s = { op = "functions/sprite", image = "image", cutoff = "cutoff", emissive = 0.0 }
+
+[output]
+color   = "s.color"
+discard = "s.cut"

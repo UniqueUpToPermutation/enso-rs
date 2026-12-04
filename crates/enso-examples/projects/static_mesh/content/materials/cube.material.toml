@@ -1,2 +1,14 @@
-shader = "shaders/lit.wgsl"
-textures = ["textures/checker.png"]
+# Textured, lit by a fixed light; tinted by the draw's colour.
+
+domain = "mesh"
+
+[parameters]
+albedo = { type = "texture", default = "textures/checker.png" }
+
+[nodes]
+# A fixed light from above, never quite dark.
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "world_normal", b = { op = "normalize", x = [0.4, 1.0, 0.3] } }, b = 0.0 }, b = 0.8 }, b = 0.2 }
+texel   = { op = "sample", texture = "albedo", uv = "uv" }
+
+[output]
+color = { op = "mul", a = { op = "mul", a = "texel.rgb", b = "vertex_color.rgb" }, b = "diffuse" }

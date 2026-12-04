@@ -1,3 +1,14 @@
-shader = "shaders/sprite.wgsl"
+# A sprite: functions/sprite. Every input is passed (a value left to a
+# function's default is part of its code), so all sprites share a shader.
+domain = "sprite"
 blend = "alpha"
-textures = ["textures/ring.png"]
+
+[parameters]
+image = { type = "texture", default = "textures/ring.png" }
+
+[nodes]
+s = { op = "functions/sprite", image = "image", cutoff = 0.0, emissive = 0.0 }
+
+[output]
+color   = "s.color"
+discard = "s.cut"
