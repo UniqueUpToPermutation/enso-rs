@@ -77,7 +77,8 @@ pub trait Importer: Send + Sync + 'static {
     /// `["png", "jpg"]`. Several parts are fine: `["material.toml"]`
     /// takes `lit.material.toml`.
     const EXTENSIONS: &'static [&'static str];
-    /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`).
+    /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`;
+    /// `cube.mesh.toml` → `cube.mesh`, see enso-content's `compiled_path`).
     const OUTPUT: &'static str;
     /// Bump when `compile`'s output changes, to rebuild everything of this
     /// kind.

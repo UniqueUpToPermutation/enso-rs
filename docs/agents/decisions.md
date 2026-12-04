@@ -977,3 +977,10 @@ draw order of overlapping translucent dots); new images, for the owner.
 **2026-12-03: `Assets<T>` links to `T` (owner).** In the Properties
 view, clicking `Assets<SceneBackend>` (or `AssetStore<T>`) opens the
 parameter's source, not the wrapper's (`source_type`, `WRAPPERS`).
+
+**2026-12-03: no repeated kind in compiled names (owner).** A source
+`<name>.<output>.toml` compiles to `<name>.<output>` (`cube.mesh.toml` →
+`cube.mesh`), not `cube.mesh.toml.mesh`; every other source keeps its
+whole name plus the output extension (`a.png.ktx2`). No two sources can
+meet: a `cube.mesh` source compiles to `cube.mesh.mesh`. A rebuilt source
+whose output name changed has its old file deleted.

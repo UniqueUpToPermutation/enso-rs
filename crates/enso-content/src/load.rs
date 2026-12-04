@@ -16,9 +16,23 @@ use crate::{ContentError, Importer};
 /// Where the compiled form of `source` (a path in the content folder, `/`
 /// separated, e.g. `textures/a.png`) is: `<out>/textures/a.png.ktx2`.
 /// Keeping the source's extension keeps `a.png` and `a.jpg` apart.
+///
+/// A source written as `<name>.<output>.toml` (`meshes/cube.mesh.toml`,
+/// output `mesh`) loses its `.toml` instead: `<out>/meshes/cube.mesh`, not
+/// `cube.mesh.toml.mesh`. No other source can compile to that name (a
+/// `cube.mesh` source compiles to `cube.mesh.mesh`).
 pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBuf {
     let mut path = out.to_path_buf();
     path.extend(source.split('/').filter(|part| !part.is_empty()));
+    let own_kind = source
+        .strip_suffix(".toml")
+        .and_then(|stem| stem.strip_suffix(output_extension))
+        .and_then(|stem| stem.strip_suffix('.'))
+        .is_some_and(|name| !name.is_empty() && !name.ends_with('/'));
+    if own_kind {
+        path.set_extension("");
+        return path;
+    }
     let mut name = path.into_os_string();
     name.push(".");
     name.push(output_extension);
@@ -270,5 +284,29 @@ impl<T: Asset> Block for Releases<T> {
         for release in self.registry.take_released::<T>() {
             io.send(self.released, release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::compiled_path;
+
+    #[test]
+    fn compiled_names_keep_the_source_but_not_a_repeated_kind() {
+        let out = Path::new("out");
+        let at = |source, ext| compiled_path(out, source, ext);
+        assert_eq!(at("textures/a.png", "ktx2"), out.join("textures/a.png.ktx2"));
+        assert_eq!(at("textures/a.jpg", "ktx2"), out.join("textures/a.jpg.ktx2"));
+        assert_eq!(at("meshes/cube.mesh.toml", "mesh"), out.join("meshes/cube.mesh"));
+        assert_eq!(at("scenes/main.scene.toml", "scene"), out.join("scenes/main.scene"));
+        assert_eq!(at("shaders/sky.wgsl", "shader"), out.join("shaders/sky.wgsl.shader"));
+        // Not its own kind: kept whole.
+        assert_eq!(at("fonts/Noto.ttf.toml", "font"), out.join("fonts/Noto.ttf.toml.font"));
+        assert_eq!(at("meshes/cube.mesh", "mesh"), out.join("meshes/cube.mesh.mesh"), "can't meet cube.mesh.toml's");
+        assert_eq!(at("meshes/xmesh.toml", "mesh"), out.join("meshes/xmesh.toml.mesh"), "a whole word only");
+        assert_eq!(at(".mesh.toml", "mesh"), out.join(".mesh.toml.mesh"), "no name left");
+        assert_eq!(at("meshes/.mesh.toml", "mesh"), out.join("meshes/.mesh.toml.mesh"), "no name left");
     }
 }

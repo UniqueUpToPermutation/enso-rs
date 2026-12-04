@@ -127,6 +127,16 @@ pub fn build(
                 }
             }
         }
+        // Built under another name before (the naming rule changed): that
+        // file is stale.
+        if let Some(previous) = old.outputs.get(&node.key).filter(|&previous| *previous != output) {
+            let path = out.join(previous);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(ContentError::Io { path, source }),
+            }
+        }
         manifest.checksums.insert(node.key.clone(), node.checksum.clone());
         manifest.outputs.insert(node.key.clone(), output);
     }

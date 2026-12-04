@@ -64,7 +64,11 @@ library and the `enso-content-builder` executable (`src/bin/`).
   version and serialised defaults) and `outputs` (source → output path).
   Unreadable → empty (rebuild everything).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
-  (keeps the source extension: `a.png` and `a.jpg` stay apart), `load::<I>(out,
+  (keeps the source extension: `a.png` and `a.jpg` stay apart), but a
+  `<name>.<output>.toml` source drops its `.toml` (`cube.mesh.toml` →
+  `cube.mesh`, not `cube.mesh.toml.mesh`; owner, 2026-12-03). A source
+  whose recorded output differs from its new one has the old file
+  deleted when it's rebuilt (`build.rs`). `load::<I>(out,
   path, cx)` → `(front, data)` (refuses `..`, absolute paths and anything with a
   `:`, i.e. generated `gen:` paths). The online blocks
   ([design/assets.md](../design/assets.md)): `Load<I>` (inbox `requests:

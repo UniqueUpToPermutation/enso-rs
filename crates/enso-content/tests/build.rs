@@ -356,6 +356,19 @@ fn materials_and_meshes_build_from_files_and_load_what_they_name() {
     assert_eq!(report.compiled, ["materials/red.material.toml", "meshes/crate.mesh.toml", "shaders/lit.wgsl"]);
     assert_eq!(report.failed.len(), 1, "bad.material.toml: {:?}", report.failed);
     assert!(report.warnings.is_empty(), "material and mesh files aren't stray settings: {:?}", report.warnings);
+    // `<name>.<kind>.toml` compiles to `<name>.<kind>`, not `<name>.<kind>.toml.<kind>`.
+    assert!(out.join("meshes/crate.mesh").is_file() && out.join("materials/red.material").is_file());
+    assert!(out.join("shaders/lit.wgsl.shader").is_file());
+
+    // An output under the name it had before: rebuilt under the new one,
+    // the old file deleted.
+    std::fs::rename(out.join("meshes/crate.mesh"), out.join("meshes/crate.mesh.toml.mesh")).unwrap();
+    let manifest = std::fs::read_to_string(out.join(MANIFEST)).unwrap();
+    let renamed = manifest.replace("\"meshes/crate.mesh\"", "\"meshes/crate.mesh.toml.mesh\"");
+    assert_ne!(manifest, renamed, "the manifest records the output");
+    write(&out.join(MANIFEST), &renamed);
+    assert_eq!(run(&content, &out).compiled, ["meshes/crate.mesh.toml"]);
+    assert!(out.join("meshes/crate.mesh").is_file() && !out.join("meshes/crate.mesh.toml.mesh").exists());
 
     let registry = Registry::new();
     let mut engine = Engine::new();
