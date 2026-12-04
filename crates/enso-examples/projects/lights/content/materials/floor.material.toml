@@ -6,3 +6,7 @@ bumps = { type = "f32", default = 10.0 }
 
 [output]
 color = { op = "functions/ridged", bumps = "bumps" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "The floor: functions/ridged with many ridges." }

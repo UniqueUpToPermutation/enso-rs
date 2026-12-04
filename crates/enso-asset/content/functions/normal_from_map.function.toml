@@ -22,3 +22,9 @@ z  = { op = "mix", a = 1.0, b = "ts.z", t = "strength" }
 
 [output]
 normal = { op = "normalize", x = { op = "add", a = { op = "add", a = { op = "mul", a = "tangent", b = { op = "mul", a = "ts.x", b = "strength" } }, b = { op = "mul", a = "bitangent", b = { op = "mul", a = "ts.y", b = { op = "neg", x = "strength" } } } }, b = { op = "mul", a = "normal", b = "z" } } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A normal map's texel turned into a world-space normal along the mesh's tangents. Maps are green-up (OpenGL, glTF, Blender); flip green for DirectX maps." }
+unpack = { text = "0..1 colour to a -1..1 direction.", node = "ts" }
+flat = { text = "Toward straight up as strength goes to 0, so 0 is flat whatever the map.", node = "z" }

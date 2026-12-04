@@ -16,3 +16,8 @@ t = { op = "div", a = { op = "sub", a = "x", b = "from_low" }, b = { op = "sub",
 
 [output]
 x = { op = "add", a = "to_low", b = { op = "mul", a = "t", b = { op = "sub", a = "to_high", b = "to_low" } } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Moves x from one range to another, in proportion: from_low → to_low, from_high → to_high (and beyond, unclamped)." }
+where = { text = "How far x is along the first range: 0 at from_low, 1 at from_high.", node = "t" }

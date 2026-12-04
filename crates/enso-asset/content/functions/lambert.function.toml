@@ -26,3 +26,9 @@ acc = "next"
 
 [output]
 color = { op = "mul", a = "base_color", b = "light" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Diffuse light: each light adds its colour, by how squarely it meets the surface and how far it is." }
+facing = { text = "1 when the light hits head-on, 0 at a grazing angle or from behind.", node = "light/n_dot_l" }
+falloff = { text = "Brightness: the light's intensity, fading with distance (none for a directional light).", node = "light/strength" }

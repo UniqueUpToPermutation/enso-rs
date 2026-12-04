@@ -8,3 +8,9 @@ rim     = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "max", a = { op = 
 
 [output]
 color = { op = "add", a = { op = "mul", a = { op = "mul", a = "vertex_color.rgb", b = "diffuse" }, b = "bands" }, b = { op = "mul", a = { op = "mul", a = "vertex_color.rgb", b = "rim" }, b = 0.6 } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Lit skinned meshes, banded along their length." }
+bands = { text = "Stripes along the length (10 over v), so the bending shows.", node = "bands" }
+rim_light = { text = "A rim of the draw's colour where the surface turns away.", node = "rim" }

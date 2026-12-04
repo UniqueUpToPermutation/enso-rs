@@ -29,3 +29,12 @@ acc = "next"
 
 [output]
 color = { op = "mul", a = "vertex_color.rgb", b = "light" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Lit by the scene's lights (Light components), with ridges across u. Diffuse plus a sharp highlight, over a faint ambient. Edit and save while the example runs: it's compiled again." }
+ridges = { text = "The ridges' slope across u: bumps whole waves over 0..1.", node = "slope" }
+tilt = { text = "The normal tilted along the tangent only, so the mesh's tangents must be right for the ridges to light correctly.", node = "normal" }
+ambient = { text = "Starts from a faint ambient, then adds each light.", node = "light" }
+highlight = { text = "A sharp highlight (power 48) from the half vector.", node = "light/specular" }
+falloff = { text = "Each light's intensity, fading with distance.", node = "light/fade" }

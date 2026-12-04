@@ -21,3 +21,9 @@ along_z = { op = "sample", texture = "texture", uv = "p.xy" }
 
 [output]
 color = { op = "add", a = { op = "add", a = { op = "mul", a = "along_x", b = "w.x" }, b = { op = "mul", a = "along_y", b = "w.y" } }, b = { op = "mul", a = "along_z", b = "w.z" } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A texture on a mesh without UVs: sampled along each world axis and blended by how much the surface faces it." }
+blend = { text = "How much each axis counts: higher sharpness, narrower blends.", node = "weights" }
+sum_one = { text = "Divided by their sum, so the three add up to 1.", node = "w" }

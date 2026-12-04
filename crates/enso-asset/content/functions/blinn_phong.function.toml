@@ -34,3 +34,10 @@ acc = "next"
 
 [output]
 color = "light"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Blinn-Phong: diffuse light plus a shiny highlight, summed over every light. The diffuse part is as bright as lambert's." }
+halfway = { text = "The half vector, between the light and the eye: the highlight is where it lines up with the normal.", node = "light/h" }
+terminator = { text = "The highlight also fades with n·l, so it can't shine past the edge of the lit side.", node = "light/shine" }
+sharpness = { text = "Higher shininess: a smaller, sharper highlight.", node = "shininess" }

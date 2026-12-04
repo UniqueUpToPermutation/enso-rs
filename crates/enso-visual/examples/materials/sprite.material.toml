@@ -16,3 +16,9 @@ texel = { op = "mul", a = { op = "sample", texture = "image", uv = "uv" }, b = "
 [output]
 color   = { op = "append", a = { op = "mul", a = "texel.rgb", b = { op = "add", a = 1.0, b = "emissive" } }, b = "texel.a" }
 discard = { op = "lt", a = "texel.a", b = "cutoff" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A textured sprite (image set by the example) tinted by the sprite's colour: one shader for cut-outs, glows and decals. Edit and save while the example runs: it's compiled again." }
+tint = { text = "The texture times the sprite's colour (and alpha).", node = "texel" }
+cut_out = { text = "Texels under cutoff alpha are discarded; 0 cuts nothing.", node = "cutoff" }

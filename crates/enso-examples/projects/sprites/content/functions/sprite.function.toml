@@ -17,3 +17,10 @@ texel = { op = "mul", a = { op = "sample", texture = "image", uv = "uv" }, b = "
 [output]
 color = { op = "append", a = { op = "mul", a = "texel.rgb", b = { op = "add", a = 1.0, b = "emissive" } }, b = "texel.a" }
 cut   = { op = "lt", a = "texel.a", b = "cutoff" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A textured sprite: the texture tinted by the sprite's colour. One graph for cut-outs, glows and decals, with different blend modes." }
+tint = { text = "The texture times the sprite's colour (and alpha).", node = "texel" }
+cut_out = { text = "Texels under cutoff alpha are discarded; 0 cuts nothing.", node = "cutoff" }
+emissive = { text = "Brighter by emissive, for glows.", node = "emissive" }

@@ -13,3 +13,8 @@ edge = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "saturate", x = "cos_
 
 [output]
 fresnel = { op = "add", a = "f0", b = { op = "mul", a = { op = "sub", a = 1.0, b = "f0" }, b = "edge" } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Schlick's Fresnel: f0 head-on, rising to 1 at a grazing angle." }
+grazing = { text = "(1 - cos)^5: 0 head-on, 1 edge-on.", node = "edge" }

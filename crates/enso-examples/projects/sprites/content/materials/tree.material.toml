@@ -13,3 +13,8 @@ s = { op = "functions/sprite", image = "image", cutoff = "cutoff" }
 [output]
 color   = "s.color"
 discard = "s.cut"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A tree: functions/sprite, opaque, cut out where its alpha is under a half." }
+shared = { text = "Inputs left to their defaults become this material's constants, so all the sprites share one shader.", node = "s" }

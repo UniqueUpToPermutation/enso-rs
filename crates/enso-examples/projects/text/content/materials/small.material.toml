@@ -15,3 +15,7 @@ t = { op = "functions/glow_text", outline_color = "outline_color", outline_px = 
 color   = "t.color"
 opacity = "t.opacity"
 offset  = "t.offset"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Small glowing text: functions/glow_text with a thin outline and no wave. The game sets its energy per text: src/text.rs." }

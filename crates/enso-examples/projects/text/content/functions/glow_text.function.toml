@@ -26,3 +26,10 @@ bob     = { op = "mul", a = { op = "sin", x = { op = "sub", a = { op = "mul", a 
 color   = { op = "mix", a = "outline_color", b = "body", t = "fill" }
 opacity = { op = "mul", a = "shape", b = "vertex_color.a" }
 offset  = { op = "vec3", x = 0.0, y = "bob", z = 0.0 }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Text with an outline, a per-letter wave and an energy glow." }
+inside = { text = "Distance to the glyph's edge in screen pixels: over 0 inside the letter. Plus a half for a soft pixel-wide edge.", node = "fill" }
+reach = { text = "The outline's width, but never past what the atlas knows: small or edge-on text would otherwise turn into solid boxes.", node = "outline" }
+bob = { text = "Each letter bobs with a phase set by its place in the string.", node = "bob" }

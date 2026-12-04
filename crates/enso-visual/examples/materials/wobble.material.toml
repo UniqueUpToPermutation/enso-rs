@@ -14,3 +14,10 @@ rim  = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "max", a = { op = "do
 [output]
 offset = { op = "mul", a = "normal", b = "wave" }
 color  = { op = "add", a = [0.05, 0.05, 0.08], b = { op = "mul", a = { op = "mul", a = "glow_color", b = "rim" }, b = 2.0 } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A breathing sphere: displaced along its normal, with a rim glow; the example sets the glow colour and wobble each tick. Edit and save while it runs: it's compiled again." }
+breathing = { text = "Waves running up the sphere over time; wobble sets how far it moves.", node = "wave" }
+silhouette = { text = "Brightest where the surface turns away from the eye.", node = "rim" }
+displace = { text = "Moved along the normal, in the object's space.", node = "output" }

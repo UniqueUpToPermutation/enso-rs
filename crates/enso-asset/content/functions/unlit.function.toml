@@ -8,3 +8,7 @@ color = "vec3"
 
 [output]
 color = "color"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "No lighting: the colour as it is." }

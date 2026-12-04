@@ -13,3 +13,8 @@ s = { op = "functions/sprite", image = "image", emissive = "emissive" }
 [output]
 color   = "s.color"
 discard = "s.cut"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A glowing orb: functions/sprite with some emissive, added on." }
+shared = { text = "Inputs left to their defaults become this material's constants, so all the sprites share one shader.", node = "s" }

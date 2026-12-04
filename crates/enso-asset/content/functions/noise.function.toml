@@ -37,3 +37,10 @@ g11 = { op = "dot", a = { op = "vec2", x = { op = "cos", x = "a11" }, y = { op =
 [output]
 value    = { op = "mix", a = { op = "mix", a = "h00", b = "h10", t = "s.x" }, b = { op = "mix", a = "h01", b = "h11", t = "s.x" }, t = "s.y" }
 gradient = { op = "mul", a = 1.4142, b = { op = "mix", a = { op = "mix", a = "g00", b = "g10", t = "s.x" }, b = { op = "mix", a = "g01", b = "g11", t = "s.x" }, t = "s.y" } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Smooth noise on a grid of one cell per unit of p (scale p for bigger or smaller blobs). value: 0..1, blocky. gradient: about -1..1, rounder (Perlin's). What you don't use isn't computed." }
+smooth = { text = "Smoothed position in the cell (3f² - 2f³), so cells meet without creases.", node = "s" }
+corners = { text = "A random number at each corner of the cell.", node = "h00" }
+slopes = { text = "Each corner's slope: a direction from its hash, dotted with the way to p.", node = "g00" }

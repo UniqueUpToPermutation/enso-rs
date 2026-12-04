@@ -19,3 +19,11 @@ glow  = { op = "add", a = { op = "mul", a = { op = "pow", a = "sun", b = 800.0 }
 
 [output]
 color = { op = "add", a = "base", b = { op = "mul", a = [1.0, 0.85, 0.6], b = "glow" } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A gradient sky with a sun; the example sets its colours and direction. Edit and save while it runs: it's compiled again." }
+gradient = { text = "Above the horizon: horizon colour to zenith colour, faster near the horizon (the square root).", node = "above" }
+ground = { text = "Below the horizon: fading to a darker ground.", node = "below" }
+sun_disc = { text = "How directly this pixel looks at the sun: 1 straight at it.", node = "sun" }
+sun_glow = { text = "A sharp disc (power 800) and a broad glow (power 8).", node = "glow" }

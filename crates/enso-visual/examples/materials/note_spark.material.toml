@@ -15,3 +15,9 @@ light  = { op = "mul", a = { op = "mul", a = { op = "mul", a = "tint", b = "ener
 
 [output]
 color = { op = "append", a = "light", b = "energy" }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "A glowing spark rising from a struck key, drawn additively. The example sets its tint and energy per spark. Edit and save while it runs: it's compiled again." }
+soft_ball = { text = "Brightest where the surface faces the camera: a soft ball of light.", node = "facing" }
+additive = { text = "Its energy is also its alpha: it fades out as it dies.", node = "output" }

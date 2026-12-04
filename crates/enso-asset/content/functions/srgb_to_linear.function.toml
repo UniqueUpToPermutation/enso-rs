@@ -15,3 +15,8 @@ high = { op = "pow", a = { op = "div", a = { op = "add", a = "color", b = 0.055 
 [output]
 # The straight part below 0.04045, the curve above.
 color = { op = "mix", a = "high", b = "low", t = { op = "step", edge = "color", x = 0.04045 } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "sRGB, as images store colour, to linear light, where adding and multiplying are right. Textures marked sRGB are converted when sampled; this is for the rest." }
+two_parts = { text = "The straight part below 0.04045, the curve above: step picks which.", node = "output" }

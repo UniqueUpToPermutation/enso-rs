@@ -55,3 +55,12 @@ acc = "next"
 
 [output]
 color = "light"
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Physically based shading (Cook-Torrance): a GGX highlight, Smith's shadowing, Schlick's Fresnel, and the diffuse light metals don't have. Scaled by pi, so a rough non-metal is about as bright as lambert." }
+head_on = { text = "How much is reflected head-on: 4% for non-metals, the base colour for metals.", node = "f0" }
+never_zero = { text = "Roughness kept above 0.045: a perfect mirror would make the highlight infinitely small and bright.", node = "rough" }
+ggx = { text = "GGX: how many microfacets face the half vector.", node = "light/d" }
+smith = { text = "Smith: how many of those the light reaches (the eye's share is g_view, outside the loop).", node = "light/g_light" }
+energy = { text = "What isn't reflected is diffused; metals diffuse nothing.", node = "light/kd" }

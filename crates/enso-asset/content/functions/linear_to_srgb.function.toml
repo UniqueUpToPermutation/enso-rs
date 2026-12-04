@@ -15,3 +15,8 @@ high = { op = "sub", a = { op = "mul", a = { op = "pow", a = { op = "max", a = "
 [output]
 # The straight part below 0.0031308, the curve above.
 color = { op = "mix", a = "high", b = "low", t = { op = "step", edge = "color", x = 0.0031308 } }
+
+# Notes shown in the material inspector: on a node, or free.
+[comments]
+what = { text = "Linear light to sRGB, as images store colour. The screen converts what a material outputs; this is for values that must look sRGB themselves." }
+two_parts = { text = "The straight part below 0.0031308, the curve above: step picks which.", node = "output" }
