@@ -86,6 +86,8 @@ and builds for WebAssembly.
   graph, keys prefixed `<call>/`; every source a node:
   `const:<node>.<input>` per use, `param:<name>` and `input:<name>`
   shared, `default:<call>.<input>` for an expanded call's defaulted input;
+  a node with a body gets a pin per node around it that the body reads,
+  `ports_of`;
   `resolve` wires through expanded calls both ways) and `layout`
   (compound: each scope in columns, an expanded call one box in its
   parent's). The frames are painted in `draw_background` from the node

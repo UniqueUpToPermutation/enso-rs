@@ -276,6 +276,62 @@ fn source_pin(ty: &str, tip: String) -> Vec<PinView> {
     vec![PinView { ty: ty.to_owned(), tip, ..PinView::default() }]
 }
 
+/// A node's inputs as the view shows them: its own, and for a node with a
+/// body (a `for_each`) one more per node around it that the body reads
+/// (`normal`, read by the lights' `diffuse`), wired from it, so a node
+/// only a body reads doesn't look unused.
+fn ports_of(graph: &InspectedGraph, node: &InspectedNode) -> Vec<InspectedPort> {
+    let mut ports = node.inputs.clone();
+    let Some(body) = &node.body else { return ports };
+    let mut read: Vec<(String, Vec<String>, String)> = Vec::new();
+    outer_reads(body, &mut read);
+    for (id, path, ty) in read {
+        let Some(around) = graph.node(&id) else { continue };
+        if ports.iter().any(|p| p.name == id) {
+            continue;
+        }
+        // `lit.y.rgb`: output `y`, then `.rgb`; `normal`: its first output.
+        let (output, path) = match path.split_first() {
+            Some((first, rest)) if around.outputs.iter().any(|o| o.name == *first) => (first.clone(), rest.to_vec()),
+            _ => (around.outputs.first().map_or_else(|| "out".to_owned(), |o| o.name.clone()), path),
+        };
+        let ty = if path.is_empty() {
+            around.outputs.iter().find(|o| o.name == output).map_or(ty, |o| o.ty.clone())
+        } else {
+            ty
+        };
+        ports.push(InspectedPort {
+            name: id.clone(),
+            ty,
+            source: format!("{id}, read by the body"),
+            from: Some(PortSource::Node { node: id, output, path: Vec::new() }),
+        });
+    }
+    ports
+}
+
+/// The nodes around `body` that it reads (`Outer` sources; a nested
+/// body's too, unless it's a node of `body`): id, path, type; each once.
+fn outer_reads(body: &InspectedGraph, out: &mut Vec<(String, Vec<String>, String)>) {
+    let ports = body.nodes.iter().flat_map(|n| &n.inputs).chain(&body.outputs);
+    for port in ports {
+        if let Some(PortSource::Outer { node, path }) = &port.from
+            && !out.iter().any(|(id, _, _)| id == node)
+        {
+            out.push((node.clone(), path.clone(), port.ty.clone()));
+        }
+    }
+    for nested in body.nodes.iter().filter_map(|n| n.body.as_deref()) {
+        let mut inner = Vec::new();
+        outer_reads(nested, &mut inner);
+        for read in inner {
+            if body.node(&read.0).is_none() && !out.iter().any(|(id, _, _)| *id == read.0) {
+                out.push(read);
+            }
+        }
+    }
+}
+
 /// One graph being built: the given one, or an expanded function's.
 struct Scope<'a> {
     /// Before its nodes' ids in their keys (`lit/` inside call `lit`).
@@ -410,7 +466,7 @@ impl<'a> Builder<'a, '_> {
                     expandable: inner.is_some(),
                     openable: root && (function || node.body.is_some()),
                 },
-                inputs: self.pins(&node.id, &node.inputs, root),
+                inputs: self.pins(&node.id, &ports_of(graph, node), root),
                 outputs: node
                     .outputs
                     .iter()
@@ -455,8 +511,8 @@ impl<'a> Builder<'a, '_> {
         let consumers = graph
             .nodes
             .iter()
-            .map(|n| (format!("node:{prefix}{}", n.id), &n.inputs))
-            .chain((s == 0).then(|| ("outputs".to_owned(), &graph.outputs)));
+            .map(|n| (format!("node:{prefix}{}", n.id), ports_of(graph, n)))
+            .chain((s == 0).then(|| ("outputs".to_owned(), graph.outputs.clone())));
         for (key, ports) in consumers {
             // An expanded call has no node: its inside reads its inputs.
             let Some(&to) = self.by_key.get(&key) else { continue };
@@ -1537,6 +1593,36 @@ mod tests {
         let place = layout(&built);
         assert!(place[at("param:tint")].x < place[scaled].x);
         assert!(place[scaled].x < place[at("node:base")].x);
+    }
+
+    #[test]
+    fn what_a_body_reads_around_it_is_wired_into_its_node() {
+        let outer = |node: &str| Some(PortSource::Outer { node: node.into(), path: vec![] });
+        let body = InspectedGraph {
+            nodes: vec![node(
+                "diffuse",
+                "dot",
+                vec![port("a", "vec3", "normal", outer("normal"))],
+                vec![out("out", "f32")],
+            )],
+            outputs: vec![port("acc", "vec3", "diffuse", None)],
+        };
+        let graph = InspectedGraph {
+            nodes: vec![
+                node("normal", "normalize", vec![port("x", "vec3", "world_normal", None)], vec![out("out", "vec3")]),
+                InspectedNode {
+                    body: Some(Box::new(body)),
+                    ..node("light", "for_each", vec![port("over", "lights", "lights", None)], vec![out("out", "vec3")])
+                },
+            ],
+            outputs: vec![],
+        };
+        let built = build(&graph, &GraphContext::default(), &HashSet::new());
+        let light = at(&built, "node:light");
+        let names: Vec<&str> = built.nodes[light].inputs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["over", "normal"]);
+        assert_eq!(built.nodes[light].inputs[1].ty, "vec3");
+        assert!(built.wires.contains(&((at(&built, "node:normal"), 0), (light, 1))), "{:?}", built.wires);
     }
 
     #[test]

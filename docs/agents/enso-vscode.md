@@ -600,6 +600,11 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     node each. A swizzle is written dimmed after the input it feeds; an
     input left to a function's default has no wire and says its default.
   - **A node has every output it has** (a function's each, named).
+  - **A body's reads are wires** (owner: `ridged`'s `normal` "doesn't
+    seem to go anywhere"; its readers were inside the lights'
+    `for_each`): a node with a body gets an input pin per node around it
+    that the body reads (`ports_of`; nested bodies' reads too), wired
+    from it, so nothing only a body uses looks unused.
   - Layout: columns by depth (a node one right of the deepest node it
     reads), a source one column left of the first node reading it, the
     outputs node last; `[layout]` wins. Nodes can be dragged (kept while
