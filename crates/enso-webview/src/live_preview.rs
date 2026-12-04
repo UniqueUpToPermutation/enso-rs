@@ -193,12 +193,12 @@ impl LivePreview {
         }
     }
 
-    /// The preview panel. Returns whether "Start again" was clicked.
+    /// The preview window's contents. Returns whether "Start again" was
+    /// clicked.
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         self.decode(ui.ctx());
         let mut again = false;
         ui.horizontal(|ui| {
-            ui.strong("Preview");
             if let Some(domain) = &self.domain {
                 ui.weak(domain);
             }

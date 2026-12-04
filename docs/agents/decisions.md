@@ -1303,3 +1303,12 @@ uses threads, so the engine can't run in it. Agent's choices:
   its defaults): a material parameter through `MaterialValues`, a
   per-instance one through the drawn entities' `InstanceValues`.
 - On by default for a material (a toggle in the header turns it off).
+
+**2026-12-04: the preview is a window in the graph's top-right corner
+(owner: "a resizable window at the top right corner on the graph
+screen").** Instead of a side panel: an `egui::Window` pinned there
+(right and top edges fixed, resized from the left and bottom), over the
+graph's canvas below its toolbar. Agent's choices: it shows on Bindings
+too (where its values are changed, which is pointless without seeing
+it), not on Shader and Errors; it can be collapsed, which also pauses
+the process (no frame shown, none acknowledged).

@@ -588,7 +588,14 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   as `preview { event }`, plus the panel's own `starting` and `stopped {
   message? }` (the last stderr lines: cargo's build error); events of a
   process already replaced are dropped. The view's `preview { command }`
-  goes to its stdin. `LivePreview` (a right panel, resizable) decodes the
+  goes to its stdin. `LivePreview` is drawn in an `egui::Window`
+  (owner, 2026-12-04: "a resizable window at the top right corner on the
+  graph screen"; `MaterialInspector::preview_window`) pinned to the top
+  right of the graph's canvas (below its toolbar), and of Bindings':
+  `pivot(RIGHT_TOP)` + `fixed_pos`, so it stays in the corner and is
+  resized from its left and bottom edges, `constrain_to` the area;
+  collapsible (collapsed, nothing is decoded or acknowledged, so the
+  process waits). Not on the Shader and Errors tabs. It decodes the
   newest JPEG into one texture each frame and then acknowledges it
   (`frame`), so the process draws only as fast as frames are shown;
   dragging the image sends `orbit`, a double-click or *Home* `home`. In

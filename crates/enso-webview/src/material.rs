@@ -39,8 +39,8 @@
 //!                                                   `error { message }`, `stopped { message? }`)
 //! ```
 //!
-//! **The preview** ([`LivePreview`]) is a panel on the right of a
-//! material's inspector, on by default: the material drawn by the real
+//! **The preview** ([`LivePreview`]) is a resizable window pinned to the
+//! top-right corner of a material's graph (and of Bindings), on by default: the material drawn by the real
 //! renderer on a stand-in scene for its domain, redrawn when the file (or a
 //! function) is saved. The values of Bindings' parameters can be changed
 //! there for the preview (not the file).
@@ -182,6 +182,9 @@ pub struct MaterialInspector {
     live: LivePreview,
     /// Whether a material shows the preview (the header's toggle).
     want_preview: bool,
+    /// Where the preview window goes, in its top-right corner: the
+    /// graph's canvas (or the tab's area), as last drawn.
+    preview_area: Option<egui::Rect>,
 }
 
 /// Where the graph shown saves its places: a file (`None` the one
@@ -234,6 +237,14 @@ impl FileChange {
     }
 }
 
+/// The preview window's distance from its corner.
+const PREVIEW_MARGIN: f32 = 8.0;
+
+/// The preview window's id (one inspector per webview: unique).
+fn preview_window_id() -> egui::Id {
+    egui::Id::unique("material-preview")
+}
+
 /// A function file's ending, after its path (`functions/glow`).
 const FUNCTION_FILE: &str = ".function.toml";
 
@@ -257,6 +268,7 @@ impl Default for MaterialInspector {
             pending: Vec::new(),
             live: LivePreview::default(),
             want_preview: true,
+            preview_area: None,
         }
     }
 }
@@ -388,18 +400,9 @@ impl MaterialInspector {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         egui::Panel::top("material-header").show(ui, |ui| self.header(ui));
-        if self.live.is_on() {
-            egui::Panel::right("material-preview").resizable(true).default_size(340.0).size_range(160.0..=1000.0).show(
-                ui,
-                |ui| {
-                    if self.live.ui(ui) {
-                        self.live.turn_on();
-                        self.post(&MaterialRequest::PreviewStart);
-                    }
-                },
-            );
-        }
         egui::CentralPanel::default().show(ui, |ui| {
+            // The graph tab narrows it to its canvas.
+            self.preview_area = Some(ui.available_rect_before_wrap());
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
@@ -424,6 +427,32 @@ impl MaterialInspector {
                 }
             }
         });
+        self.preview_window(ui);
+    }
+
+    /// The preview (owner, 2026-12-04: "a resizable window at the top
+    /// right corner on the graph screen"): over the graph's top-right
+    /// corner, and Bindings' (where its values are changed). Pinned there
+    /// (its right and top edges stay), resized from its left and bottom
+    /// edges; collapsed, it isn't drawn, so the process waits.
+    fn preview_window(&mut self, ui: &mut Ui) {
+        let shown_here = matches!(self.tab, Tab::Graph | Tab::Bindings) && self.inspection.is_some();
+        let Some(area) = self.preview_area.filter(|_| self.live.is_on() && shown_here) else { return };
+        let mut again = false;
+        egui::Window::new("Preview")
+            .id(preview_window_id())
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN, PREVIEW_MARGIN))
+            .constrain_to(area.shrink(PREVIEW_MARGIN))
+            .resizable(true)
+            .default_size([300.0, 330.0])
+            .min_size([160.0, 160.0])
+            .collapsible(true)
+            .show(ui.ctx(), |ui| again = self.live.ui(ui));
+        if again {
+            self.live.turn_on();
+            self.post(&MaterialRequest::PreviewStart);
+        }
     }
 
     /// Whether a function is shown (rather than a material).
@@ -610,6 +639,7 @@ impl MaterialInspector {
         }
         let mut textures = PreviewTextures { previews: &mut self.previews, outgoing: &mut self.outgoing };
         let view = &mut self.view;
+        self.preview_area = Some(ui.available_rect_before_wrap());
         egui::Frame::canvas(ui.style()).inner_margin(0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             view.show(ui, &mut textures);
@@ -1489,8 +1519,19 @@ mod tests {
         app.receive(INSPECTION);
         assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
         app.receive(r#"{"type":"preview","event":{"type":"loaded","domain":"mesh"}}"#);
+        // A window in the graph's top-right corner, below its toolbar.
+        app.tab = Tab::Graph;
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        let canvas = app.preview_area.unwrap();
+        let window = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
+        assert!(canvas.min.y > 30.0, "below the header and toolbar: {canvas:?}");
+        assert!((window.right() - (canvas.right() - PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
+        assert!((window.top() - (canvas.top() + PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
         app.tab = Tab::Bindings;
         frame(&ctx, &mut app);
+        app.take_outgoing(); // the graph's texture, read
         // What Bindings' editor does: the value to the process.
         app.live.set("tint", vec![0.0, 1.0, 0.0]);
         assert_eq!(

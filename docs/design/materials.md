@@ -620,8 +620,9 @@ content browser or the Projects tree (*Inspect Material*).
   - the extension runs it again when the material, or a function it
     uses, changes.
 
-- **Preview** (owner, 2026-12-04; built): a panel beside the tabs, on
-  by default for a material: the material drawn by the real renderer on
+- **Preview** (owner, 2026-12-04; built): a resizable window in the
+  top-right corner of the graph (and of Bindings), on by default for a
+  material: the material drawn by the real renderer on
   a stand-in scene for its domain (a material ball on a floor, a swaying
   skinned tube, sprites, text, the sky itself), turned by dragging. It
   is a process of its own (`enso-material-preview`, crates/enso-preview;
