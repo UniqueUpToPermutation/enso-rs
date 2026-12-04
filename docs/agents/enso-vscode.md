@@ -601,14 +601,16 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     tooltips say them). A **symbol** (`+ − × ÷`, comparisons; `is_symbol`)
     is drawn big in a **circle** (owner, 2026-12-04; the frame's corner
     radius maxed and its margins making it as tall as wide,
-    `circle_diameter`); a **name** (`cos`, `normalize`) has the op icon
+    `circle_diameter`: a little less than its pin rows, at least 26 px;
+    owner asked for smaller circles); a **name** (`cos`, `normalize`) has the op icon
     (`symbol-method`) next to it, both centred. `clamp`, `mix`, `smoothstep`, `select`,
     `sample`, the `vec` constructors and the light ops keep their labels.
     A **constant** is one line: its colour (a `vec3`/`vec4`, the numbers
     taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
     value, with the `symbol-constant` icon before it and its type's icon
     after (owner: "put icons back on constants and inputs"). A
-    **stage input** is one line: `sign-in`, its name, its type's icon.
+    **stage input** is just its name (owner, 2026-12-04: "just have the
+    name of the variable"); its pin's colour and tooltip give the type.
   - **Inline nodes have no name** (owner: "we don't name intermediate
     values like this"): a node written inline (`slope.a.x`) shows only
     its op (and stage); its id is in the tooltip, for errors naming it.

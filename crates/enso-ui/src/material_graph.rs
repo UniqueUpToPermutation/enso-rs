@@ -833,9 +833,8 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
         let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
         let header = match &node.kind {
             Kind::Constant { value } if swatch(value).is_some() => vec2(36.0 + ICON + 4.0, 20.0),
-            Kind::Constant { .. } | Kind::Input | Kind::Swizzle => {
-                vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0)
-            }
+            Kind::Input => vec2(text_width(&node.title, PIN_LABEL_SIZE) + 6.0, 20.0),
+            Kind::Constant { .. } | Kind::Swizzle => vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0),
             // A symbol: a circle.
             _ if is_symbol(&node.title) => {
                 let d = circle_diameter(node);
@@ -1431,7 +1430,7 @@ fn one_line(node: &ViewNode) -> bool {
 
 /// A primitive op's symbol (`×`, `≤`), big in its circle.
 fn symbol_font() -> FontId {
-    FontId::proportional(TITLE_SIZE + 8.0)
+    FontId::proportional(TITLE_SIZE + 5.0)
 }
 
 /// A primitive op's name (`cos`), next to its icon.
@@ -1439,12 +1438,15 @@ fn op_name_font() -> FontId {
     FontId::proportional(TITLE_SIZE)
 }
 
-/// How wide a symbol op's circle is: room for its pins' rows, and at
-/// least for the symbol.
+/// How wide a symbol op's circle is: a little less than its pins' rows
+/// (their pins still sit on its edge), and at least room for the symbol.
 fn circle_diameter(node: &ViewNode) -> f32 {
     let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
-    (rows * ROW_HEIGHT + 6.0).max(36.0)
+    (rows * ROW_HEIGHT - 6.0).max(26.0)
 }
+
+/// A symbol op's circle's inset at the sides.
+const CIRCLE_INSET: f32 = 4.0;
 
 /// `tip`, then each error on a line of its own.
 fn with_errors(tip: &str, errors: &[String]) -> String {
@@ -1467,15 +1469,17 @@ impl Viewer<'_> {
     fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let kind_icon = match view.kind {
-            Kind::Constant { .. } | Kind::Input => Some(view.icon),
-            _ => None,
-        };
+        // A stage input is just its name (owner, 2026-12-04): its pin's
+        // colour and the tooltip give the type.
+        let input = view.kind == Kind::Input;
+        let kind_icon = matches!(view.kind, Kind::Constant { .. }).then_some(view.icon);
         let row = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             // Laid out from the pin leftwards: type icon, content, what it is.
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-            draw_type_icon(ui, &words, rect, &pin.ty);
+            if !input {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+                draw_type_icon(ui, &words, rect, &pin.ty);
+            }
             match &view.kind {
                 Kind::Constant { value } => match swatch(value) {
                     Some(color) => {
@@ -1558,7 +1562,9 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             // A circle: as tall as wide, its pins' rows in the middle.
             let d = circle_diameter(node);
             let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
-            let side = COMPACT_INSET as i8;
+            let side = CIRCLE_INSET as i8;
+            // Negative when the circle is shorter than its rows: the frame
+            // is drawn inside them.
             let top = ((d - rows * ROW_HEIGHT) / 2.0).floor() as i8;
             frame
                 .inner_margin(egui::Margin { left: side, right: side, top, bottom: top })
@@ -1601,7 +1607,7 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             // the middle of the box once its size is known
             // (`final_node_rect`), its name above the box.
             let width = if is_symbol(&view.title) {
-                circle_diameter(view) - 2.0 * COMPACT_INSET
+                circle_diameter(view) - 2.0 * CIRCLE_INSET
             } else {
                 let name = ui.painter().layout_no_wrap(view.title.clone(), op_name_font(), Color32::WHITE).size().x;
                 name + ICON + 18.0
