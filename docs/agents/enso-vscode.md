@@ -489,10 +489,60 @@ Drops on any of these items:
   own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
   font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
   dot on a tile means it has its own `.toml`. Double-click opens a file,
-  right-click: Open / Reveal / open its settings file.
+  right-click: Open / Reveal / *Inspect Material* (`.material.toml`:
+  `inspect_material { path }`, below) / open its settings file.
 - Tests: `cargo test -p enso-webview` (layers, edits and comments,
   debounce, listing filter, previews incl. broken input, drawing headless),
   `npm test` (`test/content.test.js`).
+
+## The material inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
+
+One editor tab per material (docs/design/materials.md §9), read-only.
+Opened by *Inspect Material* on a `.material.toml`: the Projects view's
+file menu (`viewItem == contentFile` and `resourceFilename` ending
+`.material.toml`) or a content browser tile's (`inspect_material`, which
+`contentPanel.js` turns into the command). Command `enso.inspectMaterial`,
+argument `{ project: { path }, content, file }`; hidden from the palette
+(it needs a file). The same material again reveals its tab.
+
+- **Data from Rust:** `content.inspectMaterial(project, file, contentRoot,
+  out)` runs `enso-content-builder --inspect <file> <content> <out>`
+  through `.enso` (like `describe`; both go through `runBuilder`, which
+  takes the last stdout line as JSON, cargo's noise before it) and gets an
+  `enso_protocol::material::MaterialInspection`
+  (`enso_content::inspect_material`): the authored graph (each node's
+  type, the stages it runs in, its `[layout]` position; ports with their
+  source text and, for a wire, the node it comes from), every function it
+  calls (transitively) with its graph, the compiled stages as graphs
+  (`v3` nodes), slots, textures, key, canonical text, WGSL, the materials
+  sharing the shader (from the output folder's manifest: **as of the last
+  build**), and every error with its node and input. It never fails: a
+  broken material still shows what parsed.
+- **Again on change:** a `FileSystemWatcher` on
+  `**/*.{material,function}.toml` in the content folder; the material
+  itself or any function file (which ones it reads is the compiler's to
+  know) → inspect again after 300 ms. One run at a time; a change during
+  one queues one more. `busy` shows a spinner; a failed run
+  (`error { message }`, cargo's last lines) keeps the last inspection.
+- **The app** (`MaterialInspector`): tabs Graph / Bindings / Shader /
+  Errors. The graph is drawn by hand in an `egui::Scene` (pan, zoom,
+  *Fit*): columns by depth (a node one right of the deepest node it
+  reads; `[layout]` wins), the outputs box last, wires as béziers, the
+  title bar coloured by stage (per vertex / per pixel / both / unknown:
+  inside a function, whose stages are its caller's). Clicking a function
+  call opens its graph, a `for_each` (or a compiled `branch`) its body;
+  breadcrumbs lead back. A toggle switches to the compiled stages.
+  Errors outline their node (and colour the input) in the material's own
+  graph; clicking one in the Errors tab shows it there. The Shader tab's
+  *Shared with* links post `open { path }` (another inspector);
+  *Open file* posts `open_file { path }`.
+- Stage placement shown is **as written**: what feeds `interpolate` or a
+  vertex output (`offset`, `normal`) runs per vertex, what feeds anything
+  else per pixel, possibly both.
+- Tests: `cargo test -p enso-content --test inspect` (the inspection),
+  `-p enso-webview material` (messages, places, layout, headless frames),
+  `npm test` (`inspectArgs`, `runBuilder` with a fake cargo). Not
+  automated: how it looks.
 
 ## The WebAssembly build
 

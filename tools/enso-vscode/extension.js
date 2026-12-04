@@ -40,6 +40,7 @@ async function activate(context) {
   require("./projectsPage").register(context, log);
   properties.register(context, log);
   require("./contentPanel").register(context, log);
+  require("./materialPanel").register(context, log);
   context.subscriptions.push(
     log,
     status,

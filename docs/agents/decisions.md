@@ -1044,3 +1044,18 @@ gaps (`None`: white); `ShaderImporter` stays only to load the
 registry's compiled shaders; a `.wgsl` file in content is a warning.
 The examples' graphs compute what their shaders did, so every golden
 image is unchanged (their fixed light directions included).
+
+**2026-12-04: materials step 8, the material inspector (owner: "go on to
+step 8").** As the design proposed, in VS Code: an editor tab per
+material, the `material` app of enso-webview, fed by
+`enso-content-builder --inspect` (`MaterialInspection`, values as text:
+the inspector only shows them). Agent's choices: the graph is drawn by
+hand in an `egui::Scene`, not with egui-snarl (an editor's widget,
+optional in enso-ui; read-only needs boxes and wires); the stage a node
+is coloured with is as written (feeding `interpolate` or a vertex
+output: per vertex), and none inside a function; *Shared with* is read
+from the output folder's manifest (as of the last build), so inspecting
+never builds; any function file's change re-inspects (which ones a
+material reads is the compiler's to know); errors are marked only in
+the material's own graph (they name its nodes). Whether the inspector
+belongs in the engine's window too stays open.

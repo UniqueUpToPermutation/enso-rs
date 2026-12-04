@@ -55,7 +55,7 @@ use std::fmt;
 pub use check::{Functions, NoFunctions, OUT, Signature, Typed, check_function, check_material, domain_outputs};
 pub use compile::{
     Base, CompiledMaterial, Instr, InstrKind, Operand, Slot, Stage, StageGraph, TextureSlot, canonical_text,
-    compile_material,
+    compile_material, operand_text,
 };
 pub use eval::{Point, PointLight, Value, evaluate};
 pub use expand::{expand_function, expand_material};
@@ -65,6 +65,7 @@ pub use file::{
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
 pub use types::{Constant, Type};
+pub use wgsl::{has_vertex_stage, output_stage};
 
 /// A problem with a graph: the node and input it's about, when it's about
 /// one (`node` is `"output"` for the graph's outputs).

@@ -15,6 +15,7 @@
 //!                    tree_new_folder { parent, name }  ·  tree_rename { path, name }  ·  tree_delete { path }
 //!                    (the Projects view's folder menu, done here so they can be undone)
 //! view → extension   read { path }  ·  create_folder { path }  ·  open { path }  ·  reveal { path }
+//!                    inspect_material { path }   (open the material inspector on a .material.toml)
 //!                    import_dialog { target, folders }  ·  build  ·  describe
 //!                    picked   (a tile or the background was clicked: open the Properties view)
 //!                    write { path, text }  ·  delete { path }   (settings files; delete is permanent)
@@ -153,6 +154,9 @@ pub enum ContentRequest {
     Open { path: String },
     /// Show it in VS Code's explorer.
     Reveal { path: String },
+    /// Open the material inspector on a `.material.toml` file
+    /// ([`crate::material`]).
+    InspectMaterial { path: String },
     Build,
     /// Ask for the schema again.
     Describe,
@@ -167,6 +171,11 @@ pub fn parent(path: &str) -> &str {
 
 pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether `path` is a material graph (`.material.toml`, any case).
+pub fn is_material(path: &str) -> bool {
+    file_name(path).to_ascii_lowercase().ends_with(".material.toml")
 }
 
 pub fn extension(path: &str) -> Option<&str> {
@@ -1081,6 +1090,9 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     if ui.button("Reveal in Explorer").clicked() {
                         s.post(&ContentRequest::Reveal { path: file.clone() });
                     }
+                    if is_material(file) && ui.button("Inspect Material").clicked() {
+                        s.post(&ContentRequest::InspectMaterial { path: file.clone() });
+                    }
                     let own = format!("{file}.toml");
                     if s.exists(&own) && ui.button(format!("Open {}", file_name(&own))).clicked() {
                         s.post(&ContentRequest::Open { path: own });
@@ -1456,6 +1468,8 @@ mod tests {
         assert_eq!((parent("a/b.png"), parent("b.png")), ("a", ""));
         assert_eq!(join("", "x"), "x");
         assert_eq!(extension("a/b.c/d.PNG"), Some("PNG"));
+        assert!(is_material("m/Lit.Material.toml") && !is_material("m/lit.material.toml.bak"));
+        assert!(!is_material("materials.toml"));
     }
 
     #[test]

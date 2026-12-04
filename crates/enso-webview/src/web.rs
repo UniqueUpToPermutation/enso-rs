@@ -47,8 +47,8 @@ impl EnsoView {
     }
 
     /// Start drawing into `canvas`. `post` is called with each JSON message
-    /// for the extension. `app`: `"graph"` (the default) or `"content"`.
-    /// Returns a promise.
+    /// for the extension. `app`: `"graph"` (the default), `"content"`,
+    /// `"properties"` or `"material"`. Returns a promise.
     pub fn start(&self, canvas: web_sys::HtmlCanvasElement, post: js_sys::Function, app: Option<String>) -> js_sys::Promise {
         let runner = self.runner.clone();
         let shared = self.shared.clone();

@@ -1,0 +1,108 @@
+//! `inspect_material`: a material described for its inspector
+//! (`enso-content-builder --inspect`).
+
+use std::path::{Path, PathBuf};
+
+use enso_content::{BuildOptions, Importers, build, inspect_material};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("enso-content-inspect-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+const GLOW: &str =
+    "[inputs]\nx = { type = \"vec3\" }\n[outputs]\ny = \"vec3\"\n[output]\ny = { op = \"mul\", a = \"x\", b = 2.0 }\n";
+
+/// `pre` runs per vertex (it feeds an `interpolate`), the rest per pixel.
+const LIT: &str = "domain = \"mesh\"\n\
+    [parameters]\n\
+    tint = { type = \"vec3\", default = [1.0, 0.5, 0.0] }\n\
+    [nodes]\n\
+    pre = { op = \"functions/glow\", x = \"tint\" }\n\
+    lifted = { op = \"interpolate\", value = \"pre.y\" }\n\
+    base = { op = \"mul\", a = \"lifted\", b = \"tint\" }\n\
+    [output]\n\
+    color = \"base\"\n\
+    [layout]\n\
+    base = [300.0, 40.0]\n";
+
+#[test]
+fn a_material_is_described_with_its_functions_stages_and_bindings() {
+    let root = scratch("lit");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("functions/glow.function.toml"), GLOW);
+    write(&content.join("materials/lit.material.toml"), LIT);
+    write(&content.join("materials/twin.material.toml"), &LIT.replace("[1.0, 0.5, 0.0]", "[0.0, 0.0, 1.0]"));
+    let report = build(&content, &out, &Importers::builtin(), &BuildOptions::default()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+
+    let inspection = inspect_material(&content, &out, "materials/lit.material.toml");
+    assert!(inspection.errors.is_empty(), "{:?}", inspection.errors);
+    assert_eq!((inspection.domain.as_str(), inspection.blend.as_str()), ("mesh", "opaque"));
+    assert_eq!(inspection.parameters[0].name, "tint");
+    assert_eq!(inspection.parameters[0].default, "[1.0, 0.5, 0.0]");
+
+    let graph = inspection.graph.as_ref().expect("the authored graph");
+    let stages = |id: &str| graph.node(id).unwrap().stages.clone();
+    assert_eq!(stages("pre"), ["vertex"]);
+    assert_eq!(stages("lifted"), ["fragment"]);
+    assert_eq!(stages("base"), ["fragment"]);
+    let base = graph.node("base").unwrap();
+    assert_eq!(base.position, Some([300.0, 40.0]));
+    assert_eq!(base.ty, "vec3");
+    let a = base.inputs.iter().find(|p| p.name == "a").unwrap();
+    assert_eq!((a.source.as_str(), a.link.as_deref()), ("lifted", Some("lifted")));
+    let b = base.inputs.iter().find(|p| p.name == "b").unwrap();
+    assert_eq!((b.source.as_str(), b.link.as_deref()), ("tint", None), "a parameter isn't a wire");
+    assert_eq!(graph.outputs[0].link.as_deref(), Some("base"));
+
+    assert_eq!(inspection.functions.len(), 1);
+    let glow = &inspection.functions[0];
+    assert_eq!(glow.path, "functions/glow");
+    assert_eq!(glow.inputs, [("x".to_owned(), "vec3".to_owned())]);
+    assert!(glow.graph.as_ref().is_some_and(|g| g.nodes.len() == 1), "{glow:?}");
+
+    let compiled = inspection.compiled.as_ref().expect("it compiles");
+    assert_eq!(compiled.shared_with, ["materials/twin.material.toml"]);
+    let stage_names: Vec<&str> = compiled.stages.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(stage_names, ["vertex", "fragment"]);
+    assert!(compiled.slots.iter().any(|s| s.parameter.as_deref() == Some("tint") && s.ty == "vec3"));
+    assert!(compiled.wgsl.contains("fn fs_main"), "{}", compiled.wgsl);
+    // A compiled stage's wires: each output names the value it reads.
+    let (_, fragment) = &compiled.stages[1];
+    let color = &fragment.outputs[0];
+    let linked = color.link.as_deref().expect("color is computed");
+    assert!(fragment.node(linked).is_some(), "{fragment:?}");
+}
+
+#[test]
+fn a_broken_material_still_shows_what_it_can() {
+    let root = scratch("broken");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(
+        &content.join("broken.material.toml"),
+        "domain = \"mesh\"\n[nodes]\nbase = { op = \"mul\", a = \"nowhere\", b = 2.0 }\n[output]\ncolor = \"base\"\n",
+    );
+    let inspection = inspect_material(&content, &out, "broken.material.toml");
+    assert!(inspection.graph.is_some(), "the graph is drawn even so");
+    assert!(inspection.compiled.is_none());
+    assert!(inspection.errors.iter().any(|e| e.node.as_deref() == Some("base")), "{:?}", inspection.errors);
+
+    let missing = inspect_material(&content, &out, "nothing.material.toml");
+    assert!(missing.graph.is_none());
+    assert_eq!(missing.errors.len(), 1);
+    assert!(missing.errors[0].message.contains("can't read"), "{:?}", missing.errors);
+
+    write(&content.join("unparsed.material.toml"), "domain = \"mesh\"\n[output]\ncolor = 3\n[nope]\n");
+    let unparsed = inspect_material(&content, &out, "unparsed.material.toml");
+    assert!(unparsed.graph.is_none() && !unparsed.errors.is_empty(), "{unparsed:?}");
+}

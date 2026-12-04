@@ -76,6 +76,12 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `enso_protocol::content::ContentSchema`, printed by
   `enso-content-builder --describe` for the VS Code content browser. A
   test requires every built-in property to have a doc.
+- `inspect_material.rs`: `inspect_material(content, out, path)` →
+  `enso_protocol::material::MaterialInspection`, printed by
+  `enso-content-builder --inspect <material> [<content> <out>]` for the
+  material inspector (docs/agents/enso-vscode.md). Never fails (errors
+  go in the inspection). Reads functions through a `graph::Folder`;
+  *shared with* from `out`'s manifest. `tests/inspect.rs`.
 - `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
   version and serialised defaults), `outputs` (source → output path),

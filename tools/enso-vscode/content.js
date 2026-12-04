@@ -108,20 +108,29 @@ function readPreview(root, rel) {
   }
 }
 
+/**
+ * The arguments of `cargo` that run the project's enso-content-builder
+ * with `args`, run in the project.
+ * @param {string[]} args
+ */
+function builderArgs(args) {
+  return ["run", "--quiet", "--manifest-path", `${ENSO_LINK}/Cargo.toml`, "-p", "enso-content", "--bin", "enso-content-builder", "--", ...args];
+}
+
 /** The arguments of `cargo` that print the importers' schema, run in the project. */
 function describeArgs() {
-  return [
-    "run",
-    "--quiet",
-    "--manifest-path",
-    `${ENSO_LINK}/Cargo.toml`,
-    "-p",
-    "enso-content",
-    "--bin",
-    "enso-content-builder",
-    "--",
-    "--describe",
-  ];
+  return builderArgs(["--describe"]);
+}
+
+/**
+ * The arguments of `cargo` that describe the material `material` (its
+ * path in the content folder `contentRoot`) for the material inspector;
+ * `out` is the build's output folder (which other materials share its
+ * shader, as of the last build).
+ * @param {string} material @param {string} contentRoot @param {string} out
+ */
+function inspectArgs(material, contentRoot, out) {
+  return builderArgs(["--inspect", material, contentRoot, out]);
 }
 
 /**
@@ -132,8 +141,29 @@ function describeArgs() {
  * @returns {Promise<any>} the schema
  */
 function describe(project, cargo = "cargo") {
+  return runBuilder(project, describeArgs(), cargo);
+}
+
+/**
+ * Describe a material for the material inspector
+ * (`enso-content-builder --inspect`): an
+ * `enso_protocol::material::MaterialInspection`.
+ * @param {string} project @param {string} material @param {string} contentRoot @param {string} out
+ * @param {string} [cargo]
+ * @returns {Promise<any>}
+ */
+function inspectMaterial(project, material, contentRoot, out, cargo = "cargo") {
+  return runBuilder(project, inspectArgs(material, contentRoot, out), cargo);
+}
+
+/**
+ * Run `cargo` with `args` in `project`; the last line it prints, as JSON.
+ * @param {string} project @param {string[]} args @param {string} cargo
+ * @returns {Promise<any>}
+ */
+function runBuilder(project, args, cargo) {
   return new Promise((resolve, reject) => {
-    execFile(cargo, describeArgs(), { cwd: project, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cargo, args, { cwd: project, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         const lines = String(stderr || err.message).trim().split("\n");
         reject(new Error(lines.slice(-12).join("\n")));
@@ -144,7 +174,7 @@ function describe(project, cargo = "cargo") {
         const last = String(stdout).trim().split("\n").pop() || "";
         resolve(JSON.parse(last));
       } catch (parseErr) {
-        reject(new Error(`unexpected output from enso-content-builder --describe: ${String(stdout).slice(0, 200)}`));
+        reject(new Error(`unexpected output from enso-content-builder: ${String(stdout).slice(0, 200)}`));
       }
     });
   });
@@ -381,6 +411,8 @@ module.exports = {
   readPreview,
   describeArgs,
   describe,
+  inspectArgs,
+  inspectMaterial,
   validStash,
   uniqueName,
   fileOps,

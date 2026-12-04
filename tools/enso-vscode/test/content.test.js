@@ -77,6 +77,24 @@ test("describe runs the builder through the project's .enso link", () => {
   assert.ok(args.includes(".enso/Cargo.toml"));
 });
 
+test("a material is inspected by its path in the content folder", () => {
+  const args = content.inspectArgs("materials/lit.material.toml", "/p/content", "/p/target/content");
+  assert.deepStrictEqual(args.slice(-5), ["--", "--inspect", "materials/lit.material.toml", "/p/content", "/p/target/content"]);
+  assert.ok(args.includes(".enso/Cargo.toml"));
+});
+
+test("the builder's last line is its answer", async () => {
+  // A stand-in for cargo: prints a line of noise, then the JSON.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "enso-builder-"));
+  const fake = path.join(dir, "cargo");
+  fs.writeFileSync(fake, '#!/bin/sh\necho "   Compiling something"\necho \'{"path":"m.material.toml","errors":[]}\'\n', { mode: 0o755 });
+  const inspection = await content.inspectMaterial(dir, "m.material.toml", dir, dir, fake);
+  assert.strictEqual(inspection.path, "m.material.toml");
+  const failing = path.join(dir, "failing");
+  fs.writeFileSync(failing, "#!/bin/sh\necho 'error: no such package' >&2\nexit 101\n", { mode: 0o755 });
+  await assert.rejects(content.inspectMaterial(dir, "m.material.toml", dir, dir, failing), /no such package/);
+});
+
 test("unique names put the number before the extension", () => {
   const taken = new Set(["logo.png", "logo (2).png", "icons"]);
   const isTaken = (n) => taken.has(n);

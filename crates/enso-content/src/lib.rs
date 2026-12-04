@@ -41,6 +41,7 @@
 mod build;
 pub mod describe;
 mod importer;
+mod inspect_material;
 mod load;
 mod manifest;
 mod params;
@@ -50,6 +51,7 @@ pub mod runtime;
 pub use build::{BuildOptions, BuildReport, BUILD_WORKSTREAM, Inspect, build};
 pub use describe::{ImporterProperties, PropertiesExt, infer_properties};
 pub use importer::Importers;
+pub use inspect_material::inspect_material;
 // The importers live in enso-asset (render-blocks.md V5); re-exported so
 // `enso_content::font::build_atlas` and the like keep working.
 pub use enso_asset::import::{

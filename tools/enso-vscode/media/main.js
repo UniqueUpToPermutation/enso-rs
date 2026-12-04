@@ -1,6 +1,7 @@
 // @ts-check
 // Runs in the webview: loads the WebAssembly app (crates/enso-webview:
-// the graph viewer, or the content browser, as <body data-app> says) and
+// the graph viewer, the content browser, the Properties view or the
+// material inspector, as <body data-app> says) and
 // relays messages between it and the extension.
 // Messages travel as JSON strings into Rust, and as objects to VS Code.
 

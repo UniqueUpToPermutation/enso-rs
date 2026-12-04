@@ -92,6 +92,12 @@
         "icon": "$(file-media)"
       },
       {
+        "command": "enso.inspectMaterial",
+        "title": "Inspect Material",
+        "category": "enso",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
         "command": "enso.contentNewFolder",
         "title": "New Folder\u2026",
         "category": "enso",
@@ -227,6 +233,11 @@
           "group": "1_edit@1"
         },
         {
+          "command": "enso.inspectMaterial",
+          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.material\\.toml$/",
+          "group": "0_inspect"
+        },
+        {
           "command": "enso.contentRename",
           "when": "view == enso.projects && viewItem =~ /^content(Subfolder|File)$/",
           "group": "1_edit@2"
@@ -273,6 +284,10 @@
         },
         {
           "command": "enso.openContent",
+          "when": "false"
+        },
+        {
+          "command": "enso.inspectMaterial",
           "when": "false"
         },
         {

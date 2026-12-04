@@ -9,7 +9,7 @@
 //!                      └────────────── post(json) (e.g. request_snapshot) ◀───────┘
 //! ```
 //!
-//! Three apps, picked by the page (`EnsoView.start(canvas, post, app)`):
+//! Four apps, picked by the page (`EnsoView.start(canvas, post, app)`):
 //!
 //! - `graph`: the [`Inspector`], a running engine's compute graph (and
 //!   its message handling). It reports which block is selected
@@ -17,6 +17,8 @@
 //! - `content`: the [`ContentBrowser`], a content folder's assets.
 //! - `properties`: the [`PropertiesApp`] in VS Code's Properties view:
 //!   the selected block's details, or the content browser's settings.
+//! - `material`: the [`MaterialInspector`], one material's graph,
+//!   bindings, shader and errors (docs/design/materials.md §9).
 //!
 //! They're ordinary egui code, the same on every target, so they're
 //! tested natively. The `web` module (WebAssembly only) wraps one in an
@@ -25,12 +27,14 @@
 pub mod content;
 pub mod history;
 pub mod inspect;
+pub mod material;
 pub mod preview;
 pub mod properties;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use content::ContentBrowser;
+pub use material::MaterialInspector;
 pub use properties::PropertiesApp;
 
 use enso_protocol::{EngineGraph, HostMessage};
@@ -83,6 +87,18 @@ impl WebApp for ContentBrowser {
     }
 }
 
+impl WebApp for MaterialInspector {
+    fn receive(&mut self, json: &str) {
+        MaterialInspector::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        MaterialInspector::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        MaterialInspector::ui(self, ui);
+    }
+}
+
 impl WebApp for PropertiesApp {
     fn receive(&mut self, json: &str) {
         PropertiesApp::receive(self, json);
@@ -95,12 +111,13 @@ impl WebApp for PropertiesApp {
     }
 }
 
-/// The app called `name` (`"graph"`, `"content"` or `"properties"`;
-/// anything else: the graph).
+/// The app called `name` (`"graph"`, `"content"`, `"properties"` or
+/// `"material"`; anything else: the graph).
 pub fn app(name: &str) -> Box<dyn WebApp> {
     match name {
         "content" => Box::new(ContentBrowser::new()),
         "properties" => Box::new(PropertiesApp::new()),
+        "material" => Box::new(MaterialInspector::new()),
         _ => Box::new(Inspector::new()),
     }
 }

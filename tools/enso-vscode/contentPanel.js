@@ -7,7 +7,8 @@
 // previews when asked, writes and deletes the TOML settings the browser
 // edits, makes folders, trashes and renames, copies in what's dropped
 // (each change one step in the shared undo history: undoHub.js), and gets
-// the importers' settings from `enso-content-builder --describe`.
+// the importers' settings from `enso-content-builder --describe`. Inspect
+// Material opens materialPanel.js.
 // Message formats: the doc comment at the top of content.rs.
 "use strict";
 
@@ -378,6 +379,9 @@ function attach(view, t) {
         await vscode.commands.executeCommand(inWorkspace ? "revealInExplorer" : "revealFileInOS", vscode.Uri.file(file));
         return;
       }
+      case "inspect_material":
+        await vscode.commands.executeCommand("enso.inspectMaterial", { project: { path: dir }, content: rel, file: message.path });
+        return;
       case "build":
         await vscode.commands.executeCommand("enso.buildContent", { project: { path: dir }, content: rel });
         return;

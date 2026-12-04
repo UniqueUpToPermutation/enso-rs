@@ -54,7 +54,10 @@ depend on this crate and find each other by its tags.
     `CompiledMaterial` (`vertex`/`fragment` `StageGraph`s of `Instr`s,
     `varyings`, `uniforms`/`instance` `Slot`s, `textures`, canonical
     `text`, `key`, `wgsl`) or every error. The module docs explain the
-    canonical walk and placement; `canonical_text` prints it.
+    canonical walk and placement; `canonical_text` prints it
+    (`operand_text` one operand; with `has_vertex_stage` and
+    `output_stage` from `wgsl.rs`, public for the material inspector,
+    `enso_content::inspect_material`).
   - `eval.rs` (step 5): `evaluate(compiled, &Point)` → each output's
     `Value`: the compiled stages run on the CPU (vertex first, its
     varyings handed on as they are), following the WGSL (widening, the

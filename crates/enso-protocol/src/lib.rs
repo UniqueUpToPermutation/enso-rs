@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod content;
+pub mod material;
 
 /// Sent in [`ClientMessage::Hello`]. Bump on incompatible changes.
 pub const PROTOCOL_VERSION: u32 = 1;

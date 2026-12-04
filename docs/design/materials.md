@@ -68,6 +68,23 @@ M18. **An input a material leaves to a function's default is a slot**,
 
 ## Built so far
 
+- **Step 8 (2026-12-04): the inspector** (§9), in VS Code: *Inspect
+  Material* on a `.material.toml` (Projects view, content browser) opens
+  a tab with the graph, bindings, shader and errors.
+  - `enso_protocol::material::MaterialInspection`, made by
+    `enso_content::inspect_material` and printed by
+    `enso-content-builder --inspect <material> [<content> <out>]`. It
+    never fails: what didn't parse or compile is an error next to what
+    did.
+  - The graph is drawn by hand in an `egui::Scene` rather than with
+    egui-snarl (an editor, optional in enso-ui; a read-only view needs
+    boxes and wires only). Columns by depth or `[layout]`; colour by
+    stage as written (feeding `interpolate` or a vertex output: per
+    vertex); functions and bodies open; a toggle to the compiled stages.
+  - *Shared with* comes from the output folder's manifest, so it is as of
+    the last build. The extension inspects again when the material or
+    any function file of its content folder changes.
+  - Not automated: how it looks (no rendering harness for the webview).
 - **Step 7 (2026-12-04): the renderer and the examples.** No WGSL is
   written by hand any more (M7): every example is a graph, and every
   golden image is unchanged.
@@ -537,7 +554,11 @@ Primitives generate them. Imported meshes read them, or compute them
 (MikkTSpace) when the file has none. The mesh and skinned preludes pass
 them on as the `world_tangent` stage input.
 
-## 9. The material inspector (Proposal)
+## 9. The material inspector (built: step 8)
+
+What was built differs from this proposal in one point: the graph is
+drawn by hand (an `egui::Scene`), not with egui-snarl. See Built so far
+and docs/agents/enso-vscode.md.
 
 A VS Code webview, like the content browser: the same wasm module
 (`enso-webview`), a new app `material`. It opens from a material in the
@@ -577,8 +598,8 @@ positions go in `[layout]`.
   (occupancy) and optimisation across the branch. Worth it for heavy
   optional features if profiling shows it. They'd be resolved before
   canonicalisation, so the registry would share them as it is.
-- **The inspector** in VS Code (proposed, beside the content browser),
-  or in the engine's window too?
+- **The inspector** is in VS Code (step 8). In the engine's window too?
+  The app is plain egui, so it could be.
 - **`for_each` over other lists:** only `lights` now. Later perhaps
   instance arrays or a material's own list parameters?
 
@@ -616,5 +637,6 @@ positions go in `[layout]`.
    examples' fixed lights stay until the owner wants them lit by
    `Light`s.
 8. **The inspector** (§9): protocol types, `--inspect`, the webview app.
+   **Done** (see Built so far).
 9. Docs: enso-asset.md, enso-content.md, enso-visual.md, enso-vscode.md,
    AGENTS.md, decisions.
