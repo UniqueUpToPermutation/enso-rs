@@ -1,0 +1,140 @@
+# The scene: the camera and twelve keys. The game (src/notes.rs) plays a
+# melody on them: each strike lights its key and sends up a spark.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+target = [0.0, 0.6, 0.0]
+
+[[entity]]
+name = "key 0"
+[entity.Transform]
+translation = [-4.675, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 0
+
+[[entity]]
+name = "key 1"
+[entity.Transform]
+translation = [-3.825, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 1
+
+[[entity]]
+name = "key 2"
+[entity.Transform]
+translation = [-2.975, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 2
+
+[[entity]]
+name = "key 3"
+[entity.Transform]
+translation = [-2.125, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 3
+
+[[entity]]
+name = "key 4"
+[entity.Transform]
+translation = [-1.275, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 4
+
+[[entity]]
+name = "key 5"
+[entity.Transform]
+translation = [-0.425, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 5
+
+[[entity]]
+name = "key 6"
+[entity.Transform]
+translation = [0.425, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 6
+
+[[entity]]
+name = "key 7"
+[entity.Transform]
+translation = [1.275, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 7
+
+[[entity]]
+name = "key 8"
+[entity.Transform]
+translation = [2.125, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 8
+
+[[entity]]
+name = "key 9"
+[entity.Transform]
+translation = [2.975, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 9
+
+[[entity]]
+name = "key 10"
+[entity.Transform]
+translation = [3.825, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 10
+
+[[entity]]
+name = "key 11"
+[entity.Transform]
+translation = [4.675, 0.0, 0.0]
+scale = [0.7, 0.3, 2.4]
+[entity.MeshDraw]
+mesh = "meshes/key.mesh.toml"
+material = "materials/key.material.toml"
+[entity.Orbit]
+index = 11
+

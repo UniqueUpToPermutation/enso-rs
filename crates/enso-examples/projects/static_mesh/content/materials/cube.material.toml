@@ -1,0 +1,2 @@
+shader = "shaders/lit.wgsl"
+textures = ["textures/checker.png"]

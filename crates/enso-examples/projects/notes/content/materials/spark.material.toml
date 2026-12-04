@@ -1,0 +1,2 @@
+shader = "shaders/note_spark.wgsl"
+blend = "additive"

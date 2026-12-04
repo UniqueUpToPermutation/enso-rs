@@ -1,0 +1,82 @@
+# The scene: the camera and the sky, a ring of eight cubes.
+# The game (src/sky.rs) moves the camera and the sun, and spins the cubes.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+target = [0.0, 1.0, 0.0]
+[entity.Sky]
+material = "materials/sky.material.toml"
+
+[[entity]]
+name = "cube 0"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0.2, 0.2, 1]
+[entity.Orbit]
+index = 0
+
+[[entity]]
+name = "cube 1"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0.8, 0.2, 1]
+[entity.Orbit]
+index = 1
+
+[[entity]]
+name = "cube 2"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.6, 1, 0.2, 1]
+[entity.Orbit]
+index = 2
+
+[[entity]]
+name = "cube 3"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.2, 1, 0.4, 1]
+[entity.Orbit]
+index = 3
+
+[[entity]]
+name = "cube 4"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.2, 1, 1, 1]
+[entity.Orbit]
+index = 4
+
+[[entity]]
+name = "cube 5"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.2, 0.4, 1, 1]
+[entity.Orbit]
+index = 5
+
+[[entity]]
+name = "cube 6"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.6, 0.2, 1, 1]
+[entity.Orbit]
+index = 6
+
+[[entity]]
+name = "cube 7"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0.2, 0.8, 1]
+[entity.Orbit]
+index = 7
+

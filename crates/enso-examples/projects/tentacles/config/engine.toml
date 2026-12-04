@@ -1,0 +1,16 @@
+# Skinned tentacles swaying under a dusk sky.
+# cargo run -p enso-examples --example tentacles
+
+[engine]
+modules = ["winit", "content", "render", "sim"]
+
+[modules.winit]
+title = "tentacles"
+width = 1280
+height = 720
+
+[modules.content]
+out = "target/content"
+
+[modules.sim]
+scene = "scenes/main.scene.toml"

@@ -1,0 +1,5 @@
+shader = "shaders/text_glow.wgsl"
+blend = "alpha"
+[defaults]
+outline_color = [0.02, 0.02, 0.06]
+outline_px = 1.5

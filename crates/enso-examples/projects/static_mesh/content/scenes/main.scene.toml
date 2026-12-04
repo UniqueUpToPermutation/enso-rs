@@ -1,0 +1,121 @@
+# The scene: a camera, a sphere at the origin, a ring of twelve cubes.
+# The game (src/static_mesh.rs) turns the ring and the camera.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+
+[[entity]]
+name = "blob"
+[entity.MeshDraw]
+mesh = "meshes/sphere.mesh.toml"
+material = "materials/blob.material.toml"
+
+[[entity]]
+name = "cube 0"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0, 0, 1]
+[entity.Orbit]
+index = 0
+
+[[entity]]
+name = "cube 1"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0.5, 0, 1]
+[entity.Orbit]
+index = 1
+
+[[entity]]
+name = "cube 2"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 1, 0, 1]
+[entity.Orbit]
+index = 2
+
+[[entity]]
+name = "cube 3"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.5, 1, 0, 1]
+[entity.Orbit]
+index = 3
+
+[[entity]]
+name = "cube 4"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0, 1, 0, 1]
+[entity.Orbit]
+index = 4
+
+[[entity]]
+name = "cube 5"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0, 1, 0.5, 1]
+[entity.Orbit]
+index = 5
+
+[[entity]]
+name = "cube 6"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0, 1, 1, 1]
+[entity.Orbit]
+index = 6
+
+[[entity]]
+name = "cube 7"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0, 0.5, 1, 1]
+[entity.Orbit]
+index = 7
+
+[[entity]]
+name = "cube 8"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0, 0, 1, 1]
+[entity.Orbit]
+index = 8
+
+[[entity]]
+name = "cube 9"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [0.5, 0, 1, 1]
+[entity.Orbit]
+index = 9
+
+[[entity]]
+name = "cube 10"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0, 1, 1]
+[entity.Orbit]
+index = 10
+
+[[entity]]
+name = "cube 11"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+color = [1, 0, 0.5, 1]
+[entity.Orbit]
+index = 11
+

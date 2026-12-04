@@ -1,0 +1,2 @@
+# Its glow colour and wobble are set by the game (src/static_mesh.rs).
+shader = "shaders/wobble.wgsl"

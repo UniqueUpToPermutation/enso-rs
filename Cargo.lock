@@ -1394,6 +1394,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "enso-examples"
+version = "0.1.0"
+dependencies = [
+ "enso-block",
+ "enso-content",
+ "enso-ecs",
+ "enso-engine",
+ "enso-sim",
+ "enso-ui",
+ "enso-visual",
+ "glam 0.34.2",
+ "image",
+ "log",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "enso-io"
 version = "0.1.0"
 dependencies = [
@@ -1456,7 +1474,6 @@ dependencies = [
  "enso-core",
  "enso-ecs",
  "enso-engine",
- "enso-io",
  "env_logger",
  "glam 0.34.2",
  "image",

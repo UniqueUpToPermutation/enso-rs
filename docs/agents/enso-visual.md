@@ -83,8 +83,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
 | `examples/shaders/*.wgsl` + `*.wgsl.toml` | Example shaders; each TOML sets its `kind` |
 | `examples/golden/*.png` | Committed golden images, one per example |
-| `examples/*.rs` | Scenes: static_mesh, sky, tentacles, notes, text, sprites (moving to enso-examples in step 5) |
-| `examples/*_pass.rs` | One per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
+| `examples/*_pass.rs` | The examples (the scenes moved to enso-examples, as engine projects): one per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
 | `examples/textures/` | Not there: `mesh_pass` loads `missing.png` from it, to show a failed load |
 | `examples/fonts/` | Noto Sans Regular + its OFL licence |
 | `tests/examples_have_golden_tests.rs` | Guard: every example is registered as a golden test |

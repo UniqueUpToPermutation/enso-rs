@@ -247,12 +247,17 @@ ports); the blocks become children of `SimParallel`, linked by tag
    `SIM_CLOCK` the sim's), `fixed_dt`, `Propagate` in `SimParallel`; the
    renderer draws `WorldTransform` (S11; `RenderSet` holds it, not
    `Transform`).
-5. **enso-examples** (render-blocks.md step 5): the six scenes as
+5. **enso-examples** (done; render-blocks.md step 5): the six scenes as
    projects (scene, materials, meshes, textures, a module of game
    blocks); golden-tested by stepping the runtime by hand (content, sim,
    render, on one thread) into an offscreen target.
 
 ## 9. Open
+
+- MIDI in the engine (the `notes` example played from MIDI inputs
+  before it became a project): a module mailing note events to the sim?
+- Moving things trail the camera by a step (`Propagate` reads the
+  start-of-step world). New ones are placed at once (`World::place_new`).
 
 - An instance of a scene that hasn't loaded yet: wait (staged until it
   loads), the agent's default.

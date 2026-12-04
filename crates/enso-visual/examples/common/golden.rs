@@ -23,7 +23,7 @@ const MAX_DIFFERENT_FRACTION: f64 = 0.001;
 
 /// Render `E` headless and compare it with its golden image.
 pub fn assert_golden<E: Example>() {
-    // The example binary's crate name, e.g. "static_mesh".
+    // The example binary's crate name, e.g. "mesh_pass".
     let name = env!("CARGO_CRATE_NAME");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/golden");
     let golden_path = dir.join(format!("{name}.png"));

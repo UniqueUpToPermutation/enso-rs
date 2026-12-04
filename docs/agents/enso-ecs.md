@@ -218,7 +218,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
   (`SharedTake` at build): give the other reader its own query instead.
 - `Store<T>` needs no `Clone` (merging only ever moves).
 - **`WorldTransform` is a step behind `Transform`** (`Propagate` reads
-  the start-of-step world, owner's choice).
+  the start-of-step world, owner's choice), **but for new things:** an
+  entity given a `Transform` while it has no `WorldTransform` is marked
+  (`Unplaced`, crate-private, set in `World::insert`) and placed by
+  `World::place_new` in database store, after `expand_prefabs`: its
+  ancestors' world transforms (or transforms) times its own. Without it,
+  a spawned spark or a fresh scene drew at the origin for a frame.
 - **A refused `Parent` write is dropped** (counted, through a store):
   a cycle, or a parent that's gone. Children don't need to be in a delta:
   the receiving world rebuilds them from `Parent`.

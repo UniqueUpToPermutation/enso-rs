@@ -7,7 +7,7 @@ use enso_block::{Block, In, Io, Out, Ports};
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
-use crate::{Component, Entity, Query, Store, Without};
+use crate::{Component, Entity, Query, Store, Without, World};
 
 /// An entity's name, as a scene file gives it: how game blocks find
 /// "cube" (`Query<(Name, ..)>`). Not unique: two instances of a scene
@@ -173,5 +173,53 @@ impl Block for Propagate {
                 write.remove(entity);
             }
         }
+    }
+}
+
+/// An entity given a [`Transform`] while it had no [`WorldTransform`]
+/// (kept by the world, for [`World::place_new`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unplaced;
+
+impl Component for Unplaced {}
+
+impl World {
+    /// Give every entity that got a [`Transform`] while it had no
+    /// [`WorldTransform`] its first one now, from its ancestors (their
+    /// world transforms where they have them, else their transforms).
+    /// Database store runs it at the end of every step, after expanding
+    /// prefabs: a spawned thing, or a scene's, is drawn where it is from
+    /// its first frame, not at the origin until [`Propagate`] (a step
+    /// behind) gets to it. Later moves are `Propagate`'s.
+    pub fn place_new(&mut self) {
+        let new: Vec<Entity> = match self.storage::<Unplaced>() {
+            Some(s) if !s.is_empty() => s.entities().to_vec(),
+            _ => return,
+        };
+        for &entity in &new {
+            self.remove::<Unplaced>(entity);
+        }
+        for entity in new {
+            if self.get::<WorldTransform>(entity).is_none() && self.get::<Transform>(entity).is_some() {
+                let matrix = self.world_matrix(entity);
+                self.insert(entity, WorldTransform(matrix));
+            }
+        }
+    }
+
+    /// `entity`'s world matrix as it stands: its world transform, else its
+    /// parent's times its own transform (identity for what has none).
+    fn world_matrix(&self, entity: Entity) -> Mat4 {
+        let mut chain = Vec::new();
+        let mut at = Some(entity);
+        // Up to the first ancestor placed already (the hierarchy has no cycles).
+        while let Some(e) = at {
+            if let Some(world) = self.get::<WorldTransform>(e) {
+                return chain.iter().rev().fold(world.matrix(), |above, local: &Mat4| above * *local);
+            }
+            chain.push(self.get::<Transform>(e).map_or(Mat4::IDENTITY, Transform::to_matrix));
+            at = self.get::<Parent>(e).map(|p| p.get());
+        }
+        chain.iter().rev().fold(Mat4::IDENTITY, |above, local| above * *local)
     }
 }

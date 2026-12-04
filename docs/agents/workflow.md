@@ -28,7 +28,7 @@ available.
    stderr for wgpu validation errors or panics (PowerShell):
 
    ```powershell
-   cargo build -p enso-visual --example static_mesh
+   cargo build -p enso-examples --example static_mesh
    $p = Start-Process target\debug\examples\static_mesh.exe -PassThru -RedirectStandardError "$env:TEMP\enso_err.txt"
    Start-Sleep 5; if (-not $p.HasExited) { Stop-Process -Id $p.Id }
    Get-Content "$env:TEMP\enso_err.txt"

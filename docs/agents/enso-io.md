@@ -70,11 +70,10 @@ No dependencies, by design: everything depends on it, so it must stay tiny.
 
 - `cargo run -p enso-io --example midi_monitor`: prints every message
   with its timestamp and the delay between arrival and printing.
-- `cargo run -p enso-visual --example notes`: the keys light up by pitch
-  class from any MIDI input. Its demo melody stops once you play.
-  `enso-visual` has **dev**-dependencies on enso-core/enso-io for this; the
-  library itself doesn't depend on them. The golden test never opens MIDI
-  (`cfg!(test)`).
+- (Until 2026-12-03 enso-visual's `notes` example played from MIDI
+  inputs, the way described below. It moved to enso-examples as an
+  engine project, which doesn't listen to MIDI yet: MIDI should reach
+  the engine as a module.)
 
 ### Mapping event time to simulation time (as in `notes`)
 

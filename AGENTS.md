@@ -12,7 +12,8 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuBridge`); database load applies both deltas in Parallel; then `Frame`, one pass per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each records a render bundle) and `Compose`. Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); examples (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
+| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuBridge`); database load applies both deltas in Parallel; then `Frame`, one pass per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each records a render bundle) and `Compose`. Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera` and `Sky` components; draw components readable from scene files; one example per pass block (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
+| `crates/enso-examples` | The six example scenes as engine projects (`projects/<name>`: scene file, materials, meshes, textures, shaders) with game blocks in the sim; `cargo run -p enso-examples --example <name>`; golden-tested headless (content, sim and an offscreen render workstream stepped by hand at a fixed step) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output. Asset loading planned |
 | `crates/enso-audio` | Working: `AudioEngine` trait (nodes → `NodeId`s, named params, plain-data `AudioWorld` per tick, live `MidiSender`) implemented by `BlockAudioEngine` on a real-time block workstream; test synth, filter, delay, gain, transpose; cpal output, offline rendering, no-alloc test |
@@ -36,8 +37,8 @@ cargo check                                         # fast type-check, use const
 cargo clippy --all-targets                          # keep it warning-free
 cargo test --workspace                              # unit tests + headless golden-image test per example
 cargo xtask golden                                  # review golden-image failures, accept new images
-cargo run -p enso-visual --example static_mesh      # windowed demo; Esc quits
-cargo run -p enso-visual --example notes            # plays from any MIDI input
+cargo run -p enso-examples --example static_mesh   # an engine project in a window (also: sky, tentacles, text, sprites, notes)
+cargo run -p enso-visual --example mesh_pass        # one pass block in a window; Esc quits
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI
 cargo run -p enso                                   # the app: patch editor + audio + MIDI
@@ -118,6 +119,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-asset.md](docs/agents/enso-asset.md): assets by path: `Resource<T>`, the registry, generations, the messages
 - [enso-ecs.md](docs/agents/enso-ecs.md): the ECS crate: storage, queries, stores, database load/store, how a step goes
 - [enso-sim.md](docs/agents/enso-sim.md): the sim workstream, how frame deltas circulate with the renderer
+- [enso-examples.md](docs/agents/enso-examples.md): the example scenes as engine projects, game blocks, the headless golden harness
 - [enso-content.md](docs/agents/enso-content.md): importers, the build graph, culling by checksum, KTX2, the content workstream
 - [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
 - [dependency-notes.md](docs/agents/dependency-notes.md): API gotchas in wgpu 30 / glam 0.34 / winit 0.30

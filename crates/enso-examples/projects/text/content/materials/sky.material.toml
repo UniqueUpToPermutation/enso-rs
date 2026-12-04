@@ -1,0 +1,5 @@
+shader = "shaders/sky.wgsl"
+[defaults]
+sun_dir = [-0.3678404, 0.1379401, -0.9196010]  # (-0.4, 0.15, -1) normalised
+horizon = [0.55, 0.30, 0.45]
+zenith = [0.05, 0.05, 0.18]

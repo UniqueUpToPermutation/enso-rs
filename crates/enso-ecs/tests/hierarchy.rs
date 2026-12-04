@@ -269,6 +269,46 @@ fn propagate_follows_the_game_a_step_later() {
     assert_eq!(world_x(&world, child), Some(11.0));
 }
 
+/// Spawns one entity, under `parent`, at x = 3 (once).
+#[derive(Ports)]
+struct SpawnUnder {
+    parent: Option<Entity>,
+    #[output]
+    spawn: Out<enso_ecs::Spawn>,
+    #[output]
+    parents: Out<Store<Parent>>,
+    #[output]
+    transforms: Out<Store<Transform>>,
+}
+
+impl Block for SpawnUnder {
+    fn process(&mut self, io: &Io) {
+        let Some(parent) = self.parent.take() else { return };
+        let e = io.write(self.spawn).spawn();
+        io.write(self.parents).set(e, Parent::new(parent));
+        io.write(self.transforms).set(e, at(3.0));
+    }
+}
+
+#[test]
+fn something_spawned_is_placed_the_step_it_appears() {
+    let ecs = Ecs::new();
+    let root = {
+        let mut world = ecs.world_mut();
+        let root = world.spawn();
+        world.insert(root, at(1.0).with_uniform_scale(2.0));
+        root
+    };
+    let spawner =
+        SpawnUnder { parent: Some(root), spawn: Out::default(), parents: Out::default(), transforms: Out::default() };
+    let mut ws = propagating(&ecs, spawner);
+    ws.step();
+    let world = ecs.world();
+    let spawned = world.storage::<Parent>().unwrap().entities()[0];
+    assert_eq!(world_x(&world, root), Some(1.0), "placed too: it had no world transform");
+    assert_eq!(world_x(&world, spawned), Some(7.0), "not at the origin until Propagate gets to it");
+}
+
 // ---- dynamic deltas and the registry --------------------------------------------------
 
 #[test]

@@ -1,0 +1,192 @@
+# The scene: the camera and the sky, a title, a subtitle, and the twelve
+# note names in a ring. The game (src/text.rs) turns the ring and lights the notes.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+target = [0.0, 0.1, 0.0]
+[entity.Sky]
+material = "materials/sky.material.toml"
+
+[[entity]]
+name = "title"
+[entity.Transform]
+translation = [0.0, 1.0, 0.0]
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/title.material.toml"
+size = 1.6
+align = "center"
+color = [1.0, 0.85, 0.6, 1.0]
+[entity.TextString]
+text = "enso"
+
+[[entity]]
+name = "subtitle"
+[entity.Transform]
+translation = [0.0, 0.5, 0.0]
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.32
+align = "center"
+color = [0.85, 0.85, 1.0, 1.0]
+[entity.TextString]
+text = "improvise · listen · play"
+
+[[entity]]
+name = "note C"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [1, 0.4, 0.4, 1]
+[entity.TextString]
+text = "C"
+[entity.Orbit]
+index = 0
+
+[[entity]]
+name = "note C#"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [1, 0.7, 0.4, 1]
+[entity.TextString]
+text = "C#"
+[entity.Orbit]
+index = 1
+
+[[entity]]
+name = "note D"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [1, 1, 0.4, 1]
+[entity.TextString]
+text = "D"
+[entity.Orbit]
+index = 2
+
+[[entity]]
+name = "note D#"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.7, 1, 0.4, 1]
+[entity.TextString]
+text = "D#"
+[entity.Orbit]
+index = 3
+
+[[entity]]
+name = "note E"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.4, 1, 0.4, 1]
+[entity.TextString]
+text = "E"
+[entity.Orbit]
+index = 4
+
+[[entity]]
+name = "note F"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.4, 1, 0.7, 1]
+[entity.TextString]
+text = "F"
+[entity.Orbit]
+index = 5
+
+[[entity]]
+name = "note F#"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.4, 1, 1, 1]
+[entity.TextString]
+text = "F#"
+[entity.Orbit]
+index = 6
+
+[[entity]]
+name = "note G"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.4, 0.7, 1, 1]
+[entity.TextString]
+text = "G"
+[entity.Orbit]
+index = 7
+
+[[entity]]
+name = "note G#"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.4, 0.4, 1, 1]
+[entity.TextString]
+text = "G#"
+[entity.Orbit]
+index = 8
+
+[[entity]]
+name = "note A"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [0.7, 0.4, 1, 1]
+[entity.TextString]
+text = "A"
+[entity.Orbit]
+index = 9
+
+[[entity]]
+name = "note A#"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [1, 0.4, 1, 1]
+[entity.TextString]
+text = "A#"
+[entity.Orbit]
+index = 10
+
+[[entity]]
+name = "note B"
+[entity.TextDraw]
+font = "fonts/NotoSans-Regular.ttf"
+material = "materials/small.material.toml"
+size = 0.5
+align = "center"
+color = [1, 0.4, 0.7, 1]
+[entity.TextString]
+text = "B"
+[entity.Orbit]
+index = 11
+

@@ -941,3 +941,19 @@ unchanged. Also: draw components read from scene files (registered by
 `enso_visual::register`), a `SkeletonImporter` (`chain`), and
 `enso_engine::run_project`.
 
+**2026-12-03: enso-examples (scenes step 5; agent's choices).** The six
+scenes are engine projects, one test binary each (global registries),
+golden at t = 1 s from content and sim modules plus an offscreen render
+workstream stepped by hand (`enso_examples::headless`). Their images
+were compared with enso-visual's old ones (looked at, with diffs):
+moving things trail by a step (`Propagate`), all else matches; the new
+images are the goldens, for the owner to review. Textures are PNGs
+written by `scripts/textures.py`. Things a game moves carry a small
+registered component (`Orbit { index }`, or a `Name`) instead of the
+game keeping entity ids. **`World::place_new`**: a thing given a
+`Transform` without a `WorldTransform` is placed in database store the
+step it appears (it drew at the origin for a frame: the `notes`
+sparks). Not ported: `notes`' MIDI input (wants an engine module), and
+shader hot reload in the window. enso-visual's scene examples, its
+`note_key` shader and its enso-io dev-dependency are gone.
+

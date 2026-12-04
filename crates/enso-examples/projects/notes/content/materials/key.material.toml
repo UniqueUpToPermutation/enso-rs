@@ -1,0 +1,4 @@
+# Its glow colour and decay are set by the game (src/notes.rs).
+shader = "shaders/note_key.wgsl"
+[defaults]
+base_color = [0.12, 0.12, 0.16]

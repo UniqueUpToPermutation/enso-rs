@@ -1,0 +1,101 @@
+# The scene: the camera and the sky, seven tentacles in a ring, facing out.
+# The game (src/tentacles.rs) poses them and moves the camera.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+target = [0.0, 1.4, 0.0]
+[entity.Sky]
+material = "materials/sky.material.toml"
+
+[[entity]]
+name = "tentacle 0"
+[entity.Transform]
+translation = [2.200000, 0.0, 0.000000]
+rotation_degrees = [0.0, -0.000000, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [1, 0.15, 0.15, 1]
+[entity.Orbit]
+index = 0
+
+[[entity]]
+name = "tentacle 1"
+[entity.Transform]
+translation = [1.371678, 0.0, 1.720029]
+rotation_degrees = [0.0, -51.428571, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [1, 0.878571, 0.15, 1]
+[entity.Orbit]
+index = 1
+
+[[entity]]
+name = "tentacle 2"
+[entity.Transform]
+translation = [-0.489546, 0.0, 2.144841]
+rotation_degrees = [0.0, -102.857143, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [0.392857, 1, 0.15, 1]
+[entity.Orbit]
+index = 2
+
+[[entity]]
+name = "tentacle 3"
+[entity.Transform]
+translation = [-1.982132, 0.0, 0.954544]
+rotation_degrees = [0.0, -154.285714, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [0.15, 1, 0.635714, 1]
+[entity.Orbit]
+index = 3
+
+[[entity]]
+name = "tentacle 4"
+[entity.Transform]
+translation = [-1.982132, 0.0, -0.954544]
+rotation_degrees = [0.0, -205.714286, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [0.15, 0.635714, 1, 1]
+[entity.Orbit]
+index = 4
+
+[[entity]]
+name = "tentacle 5"
+[entity.Transform]
+translation = [-0.489546, 0.0, -2.144841]
+rotation_degrees = [0.0, -257.142857, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [0.392857, 0.15, 1, 1]
+[entity.Orbit]
+index = 5
+
+[[entity]]
+name = "tentacle 6"
+[entity.Transform]
+translation = [1.371678, 0.0, -1.720029]
+rotation_degrees = [0.0, -308.571429, 0.0]
+[entity.SkinnedDraw]
+mesh = "meshes/tube.mesh.toml"
+skeleton = "skeletons/chain.skeleton.toml"
+material = "materials/tentacle.material.toml"
+color = [1, 0.15, 0.878571, 1]
+[entity.Orbit]
+index = 6
+

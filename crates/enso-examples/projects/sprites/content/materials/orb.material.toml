@@ -1,0 +1,5 @@
+shader = "shaders/sprite.wgsl"
+blend = "additive"
+textures = ["textures/soft_dot.png"]
+[defaults]
+emissive = 0.5

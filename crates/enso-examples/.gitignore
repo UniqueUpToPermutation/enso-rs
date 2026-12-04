@@ -1,0 +1,2 @@
+# Each project's compiled content (`cargo run --example ...`).
+/projects/*/target

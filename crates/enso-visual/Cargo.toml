@@ -27,11 +27,9 @@ wgpu.workspace = true
 
 [dev-dependencies]
 toml.workspace = true
-# Examples only (the `notes` example plays from MIDI; the `text` example
-# builds its font atlas with enso-content). The library itself depends only
-# on enso-core's plain data.
+# Examples only (`text_pass` builds its font atlas with enso-content). The
+# library itself depends only on enso-core's plain data.
 enso-content.workspace = true
-enso-io.workspace = true
 # Golden-image tests read and write PNGs.
 image.workspace = true
 env_logger.workspace = true
@@ -40,32 +38,9 @@ winit.workspace = true
 # Every example is also built as a test (`test = true`), so `cargo test` runs
 # the golden-image check inside it. tests/examples_have_golden_tests.rs
 # fails if an example is missing from this list.
-[[example]]
-name = "static_mesh"
-test = true
-
-[[example]]
-name = "sky"
-test = true
-
-[[example]]
-name = "tentacles"
-test = true
-
-[[example]]
-name = "notes"
-test = true
-
-[[example]]
-name = "text"
-test = true
-
-[[example]]
-name = "sprites"
-test = true
-
+#
 # One per pass block, each in a render workstream with only that pass
-# (render-blocks.md step 4).
+# (render-blocks.md step 4). The scenes are engine projects in enso-examples.
 [[example]]
 name = "sky_pass"
 test = true

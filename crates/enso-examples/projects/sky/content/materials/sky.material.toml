@@ -1,0 +1,5 @@
+# The sun's direction is set by the game (src/sky.rs).
+shader = "shaders/sky.wgsl"
+[defaults]
+horizon = [0.85, 0.55, 0.45]
+zenith = [0.10, 0.20, 0.45]

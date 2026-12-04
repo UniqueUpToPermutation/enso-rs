@@ -71,6 +71,18 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   render workstream with only its pass (`Example::PASSES`). Named after
   their blocks, beside today's scenes, which move to enso-examples in
   step 5. New golden images, reviewed by the owner.
+- **Step 5 (2026-12-03): enso-examples** (§5, scenes.md step 5): the six
+  scenes as engine projects (`projects/<name>`: a scene file, materials,
+  meshes, a skeleton, textures as PNGs, fonts, shaders) with game blocks
+  in the sim; `cargo run -p enso-examples --example <name>`. Golden-tested
+  headless: the project's content and sim modules, a render workstream
+  drawing offscreen, stepped by hand on one thread at `fixed_dt` 1/60.
+  Their images match the old ones but for moving things, a step behind
+  (`Propagate`; new golden images, for the owner to review). On the way:
+  `Camera` and `Sky` became components, draw components read from scene
+  files, `SkeletonImporter`, `World::place_new`. Not ported: `notes`'
+  live MIDI input, and shader hot reload in the window. enso-visual's six
+  scene examples are gone.
 
 ## 1. The render workstream (Proposal)
 

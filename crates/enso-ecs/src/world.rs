@@ -11,6 +11,7 @@ use crate::{
     AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend, SparseSet,
     delta::Logs,
     entity::{Adopted, Entities},
+    hierarchy::{Unplaced, WorldTransform},
     scene::{MAX_SCENE_DEPTH, Unexpanded},
     storage::AnyStorage,
 };
@@ -148,8 +149,13 @@ impl World {
         let new_scene = any
             .downcast_ref::<Prefab>()
             .is_some_and(|p| self.get::<Prefab>(entity).is_none_or(|old| old.scene != p.scene));
+        // A transform on something not placed yet: placed by `place_new`.
+        let unplaced = any.is::<enso_asset::Transform>() && self.get::<WorldTransform>(entity).is_none();
         self.storage_mut::<T>().insert(entity, value);
         self.touch::<T>(entity);
+        if unplaced {
+            self.storage_mut::<Unplaced>().insert(entity, Unplaced);
+        }
         if new_scene {
             self.storage_mut::<Unexpanded>().insert(entity, Unexpanded { depth: 0 });
         }

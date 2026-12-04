@@ -1,0 +1,5 @@
+# Cut out: texels under `cutoff` alpha are discarded.
+shader = "shaders/sprite.wgsl"
+textures = ["textures/tree.png"]
+[defaults]
+cutoff = 0.5
