@@ -115,7 +115,7 @@ impl Block for TextPass {
                     param_slot: 0, // assigned in upload
                 };
                 // Every glyph of this draw gets the same Instance values.
-                b.instances.push(key, instance, |out| material.instance_layout.pack(values, out));
+                b.instances.push(key, instance, |out| material.pack_instance(values, out));
             }
         }
         b.instances.upload(context.gpu());

@@ -142,7 +142,7 @@ offset = { op = "mul", a = "normal", b = { op = "mul", a = "wave", b = "height" 
 
     let none = compiled("domain = \"mesh\"\n[output]\ncolor = [1.0, 0.0, 0.0]\n");
     assert!(none.vertex.is_none(), "nothing per vertex: the domain's default vertex stage");
-    assert!(none.wgsl.contains("fn vs_main"), "{}", none.wgsl);
+    assert!(!none.wgsl.contains("fn vs_main"), "the renderer's, not generated: {}", none.wgsl);
 }
 
 #[test]

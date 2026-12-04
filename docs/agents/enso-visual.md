@@ -230,7 +230,10 @@ window, build it with `cargo build -p enso-visual --example <name>` first.
 
 A shader's kind (`enso_asset::ShaderKind`: mesh, skinned, sky, sprite,
 text) is its TOML setting. `shader::build_shader` composes
-`GLOBALS_WGSL` + `MATERIAL_WGSL` + the kind's `PRELUDE` + the user source
+`GLOBALS_WGSL` + `MATERIAL_WGSL` + the kind's `PRELUDE` (+ its
+`DEFAULT_VERTEX`, `vertex.wgsl`: `struct VsOut` and `vs_main`, when the
+source has no `vs_main`: a material without a vertex graph, M17) + the
+user source
 (`compose_with_structs`, which appends empty `struct Material` / `struct
 Instance` placeholders when the user source doesn't declare them, since
 the preludes bind both), reflects the parameter structs, makes the
@@ -300,7 +303,10 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    if none), the sky from the first `Sky` (`skies`); `delta_time` = the scene's time minus the last drawn one's;
    globals uniform written. Per material backend: its default bytes,
    then the scene's `MaterialValues` for it, uploaded if the bytes
-   changed.
+   changed. Names go through the material's `parameters` (a graph
+   material's `tint` → its shader's `s0`; `MaterialBackend::field`), as
+   do defaults and `InstanceValues` (`pack_instance`: the material's
+   per-instance defaults, then the draw's values).
 4. **The passes** (side by side), each iterating its query (order = the
    draw component's storage order) and skipping draws without backends
    or with a material of another kind:

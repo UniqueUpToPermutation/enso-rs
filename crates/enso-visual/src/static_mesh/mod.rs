@@ -18,6 +18,11 @@ pub(crate) use pass::VERTEX_BUFFERS;
 /// and material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
+/// The default vertex stage (`vertex.wgsl`): `struct VsOut` and `vs_main`,
+/// added to a shader that has no `vs_main` of its own (a material without
+/// a vertex graph).
+pub const DEFAULT_VERTEX: &str = include_str!("vertex.wgsl");
+
 /// An object's static mesh (a component of the scene), drawn where its
 /// [`Transform`](crate::Transform) puts it. Its fields reach the shader as
 /// `InstanceIn` (see [`PRELUDE`]); its shader's `struct Instance` values

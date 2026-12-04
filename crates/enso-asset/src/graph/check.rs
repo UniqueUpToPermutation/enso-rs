@@ -82,11 +82,13 @@ pub const OUT: &str = "out";
 pub fn domain_outputs(domain: ShaderKind) -> &'static [(&'static str, &'static [Type])] {
     const COLOR: (&str, &[Type]) = ("color", &[Type::Vec3, Type::Vec4]);
     const OPACITY: (&str, &[Type]) = ("opacity", &[Type::F32]);
+    const DISCARD: (&str, &[Type]) = ("discard", &[Type::Bool]);
+    const OFFSET: (&str, &[Type]) = ("offset", &[Type::Vec3]);
     match domain {
-        ShaderKind::Mesh | ShaderKind::Skinned => {
-            &[COLOR, OPACITY, ("offset", &[Type::Vec3]), ("normal", &[Type::Vec3])]
-        }
-        ShaderKind::Sprite | ShaderKind::Text => &[COLOR, OPACITY],
+        ShaderKind::Mesh | ShaderKind::Skinned => &[COLOR, OPACITY, DISCARD, OFFSET, ("normal", &[Type::Vec3])],
+        ShaderKind::Sprite => &[COLOR, OPACITY, DISCARD],
+        // A glyph's offset is in the text's plane: x and y.
+        ShaderKind::Text => &[COLOR, OPACITY, DISCARD, OFFSET],
         ShaderKind::Sky => &[COLOR],
     }
 }

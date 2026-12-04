@@ -369,19 +369,28 @@ fn material_backend(
         *slot = known.textures[key].view.clone();
     }
 
-    // Defaults that name no field of the shader's `struct Material`, or
-    // with another type, are left out (and said so).
+    // Parameter names → the shared shader's fields (a graph material's).
+    let names: Vec<(ParamName, ParamName)> =
+        data.parameters.iter().map(|(name, field)| (ParamName::intern(name), ParamName::intern(field))).collect();
+
+    // Defaults that name no field of the shader's struct, or with another
+    // type, are left out (and said so).
+    let defaults = |layout: &ParamLayout, values: &[(String, enso_asset::ParamValue)], bytes: &mut Vec<u8>, what| {
+        for (name, value) in values {
+            let value = ParamValue::from(*value);
+            let param = crate::backend::field(&names, ParamName::intern(name));
+            match layout.kind_of(param) {
+                Some(kind) if kind == value.kind => layout.write(bytes, param, &value),
+                Some(kind) => log::warn!("render: material default `{name}` is {:?}, the shader's is {kind:?}", value.kind),
+                None => log::warn!("render: material default `{name}`: the shader's `struct {what}` has no such field"),
+            }
+        }
+    };
     let layout = shader.material_layout.clone();
     let mut default_bytes = vec![0; uniform_size(&layout)];
-    for (name, value) in &data.defaults {
-        let value = ParamValue::from(*value);
-        let param = ParamName::intern(name);
-        match layout.kind_of(param) {
-            Some(kind) if kind == value.kind => layout.write(&mut default_bytes, param, &value),
-            Some(kind) => log::warn!("render: material default `{name}` is {:?}, the shader's is {kind:?}", value.kind),
-            None => log::warn!("render: material default `{name}`: the shader's `struct Material` has no such field"),
-        }
-    }
+    defaults(&layout, &data.defaults, &mut default_bytes, "Material");
+    let mut instance_default_bytes = vec![0; shader.instance_layout.size as usize];
+    defaults(&shader.instance_layout, &data.instance_defaults, &mut instance_default_bytes, "Instance");
 
     let device = &ctx.gpu().device;
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -412,6 +421,9 @@ fn material_backend(
         layout,
         instance_layout: shader.instance_layout.clone(),
         default_bytes: Arc::new(default_bytes),
+        instance_default_bytes: Arc::new(instance_default_bytes),
+        names: Arc::new(names),
+        parameters: Arc::new(data.parameters.clone()),
         discards: shader.discards,
     })
 }

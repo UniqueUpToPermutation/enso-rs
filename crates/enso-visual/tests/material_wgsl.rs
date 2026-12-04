@@ -96,7 +96,16 @@ fn everything(domain: ShaderKind) -> String {
         ShaderKind::Text => (
             "uv",
             "world_position",
-            &["world_normal", "view_dir", "vertex_color", "screen_uv", "text_coverage", "text_distance", "glyph_index"],
+            &[
+                "world_normal",
+                "view_dir",
+                "vertex_color",
+                "screen_uv",
+                "text_coverage",
+                "text_distance",
+                "glyph_index",
+                "text_reach",
+            ],
         ),
         ShaderKind::Sky => ("screen_uv", "camera_position", &["sky_dir"]),
     };
@@ -105,6 +114,7 @@ fn everything(domain: ShaderKind) -> String {
         term(&format!("in_{input}"), format!("{{ op = \"length\", x = \"{input}\" }}"), &mut nodes);
     }
     if domain != ShaderKind::Sky {
+        term("front", "{ op = \"select\", if = \"front_facing\", then = 1.0, else = 0.0 }".into(), &mut nodes);
         term(
             "smooth_v",
             "{ op = \"interpolate\", value = { op = \"length\", x = { op = \"mul\", a = \"world_position\", b = \"rough\" } } }".into(),
@@ -153,6 +163,7 @@ color   = {{ op = "add", a = {{ op = "mul", a = "lit", b = "total" }}, b = "glow
     );
     if domain != ShaderKind::Sky {
         text.push_str("opacity = { op = \"saturate\", x = \"rough\" }\n");
+        text.push_str("discard = { op = \"lt\", a = \"rough\", b = 0.1 }\n");
     }
     if matches!(domain, ShaderKind::Mesh | ShaderKind::Skinned) {
         // Sampled per vertex (the top mip), an instance value per vertex.
@@ -161,6 +172,9 @@ color   = {{ op = "add", a = {{ op = "mul", a = "lit", b = "total" }}, b = "glow
         text.push_str(
             "offset  = { op = \"mul\", a = \"normal\", b = { op = \"mul\", a = \"pulse\", b = \"tap.x\" } }\n",
         );
+    }
+    if domain == ShaderKind::Text {
+        text.push_str("offset  = { op = \"mul\", a = [0.0, 1.0, 0.0], b = { op = \"sin\", x = \"glyph_index\" } }\n");
     }
     text
 }
@@ -198,6 +212,48 @@ fn the_smallest_materials_validate() {
             &format!("{domain}: a constant"),
             &format!("domain = \"{domain}\"\n[output]\ncolor = [1.0, 0.0, 1.0]\n"),
         );
+    }
+}
+
+/// The fields of the `struct VsOut` in `wgsl`, in order.
+fn vs_out_fields(wgsl: &str) -> Vec<String> {
+    let start = wgsl.find("struct VsOut {").expect("a VsOut");
+    let body = &wgsl[start..start + wgsl[start..].find("};").unwrap()];
+    body.lines().skip(1).map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
+}
+
+/// A material without a vertex graph draws with the renderer's default
+/// vertex stage (the owner, 2026-12-04); one with a vertex graph gets a
+/// generated `vs_main` whose `VsOut` starts with the same fields, so a
+/// fragment stage reads the same either way.
+#[test]
+fn without_a_vertex_graph_the_renderers_vertex_stage_is_used() {
+    use enso_visual::{skinned_mesh, sprite, static_mesh, text};
+    let defaults = [
+        (ShaderKind::Mesh, static_mesh::DEFAULT_VERTEX),
+        (ShaderKind::Skinned, skinned_mesh::DEFAULT_VERTEX),
+        (ShaderKind::Sprite, sprite::DEFAULT_VERTEX),
+        (ShaderKind::Text, text::DEFAULT_VERTEX),
+    ];
+    for (domain, default) in defaults {
+        let plain = validate(
+            domain,
+            &format!("{domain}: plain"),
+            &format!("domain = \"{domain}\"\n[output]\ncolor = \"vertex_color\"\n"),
+        );
+        assert!(
+            !plain.contains("vs_main") && !plain.contains("VsOut {"),
+            "{domain}: no vertex stage of its own:\n{plain}"
+        );
+        let moved = validate(
+            domain,
+            &format!("{domain}: interpolated"),
+            &format!("domain = \"{domain}\"\n[output]\ncolor = {{ op = \"interpolate\", value = \"vertex_color\" }}\n"),
+        );
+        let fixed = vs_out_fields(default);
+        let generated = vs_out_fields(&moved);
+        assert_eq!(generated[..fixed.len()], fixed[..], "{domain}: the generated VsOut starts as the default's");
+        assert_eq!(generated.len(), fixed.len() + 1, "{domain}: then the varying");
     }
 }
 

@@ -22,6 +22,11 @@ pub use pass::SpritePass;
 /// and material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
+/// The default vertex stage (`vertex.wgsl`): `struct VsOut` and `vs_main`,
+/// added to a shader that has no `vs_main` of its own (a material without
+/// a vertex graph).
+pub const DEFAULT_VERTEX: &str = include_str!("vertex.wgsl");
+
 /// How a sprite is oriented.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

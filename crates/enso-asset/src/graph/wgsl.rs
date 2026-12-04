@@ -1,8 +1,10 @@
 //! WGSL from a compiled material (docs/design/materials.md §4.7): what a
 //! hand-written shader used to be, against its domain's prelude in
 //! enso-visual (`VertexIn`, `InstanceIn`, `instance_model`, ...): its
-//! `struct Material` and `struct Instance` (the slots), and `vs_main` and
-//! `fs_main` (the sky's vertex stage is its prelude's).
+//! `struct Material` and `struct Instance` (the slots), `fs_main`, and
+//! `vs_main` with its `VsOut` if the material has a vertex graph. Without
+//! one, the renderer's default vertex stage for the domain is used (the
+//! sky's is always its prelude's).
 //!
 //! **Lights** are the renderer's: a graph that reads them uses
 //! `enso_light_count() -> u32`, `enso_light(i: u32) -> EnsoLight` and
@@ -34,7 +36,7 @@ pub fn output_stage(name: &str) -> Stage {
 
 /// Outputs in the domain's order (lowering's, so canonical).
 pub fn output_order(name: &str) -> usize {
-    ["color", "opacity", "offset", "normal"].iter().position(|n| *n == name).unwrap_or(usize::MAX)
+    ["color", "opacity", "discard", "offset", "normal"].iter().position(|n| *n == name).unwrap_or(usize::MAX)
 }
 
 /// Whether stage input `name` exists in `domain`'s `stage`.
@@ -75,6 +77,8 @@ fn stage_input(domain: ShaderKind, stage: Stage, name: &str) -> Option<String> {
         (Text, Fragment, "text_coverage") => s("text_coverage(in.uv)"),
         (Text, Fragment, "text_distance") => s("text_screen_distance(in.uv)"),
         (Text, Fragment, "glyph_index") => s("in.glyph"),
+        (Text, Fragment, "text_reach") => s("max(text_max_reach_px(in.uv), 0.0)"),
+        (_, Fragment, "front_facing") => s("front"),
         // Vertex stages.
         (Mesh | Skinned, Vertex, "uv") => s("v.uv"),
         (Mesh | Skinned, Vertex, "position") => s("v.position"),
@@ -159,9 +163,11 @@ pub fn generate(compiled: &CompiledMaterial) -> String {
         out.push_str(TANGENT_HELPERS);
     }
     let domain = compiled.domain;
-    if has_vertex_stage(domain) {
+    // Without a vertex graph, the renderer's default vertex stage for the
+    // domain (its `VsOut` and `vs_main`) is used.
+    if let (true, Some(graph)) = (has_vertex_stage(domain), &compiled.vertex) {
         out.push_str(&vs_out(compiled));
-        out.push_str(&vertex(compiled));
+        out.push_str(&vertex(compiled, graph));
     }
     out.push_str(&fragment(compiled));
     out
@@ -254,7 +260,10 @@ fn vs_out(compiled: &CompiledMaterial) -> String {
     out
 }
 
-fn vertex(compiled: &CompiledMaterial) -> String {
+/// `vs_main` with `graph`: the fixed fields (as the renderer's default
+/// vertex stage writes them, with the graph's `offset` and `normal`), then
+/// the varyings.
+fn vertex(compiled: &CompiledMaterial, graph: &StageGraph) -> String {
     let mut out = String::from("\n@vertex\n");
     let instance = !compiled.instance.is_empty();
     let (head, tail) = match compiled.domain {
@@ -284,30 +293,26 @@ fn vertex(compiled: &CompiledMaterial) -> String {
                 "fn vs_main(@builtin(vertex_index) vertex: u32, glyph: GlyphIn) -> VsOut {{\n    let corner = glyph_corner(vertex, glyph);\n    let model = instance_model(glyph);\n    let world = model * vec4<f32>(corner.position, 0.0, 1.0);\n{}",
                 if instance { "    let inst = instance_data(glyph);\n" } else { "" }
             ),
-            "    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize(model[2].xyz);\n    out.uv = corner.uv;\n    out.color = glyph.color;\n    out.param_slot = glyph.param_slot;\n    out.glyph = f32(glyph.index);\n".to_owned(),
+            // The offset moves the glyph in the text's plane, after the
+            // graph read `world` (as a mesh's reads the unmoved vertex).
+            "    let placed = model * vec4<f32>(corner.position + (OFFSET).xy, 0.0, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * placed;\n    out.world_position = placed.xyz;\n    out.world_normal = normalize(model[2].xyz);\n    out.uv = corner.uv;\n    out.color = glyph.color;\n    out.param_slot = glyph.param_slot;\n    out.glyph = f32(glyph.index);\n".to_owned(),
         ),
         ShaderKind::Sky => unreachable!("the sky's vertex stage is its prelude's"),
     };
     out.push_str(&head);
-    let mut tail = tail;
-    if let Some(graph) = &compiled.vertex {
-        let mut writer = Writer::new(compiled, Stage::Vertex, graph);
-        writer.block(&graph.block, 1);
-        let output = |name: &str, want: Type, writer: &Writer| {
-            graph.outputs.iter().find(|(n, _)| n == name).map(|(_, o)| writer.widened(o, want))
-        };
-        let normal = output("normal", Type::Vec3, &writer).unwrap_or_else(|| "v.normal".to_owned());
-        let offset = output("offset", Type::Vec3, &writer).unwrap_or_else(|| "vec3<f32>(0.0)".to_owned());
-        tail = tail.replace("NORMAL", &normal).replace("OFFSET", &offset);
-        out.push_str(&writer.out);
-        out.push_str(&tail);
-        for (k, ty) in compiled.varyings.iter().enumerate() {
-            if let Some(value) = output(&format!("varying{k}"), *ty, &writer) {
-                let _ = writeln!(out, "    out.var{k} = {value};");
-            }
+    let mut writer = Writer::new(compiled, Stage::Vertex, graph);
+    writer.block(&graph.block, 1);
+    let output = |name: &str, want: Type, writer: &Writer| {
+        graph.outputs.iter().find(|(n, _)| n == name).map(|(_, o)| writer.widened(o, want))
+    };
+    let normal = output("normal", Type::Vec3, &writer).unwrap_or_else(|| "v.normal".to_owned());
+    let offset = output("offset", Type::Vec3, &writer).unwrap_or_else(|| "vec3<f32>(0.0)".to_owned());
+    out.push_str(&writer.out);
+    out.push_str(&tail.replace("NORMAL", &normal).replace("OFFSET", &offset));
+    for (k, ty) in compiled.varyings.iter().enumerate() {
+        if let Some(value) = output(&format!("varying{k}"), *ty, &writer) {
+            let _ = writeln!(out, "    out.var{k} = {value};");
         }
-    } else {
-        out.push_str(&tail.replace("NORMAL", "v.normal").replace("OFFSET", "vec3<f32>(0.0)"));
     }
     out.push_str("    return out;\n}\n");
     without_unused_instance(out)
@@ -322,7 +327,10 @@ fn without_unused_instance(function: String) -> String {
 }
 
 fn fragment(compiled: &CompiledMaterial) -> String {
-    let input = if compiled.domain == ShaderKind::Sky { "in: SkyIn" } else { "in: VsOut" };
+    let mut input = if compiled.domain == ShaderKind::Sky { "in: SkyIn" } else { "in: VsOut" }.to_owned();
+    if uses_stage(compiled, &["front_facing"]) {
+        input.push_str(", @builtin(front_facing) front: bool");
+    }
     let mut out = format!("\n@fragment\nfn fs_main({input}) -> @location(0) vec4<f32> {{\n");
     if !compiled.instance.is_empty() {
         out.push_str("    let inst = instances[in.param_slot];\n");
@@ -344,6 +352,9 @@ fn fragment(compiled: &CompiledMaterial) -> String {
         }
         None => format!("vec4<f32>(1.0, 1.0, 1.0, {opacity})"),
     };
+    if let Some(discard) = find("discard") {
+        let _ = writeln!(out, "    if {} {{\n        discard;\n    }}", writer.operand(discard).0);
+    }
     let _ = writeln!(out, "    return {color};\n}}");
     without_unused_instance(out)
 }

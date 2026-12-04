@@ -233,6 +233,12 @@ impl Importer for MaterialImporter {
         for (name, value) in &file.defaults {
             material = material.with_param(name, param(name, value)?);
         }
+        for (field, value) in &file.instance {
+            material = material.with_instance_param(field, param(field, value)?);
+        }
+        for (name, field) in &file.parameters {
+            material = material.with_parameter(name, field);
+        }
         let data = material.data();
         Ok((material, data))
     }

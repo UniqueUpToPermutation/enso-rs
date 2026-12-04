@@ -57,8 +57,31 @@ M15. **Old-style materials** (`shader = "x.wgsl"`) keep working until
 M16. **A key collision is an error** naming both materials: two
     different canonical texts with one key isn't merged or worked
     around (2026-12-04).
+M17. **A material without a vertex graph uses the renderer's default
+    vertex stage** for its domain, written in WGSL in the renderer
+    (2026-12-04): the compiler then writes only `fs_main`. Such shaders
+    differ only in their fragment stage.
 
 ## Built so far
+
+- **Step 7 (2026-12-04, in progress): the renderer and the examples.**
+  - **Default vertex stages (M17):** each pass has a `vertex.wgsl`
+    (`DEFAULT_VERTEX`: `struct VsOut` and `vs_main`), which
+    `compose_shader` adds to a source without a `vs_main`. A material
+    with a vertex graph (`offset`, `normal`, an `interpolate`) gets a
+    generated `vs_main` whose `VsOut` starts with the same fields
+    (tested, so the two can't drift).
+  - **What the examples needed:** `front_facing` (a bool, fragment),
+    `text_reach` (text: how far past a glyph's edge its atlas knows the
+    distance), a `discard` output (a bool: the pixel is dropped; mesh,
+    skinned, sprite, text), and `offset` for text (x and y in the
+    text's plane).
+  - **Values by name:** a `Material` carries `parameters` (name → the
+    shared shader's field: `tint` → `s0`) and `instance_defaults`
+    (per-instance parameters' defaults); the `MaterialBackend` maps
+    `MaterialValues`, `InstanceValues` and defaults through them, and
+    packs each draw's `struct Instance` from the material's defaults.
+    `MaterialBackend::params()` lists them by name.
 
 - **Step 1 (2026-12-03): the graph model** (`enso_asset::graph`, see
   [enso-asset.md](../agents/enso-asset.md)): `MaterialGraph::parse` and

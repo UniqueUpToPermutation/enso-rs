@@ -74,14 +74,31 @@ pub struct Material {
     /// Draw back faces too (no culling).
     pub double_sided: bool,
     /// Values for `struct Material` fields when a frame doesn't set them,
-    /// by name. Checked against the shader by the renderer.
+    /// by name (a field's, or a parameter's). Checked against the shader by
+    /// the renderer.
     pub defaults: Vec<(String, ParamValue)>,
+    /// Values for `struct Instance` fields when a draw doesn't set them:
+    /// a graph material's per-instance parameters (`per = "instance"`).
+    pub instance_defaults: Vec<(String, ParamValue)>,
+    /// A graph material's parameter names → the shared shader's fields
+    /// (`tint` → `s0`, `sway` → `i0`, `albedo` → `texture0`): a value set by
+    /// name reaches its field (materials.md §4.8). A name not listed is a
+    /// field's own.
+    pub parameters: Vec<(String, String)>,
 }
 
 impl Material {
     /// Opaque, single-sided, no textures, no defaults.
     pub fn new(shader: Resource<Shader>) -> Self {
-        Self { shader, textures: Vec::new(), blend: BlendMode::Opaque, double_sided: false, defaults: Vec::new() }
+        Self {
+            shader,
+            textures: Vec::new(),
+            blend: BlendMode::Opaque,
+            double_sided: false,
+            defaults: Vec::new(),
+            instance_defaults: Vec::new(),
+            parameters: Vec::new(),
+        }
     }
 
     pub fn with_texture(mut self, texture: Resource<Texture>) -> Self {
@@ -109,6 +126,24 @@ impl Material {
         self
     }
 
+    /// Set a per-instance default (replacing an earlier one of the same
+    /// name).
+    pub fn with_instance_param(mut self, name: &str, value: impl Into<ParamValue>) -> Self {
+        let value = value.into();
+        match self.instance_defaults.iter_mut().find(|(n, _)| n == name) {
+            Some((_, old)) => *old = value,
+            None => self.instance_defaults.push((name.to_owned(), value)),
+        }
+        self
+    }
+
+    /// Name parameter `name` for the shader's field `field`.
+    pub fn with_parameter(mut self, name: &str, field: &str) -> Self {
+        self.parameters.retain(|(n, _)| n != name);
+        self.parameters.push((name.to_owned(), field.to_owned()));
+        self
+    }
+
     /// What the backends need: the same, by key.
     pub fn data(&self) -> MaterialData {
         MaterialData {
@@ -117,6 +152,8 @@ impl Material {
             blend: self.blend,
             double_sided: self.double_sided,
             defaults: self.defaults.clone(),
+            instance_defaults: self.instance_defaults.clone(),
+            parameters: self.parameters.clone(),
         }
     }
 
@@ -138,6 +175,8 @@ pub struct MaterialData {
     pub blend: BlendMode,
     pub double_sided: bool,
     pub defaults: Vec<(String, ParamValue)>,
+    pub instance_defaults: Vec<(String, ParamValue)>,
+    pub parameters: Vec<(String, String)>,
 }
 
 impl Asset for Material {

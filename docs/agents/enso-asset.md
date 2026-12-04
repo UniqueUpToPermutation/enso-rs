@@ -130,8 +130,10 @@ depend on this crate and find each other by its tags.
   `data`, `insert`), `SkeletonData { inverse_bind }`.
 - `material.rs`: `BlendMode` (moved from enso-visual), `ParamValue`
   (`F32`/`Vec2`/`Vec3`/`Vec4`, `From` each), `Material { shader, textures,
-  blend, double_sided, defaults }` (`new`, `with_texture`, `with_blend`,
-  `with_double_sided`, `with_param` (replaces by name), `data`,
+  blend, double_sided, defaults, instance_defaults, parameters }` (`new`,
+  `with_texture`, `with_blend`,
+  `with_double_sided`, `with_param` (replaces by name), `with_instance_param`,
+  `with_parameter(name, field)` (a graph material's name → slot), `data`,
   `insert`); data `MaterialData` (the shader and textures by key, the
   rest as is).
 - `transform.rs`: `Transform` (moved from enso-visual; `Component` is
@@ -180,7 +182,8 @@ depend on this crate and find each other by its tags.
   `instance` (`i<n>`) and `parameters` (name → slot). Without `domain`
   the old file: checked (fields, paths, defaults: a number or 2–4
   numbers → `ParamValue`) and kept as TOML (M15, until step 7); `load`
-  loads the shader and textures through the context.
+  loads the shader and textures through the context, and gives the
+  `Material` its `parameters` (name → field) and `instance_defaults`.
   `BlendMode` reads as `"opaque" | "alpha" | "additive"`.
   - `skeleton.rs`: `SkeletonImporter` (`skeleton.toml` → `skeleton`,
   config `skeletons.toml`): `primitive = "chain"`, `joints`, `length`

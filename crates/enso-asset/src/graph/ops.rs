@@ -141,6 +141,13 @@ pub static OPS: &[Op] = &[
         "text: the distance to the glyph's edge, in screen pixels (inside > 0)",
     ),
     op("glyph_index", &[], Rule::Stage(Type::F32), "text: which character of the string, from 0"),
+    op(
+        "text_reach",
+        &[],
+        Rule::Stage(Type::F32),
+        "text: how far past the glyph's edge its atlas knows the distance, in screen pixels (≥ 0)",
+    ),
+    op("front_facing", &[], Rule::Stage(Type::Bool), "whether the front of the surface is seen (fragment only)"),
 ];
 
 /// The built-in op named `name`.

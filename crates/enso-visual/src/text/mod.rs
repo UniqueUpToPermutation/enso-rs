@@ -33,6 +33,11 @@ pub use pass::TextPass;
 /// material declarations).
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
+/// The default vertex stage (`vertex.wgsl`): `struct VsOut` and `vs_main`,
+/// added to a shader that has no `vs_main` of its own (a material without
+/// a vertex graph).
+pub const DEFAULT_VERTEX: &str = include_str!("vertex.wgsl");
+
 /// Horizontal alignment of each line around the text's origin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

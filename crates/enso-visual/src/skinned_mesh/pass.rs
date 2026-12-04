@@ -184,7 +184,7 @@ impl Block for SkinnedPass {
                 joint_offset,
                 param_slot: 0, // assigned in upload
             };
-            b.instances.push(key, instance, |out| material.instance_layout.pack(values, out));
+            b.instances.push(key, instance, |out| material.pack_instance(values, out));
         }
         b.instances.upload(context.gpu());
         b.joints.upload(context.gpu(), &b.joint_matrices);

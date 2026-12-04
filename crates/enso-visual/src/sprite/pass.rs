@@ -107,7 +107,7 @@ impl Block for SpritePass {
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: () };
             let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()));
-            instances.push(key, instance, |out| material.instance_layout.pack(values, out));
+            instances.push(key, instance, |out| material.pack_instance(values, out));
         }
         instances.upload(context.gpu());
         if instances.batches().is_empty() {

@@ -216,7 +216,9 @@ impl ParamLayout {
     }
 
     /// Append one block to `out`: zeros, then `values` by name (unknown
-    /// names and mismatched kinds are skipped).
+    /// names and mismatched kinds are skipped). Draws pack through their
+    /// material (`MaterialBackend::pack_instance`), which maps names first.
+    #[cfg(test)]
     pub(crate) fn pack(&self, values: &[(ParamName, ParamValue)], out: &mut Vec<u8>) {
         let start = out.len();
         out.resize(start + self.size as usize, 0);

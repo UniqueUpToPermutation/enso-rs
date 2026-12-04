@@ -97,6 +97,14 @@ pub struct MaterialBackend {
     pub(crate) instance_layout: Arc<ParamLayout>,
     /// Its `struct Material` with only the defaults set.
     pub(crate) default_bytes: Arc<Vec<u8>>,
+    /// Its `struct Instance` with only the material's per-instance
+    /// defaults set.
+    pub(crate) instance_default_bytes: Arc<Vec<u8>>,
+    /// Parameter name → the shader's field (a graph material's `tint` →
+    /// `s0`): a value set by name goes to its field.
+    pub(crate) names: Arc<Vec<(ParamName, ParamName)>>,
+    /// The same as written (`tint`, `s0`), for [`params`](Self::params).
+    pub(crate) parameters: Arc<Vec<(String, String)>>,
     /// Its shader may `discard` (the sky then can't skip the clear).
     pub(crate) discards: bool,
 }
@@ -107,13 +115,55 @@ impl MaterialBackend {
         self.blend != BlendMode::Opaque
     }
 
+    /// The shader's field a value named `name` goes to: a parameter's, or
+    /// the field of that name.
+    pub(crate) fn field(&self, name: ParamName) -> ParamName {
+        field(&self.names, name)
+    }
+
     /// This frame's `struct Material` bytes: the defaults, overwritten by
     /// `values` (unknown names and other types are skipped).
     pub(crate) fn pack<'a>(&self, values: impl Iterator<Item = (ParamName, &'a ParamValue)>, out: &mut Vec<u8>) {
         out.clone_from(&self.default_bytes);
         for (name, value) in values {
-            self.layout.write(out, name, value);
+            self.layout.write(out, self.field(name), value);
         }
+    }
+
+    /// Append one draw's `struct Instance` block to `out`: the material's
+    /// per-instance defaults, overwritten by `values` (by name, as
+    /// [`pack`](Self::pack)).
+    pub(crate) fn pack_instance(&self, values: &[(ParamName, ParamValue)], out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&self.instance_default_bytes);
+        let block = &mut out[start..];
+        for (name, value) in values {
+            self.instance_layout.write(block, self.field(*name), value);
+        }
+    }
+}
+
+/// The field `name` goes to in `names` (parameter → field), or `name`.
+pub(crate) fn field(names: &[(ParamName, ParamName)], name: ParamName) -> ParamName {
+    names.iter().find(|(n, _)| *n == name).map_or(name, |(_, f)| *f)
+}
+
+impl MaterialBackend {
+    /// Its parameters by name: a graph material's names (for its slots),
+    /// then the fields no name stands for. What
+    /// [`MaterialValues::set`](crate::MaterialValues::set) and
+    /// [`InstanceValues::set`](crate::InstanceValues::set) can set.
+    pub fn params(&self) -> Vec<ParamInfo> {
+        let mut out = Vec::new();
+        for layout in [&self.layout, &self.instance_layout] {
+            for info in layout.infos() {
+                match self.parameters.iter().find(|(_, field)| *field == info.name) {
+                    Some((name, _)) => out.push(ParamInfo { name: name.clone(), kind: info.kind }),
+                    None => out.push(info.clone()),
+                }
+            }
+        }
+        out
     }
 }
 

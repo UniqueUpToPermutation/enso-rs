@@ -107,7 +107,7 @@ impl Block for MeshPass {
                 color: draw.color.to_array(),
                 param_slot: 0, // assigned in upload
             };
-            instances.push(key, instance, |out| material.instance_layout.pack(values, out));
+            instances.push(key, instance, |out| material.pack_instance(values, out));
         }
         instances.upload(context.gpu());
         if instances.batches().is_empty() {

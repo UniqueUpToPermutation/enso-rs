@@ -7,7 +7,8 @@
 //!   GLOBALS_WGSL           (shared by every kind: group 0)
 //! + MATERIAL_WGSL          (the material: group 1)
 //! + <the kind's prelude>   (its pass's contract: vertex inputs, helpers)
-//! + <user source>          (your vs_main / fs_main)
+//! + <its default vertex>   (`VsOut`, `vs_main`: if the source has no vs_main)
+//! + <user source>          (vs_main / fs_main, generated from a material)
 //! ```
 //!
 //! Compilation errors are *returned*, not panicked on: GpuUploader logs them
@@ -131,17 +132,22 @@ pub(crate) fn instance_group(kind: ShaderKind) -> Option<u32> {
 /// The whole module a shader of `kind` with WGSL `source` compiles as: the
 /// globals, the material contract, the kind's prelude, the source, and
 /// placeholders for the `Material` / `Instance` structs it doesn't declare.
+/// A source without a `vs_main` (a material without a vertex graph) gets
+/// the kind's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut` and
+/// `vs_main`); the sky's vertex stage is always its prelude's.
 pub fn compose_shader(kind: ShaderKind, source: &str) -> String {
     match kind {
         ShaderKind::Sky => compose_with_structs(&[MATERIAL_WGSL, sky::PRELUDE], source, &["Material"]),
         _ => {
-            let prelude = match kind {
-                ShaderKind::Mesh => static_mesh::PRELUDE,
-                ShaderKind::Skinned => skinned_mesh::PRELUDE,
-                ShaderKind::Sprite => sprite::PRELUDE,
-                _ => text::PRELUDE,
+            let (prelude, vertex) = match kind {
+                ShaderKind::Mesh => (static_mesh::PRELUDE, static_mesh::DEFAULT_VERTEX),
+                ShaderKind::Skinned => (skinned_mesh::PRELUDE, skinned_mesh::DEFAULT_VERTEX),
+                ShaderKind::Sprite => (sprite::PRELUDE, sprite::DEFAULT_VERTEX),
+                _ => (text::PRELUDE, text::DEFAULT_VERTEX),
             };
-            compose_with_structs(&[MATERIAL_WGSL, prelude], source, &["Material", "Instance"])
+            let parts: &[&str] =
+                if mentions(source, "vs_main") { &[MATERIAL_WGSL, prelude] } else { &[MATERIAL_WGSL, prelude, vertex] };
+            compose_with_structs(parts, source, &["Material", "Instance"])
         }
     }
 }
