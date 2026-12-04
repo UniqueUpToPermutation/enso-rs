@@ -4,7 +4,7 @@
 //! docs/agents/enso-visual.md.)
 
 use enso_block::{Block, Engine, Inbox, Io, Out, Ports, Workstream};
-use enso_ecs::{Ecs, World};
+use enso_ecs::{Ecs, World, WorldTransform};
 use enso_engine::{
     Configure, EngineConfig, Module, ModuleConfig, ModuleError, Project, Registry, Runtime, Settings,
     window::{WINDOW, WindowPort},
@@ -180,7 +180,7 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
 
     // Two deltas before the next frame: both apply, in order (none may be
     // skipped: each holds changes the other doesn't).
-    sim_world.insert(a, Transform::from_translation(Vec3::X));
+    sim_world.insert(a, WorldTransform(Transform::from_translation(Vec3::X).to_matrix()));
     sim_world.get_mut::<RenderSceneGlobals>(root).unwrap().time = 1.0;
     let moved = collect(&mut sim_world);
     sim_world.despawn(b);
@@ -192,7 +192,7 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     engine.step_all(); // render steps first, so the sim collects what came back in the same step
     {
         let world = scene.world();
-        assert_eq!(world.get::<Transform>(a).unwrap().translation, Vec3::X, "the sim's id");
+        assert_eq!(world.get::<WorldTransform>(a).unwrap().matrix().w_axis.truncate(), Vec3::X, "the sim's id");
         assert!(!world.contains(b));
     }
     assert_eq!(render_globals(&engine).time, 2.0);

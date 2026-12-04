@@ -1,12 +1,13 @@
 //! [`SpritePass`]: the sprite pass block.
 
 use enso_asset::{AssetKey, ShaderKind};
+use glam::Mat4;
 use enso_block::{Block, In, Io, Out, Ports};
 use enso_ecs::Assets;
 
 use super::SpriteDraw;
 use crate::{
-    MaterialBackend, SpriteQuery, Transform,
+    MaterialBackend, SpriteQuery,
     frame::{FRAME, FrameInfo, Pass, SPRITE_PASS},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
@@ -34,9 +35,9 @@ impl InstanceData for SpriteRaw {
 }
 
 impl SpriteRaw {
-    fn new(d: &SpriteDraw, transform: &Transform) -> Self {
+    fn new(d: &SpriteDraw, model: Mat4) -> Self {
         Self {
-            model: transform.to_matrix().to_cols_array_2d(),
+            model: model.to_cols_array_2d(),
             color: d.color.to_array(),
             uv_rect: d.uv_rect,
             size_anchor: [d.size.x, d.size.y, d.anchor.x, d.anchor.y],
@@ -105,7 +106,7 @@ impl Block for SpritePass {
             };
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: () };
-            let instance = SpriteRaw::new(draw, transform.unwrap_or(&Transform::IDENTITY));
+            let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()));
             instances.push(key, instance, |out| material.instance_layout.pack(values, out));
         }
         instances.upload(context.gpu());

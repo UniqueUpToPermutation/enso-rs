@@ -1,10 +1,15 @@
 //! The `sim` engine module: adds the [`workstream`](crate::workstream) on
 //! its own thread.
 
-use enso_engine::{Configure, Module, ModuleError, Schedule};
+use std::rc::Rc;
+
+use enso_block::Block;
+use enso_ecs::Scene;
+use enso_engine::{Configure, Context, Module, ModuleError, Schedule};
+use enso_visual::enso_asset::{ContentPort, import::check_path, registry};
 use serde::Deserialize;
 
-use crate::WORKSTREAM;
+use crate::{GameBlock, SimParallel, WORKSTREAM};
 
 /// `[modules.sim]`.
 #[derive(Debug, Clone, Deserialize)]
@@ -20,13 +25,22 @@ pub struct SimSettings {
     /// The longest step, in seconds: a stall (a debugger, a slow frame)
     /// doesn't become one huge step.
     pub max_dt: f32,
+    /// Every step after the first is this long, in seconds, however long
+    /// it really took (`None`: as long as it took, up to `max_dt`). For
+    /// tests and recordings: the same steps give the same scene.
+    pub fixed_dt: Option<f32>,
     /// Linear RGB, behind everything (the scene's starting clear colour).
     pub clear_color: [f32; 3],
+    /// The scene to start with, a path in the content folder
+    /// (`scenes/main.scene.toml`): loaded at startup (through content,
+    /// which must come before the sim in `engine.modules`) and
+    /// instantiated once it's here. The scene's time starts then.
+    pub scene: Option<String>,
 }
 
 impl Default for SimSettings {
     fn default() -> Self {
-        Self { deltas: 2, max_dt: 0.1, clear_color: [0.0; 3] }
+        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None }
     }
 }
 
@@ -42,25 +56,79 @@ impl SimSettings {
         if !(self.max_dt.is_finite() && self.max_dt > 0.0) {
             return Err(format!("max_dt must be a positive number of seconds, not {}", self.max_dt));
         }
+        if let Some(fixed) = self.fixed_dt
+            && !(fixed.is_finite() && fixed > 0.0)
+        {
+            return Err(format!("fixed_dt must be a positive number of seconds, not {fixed}"));
+        }
+        if let Some(scene) = &self.scene {
+            check_path(scene).map_err(|err| format!("scene: {err}"))?;
+        }
         Ok(())
+    }
+}
+
+/// What makes a game's blocks: called in the sim's `configure` (so it
+/// can reach the engine: content's ports, say).
+pub type GameFn = Rc<dyn Fn(&mut Game<'_>) -> Result<(), ModuleError>>;
+
+/// What a game's [`GameFn`] gets: the module's context, and where its
+/// blocks go (the sim's Parallel phase, [`SimParallel`]).
+pub struct Game<'a> {
+    cx: &'a Context<'a>,
+    blocks: Vec<GameBlock>,
+}
+
+impl<'a> Game<'a> {
+    /// The sim module's context: the project, the engine.
+    pub fn context(&self) -> &Context<'a> {
+        self.cx
+    }
+
+    /// Add `block` to the sim's Parallel phase, labelled `label`.
+    pub fn add<B: Block>(&mut self, label: &str, block: B) -> &mut Self {
+        self.blocks.push(GameBlock::new(label, block));
+        self
     }
 }
 
 /// The `sim` module: see the [crate docs](crate).
 pub struct SimModule {
     settings: SimSettings,
+    game: Option<GameFn>,
 }
 
 impl SimModule {
     pub fn new(settings: SimSettings) -> Result<Self, ModuleError> {
         settings.check()?;
-        Ok(Self { settings })
+        Ok(Self { settings, game: None })
+    }
+
+    /// With the game's blocks, made by `game` when the module is configured.
+    pub fn with_game(mut self, game: GameFn) -> Self {
+        self.game = Some(game);
+        self
     }
 }
 
 impl Module for SimModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let id = cx.add_workstream(WORKSTREAM, crate::workstream(&self.settings)?, Schedule::Thread)?;
+        let scene = match &self.settings.scene {
+            None => None,
+            Some(path) => {
+                let port = ContentPort::<Scene>::from_engine(&cx.engine()).map_err(|err| -> ModuleError {
+                    format!("scene {path:?}: nothing loads scenes ({err}); add content before the sim").into()
+                })?;
+                Some(registry().load(&port, path))
+            }
+        };
+        let mut game = Game { cx, blocks: Vec::new() };
+        if let Some(make) = &self.game {
+            make(&mut game)?;
+        }
+        let parallel = SimParallel::default().with_scene(scene).with_game(game.blocks);
+        let workstream = crate::workstream_with_parallel(&self.settings, &enso_ecs::Ecs::new(), parallel)?;
+        let id = cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread)?;
         cx.engine().set_icon(id, "globe")?;
         Ok(())
     }

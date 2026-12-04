@@ -7,7 +7,7 @@ use glam::Mat4;
 
 use super::SkinnedVertex;
 use crate::{
-    Gpu, MaterialBackend, MeshBackend, SkeletonBackend, SkinnedQuery, Transform,
+    Gpu, MaterialBackend, MeshBackend, SkeletonBackend, SkinnedQuery,
     frame::{FRAME, FrameInfo, Pass, SKINNED_PASS},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
@@ -178,7 +178,7 @@ impl Block for SkinnedPass {
             let key =
                 BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: mesh_key };
             let instance = InstanceRaw {
-                model: transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d(),
+                model: transform.map_or(Mat4::IDENTITY, |w| w.matrix()).to_cols_array_2d(),
                 color: draw.color.to_array(),
                 joint_offset,
                 param_slot: 0, // assigned in upload

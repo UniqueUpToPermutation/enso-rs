@@ -1,7 +1,9 @@
 //! The scene as the renderer reads it: components in an ECS, and the
 //! queries it's drawn from.
 //!
-//! A scene is any ECS world holding these components: [`Transform`],
+//! A scene is any ECS world holding these components: [`WorldTransform`]
+//! (where a thing is; the sim computes it from the `Transform`s of the
+//! hierarchy),
 //! [`MeshDraw`], [`SkinnedDraw`] + [`Pose`], [`SpriteDraw`], [`TextDraw`] +
 //! [`TextString`], [`InstanceValues`]; and, on one entity, what belongs to
 //! the whole scene: [`RenderSceneGlobals`] (time, camera, clear colour, sky) and
@@ -18,7 +20,7 @@
 use std::collections::HashMap;
 
 use enso_asset::{AssetKey, Material, Resource};
-use enso_ecs::{Component, DatabaseDelta, Query};
+use enso_ecs::{Component, DatabaseDelta, Query, WorldTransform};
 use glam::Vec4;
 
 use crate::{
@@ -197,7 +199,7 @@ impl Component for MaterialValues {}
 /// Every component the renderer reads: what a sim watches and sends
 /// ([`RenderDelta`]). Applied in this order, despawns last.
 pub type RenderSet = (
-    Transform,
+    WorldTransform,
     MeshDraw,
     SkinnedDraw,
     Pose,
@@ -219,10 +221,10 @@ pub type RenderDelta = DatabaseDelta<RenderSet>;
 /// The scene-wide values (one match: the entity with them).
 pub type GlobalsQuery = Query<(RenderSceneGlobals, Option<MaterialValues>)>;
 /// Static meshes.
-pub type MeshQuery = Query<(MeshDraw, Option<Transform>, Option<InstanceValues>)>;
+pub type MeshQuery = Query<(MeshDraw, Option<WorldTransform>, Option<InstanceValues>)>;
 /// Skinned meshes.
-pub type SkinnedQuery = Query<(SkinnedDraw, Option<Transform>, Option<Pose>, Option<InstanceValues>)>;
+pub type SkinnedQuery = Query<(SkinnedDraw, Option<WorldTransform>, Option<Pose>, Option<InstanceValues>)>;
 /// Sprites.
-pub type SpriteQuery = Query<(SpriteDraw, Option<Transform>, Option<InstanceValues>)>;
+pub type SpriteQuery = Query<(SpriteDraw, Option<WorldTransform>, Option<InstanceValues>)>;
 /// Texts (those that have a string).
-pub type TextQuery = Query<(TextDraw, TextString, Option<Transform>, Option<InstanceValues>)>;
+pub type TextQuery = Query<(TextDraw, TextString, Option<WorldTransform>, Option<InstanceValues>)>;

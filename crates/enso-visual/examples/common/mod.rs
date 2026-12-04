@@ -29,9 +29,9 @@ use std::{
 };
 
 use enso_block::{Engine, MailSender, Workstream};
-use enso_ecs::{Component, Ecs, Entity, World};
+use enso_ecs::{Component, Ecs, Entity, World, WorldTransform};
 use enso_visual::{
-    MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Target,
+    MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Target, Transform,
     enso_asset::{
         Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, ShaderData,
         Skeleton, Texture, TextureData, TextureFormat,
@@ -342,6 +342,7 @@ impl<E: Example> Simulation<E> {
         let mut sim = Sim { world: &mut world, scene: self.scene };
         self.example.simulate(time, &mut sim);
         sim.globals().time = time;
+        world_transforms(&mut world);
         let mut delta = RenderDelta::default();
         world.collect(&mut delta);
         self.frames.send(delta);
@@ -352,6 +353,21 @@ impl<E: Example> Simulation<E> {
     /// workstream (every delta mailed since the last one is applied).
     fn draw(&mut self) {
         self.engine.step_all();
+    }
+}
+
+/// What a sim's `Propagate` does, for scenes without a hierarchy (every
+/// example's): each `Transform` as a `WorldTransform`, written only when it
+/// changed, so deltas carry only what moved.
+fn world_transforms(world: &mut World) {
+    let Some(transforms) = world.storage::<Transform>() else { return };
+    let moved: Vec<_> = transforms
+        .iter()
+        .map(|(e, t)| (e, t.to_matrix()))
+        .filter(|&(e, m)| world.get::<WorldTransform>(e).map(|w| w.matrix()) != Some(m))
+        .collect();
+    for (entity, matrix) in moved {
+        world.insert(entity, WorldTransform(matrix));
     }
 }
 

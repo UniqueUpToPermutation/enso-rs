@@ -1,12 +1,13 @@
 //! [`MeshPass`]: the static mesh pass block.
 
 use enso_asset::{AssetKey, ShaderKind};
+use glam::Mat4;
 use enso_block::{Block, In, Io, Out, Ports};
 use enso_ecs::Assets;
 
 use super::Vertex;
 use crate::{
-    MaterialBackend, MeshBackend, MeshQuery, Transform,
+    MaterialBackend, MeshBackend, MeshQuery,
     frame::{FRAME, FrameInfo, MESH_PASS, Pass},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
@@ -98,7 +99,7 @@ impl Block for MeshPass {
             let key =
                 BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: mesh_key };
             let instance = InstanceRaw {
-                model: transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d(),
+                model: transform.map_or(Mat4::IDENTITY, |w| w.matrix()).to_cols_array_2d(),
                 color: draw.color.to_array(),
                 param_slot: 0, // assigned in upload
             };

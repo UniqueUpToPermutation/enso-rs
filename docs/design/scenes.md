@@ -155,11 +155,25 @@ earlier one (its despawn is still on its way from another sender), and
 ignores an earlier one. The allocator takes a lock to spawn: never spawn
 on the audio thread.
 
-## 5. The default scene (S7, Proposal)
+## 5. The default scene (S7, Built)
 
 `[modules.sim] scene = "scenes/main.scene.toml"`: the sim loads it at
-startup and instantiates it once loaded. Its time starts then (so a
-scene's first frame never shows half its assets).
+startup (through content, which must come first in `engine.modules`)
+and instantiates it once loaded (`DefaultScene`, in `SimParallel`). Its
+time starts then: `SIM_STEP` (what game blocks request) and the scene's
+`RenderSceneGlobals::time` stay 0 until that step and count from it;
+`SIM_CLOCK` is the sim's own, from its first step. So a scene's first
+frame never shows half its entities; its assets (meshes, materials) may
+still be arriving, and draw as they come (see §9).
+
+`fixed_dt = 0.02` makes every step after the first that long, whatever
+the wall clock says: the same steps give the same scene (golden tests).
+
+Game blocks (S8, Built): `enso_sim::register_with_game(&mut registry,
+|game| { game.add("spin", Spin::default()); Ok(()) })`. The fn runs at
+the sim's configure (`game.context()` reaches the engine, for content's
+ports); the blocks become children of `SimParallel`, linked by tag
+(`SIM_STEP`), their unlinked queries and stores reaching the world.
 
 ## 6. Asset files (S9, Proposal)
 
@@ -211,14 +225,22 @@ scene's first frame never shows half its assets).
 3. **Scenes** (done): `Scene` asset + `SceneImporter`; content serves
    them; the sim's `SceneBridge` (backends, in `SimParallel`) and
    `Out<Instantiate>` (database store); `Prefab`.
-4. **The sim**: game blocks (S8), `scene = ...` (S7), `fixed_dt`; the
-   renderer draws `WorldTransform` (S11).
+4. **The sim** (done): game blocks (S8, `register_with_game`),
+   `scene = ...` (S7, `DefaultScene`; `SIM_STEP` is the scene's time,
+   `SIM_CLOCK` the sim's), `fixed_dt`, `Propagate` in `SimParallel`; the
+   renderer draws `WorldTransform` (S11; `RenderSet` holds it, not
+   `Transform`).
 5. **enso-examples** (render-blocks.md step 5): the six scenes as
    projects (scene, materials, meshes, textures, a module of game
    blocks); golden-tested by stepping the runtime by hand (content, sim,
    render, on one thread) into an offscreen target.
 
 ## 9. Open
+
+- The default scene starts (its time, its entities) when its own data
+  is here, not its assets': a mesh still loading draws a few frames
+  later. Waiting for every asset a scene holds would need the registry
+  to say which a resource holds (`DynamicDelta` is type-erased).
 
 - An instance of a scene that hasn't loaded yet: wait (staged until it
   loads), the agent's default.

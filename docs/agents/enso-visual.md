@@ -287,8 +287,10 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    or with a material of another kind:
    - **sky**: the scene's sky material, if of kind sky: 3 vertices;
      `covers_target` unless its shader mentions `discard`.
-   - **mesh / sprite / text**: model matrix from the `Transform`
-     (identity if none); `InstanceValues` packed into the shader's
+   - **mesh / sprite / text**: model matrix from the entity's
+     `enso_ecs::WorldTransform` (identity if none; the sim's `Propagate`
+     makes it from `Transform` and the hierarchy, and `RenderSet` sends
+     it, not `Transform`; examples/common syncs it by hand); `InstanceValues` packed into the shader's
      `struct Instance` (by name); pushed into `InstanceBatches`, whose
      `upload` sorts by `(blended, shader, material, mesh)`, assigns
      `param_slot`s per shader segment, uploads. Text lays each string out
@@ -367,7 +369,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 ## Sprites and billboards
 
-- `SpriteDraw` (placed by its object's `Transform`): `size` (world units, times the transform's
+- `SpriteDraw` (placed by its object's `WorldTransform`): `size` (world units, times the transform's
   scale), `anchor` (0..1 pivot; (0.5, 0) for things standing on the
   ground), `spin` (in-plane radians), `uv_rect` (sprite-sheet frame), colour,
   `billboard`.

@@ -14,7 +14,7 @@
 //!                           ─▶ Compose (one render pass, present)
 //! ```
 //!
-//! * **The scene is ECS components** ([`Transform`],
+//! * **The scene is ECS components** ([`WorldTransform`](enso_ecs::WorldTransform),
 //!   [`static_mesh::MeshDraw`], ..., [`RenderSceneGlobals`]): plain data
 //!   naming its assets by [`Resource`](enso_asset::Resource), no GPU
 //!   handles. The sim keeps them in its ECS; **each frame** it sends what

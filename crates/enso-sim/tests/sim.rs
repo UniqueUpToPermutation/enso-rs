@@ -54,7 +54,7 @@ impl Running {
 }
 
 fn settings(deltas: usize) -> SimSettings {
-    SimSettings { deltas, max_dt: 0.1, clear_color: [0.25, 0.5, 0.75] }
+    SimSettings { deltas, clear_color: [0.25, 0.5, 0.75], ..SimSettings::default() }
 }
 
 /// The scene's time in `delta` (`None`: it didn't change).

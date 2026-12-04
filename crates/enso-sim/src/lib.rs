@@ -8,11 +8,12 @@
 //!  sim thread                                             render thread
 //!  Begin  SimBegin: the first n steps go at once; after
 //!         that, park until a delta comes back ◀──── DRAWN ──── Begin: AwaitDeltas
-//!         measure dt ── SIM_STEP                                   (joins every delta,
+//!         measure dt ── SIM_CLOCK                                  (joins every delta,
 //!         the emptied delta (None: none yet) ── EMPTY_RENDER_DELTA keeps the newest,
 //!  Parallel   database load: the queries                                     returns the one before)
-//!         SimParallel: SimWork, the clock (the scene's time),      Parallel: database load applies them
-//!         and SceneBridge, the scenes content loaded
+//!         SimParallel: SimWork, the clock (SIM_STEP, the scene's   Parallel: database load applies them
+//!         time), SceneBridge (the scenes content loaded),
+//!         DefaultScene, Propagate, the game's blocks
 //!         Database store: the step's writes; what changed in                   ▲
 //!         the scene (RenderSet), as a RenderDelta                         │
 //!  End    Publish: take it (giving database store the emptied                  │
@@ -34,21 +35,30 @@
 //! - **No renderer** (no `render` module): nothing comes back, so after n
 //!   steps the sim parks until the engine shuts down (the build warns that
 //!   nothing receives `FRAME_DELTA`).
-//! - **Nothing moves yet:** the only Parallel block is the clock, so each
-//!   delta after the first carries the time.
+//! - **The game's blocks** ([`register_with_game`]) join the Parallel
+//!   phase and move things by writing components; [`Propagate`](enso_ecs::Propagate)
+//!   turns `Transform`s into the `WorldTransform`s the renderer draws by,
+//!   a step later.
+//! - **The default scene** (`scene`) is instantiated once loaded; the
+//!   scene's time ([`SIM_STEP`]) starts then.
 //!
 //! ```toml
 //! [modules.sim]
 //! deltas = 2                       # deltas in circulation: the sim runs up to deltas − 1 steps ahead
 //! max_dt = 0.1                     # longest step, in seconds (a stall doesn't become one huge step)
+//! fixed_dt = 0.02                  # optional: every step this long, whatever the clock says
+//! scene = "scenes/main.scene.toml" # optional: the scene to start with (content must come first)
 //! clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 //! ```
 
 mod blocks;
 mod module;
 
-pub use blocks::{Publish, SimBegin, SimParallel, SimRoot, SimWork, workstream, workstream_with};
-pub use module::{SimModule, SimSettings};
+pub use blocks::{
+    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SimWork, workstream, workstream_with,
+    workstream_with_parallel,
+};
+pub use module::{Game, GameFn, SimModule, SimSettings};
 
 use enso_block::Tag;
 use enso_visual::RenderDelta;
@@ -56,21 +66,33 @@ use enso_visual::RenderDelta;
 /// The label of the workstream the `sim` module adds.
 pub const WORKSTREAM: &str = "sim";
 
-/// One step of the sim: what [`SimBegin`] provides.
+/// One step of the sim: what [`SimBegin`] provides ([`SIM_CLOCK`]), and
+/// the scene's step [`SimWork`] makes of it ([`SIM_STEP`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, enso_block::Describe)]
 pub struct SimStep {
     /// 0, 1, 2, ...
     pub index: u64,
     /// Seconds since the previous step began (0 for the first step),
-    /// measured after waiting for a delta and clamped to `max_dt`.
+    /// measured after waiting for a delta and clamped to `max_dt` (or
+    /// `fixed_dt`).
     pub dt: f32,
-    /// Simulation time: the sum of every step's `dt`, in seconds.
+    /// The sum of every step's `dt`, in seconds.
     pub time: f64,
 }
 
-/// The tag of the current [`SimStep`], provided by the sim's Begin phase.
-/// Request it with `#[input(requests = SIM_STEP)] step: In<SimStep>`.
+/// The scene's step: what game blocks request, with
+/// `#[input(requests = SIM_STEP)] step: In<SimStep>`. Provided by
+/// [`SimWork`]: `time` is the scene's time ([`RenderSceneGlobals::time`](enso_visual::RenderSceneGlobals)),
+/// 0 (and `dt` 0) until the scene has started ([`SCENE_STARTED`]).
 pub const SIM_STEP: Tag<SimStep> = Tag::named("enso_sim::step");
+
+/// The sim's step as [`SimBegin`] timed it, from the first step on: what
+/// [`SimWork`] makes [`SIM_STEP`] of.
+pub const SIM_CLOCK: Tag<SimStep> = Tag::named("enso_sim::clock");
+
+/// Whether the scene has started: the default scene is instantiated (or
+/// there is none). Provided by [`DefaultScene`].
+pub const SCENE_STARTED: Tag<bool> = Tag::named("enso_sim::scene_started");
 
 /// An emptied delta, back from the renderer, from the Begin phase to the
 /// End phase, which hands it to database store to fill next (`None`: one of the
@@ -80,4 +102,21 @@ pub const EMPTY_RENDER_DELTA: Tag<Option<RenderDelta>> = Tag::named("enso_sim::e
 /// Make the `sim` module available to `config/engine.toml`.
 pub fn register(registry: &mut enso_engine::Registry) {
     registry.add("sim", |settings| Ok(Box::new(SimModule::new(settings.parse()?)?)));
+}
+
+/// Make the `sim` module available, with the game's blocks: `game` adds
+/// them to the sim's Parallel phase when it's configured.
+///
+/// ```ignore
+/// enso_sim::register_with_game(&mut registry, |game| {
+///     game.add("spin", Spin::default());
+///     Ok(())
+/// });
+/// ```
+pub fn register_with_game(
+    registry: &mut enso_engine::Registry,
+    game: impl Fn(&mut Game<'_>) -> Result<(), enso_engine::ModuleError> + 'static,
+) {
+    let game: GameFn = std::rc::Rc::new(game);
+    registry.add("sim", move |settings| Ok(Box::new(SimModule::new(settings.parse()?)?.with_game(game.clone()))));
 }

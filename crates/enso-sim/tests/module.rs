@@ -55,3 +55,31 @@ fn unknown_settings_are_errors() {
     let runtime = Runtime::start(project("rate = 60"), &registry());
     assert_eq!(runtime.failed().len(), 1, "{:?}", runtime.failed());
 }
+
+#[derive(enso_block::Ports, Default)]
+struct Nop;
+impl enso_block::Block for Nop {}
+
+#[test]
+fn the_game_adds_its_blocks_when_the_sim_is_configured() {
+    let called = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut registry = Registry::new();
+    let seen = called.clone();
+    enso_sim::register_with_game(&mut registry, move |game| {
+        assert_eq!(game.context().name(), "sim");
+        game.add("nop", Nop);
+        seen.set(true);
+        Ok(())
+    });
+    let mut runtime = Runtime::start(project("fixed_dt = 0.01"), &registry);
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(called.get());
+    runtime.shut_down();
+}
+
+#[test]
+fn a_default_scene_needs_content() {
+    let runtime = Runtime::start(project("scene = \"scenes/main.scene.toml\""), &registry());
+    assert_eq!(runtime.failed().len(), 1);
+    assert!(runtime.failed()[0].error.contains("add content before the sim"), "{:?}", runtime.failed());
+}

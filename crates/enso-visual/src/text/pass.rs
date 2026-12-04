@@ -1,12 +1,13 @@
 //! [`TextPass`]: the text pass block.
 
 use enso_asset::{AssetKey, ShaderKind};
+use glam::Mat4;
 use enso_block::{Block, In, Io, Out, Ports};
 use enso_ecs::Assets;
 
 use super::font::PlacedGlyph;
 use crate::{
-    FontBackend, MaterialBackend, TextQuery, Transform,
+    FontBackend, MaterialBackend, TextQuery,
     frame::{FRAME, FrameInfo, Pass, TEXT_PASS},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
@@ -100,7 +101,7 @@ impl Block for TextPass {
             let Some(font) = fonts.get(font_key) else { continue };
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: font_key };
-            let model = transform.unwrap_or(&Transform::IDENTITY).to_matrix().to_cols_array_2d();
+            let model = transform.map_or(Mat4::IDENTITY, |w| w.matrix()).to_cols_array_2d();
 
             // The string is laid out fresh each frame (cheap for short text).
             font.layout.layout(string.as_str(), draw.align, &mut b.glyphs);

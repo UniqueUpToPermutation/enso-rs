@@ -3,14 +3,15 @@
 use std::time::Instant;
 
 use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream};
-use enso_ecs::{Ecs, EcsParallel, Query, SceneBridge, Store};
+use enso_ecs::{Assets, Ecs, EcsParallel, Instantiate, Propagate, Query, Scene, SceneBackend, SceneBridge, Store};
 use enso_visual::{
     MaterialValues, RenderDelta, RenderSceneGlobals,
+    enso_asset::Resource,
     runtime::{DRAWN, FRAME_DELTA},
 };
 use glam::Vec4;
 
-use crate::{EMPTY_RENDER_DELTA, SIM_STEP, SimSettings, SimStep};
+use crate::{EMPTY_RENDER_DELTA, SCENE_STARTED, SIM_CLOCK, SIM_STEP, SimSettings, SimStep};
 
 /// The sim workstream, with an ECS of its own (see
 /// [`workstream_with`]).
@@ -18,10 +19,17 @@ pub fn workstream(settings: &SimSettings) -> Result<Workstream, enso_block::Buil
     workstream_with(settings, &Ecs::new())
 }
 
+/// The sim workstream on `ecs`, with no game blocks and no default scene:
+/// see [`workstream_with_parallel`].
+pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, enso_block::BuildError> {
+    workstream_with_parallel(settings, ecs, SimParallel::default())
+}
+
 /// The sim workstream on `ecs` (the sim's world, holding the scene):
 /// [`SimBegin`] waits for a delta and times the step; in Parallel, database load,
-/// [`SimParallel`] ([`SimWork`], the clock, and [`SceneBridge`], the
-/// loaded scenes) and database store, which makes this step's
+/// `parallel` (the clock, the loaded scenes, the default scene, the
+/// world transforms and the game's blocks: [`SimParallel`]) and database
+/// store, which makes this step's
 /// [`RenderDelta`]; [`Publish`] mails it to the renderer and keeps the
 /// workstream looping.
 ///
@@ -29,7 +37,11 @@ pub fn workstream(settings: &SimSettings) -> Result<Workstream, enso_block::Buil
 /// made if `ecs` has none yet, and given the settings' clear colour.
 /// Rebuilding with the same ECS keeps the world, and what the renderer
 /// was sent.
-pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, enso_block::BuildError> {
+pub fn workstream_with_parallel(
+    settings: &SimSettings,
+    ecs: &Ecs,
+    parallel: SimParallel,
+) -> Result<Workstream, enso_block::BuildError> {
     let [r, g, b] = settings.clear_color;
     let clear_color = Vec4::new(r, g, b, 1.0);
     {
@@ -50,19 +62,66 @@ pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, 
             }
         }
     }
-    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), SimParallel::default(), Publish::new(settings)))
+    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), parallel, Publish::new(settings)))
 }
 
 /// The sim workstream's root.
 pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 
-/// The Parallel phase's blocks: [`SimWork`] (the clock) and
-/// [`SceneBridge`] (keeps the scenes content loads, so instances can be
-/// made of them). The game's blocks join them here.
+/// The Parallel phase's blocks:
+///
+/// - [`SimWork`]: the clock (the scene's time, and [`SIM_STEP`]);
+/// - [`SceneBridge`]: keeps the scenes content loads, so instances can be
+///   made of them;
+/// - [`DefaultScene`]: instantiates the default scene once it's here, and
+///   starts the scene's time;
+/// - [`Propagate`]: the entities' [`WorldTransform`](enso_ecs::WorldTransform)s
+///   (what the renderer draws by), a step behind the `Transform`s;
+/// - the game's blocks ([`with_game`](Self::with_game)), labelled as
+///   added. They link to the rest, and to each other, by tag; queries and
+///   stores left unlinked reach the world.
 #[derive(Default)]
 pub struct SimParallel {
     pub work: Child<SimWork>,
     pub scenes: Child<SceneBridge>,
+    pub start: Child<DefaultScene>,
+    pub propagate: Child<Propagate>,
+    /// The default scene, until [`DefaultScene`] gets it.
+    scene: Option<Resource<Scene>>,
+    /// The game's blocks, until `register` adds them.
+    game: Vec<GameBlock>,
+}
+
+/// A block of the game's, for [`SimParallel`]: made by
+/// [`Game::add`](crate::Game::add).
+pub struct GameBlock {
+    pub(crate) label: String,
+    pub(crate) block: Box<dyn Block>,
+    pub(crate) type_name: &'static str,
+}
+
+impl GameBlock {
+    pub fn new<B: Block>(label: impl Into<String>, block: B) -> Self {
+        Self { label: label.into(), block: Box::new(block), type_name: std::any::type_name::<B>() }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+impl SimParallel {
+    /// Instantiate `scene` once it's loaded; the scene's time starts then.
+    pub fn with_scene(mut self, scene: Option<Resource<Scene>>) -> Self {
+        self.scene = scene;
+        self
+    }
+
+    /// Add the game's blocks.
+    pub fn with_game(mut self, blocks: impl IntoIterator<Item = GameBlock>) -> Self {
+        self.game.extend(blocks);
+        self
+    }
 }
 
 impl Ports for SimParallel {
@@ -73,6 +132,59 @@ impl Block for SimParallel {
     fn register(&mut self, r: &mut Registrar) {
         self.work = r.child("work", SimWork::default());
         self.scenes = r.child("scenes", SceneBridge::default());
+        self.start = r.child("start", DefaultScene::new(self.scene.take()));
+        self.propagate = r.child("propagate", Propagate::default());
+        for game in self.game.drain(..) {
+            r.child_boxed(game.label, game.block, game.type_name);
+        }
+    }
+}
+
+/// Instantiates the default scene (`[modules.sim] scene = ...`) once its
+/// data is in the world ([`SceneBackend`]; a scene that failed to load
+/// gives an empty instance), and says so ([`SCENE_STARTED`]): the
+/// scene's time starts that step, the step its entities are made. With no
+/// scene, it has started from the first step.
+///
+/// The scene's own assets (its meshes, materials) may still be loading
+/// then: the renderer draws each once it's here.
+#[derive(Ports, Default)]
+pub struct DefaultScene {
+    #[input]
+    pub backends: In<Assets<SceneBackend>>,
+    #[output]
+    pub instantiate: Out<Instantiate>,
+    #[output(provides = SCENE_STARTED)]
+    pub started: Out<bool>,
+    /// The scene, held (so it stays loaded) until it's instantiated: the
+    /// instance holds it then.
+    #[state]
+    scene: Option<Resource<Scene>>,
+    #[state]
+    done: bool,
+}
+
+impl DefaultScene {
+    pub fn new(scene: Option<Resource<Scene>>) -> Self {
+        Self { scene, ..Self::default() }
+    }
+}
+
+impl Block for DefaultScene {
+    fn process(&mut self, io: &Io) {
+        if !self.done {
+            match &self.scene {
+                None => self.done = true,
+                Some(scene) => {
+                    if io.read(self.backends).view().get(scene.key()).is_some() {
+                        io.write(self.instantiate).instantiate(scene, None);
+                        self.scene = None;
+                        self.done = true;
+                    }
+                }
+            }
+        }
+        *io.write(self.started) = self.done;
     }
 }
 
@@ -84,8 +196,10 @@ impl Block for SimParallel {
 ///   the renderer ([`DRAWN`]); this parks the sim's thread until one does
 ///   (or the engine shuts down). The delta is handed on, by tag, for
 ///   `Publish` to take and fill.
-/// - The step's time ([`SIM_STEP`]) is measured **after** the wait, so
-///   it counts from when the step really starts.
+/// - The step's time ([`SIM_CLOCK`]) is measured **after** the wait, so
+///   it counts from when the step really starts; or, with `fixed_dt`,
+///   every step after the first is that long. [`SimWork`] makes the
+///   scene's step ([`SIM_STEP`]) of it.
 ///
 /// The renderer keeps the newest delta it applied until the next comes,
 /// and returns the one it held, so at most `deltas − 1` are ever back
@@ -94,13 +208,14 @@ impl Block for SimParallel {
 pub struct SimBegin {
     deltas: usize,
     max_dt: f32,
+    fixed_dt: Option<f32>,
     /// Applied deltas, back from the renderer.
     #[inbox(capacity = self.deltas, provides = DRAWN)]
     pub drawn: Inbox<RenderDelta>,
     /// An emptied render delta for End to hand database store (`None`: none yet).
     #[output(provides = EMPTY_RENDER_DELTA)]
     pub empty_render_delta: Out<Option<RenderDelta>>,
-    #[output(provides = SIM_STEP)]
+    #[output(provides = SIM_CLOCK)]
     pub step: Out<SimStep>,
     /// Deltas back from the renderer, waiting to be filled. Kept across
     /// rebuilds, like the timing: a delta lost would never come back.
@@ -118,6 +233,7 @@ impl SimBegin {
         Self {
             deltas: settings.deltas,
             max_dt: settings.max_dt,
+            fixed_dt: settings.fixed_dt,
             drawn: Inbox::default(),
             empty_render_delta: Out::default(),
             step: Out::default(),
@@ -151,7 +267,11 @@ impl Block for SimBegin {
         *io.write(self.empty_render_delta) = delta;
 
         let now = Instant::now();
-        let dt = self.last.map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(self.max_dt));
+        let dt = match (self.last, self.fixed_dt) {
+            (None, _) => 0.0,
+            (Some(_), Some(fixed)) => fixed,
+            (Some(last), None) => now.duration_since(last).as_secs_f32().min(self.max_dt),
+        };
         self.last = Some(now);
         self.next.dt = dt;
         self.next.time += f64::from(dt);
@@ -160,27 +280,49 @@ impl Block for SimBegin {
     }
 }
 
-/// The clock, in the Parallel phase ([`SimParallel`]): the scene's time
-/// ([`RenderSceneGlobals::time`]) is the step's.
+/// The clock, in the Parallel phase ([`SimParallel`]): makes the scene's
+/// step ([`SIM_STEP`], what game blocks request) of the sim's
+/// ([`SIM_CLOCK`]), and the scene's time ([`RenderSceneGlobals::time`]) is
+/// its time. Until the scene has started ([`SCENE_STARTED`]) the time
+/// stays 0; from then on it counts from that step (whose `dt` is 0).
 #[derive(Ports, Default)]
 pub struct SimWork {
-    #[input(requests = SIM_STEP)]
-    pub step: In<SimStep>,
+    #[input(requests = SIM_CLOCK)]
+    pub clock: In<SimStep>,
+    #[input(requests = SCENE_STARTED)]
+    pub started: In<bool>,
+    #[output(provides = SIM_STEP)]
+    pub step: Out<SimStep>,
     #[input]
     pub globals: In<Query<(RenderSceneGlobals,)>>,
     /// The globals, with this step's time. Named like the input it
     /// updates (a field can't be: Rust names must differ).
     #[output(name = "globals")]
     pub set_globals: Out<Store<RenderSceneGlobals>>,
+    /// The sim's time when the scene started.
+    #[state]
+    start: Option<f64>,
 }
 
 impl Block for SimWork {
     fn process(&mut self, io: &Io) {
-        let time = io.read(self.step).time;
+        let clock = *io.read(self.clock);
+        let step = match (self.start, *io.read(self.started)) {
+            (_, false) => SimStep { index: clock.index, dt: 0.0, time: 0.0 },
+            (None, true) => {
+                self.start = Some(clock.time);
+                SimStep { index: clock.index, dt: 0.0, time: 0.0 }
+            }
+            (Some(start), true) => SimStep { time: clock.time - start, ..clock },
+        };
+        *io.write(self.step) = step;
+        let time = step.time;
         let globals = io.read(self.globals);
         let mut set = io.write(self.set_globals);
         for (entity, (globals,)) in globals.view().iter() {
-            set.set(entity, RenderSceneGlobals { time, ..globals.clone() });
+            if globals.time != time {
+                set.set(entity, RenderSceneGlobals { time, ..globals.clone() });
+            }
         }
     }
 }

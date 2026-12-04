@@ -2,7 +2,7 @@
 //! carries (only what changed) and the render ECS reads back through the
 //! renderer's queries. No GPU needed.
 
-use enso_ecs::{Ecs, World};
+use enso_ecs::{Ecs, World, WorldTransform};
 use enso_visual::{
     GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Param, Pose, RenderDelta, RenderSceneGlobals, TextString,
     Transform,
@@ -52,7 +52,7 @@ impl Pair {
     /// Send what changed; returns how many changes the delta carried.
     fn send(&mut self) -> usize {
         self.sim.collect(&mut self.delta);
-        let changes = self.delta.changes::<Transform>().unwrap().len()
+        let changes = self.delta.changes::<WorldTransform>().unwrap().len()
             + self.delta.changes::<MeshDraw>().unwrap().len()
             + self.delta.changes::<InstanceValues>().unwrap().len()
             + self.delta.changes::<RenderSceneGlobals>().unwrap().len()
@@ -67,6 +67,10 @@ impl Pair {
     }
 }
 
+fn at(position: Vec3) -> WorldTransform {
+    WorldTransform(Transform::from_translation(position).to_matrix())
+}
+
 #[test]
 fn objects_keep_what_earlier_deltas_set() {
     let mut pair = Pair::new();
@@ -74,11 +78,12 @@ fn objects_keep_what_earlier_deltas_set() {
     pair.sim.insert(root, RenderSceneGlobals { clear_color: Vec4::new(0.5, 0.0, 0.0, 1.0), ..Default::default() });
     let cube = pair.sim.spawn();
     pair.sim.insert(cube, draw().with_color(Vec4::X));
-    pair.sim.insert(cube, Transform::from_translation(Vec3::Y));
+    // The renderer draws by world transforms (a sim's Propagate makes them).
+    pair.sim.insert(cube, at(Vec3::Y));
     assert_eq!(pair.send(), 3, "the first delta: everything");
 
     // Only the transform and the time change; the colour and clear colour stay.
-    pair.sim.insert(cube, Transform::from_translation(Vec3::Z));
+    pair.sim.insert(cube, at(Vec3::Z));
     pair.sim.get_mut::<RenderSceneGlobals>(root).unwrap().time = 1.0;
     assert_eq!(pair.send(), 2);
     assert_eq!(pair.send(), 0, "nothing changed");
@@ -86,7 +91,7 @@ fn objects_keep_what_earlier_deltas_set() {
     let view = pair.queries.meshes.view();
     let (_, (mesh, transform, _)) = view.iter().next().unwrap();
     assert_eq!(mesh.color, Vec4::X);
-    assert_eq!(transform.unwrap().translation, Vec3::Z);
+    assert_eq!(transform.unwrap().matrix().w_axis.truncate(), Vec3::Z);
     drop(view);
     let view = pair.queries.globals.view();
     let (_, (globals, _)) = view.iter().next().unwrap();

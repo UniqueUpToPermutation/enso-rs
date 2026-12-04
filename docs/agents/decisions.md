@@ -905,3 +905,16 @@ process-wide allocator, deltas apply under the sender's ids (no
 `EntityMap`, no `mirrored`); a world owns what it spawned (frees the id
 on despawn) and mirrors what it adopted. This replaces the receivers'
 entity maps of the earlier render-delta work. See scenes.md §4, §4b.
+
+**2026-12-03: the sim's scene step (scenes.md step 4; agent's choices,
+on the owner's S7/S8/S11).** `SimBegin` provides `SIM_CLOCK` (the
+wall-clock step, or `fixed_dt`); `SimWork` provides `SIM_STEP`, the
+scene's step, 0 until the default scene is made (`DefaultScene` →
+`SCENE_STARTED`), so game blocks and shaders share one time that starts
+with the scene. Game blocks come from `register_with_game(registry, fn)`,
+the fn run at the sim's configure (`Game { context(), add() }`), added
+to `SimParallel` with `child_boxed`; `GameFn` is `Rc` (modules aren't
+`Send`). The default scene is loaded at configure through
+`ContentPort::from_engine`: content must come before the sim, or the
+sim fails to configure. `RenderSet` holds `WorldTransform` instead of
+`Transform`: the renderer draws what `Propagate` made.
