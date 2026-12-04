@@ -67,12 +67,22 @@ pub(crate) trait AnyImporter: Send + Sync {
     /// Whether a file of this name is one of its sources.
     fn handles(&self, file_name: &str) -> bool;
     fn output(&self) -> &'static str;
+    /// Extensions of files its compiles read (not sources of their own).
+    fn reads(&self) -> &'static [&'static str];
     fn describe(&self) -> enso_protocol::content::ContentKind;
     /// What the defaults are built from: version and default parameters.
     fn defaults_fingerprint(&self) -> String;
     fn add_defaults(&self, r: &mut Registrar<'_>, id: BlockId, label: String);
     fn add_override(&self, r: &mut Registrar<'_>, id: BlockId, label: String, file: String, text: String);
-    fn add_compile(&self, r: &mut Registrar<'_>, id: BlockId, label: String, source: PathBuf, output: PathBuf);
+    fn add_compile(
+        &self,
+        r: &mut Registrar<'_>,
+        id: BlockId,
+        label: String,
+        content: PathBuf,
+        source: PathBuf,
+        output: PathBuf,
+    );
     /// The online blocks: the loader and the release block.
     fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, cx: &LoadContext);
 }
@@ -96,6 +106,10 @@ impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
         I::OUTPUT
     }
 
+    fn reads(&self) -> &'static [&'static str] {
+        I::READS
+    }
+
     fn describe(&self) -> enso_protocol::content::ContentKind {
         crate::describe::describe::<I>()
     }
@@ -113,8 +127,16 @@ impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
         let _ = r.child_with_id(id, label, Override::<I>::new(file, &text));
     }
 
-    fn add_compile(&self, r: &mut Registrar<'_>, id: BlockId, label: String, source: PathBuf, output: PathBuf) {
-        let _ = r.child_with_id(id, label, Compile::<I>::new(source, output));
+    fn add_compile(
+        &self,
+        r: &mut Registrar<'_>,
+        id: BlockId,
+        label: String,
+        content: PathBuf,
+        source: PathBuf,
+        output: PathBuf,
+    ) {
+        let _ = r.child_with_id(id, label, Compile::<I>::new(content, source, output));
     }
 
     fn add_online(&self, r: &mut Registrar<'_>, out: PathBuf, cx: &LoadContext) {

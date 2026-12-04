@@ -37,10 +37,13 @@ library and the `enso-content-builder` executable (`src/bin/`).
   overrides (`textures.toml`, shallowest first, each fed by the nearest
   above), per source file an optional own override (`a.png.toml`) then a
   compile node. **Every node's upstream comes before it** (dirtiness is
-  one pass). Unused TOML files → warnings.
+  one pass). Unused TOML files → warnings, except files an importer's
+  compiles read (`Importer::READS`: `function.toml`). A file whose path
+  starts with `@` is an error: `@` is the output folder's generated part.
 - `build.rs`: `build(content, out, importers, options)`. Dirty = checksum
-  differs from the manifest, or (compile) the output is missing, or
-  upstream dirty. **Kept = dirty compile nodes + everything upstream of
+  differs from the manifest, or (compile) the output is missing, a file
+  it read (`dependencies`) changed or is gone, or a shared output it
+  names is missing, or upstream dirty. **Kept = dirty compile nodes + everything upstream of
   them** (their parameters come from there even when unchanged; owner's
   "remove what isn't downstream of a change" plus this). The kept nodes
   become a data-defined `ContentBuild` root (child per node,
@@ -49,6 +52,18 @@ library and the `enso-content-builder` executable (`src/bin/`).
   A panicking importer leaves `Outcome::NotRun` (the block is disabled):
   reported as a crash. Failed files get **no manifest entry**, so they're
   retried. Outputs of sources that are gone are deleted.
+  **Compiles run in parallel-safe isolation** (materials.md M14): a
+  `Compile<I>` block gives `I::compile_in` its own `CompileContext`
+  (the content folder), writes only its own output, and returns what it
+  read (path, MD5) and its **shared outputs** (path, bytes) in
+  `Outcome::Compiled`. After every compile the build alone handles the
+  shared outputs: sources not rebuilt claim theirs first (bytes on
+  disk), then rebuilt ones in plan order; the same path with other bytes
+  fails the later source, naming the first, and deletes its output
+  (M16). Each claimed file is written only if its bytes changed
+  (`BuildReport::shared_written`); ones the old manifest names but the
+  new one doesn't are deleted (`shared_removed`). A failed source keeps
+  its old `shared` list (its last good output still names them).
 - `describe.rs`: parameters described for editors: `ImporterProperties`
   (an `Importer` extension trait, since the schema is protocol types;
   `Importers::add` needs it; implemented here for the built-in importers).
@@ -61,7 +76,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
   test requires every built-in property to have a doc.
 - `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
-  version and serialised defaults) and `outputs` (source → output path).
+  version and serialised defaults), `outputs` (source → output path),
+  `dependencies` (source → file it read → MD5) and `shared` (source →
+  shared outputs it names, `@shaders/<key>.shader`).
   Unreadable → empty (rebuild everything).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
   (keeps the source extension: `a.png` and `a.jpg` stay apart), but a

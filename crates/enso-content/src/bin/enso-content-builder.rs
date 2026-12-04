@@ -86,6 +86,12 @@ fn main() -> ExitCode {
     for file in &report.removed {
         println!("  removed  {file}");
     }
+    for file in &report.shared_written {
+        println!("  wrote    {file}");
+    }
+    for file in &report.shared_removed {
+        println!("  removed  {file}");
+    }
     for (file, why) in &report.failed {
         eprintln!("  FAILED   {file}: {why}");
     }

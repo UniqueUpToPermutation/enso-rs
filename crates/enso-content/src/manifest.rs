@@ -17,6 +17,14 @@ pub(crate) struct Manifest {
     /// Source file → its compiled file (relative to the output folder), to
     /// delete it when the source goes away.
     pub outputs: BTreeMap<String, String>,
+    /// Source file → the other files of the content folder its compile
+    /// read (`functions/lambert.function.toml`) → their checksums then:
+    /// changing one rebuilds the source.
+    pub dependencies: BTreeMap<String, BTreeMap<String, String>>,
+    /// Source file → the shared outputs it names (`@shaders/<key>.shader`,
+    /// relative to the output folder). A shared output nothing names any
+    /// more is deleted.
+    pub shared: BTreeMap<String, Vec<String>>,
 }
 
 impl Manifest {

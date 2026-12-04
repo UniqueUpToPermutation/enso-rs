@@ -44,6 +44,13 @@ pub(crate) enum NodeKind {
 /// Plan the build of everything in `content` into `out`.
 pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<Plan, ContentError> {
     let files = scan(content)?;
+    // `@` names the output folder's generated part (`@shaders/`): a source
+    // there would be compiled over a shared output.
+    if let Some(rel) = files.iter().find(|f| f.starts_with('@')) {
+        return Err(ContentError::Invalid(format!(
+            "{rel}: a name starting with @ is kept for generated files; rename it"
+        )));
+    }
     let importers = importers.list.clone();
     let mut nodes = Vec::new();
     let mut warnings = Vec::new();
@@ -109,9 +116,18 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
         }
     }
 
-    // TOML files that configure nothing are probably mistakes.
+    // TOML files that configure nothing are probably mistakes, unless a
+    // compile reads them (`lambert.function.toml`).
+    let read_by_compiles = |rel: &str| {
+        let name = file_name(rel);
+        importers.iter().flat_map(|i| i.reads()).any(|ext| {
+            name.len() > ext.len() + 1
+                && name.as_bytes()[name.len() - ext.len() - 1] == b'.'
+                && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        })
+    };
     for rel in files.iter().filter(|f| extension(f).is_some_and(|e| e.eq_ignore_ascii_case("toml"))) {
-        if !nodes.iter().any(|n| &n.key == rel) {
+        if !nodes.iter().any(|n| &n.key == rel) && !read_by_compiles(rel) {
             let configs: Vec<&str> = importers.iter().map(|i| i.config()).collect();
             warnings.push(format!(
                 "{rel}: not used (a folder's settings are named {}; a file's are the file's name + .toml)",

@@ -46,6 +46,17 @@ M12. **Meshes get tangents**, for normal maps.
 M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
     once for each item of a list (the owner's idea; the shape is the
     agent's, §2.3). Shading models loop over the lights with it.
+M14. **Importers get a context** to read other content files (recorded
+    as dependencies) and to hand the build shared outputs (a registry
+    shader), rather than content special-casing materials (2026-12-04).
+    **It must be safe to run compiles in parallel:** a compile only
+    reads and returns data; one step after all compiles writes shared
+    outputs and the manifest.
+M15. **Old-style materials** (`shader = "x.wgsl"`) keep working until
+    step 7 moves the examples to graphs (2026-12-04).
+M16. **A key collision is an error** naming both materials: two
+    different canonical texts with one key isn't merged or worked
+    around (2026-12-04).
 
 ## Built so far
 
@@ -536,7 +547,15 @@ positions go in `[layout]`.
 5. **The built-in functions** (§7).
 6. **The registry** in content: shaders by key, written once, the
    manifest's users, unused ones deleted, value-only edits compiling
-   nothing.
+   nothing. **Done:** a graph material (one with `domain`) compiles
+   through a `CompileContext` (M14) to a `.material` naming
+   `@shaders/<key>`, with `parameters` (name → `s0`/`i0`/`texture0`)
+   and `instance` values; the shader (its WGSL, then the canonical text
+   as comments) is a shared output the build writes once after every
+   compile. The manifest records each source's `dependencies` (function
+   files read → MD5: changing one rebuilds it) and `shared` outputs (one
+   named by nothing is deleted). A collision fails the later material
+   (M16). Old `shader = "x.wgsl"` materials still build (M15).
 7. **The renderer and the examples:** a material's bindings over a
    shared shader (name → slot). Every example's shader becomes a graph;
    `.wgsl` content and `ShaderImporter` go. Golden images: the same

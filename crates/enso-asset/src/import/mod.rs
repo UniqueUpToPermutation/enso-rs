@@ -4,6 +4,7 @@
 //! anything else (enso-visual's examples) can call them directly
 //! ([`import`]).
 
+mod compile_context;
 mod context;
 pub mod font;
 pub mod ktx;
@@ -20,6 +21,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Asset;
 
+pub use compile_context::{CompileContext, CompileExtras};
 pub use context::LoadContext;
 pub use font::{FontImporter, FontParams};
 pub use material::{MaterialImporter, MaterialParams};
@@ -83,9 +85,23 @@ pub trait Importer: Send + Sync + 'static {
     /// Bump when `compile`'s output changes, to rebuild everything of this
     /// kind.
     const VERSION: u32;
+    /// Extensions of other files its compile reads through the context
+    /// ([`CompileContext::read`]): materials read `function.toml` files.
+    /// They aren't sources, and a build doesn't warn about them.
+    const READS: &'static [&'static str] = &[];
 
     /// Offline: the compiled file's bytes, from the source file's.
     fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
+
+    /// Offline, in a build: as [`compile`](Self::compile), with a context
+    /// to read other content files (dependencies) and hand the build
+    /// shared outputs. Override it if the importer needs either; the
+    /// default ignores the context. It must only read and return: builds
+    /// may run compiles in parallel (see [`CompileContext`]).
+    fn compile_in(source: &[u8], params: &Self::Params, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
+        let _ = cx;
+        Self::compile(source, params)
+    }
 
     /// Online: the asset's front end and its data, from the compiled
     /// file's bytes. Assets the file names are loaded through `cx`
@@ -109,13 +125,14 @@ pub fn has_extension(file_name: &str, extensions: &[&str]) -> bool {
 
 /// Compile `source` (a source file's bytes) with `params` and load the
 /// result, in memory: an asset without the content machinery (no build
-/// folder, no `content` workstream).
+/// folder, no `content` workstream). The compile can't read other content
+/// files, and shared outputs are dropped.
 pub fn import<I: Importer>(
     source: &[u8],
     params: &I::Params,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
-    I::load(&I::compile(source, params)?, cx)
+    I::load(&I::compile_in(source, params, &CompileContext::detached())?, cx)
 }
 
 /// `Ok` if `path` names a file in the content folder: relative, not

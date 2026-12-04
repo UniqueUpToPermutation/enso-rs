@@ -5,7 +5,9 @@ use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
 use enso_block::{Block, In, Io, Out, Ports};
 
-use crate::{ContentError, Importer};
+use enso_asset::import::CompileContext;
+
+use crate::{ContentError, Importer, manifest::checksum};
 
 /// Parameters as they flow between blocks: the parameters, or why there
 /// are none (a broken TOML file upstream). Errors flow downstream, so the
@@ -18,8 +20,11 @@ pub enum Outcome {
     /// It didn't run (it panicked, or wasn't stepped).
     #[default]
     NotRun,
-    /// Written, this many bytes.
-    Compiled { bytes: u64 },
+    /// Written, this many bytes; what it read besides its source (path in
+    /// the content folder, checksum), and its shared outputs (path in the
+    /// output folder, bytes), for the build to write once every compile
+    /// is done.
+    Compiled { bytes: u64, reads: Vec<(String, String)>, shared: Vec<(String, Arc<[u8]>)> },
     Failed(String),
 }
 
@@ -85,9 +90,13 @@ impl<I: Importer> Block for Override<I> {
 }
 
 /// Compiles one source file with the parameters that reach it, writing the
-/// result next to where the runtime looks for it.
+/// result next to where the runtime looks for it. It writes only its own
+/// output: what it read and its shared outputs go out in its [`Outcome`],
+/// so compiles can run in parallel.
 #[derive(Ports)]
 pub struct Compile<I: Importer> {
+    /// The content folder, for the compile's context.
+    content: PathBuf,
     source: PathBuf,
     output: PathBuf,
     #[input(default = Err("no parameters linked".into()))]
@@ -98,15 +107,21 @@ pub struct Compile<I: Importer> {
 }
 
 impl<I: Importer> Compile<I> {
-    pub fn new(source: PathBuf, output: PathBuf) -> Self {
-        Self { source, output, input: In::default(), outcome: Out::default(), _importer: PhantomData }
+    pub fn new(content: PathBuf, source: PathBuf, output: PathBuf) -> Self {
+        Self { content, source, output, input: In::default(), outcome: Out::default(), _importer: PhantomData }
     }
 
-    fn run(&self, params: &I::Params) -> Result<u64, ContentError> {
+    fn run(&self, params: &I::Params) -> Result<Outcome, ContentError> {
         let source = std::fs::read(&self.source).map_err(ContentError::io(&self.source))?;
-        let compiled = I::compile(&source, params)?;
+        let cx = CompileContext::new(&self.content);
+        let compiled = I::compile_in(&source, params, &cx)?;
         write_atomically(&self.output, &compiled)?;
-        Ok(compiled.len() as u64)
+        let extras = cx.finish();
+        Ok(Outcome::Compiled {
+            bytes: compiled.len() as u64,
+            reads: extras.reads.iter().map(|(path, bytes)| (path.clone(), checksum(bytes))).collect(),
+            shared: extras.shared.into_iter().map(|(path, bytes)| (path, bytes.into())).collect(),
+        })
     }
 }
 
@@ -114,10 +129,7 @@ impl<I: Importer> Block for Compile<I> {
     fn process(&mut self, io: &Io) {
         let outcome = match &*io.read(self.input) {
             Err(err) => Outcome::Failed(err.to_string()),
-            Ok(params) => match self.run(params) {
-                Ok(bytes) => Outcome::Compiled { bytes },
-                Err(err) => Outcome::Failed(err.to_string()),
-            },
+            Ok(params) => self.run(params).unwrap_or_else(|err| Outcome::Failed(err.to_string())),
         };
         *io.write(self.outcome) = outcome;
     }

@@ -143,6 +143,9 @@ depend on this crate and find each other by its tags.
 - `import/` (moved from enso-content, render-blocks.md V5): `mod.rs`
   (`Importer`: `Params`, `Asset`, `KIND`, `CONFIG`, `EXTENSIONS`,
   `OUTPUT`, `VERSION`, `compile`, `load(bytes, &LoadContext)` → `(front, data)`;
+  `READS` (extensions of files compiles read, not sources: no "unused"
+  warning) and `compile_in(source, params, &CompileContext)` (default:
+  `compile`), which content builds call;
   `ContentError`; `import::<I>(source, params, cx)` = compile + load in
   memory, for loading without the content machinery; `check_path`:
   relative, no `..`, no `:`; `handles::<I>(file_name)` /
@@ -161,10 +164,23 @@ depend on this crate and find each other by its tags.
   implements serde** (`Serialize`: its path; `Deserialize`: a path,
   loaded through `current()`, an error without one), so components with
   asset fields read from scene files.
+  - `compile_context.rs`: `CompileContext` (materials.md M14): `read(path)`
+  reads a content file and records it as a dependency; `share(path,
+  bytes)` adds a shared output (path starts with `@`; same path, other
+  bytes = error); `finish()` → `CompileExtras { reads, shared }`. Not
+  `Sync` (`RefCell`s): one per compile, and compiles never write, so a
+  build graph can run them in parallel. `detached()` (no folder: reads
+  fail) for `import`.
   - `material.rs`: `MaterialImporter` (`material.toml` → `material`,
-  config `materials.toml`, no params): the file is checked (fields,
-  paths, defaults: a number or 2–4 numbers → `ParamValue`) and kept as
-  TOML; `load` loads the shader and textures through the context.
+  config `materials.toml`, no params, `READS = ["function.toml"]`): a
+  file with `domain` is a graph: `compile_in` compiles it (functions
+  read through the context), shares `@shaders/<key>.shader` (WGSL +
+  canonical text as comments) and writes a `.material` naming
+  `@shaders/<key>`, `textures` in slot order, `defaults` (`s<n>`),
+  `instance` (`i<n>`) and `parameters` (name → slot). Without `domain`
+  the old file: checked (fields, paths, defaults: a number or 2–4
+  numbers → `ParamValue`) and kept as TOML (M15, until step 7); `load`
+  loads the shader and textures through the context.
   `BlendMode` reads as `"opaque" | "alpha" | "additive"`.
   - `skeleton.rs`: `SkeletonImporter` (`skeleton.toml` → `skeleton`,
   config `skeletons.toml`): `primitive = "chain"`, `joints`, `length`

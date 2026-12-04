@@ -39,6 +39,13 @@ struct Compiled {
     source: String,
 }
 
+/// A compiled shader file of `kind` holding `source`: what the material
+/// compiler shares into the registry (`@shaders/<key>.shader`).
+pub(crate) fn compiled_file(kind: ShaderKind, source: String) -> Result<Vec<u8>, ContentError> {
+    let text = toml::to_string(&Compiled { kind, source }).map_err(|err| ContentError::Invalid(err.to_string()))?;
+    Ok(text.into_bytes())
+}
+
 impl Importer for ShaderImporter {
     type Params = ShaderParams;
     type Asset = Shader;

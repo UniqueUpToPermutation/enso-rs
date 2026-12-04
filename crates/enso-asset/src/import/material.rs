@@ -15,14 +15,32 @@
 //! as it is; loading loads the shader and textures it names, which the
 //! material holds. Whether the defaults fit the shader is the renderer's
 //! to check (it knows the shader's fields).
+//!
+//! **A graph material** (docs/design/materials.md: a file with `domain =`,
+//! parameters and nodes) is compiled by the material compiler
+//! ([`crate::graph`]), reading the project's function files through the
+//! build's context. Its shader goes to the **registry**: shared into
+//! `@shaders/<key>.shader`, written once however many materials compute
+//! the same thing. Its compiled file is the same kind as above: `shader =
+//! "@shaders/<key>"`, the textures in slot order, `defaults` by slot field
+//! (`s0`, ..), plus `parameters` (name → slot: `tint` → `s1`, for step 7's
+//! names over shared shaders) and `instance` (the `struct Instance`
+//! fields' defaults).
 
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use super::{ContentError, Importer, LoadContext, check_path};
-use crate::{BlendMode, Material, MaterialData, ParamValue};
+use super::{CompileContext, ContentError, Importer, LoadContext, check_path, shader};
+use crate::{
+    BlendMode, Material, MaterialData, ParamValue,
+    graph::{self, CompiledMaterial, Constant, FunctionSource, GraphError, Library, MaterialGraph},
+};
+
+/// The registry's folder in the output: shader `<key>` is
+/// `@shaders/<key>.shader`, which materials name `@shaders/<key>`.
+pub const SHADERS: &str = "@shaders";
 
 /// Materials: see the [module docs](self).
 pub struct MaterialImporter;
@@ -45,6 +63,13 @@ struct MaterialFile {
     double_sided: bool,
     #[serde(default)]
     defaults: BTreeMap<String, toml::Value>,
+    /// A graph material's: each parameter's slot (`tint` → `s1`,
+    /// `albedo` → `texture0`, `sway` → `i0`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parameters: BTreeMap<String, String>,
+    /// A graph material's: its `struct Instance` fields' defaults (`i0`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    instance: BTreeMap<String, toml::Value>,
 }
 
 impl MaterialFile {
@@ -55,10 +80,102 @@ impl MaterialFile {
         for texture in &file.textures {
             check_path(texture)?;
         }
-        for (name, value) in &file.defaults {
+        for (name, value) in file.defaults.iter().chain(&file.instance) {
             param(name, value)?;
         }
         Ok(file)
+    }
+}
+
+/// A graph material: compiled, its shader shared into the registry, and
+/// its material file made.
+fn compile_graph(text: &str, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
+    let broken = |errors: Vec<GraphError>| {
+        let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        ContentError::Invalid(list.join("\n"))
+    };
+    let material = MaterialGraph::parse(text).map_err(broken)?;
+    let compiled = graph::compile_material(&material, &Library::new(ContextFunctions(cx))).map_err(broken)?;
+    let shader = format!("{SHADERS}/{}", compiled.key);
+    cx.share(&format!("{shader}.shader"), shader::compiled_file(compiled.domain, registry_source(&compiled))?)?;
+
+    let mut file = MaterialFile {
+        shader,
+        textures: Vec::new(),
+        blend: material.blend,
+        double_sided: material.double_sided,
+        defaults: BTreeMap::new(),
+        parameters: BTreeMap::new(),
+        instance: BTreeMap::new(),
+    };
+    // Textures bind in slot order, and a material's list has no gaps: a
+    // texture with no default (white) can't come before one with a path
+    // until the renderer binds slots one by one (step 7).
+    for (slot, texture) in compiled.textures.iter().enumerate() {
+        file.parameters.insert(texture.parameter.clone(), format!("texture{slot}"));
+        match &texture.default {
+            Some(path) if file.textures.len() == slot => file.textures.push(path.clone()),
+            Some(_) => {
+                return Err(ContentError::Invalid(format!(
+                    "texture `{}` has a default, but an earlier one (slot {}) has none: give that one a default \
+                     (until materials step 7, a material's textures can't skip a slot)",
+                    texture.parameter,
+                    file.textures.len()
+                )));
+            }
+            None => {}
+        }
+    }
+    for slot in &compiled.uniforms {
+        file.defaults.insert(slot.field.clone(), toml_value(&slot.value));
+        if let Some(name) = &slot.parameter {
+            file.parameters.insert(name.clone(), slot.field.clone());
+        }
+    }
+    for slot in &compiled.instance {
+        file.instance.insert(slot.field.clone(), toml_value(&slot.value));
+        if let Some(name) = &slot.parameter {
+            file.parameters.insert(name.clone(), slot.field.clone());
+        }
+    }
+    Ok(file)
+}
+
+/// The registry shader's source: the WGSL, then the canonical graph it was
+/// made from, as comments: two graphs whose keys collide give different
+/// files, which the build refuses to merge.
+fn registry_source(compiled: &CompiledMaterial) -> String {
+    let mut source = compiled.wgsl.clone();
+    source.push_str("\n// The canonical graph (the key is its hash):\n");
+    for line in compiled.text.lines() {
+        source.push_str("// ");
+        source.push_str(line);
+        source.push('\n');
+    }
+    source
+}
+
+/// A slot's value in a material file: a number, or two to four (a bool is
+/// 0 or 1, as the shader stores it).
+fn toml_value(value: &Constant) -> toml::Value {
+    match value {
+        Constant::Bool(b) => toml::Value::Float(if *b { 1.0 } else { 0.0 }),
+        Constant::F32(v) => toml::Value::Float(f64::from(*v)),
+        other => toml::Value::Array(other.floats().into_iter().map(|v| toml::Value::Float(f64::from(v))).collect()),
+    }
+}
+
+/// The project's functions, read through the build's context (so each is
+/// a dependency of the material).
+struct ContextFunctions<'a>(&'a CompileContext);
+
+impl FunctionSource for ContextFunctions<'_> {
+    fn read(&self, path: &str) -> Result<String, String> {
+        let bytes = self.0.read(&format!("{path}{}", graph::EXTENSION)).map_err(|err| match err {
+            ContentError::Io { .. } => format!("no function at `{path}`"),
+            other => other.to_string(),
+        })?;
+        String::from_utf8(bytes).map_err(|err| format!("`{path}`: not UTF-8: {err}"))
     }
 }
 
@@ -92,9 +209,16 @@ impl Importer for MaterialImporter {
     const EXTENSIONS: &'static [&'static str] = &["material.toml"];
     const OUTPUT: &'static str = "material";
     const VERSION: u32 = 1;
+    const READS: &'static [&'static str] = &["function.toml"];
 
-    fn compile(source: &[u8], _params: &MaterialParams) -> Result<Vec<u8>, ContentError> {
-        let file = MaterialFile::read(source)?;
+    fn compile(source: &[u8], params: &MaterialParams) -> Result<Vec<u8>, ContentError> {
+        Self::compile_in(source, params, &CompileContext::detached())
+    }
+
+    fn compile_in(source: &[u8], _params: &MaterialParams, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
+        let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
+        let is_graph = text.parse::<toml::Table>().is_ok_and(|table| table.contains_key("domain"));
+        let file = if is_graph { compile_graph(text, cx)? } else { MaterialFile::read(source)? };
         let text = toml::to_string(&file).map_err(|err| ContentError::Invalid(err.to_string()))?;
         Ok(text.into_bytes())
     }

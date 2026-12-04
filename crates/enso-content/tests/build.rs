@@ -492,3 +492,136 @@ fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
     assert!(meshes.iter().any(|(p, ok)| &**p == "meshes/missing.mesh.toml" && !*ok));
     assert_eq!(scene_mail.drain().count(), 1);
 }
+
+/// A graph material (`domain = ...`) using a function of the project's own.
+fn graph_material(tint: &str, function: &str, input: &str) -> String {
+    format!(
+        "domain = \"mesh\"\n\
+         [parameters]\n\
+         tint = {{ type = \"vec3\", default = {tint} }}\n\
+         [output]\n\
+         color = {{ op = \"{function}\", {input} = \"tint\" }}\n"
+    )
+}
+
+fn glow(scale: f32) -> String {
+    format!("[inputs]\nx = {{ type = \"vec3\" }}\n[outputs]\ny = \"vec3\"\n[output]\ny = {{ op = \"mul\", a = \"x\", b = {scale:?} }}\n")
+}
+
+/// The `@shaders/...` files in `out`, sorted.
+fn registry(out: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(out.join("@shaders"))
+        .map(|dir| dir.map(|e| format!("@shaders/{}", e.unwrap().file_name().to_string_lossy())).collect())
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+#[test]
+fn graph_materials_computing_the_same_thing_share_one_shader() {
+    let root = scratch("registry");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("functions/glow.function.toml"), &glow(2.0));
+    write(&content.join("materials/red.material.toml"), &graph_material("[1.0, 0.0, 0.0]", "functions/glow", "x"));
+    write(&content.join("materials/blue.material.toml"), &graph_material("[0.0, 0.0, 1.0]", "functions/glow", "x"));
+
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.warnings.is_empty(), "a function file isn't a stray setting: {:?}", report.warnings);
+    let shaders = registry(&out);
+    assert_eq!(shaders.len(), 1, "one shader for both: {shaders:?}");
+    assert_eq!(report.shared_written, shaders);
+    let red = std::fs::read_to_string(out.join("materials/red.material")).unwrap();
+    let name = shaders[0].strip_suffix(".shader").unwrap();
+    assert!(red.contains(&format!("shader = \"{name}\"")), "{red}");
+
+    // Nothing changed: nothing compiled, nothing written.
+    let again = run(&content, &out);
+    assert!(again.compiled.is_empty() && again.shared_written.is_empty(), "{again:?}");
+
+    // Only a value changed: the material is rebuilt, its shader isn't.
+    write(&content.join("materials/red.material.toml"), &graph_material("[0.9, 0.1, 0.0]", "functions/glow", "x"));
+    let value = run(&content, &out);
+    assert_eq!(value.compiled, ["materials/red.material.toml"]);
+    assert!(value.shared_written.is_empty() && value.shared_removed.is_empty(), "{value:?}");
+    assert_eq!(registry(&out), shaders);
+
+    // The materials load, and so does the shader they name.
+    let registry_ = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry_.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
+    let red = registry_.load(&materials, "materials/red.material.toml");
+    engine.step_all();
+    engine.step_all();
+    let material = red.get().expect("the material");
+    assert!(material.shader.is_loaded(), "{:?}", material.shader.state());
+}
+
+#[test]
+fn changing_a_function_rebuilds_the_materials_that_read_it() {
+    let root = scratch("dependencies");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("functions/glow.function.toml"), &glow(2.0));
+    write(&content.join("materials/red.material.toml"), &graph_material("[1.0, 0.0, 0.0]", "functions/glow", "x"));
+    write(&content.join("plain.material.toml"), &graph_material("[1.0, 1.0, 1.0]", "engine:functions/srgb_to_linear", "color"));
+    run(&content, &out);
+    let before = registry(&out);
+    assert_eq!(before.len(), 2);
+
+    write(&content.join("functions/glow.function.toml"), &glow(3.0));
+    let report = run(&content, &out);
+    assert_eq!(report.compiled, ["materials/red.material.toml"], "only the material that read it");
+    assert_eq!(report.shared_written.len(), 1);
+    assert_eq!(report.shared_removed.len(), 1, "the old shader, named by nothing now");
+    assert!(before.contains(&report.shared_removed[0]));
+    assert_eq!(registry(&out).len(), 2);
+
+    // A deleted shader is rebuilt.
+    std::fs::remove_file(out.join(&report.shared_written[0])).unwrap();
+    assert_eq!(run(&content, &out).compiled, ["materials/red.material.toml"]);
+
+    // The function gone: the material fails, and keeps its shader until
+    // it builds again.
+    std::fs::remove_file(content.join("functions/glow.function.toml")).unwrap();
+    let report = run(&content, &out);
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("no function at `functions/glow`"), "{:?}", report.failed);
+    assert!(report.shared_removed.is_empty());
+    assert_eq!(registry(&out).len(), 2);
+}
+
+#[test]
+fn a_shader_is_deleted_once_no_material_names_it() {
+    let root = scratch("registry-gc");
+    let content = root.join("content");
+    let out = root.join("out");
+    let text = graph_material("[1.0, 0.0, 0.0]", "engine:functions/srgb_to_linear", "color");
+    write(&content.join("a.material.toml"), &text);
+    write(&content.join("b.material.toml"), &text);
+    run(&content, &out);
+    assert_eq!(registry(&out).len(), 1);
+
+    std::fs::remove_file(content.join("a.material.toml")).unwrap();
+    let report = run(&content, &out);
+    assert_eq!(report.removed, ["a.material.toml"]);
+    assert!(report.shared_removed.is_empty(), "b still names it");
+    assert_eq!(registry(&out).len(), 1);
+
+    std::fs::remove_file(content.join("b.material.toml")).unwrap();
+    let report = run(&content, &out);
+    assert_eq!(report.shared_removed.len(), 1);
+    assert!(registry(&out).is_empty());
+}
+
+#[test]
+fn a_source_cant_be_named_like_a_generated_file() {
+    let root = scratch("at-names");
+    let content = root.join("content");
+    write(&content.join("@shaders/x.material.toml"), "shader = \"x\"\n");
+    let err = build(&content, &root.join("out"), &Importers::builtin(), &BuildOptions::default()).unwrap_err();
+    assert!(err.to_string().contains("kept for generated files"), "{err}");
+}
