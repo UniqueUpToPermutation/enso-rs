@@ -595,12 +595,14 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   - **Small nodes** (owner, 2026-12-04): a **primitive op** (arithmetic
     as `+ − × ÷`, comparisons as `< ≤ = …`, one- or two-input math by
     name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
-    `compact_title`) is drawn small: its symbol, the name under it if
-    the file named it, no icon, no pin labels or type icons (the
-    tooltips say them). `clamp`, `mix`, `smoothstep`, `select`,
+    `compact_title`) is drawn small: its symbol in the middle of the box
+    (drawn in `final_node_rect`, once snarl has sized it), the name above
+    the box if the file named it, no icon, no pin labels or type icons
+    (the tooltips say them). `clamp`, `mix`, `smoothstep`, `select`,
     `sample`, the `vec` constructors and the light ops keep their labels.
     A **constant** is one line: its colour (a `vec3`/`vec4`, the numbers
-    taken as linear and clamped) or value, and its type's icon. A
+    taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
+    value, and its type's icon. A
     **stage input** is one line: its name and its type's icon.
   - **Inline nodes have no name** (owner: "we don't name intermediate
     values like this"): a node written inline (`slope.a.x`) shows only

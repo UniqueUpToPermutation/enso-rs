@@ -242,9 +242,11 @@ fn value_text(value: &InspectedValue) -> String {
     }
 }
 
-/// A `vec3`/`vec4` as a colour (its numbers linear, clamped).
+/// A value shown as a colour: a `vec3`/`vec4` (its numbers linear,
+/// clamped), or an `f32` from 0 to 1 (that grey).
 fn swatch(value: &InspectedValue) -> Option<Color32> {
     match value.values.as_slice() {
+        [v] if value.ty == "f32" && (0.0..=1.0).contains(v) => Some(egui::Rgba::from_gray(*v).into()),
         [r, g, b] | [r, g, b, _] if value.ty == "vec3" || value.ty == "vec4" => {
             let c = |v: f32| v.clamp(0.0, 1.0);
             Some(egui::Rgba::from_rgb(c(*r), c(*g), c(*b)).into())
@@ -776,9 +778,13 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
         let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
         let header = match &node.kind {
             Kind::Constant { value } if swatch(value).is_some() => vec2(36.0 + ICON + 4.0, 20.0),
+            Kind::Constant { .. } | Kind::Input | Kind::Swizzle => {
+                vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0)
+            }
+            // A primitive op: its symbol in the middle, its name above.
             _ => vec2(
-                text_width(&node.title, TITLE_SIZE).max(text_width(&node.subtitle, SUBTITLE_SIZE)) + 8.0,
-                if node.subtitle.is_empty() { 20.0 } else { 34.0 },
+                (text_width(&node.title, TITLE_SIZE + 2.0) + 14.0).max(30.0),
+                if node.subtitle.is_empty() { 0.0 } else { 14.0 },
             ),
         };
         return vec2(header.x.max(24.0) + 2.0 * COMPACT_INSET, header.y + rows * (ROW_HEIGHT + 3.0) + 8.0);
@@ -1329,6 +1335,11 @@ fn one_line(node: &ViewNode) -> bool {
     node.compact && matches!(node.kind, Kind::Constant { .. } | Kind::Input | Kind::Swizzle)
 }
 
+/// A primitive op's symbol (`×`, `cos`).
+fn symbol_font() -> FontId {
+    FontId::proportional(TITLE_SIZE + 2.0)
+}
+
 /// `tip`, then each error on a line of its own.
 fn with_errors(tip: &str, errors: &[String]) -> String {
     std::iter::once(tip)
@@ -1457,26 +1468,20 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         snarl: &mut Snarl<ViewNode>,
     ) {
         let view = &snarl[node];
-        let words = self.words(ui);
         if one_line(view) {
             // All on its output's row.
             return;
         }
-        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         if view.compact {
-            // A primitive op: its symbol (and its name, if the file gave one).
-            let response = ui
-                .vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    words.label(ui, &view.title, FontId::proportional(TITLE_SIZE + 1.0), text);
-                    if !view.subtitle.is_empty() {
-                        words.label(ui, &view.subtitle, FontId::proportional(SUBTITLE_SIZE), weak);
-                    }
-                })
-                .response;
-            response.on_hover_text(with_errors(&view.tip, &view.errors));
+            // A primitive op: only room for its symbol, which is drawn in
+            // the middle of the box once its size is known
+            // (`final_node_rect`), its name above the box.
+            let width = ui.painter().layout_no_wrap(view.title.clone(), symbol_font(), Color32::WHITE).size().x;
+            ui.allocate_exact_size(vec2((width + 14.0).max(30.0), 0.0), Sense::hover());
             return;
         }
+        let words = self.words(ui);
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let header = NodeHeader { icon: view.icon, title: &view.title, subtitle: &view.subtitle };
         let size = header.size(ui.painter());
         let mut toggle = false;
@@ -1606,8 +1611,23 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         }
     }
 
-    fn final_node_rect(&mut self, node: NodeId, rect: Rect, _ui: &mut Ui, _snarl: &mut Snarl<ViewNode>) {
+    fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, snarl: &mut Snarl<ViewNode>) {
         self.rects.insert(node, rect);
+        let view = &snarl[node];
+        if !view.compact || one_line(view) {
+            return;
+        }
+        // A primitive op: its symbol in the middle, its name (if the file
+        // gave one) above the box.
+        let words = self.words(ui);
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        words.text(rect.center(), Align2::CENTER_CENTER, &view.title, symbol_font(), text);
+        if !view.subtitle.is_empty() {
+            let font = FontId::proportional(SUBTITLE_SIZE);
+            words.text(rect.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &view.subtitle, font, weak);
+        }
+        let id = egui::Id::unique(("enso-material-node-tip", &view.key));
+        ui.interact(rect, id, Sense::hover()).on_hover_text(with_errors(&view.tip, &view.errors));
     }
 
     // Read-only for now: wiring changes nothing.
@@ -1858,6 +1878,8 @@ mod tests {
         assert_eq!(value_text(&v("bool", &[1.0])), "true");
         assert_eq!(swatch(&v("vec3", &[1.0, 0.0, 0.0])), Some(Color32::from_rgb(255, 0, 0)));
         assert_eq!(swatch(&v("vec2", &[1.0, 0.0])), None);
+        assert_eq!(swatch(&v("f32", &[0.5])), Some(egui::Rgba::from_gray(0.5).into()), "0..1: a grey");
+        assert_eq!(swatch(&v("f32", &[2.5])), None, "outside 0..1: its number");
         assert_ne!(type_color("vec3"), type_color("f32"));
         assert_eq!(short_op("engine:functions/lambert"), "lambert");
     }
