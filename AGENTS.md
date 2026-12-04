@@ -138,6 +138,9 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   engine examples in `enso-examples`
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in
   counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuUploader`
+- [design/materials.md](docs/design/materials.md): **materials as shader graphs** (draft): a graph
+  per stage in TOML, material functions (shading models), a compiler to WGSL, shaders shared through
+  a project-wide registry of compiled graphs, a material inspector
 - [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): database load/store blocks built last,
   query and store pins, sparse sets
 
