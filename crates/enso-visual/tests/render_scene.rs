@@ -78,7 +78,7 @@ fn objects_keep_what_earlier_deltas_set() {
     pair.sim.insert(root, RenderSceneGlobals { clear_color: Vec4::new(0.5, 0.0, 0.0, 1.0), ..Default::default() });
     let cube = pair.sim.spawn();
     pair.sim.insert(cube, draw().with_color(Vec4::X));
-    // The renderer draws by world transforms (a sim's Propagate makes them).
+    // The renderer draws by world transforms (a sim's PropagateTransforms makes them).
     pair.sim.insert(cube, at(Vec3::Y));
     assert_eq!(pair.send(), 3, "the first delta: everything");
 

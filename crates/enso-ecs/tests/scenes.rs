@@ -13,7 +13,7 @@ use enso_asset::{
 use enso_block::{Block, Engine, Io, Nothing, Out, Ports, Workstream};
 use enso_ecs::{
     Children, Component, ComponentRegistry, DynamicDelta, Ecs, Entity, Instantiate, MAX_SCENE_DEPTH, Name, Parent,
-    Prefab, Scene, SceneBackend, SceneBridge, SceneImporter, SceneParams, World,
+    Prefab, Scene, SceneBackend, SceneImporter, SceneParams, SceneUploader, World,
 };
 
 fn folder(name: &str) -> PathBuf {
@@ -208,11 +208,11 @@ fn the_scene_bridge_keeps_loaded_scenes_until_released() {
     let registry = Registry::new();
     let ecs = Ecs::new();
     let mut engine = Engine::new();
-    let id =
-        engine.add("sim", Workstream::build(enso_ecs::phased(&ecs, Nothing, SceneBridge::default(), Nothing)).unwrap());
-    // The bridge asks for content's mail (requests the tags): send to its inboxes.
-    let bridge = engine.parallel::<SceneBridge>(id).unwrap();
-    let (loaded, released) = (bridge.loaded, bridge.released);
+    let id = engine
+        .add("sim", Workstream::build(enso_ecs::phased(&ecs, Nothing, SceneUploader::default(), Nothing)).unwrap());
+    // The uploader asks for content's mail (requests the tags): send to its inboxes.
+    let uploader = engine.parallel::<SceneUploader>(id).unwrap();
+    let (loaded, released) = (uploader.loaded, uploader.released);
     let loaded = engine.sender(loaded).unwrap();
     let released = engine.sender(released).unwrap();
 

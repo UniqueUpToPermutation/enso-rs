@@ -5,7 +5,7 @@ use enso_asset::Transform;
 use enso_block::{Block, Child, In, Io, LateScope, Nothing, Out, Ports, Registrar, Workstream};
 use enso_ecs::{
     Children, Component, ComponentError, ComponentRegistry, DatabaseDelta, DynamicDelta, Ecs, Entity, Name, Parent,
-    Propagate, Query, Spawn, Store, Without, World, WorldTransform,
+    PropagateTransforms, Query, Spawn, Store, Without, World, WorldTransform,
 };
 use glam::Vec3;
 
@@ -146,11 +146,11 @@ fn a_delta_carries_the_hierarchy_to_another_world() {
 
 // ---- world transforms ---------------------------------------------------------------
 
-/// The game's work and `Propagate`, side by side in Parallel.
+/// The game's work and `PropagateTransforms`, side by side in Parallel.
 struct WithPropagate<W> {
     work: Option<W>,
     main: Child<W>,
-    propagate: Child<Propagate>,
+    propagate_transforms: Child<PropagateTransforms>,
 }
 
 impl<W: Block> Ports for WithPropagate<W> {
@@ -161,13 +161,14 @@ impl<W: Block> Block for WithPropagate<W> {
     fn register(&mut self, r: &mut Registrar) {
         let Some(work) = self.work.take() else { return };
         self.main = r.child("main", work);
-        self.propagate = r.late_child("propagate", Propagate::default(), LateScope::Parallel);
+        self.propagate_transforms =
+            r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel);
     }
 }
 
-/// A workstream that runs `Propagate` (and `work`) each step.
+/// A workstream that runs `PropagateTransforms` (and `work`) each step.
 fn propagating<W: Block>(ecs: &Ecs, work: W) -> Workstream {
-    let parallel = WithPropagate { work: Some(work), main: Child::default(), propagate: Child::default() };
+    let parallel = WithPropagate { work: Some(work), main: Child::default(), propagate_transforms: Child::default() };
     Workstream::build(enso_ecs::phased(ecs, Nothing, parallel, Nothing)).unwrap()
 }
 
@@ -306,7 +307,7 @@ fn something_spawned_is_placed_the_step_it_appears() {
     let world = ecs.world();
     let spawned = world.storage::<Parent>().unwrap().entities()[0];
     assert_eq!(world_x(&world, root), Some(1.0), "placed too: it had no world transform");
-    assert_eq!(world_x(&world, spawned), Some(7.0), "not at the origin until Propagate gets to it");
+    assert_eq!(world_x(&world, spawned), Some(7.0), "not at the origin until PropagateTransforms gets to it");
 }
 
 // ---- dynamic deltas and the registry --------------------------------------------------

@@ -93,14 +93,14 @@ scene = "scenes/tree.scene.toml"
   "cube"); its data is a `DynamicDelta` (entities numbered in file
   order, components of any registered type).
 - **Built:** `Scene`, `SceneImporter`, `Prefab`, `Instantiate`,
-  `SceneBridge`, `SceneBackend` are in enso-ecs (enso-asset can't depend
+  `SceneUploader`, `SceneBackend` are in enso-ecs (enso-asset can't depend
   on it; the data is an ECS type). Components are read at **load**, not
   build: the build's program (enso-content-builder) doesn't know a
   project's components. A `Resource<T>` field reads from a path through
   the loading thread's current `LoadContext` (`LoadContext::enter`), so
   a scene's assets load with it, and its data holds them.
 - Content's `Load<SceneImporter>` mails `Loaded<Scene>` (tag
-  `Scene::LOADED`); the sim workstream has a `SceneBridge` block (its
+  `Scene::LOADED`); the sim workstream has a `SceneUploader` block (its
   `GpuUploader`) that stores each scene's delta as a `SceneBackend` in the
   sim ECS's asset section, and drops it on `Release<Scene>`.
 
@@ -132,7 +132,7 @@ scene = "scenes/tree.scene.toml"
   is computed from it, and the renderer draws by `WorldTransform`
   (`RenderSet` sends it instead of `Transform`). Entities without a
   parent: world = local.
-- **`Propagate` is a block** (owner, 2026-12-03), in the sim's Parallel
+- **`PropagateTransforms` is a block** (owner, 2026-12-03), in the sim's Parallel
   phase, before database store. **No lag** (owner, 2026-12-03): it's
   built late, takes every block's unlinked `Store<Transform>` (so it
   runs after every block that moves things), lays those writes over the
@@ -233,7 +233,7 @@ ports); the blocks become children of `SimParallel`, linked by tag
 ## 8. Build order
 
 1. **ECS** (done): `Name`, `Parent` + `Children` (despawn takes
-   children), `WorldTransform` + the `Propagate` block; shared entity
+   children), `WorldTransform` + the `PropagateTransforms` block; shared entity
    ids (§4b);
    `ComponentRegistry`, `DynamicDelta`. `Transform` reads from TOML.
 2. **Asset files** (done): `LoadContext` in `Importer::load`;
@@ -243,11 +243,11 @@ ports); the blocks become children of `SimParallel`, linked by tag
    Importers match a name suffix (`material.toml`); the content browser
    too (`ContentSchema::kind_for_file`).
 3. **Scenes** (done): `Scene` asset + `SceneImporter`; content serves
-   them; the sim's `SceneBridge` (backends, in `SimParallel`) and
+   them; the sim's `SceneUploader` (backends, in `SimParallel`) and
    `Out<Instantiate>` (database store); `Prefab`.
 4. **The sim** (done): game blocks (S8, `register_with_game`),
    `scene = ...` (S7, `DefaultScene`; `SIM_STEP` is the scene's time,
-   `SIM_CLOCK` the sim's), `fixed_dt`, `Propagate` in `SimParallel`; the
+   `SIM_CLOCK` the sim's), `fixed_dt`, `PropagateTransforms` in `SimParallel`; the
    renderer draws `WorldTransform` (S11; `RenderSet` holds it, not
    `Transform`).
 5. **enso-examples** (done; render-blocks.md step 5): the six scenes as

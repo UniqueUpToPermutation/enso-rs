@@ -57,7 +57,7 @@ cargo xtask golden                             # review failures (examples/golde
 - **The images match the old enso-visual examples** (2026-12-03,
   within the tolerance), but `sprites`, 0.1% off: a few overlapping
   translucent dots drawn in another order. Moving things are where the
-  step puts them (`Propagate` is late: no lag); new entities are placed
+  step puts them (`PropagateTransforms` is late: no lag); new entities are placed
   at once (`World::place_new`).
 - **The scene's time starts when the scene is made** (`SIM_STEP`), after
   content has loaded it and everything it names: write motion against

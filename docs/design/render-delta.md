@@ -89,7 +89,7 @@ Begin; R11–R13 replaced it the same day.)
   store applies the staged writes, then fills unlinked `In<DatabaseDelta<S>>`
   pins. Order edges (enso-block) put store after every query reader.
 - **The sim has an ECS** (`enso-sim`): a scene entity (globals with the
-  settings' clear colour, material values); Parallel's `SimWork` sets the
+  settings' clear colour, material values); Parallel's `SceneClock` sets the
   time; database store makes the `RenderDelta`; `Publish` (End) takes it with
   `Io::replace`, handing store an emptied delta back from the renderer,
   and mails it (`FRAME_DELTA`). Pacing unchanged: n deltas, the sim

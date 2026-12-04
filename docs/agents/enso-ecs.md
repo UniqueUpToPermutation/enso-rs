@@ -7,7 +7,7 @@ deltas of E9–E11): any workstream may have an ECS; blocks reach it through
 through **`DatabaseDelta<S>`**: what changed in a watched set of components,
 made by database store and applied by database load. Since scenes.md (S6,
 S10, S11): an **entity hierarchy** kept by the world (`Parent`,
-`Children`), **world transforms** (`WorldTransform`, the `Propagate`
+`Children`), **world transforms** (`WorldTransform`, the `PropagateTransforms`
 block), **entity ids shared by every world** (one allocator), and **`DynamicDelta`** + **`ComponentRegistry`**
 (components of any registered type, read by name from scene files).
 Rests on enso-block's late
@@ -54,7 +54,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - `hierarchy.rs`: `Name(String)` (serde transparent), `Parent` (private
   field: `new`, `get`; overrides `map_entities`), `Children` (`pub(crate)`
   Vec, read-only outside: `iter`, `as_slice`), `WorldTransform(Mat4)`,
-  `Propagate`, a **late** Parallel block (`r.late_child(.., LateScope::Parallel)`, added
+  `PropagateTransforms`, a **late** Parallel block (`r.late_child(.., LateScope::Parallel)`, added
   before database store; its `register_late` drains every unlinked
   `Out<Store<Transform>>` into an input `writes`, lays them over the
   start-of-step transforms (placeholders skipped) and passes them on as
@@ -90,7 +90,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `cx.enter(..)`; errors name the entity), `Prefab { scene }`
   (registered builtin), `Unexpanded { depth }` (crate-private marker),
   `MAX_SCENE_DEPTH` = 32, `SceneBackend { Loaded(Arc<DynamicDelta>),
-  Failed(Arc<str>) }` (asset section, by the scene's key), `SceneBridge`
+  Failed(Arc<str>) }` (asset section, by the scene's key), `SceneUploader`
   (Parallel block: inboxes requesting `Scene::LOADED`/`RELEASE`, output
   `AssetStore<SceneBackend>`).
 - `world.rs`: `World` (spawn, despawn (removes from every storage), `get_mut` (direct changes),
@@ -221,12 +221,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - **Draining** means a store output can't also be read by another block
   (`SharedTake` at build): give the other reader its own query instead.
 - `Store<T>` needs no `Clone` (merging only ever moves).
-- **`WorldTransform` is the step's** (owner, 2026-12-03): `Propagate`
+- **`WorldTransform` is the step's** (owner, 2026-12-03): `PropagateTransforms`
   makes it from this step's transform writes over the start-of-step
   world. Still a step behind: a `Parent` written this step (the
   hierarchy is the start of the step's), and blocks reading
   `WorldTransform` (they see the last step's). Added with `r.child`
-  instead of `late_child`, `Propagate` is a step behind. **New things:** an
+  instead of `late_child`, `PropagateTransforms` is a step behind. **New things:** an
   entity given a `Transform` while it has no `WorldTransform` is marked
   (`Unplaced`, crate-private, set in `World::insert`) and placed by
   `World::place_new` in database store, after `expand_prefabs`: its

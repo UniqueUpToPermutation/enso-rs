@@ -1,5 +1,5 @@
 //! The entity hierarchy ([`Parent`], [`Children`]), world transforms
-//! ([`WorldTransform`], the [`Propagate`] block) and [`Name`]
+//! ([`WorldTransform`], the [`PropagateTransforms`] block) and [`Name`]
 //! (docs/design/scenes.md S6, S11).
 
 use std::{any::TypeId, collections::HashMap};
@@ -88,7 +88,7 @@ impl Children {
 impl Component for Children {}
 
 /// Where an entity is in the world: its [`Transform`] (local, relative to
-/// its parent) times every ancestor's. Written by [`Propagate`]; the
+/// its parent) times every ancestor's. Written by [`PropagateTransforms`]; the
 /// renderer draws by it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WorldTransform(pub Mat4);
@@ -103,7 +103,7 @@ impl WorldTransform {
 
 impl Component for WorldTransform {}
 
-/// [`Propagate`]'s query for roots without a transform.
+/// [`PropagateTransforms`]'s query for roots without a transform.
 pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 
 /// Keeps every [`WorldTransform`] up to date with the hierarchy, with
@@ -118,7 +118,7 @@ pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 /// (whose late registration comes after the workstream's own blocks):
 ///
 /// ```ignore
-/// r.late_child("propagate", Propagate::default(), LateScope::Parallel)
+/// r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel)
 /// ```
 ///
 /// Built late, it takes every unlinked `Out<Store<Transform>>` in Parallel
@@ -135,7 +135,7 @@ pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 /// read `WorldTransform` this step see the last step's. Writes only values
 /// that changed, so a watched world sends only those.
 #[derive(Ports, Default)]
-pub struct Propagate {
+pub struct PropagateTransforms {
     /// Roots with a transform.
     #[input]
     pub roots: In<Query<(Transform, Without<Parent>)>>,
@@ -162,7 +162,7 @@ pub struct Propagate {
     computed: Vec<(Entity, Mat4)>,
 }
 
-impl Block for Propagate {
+impl Block for PropagateTransforms {
     fn register_late(&mut self, r: &mut Registrar<'_>, unlinked: &[Unlinked]) {
         let mark = <Store<Transform> as Marked>::mark();
         let Some(info) = mark.info.downcast_ref::<StoreInfo>() else { return };
@@ -253,9 +253,9 @@ impl World {
     /// world transforms where they have them, else their transforms).
     /// Database store runs it at the end of every step, after expanding
     /// prefabs: a spawned thing, or a scene's, is drawn where it is from
-    /// its first frame, not at the origin until [`Propagate`] (which only
+    /// its first frame, not at the origin until [`PropagateTransforms`] (which only
     /// sees what had a transform at the start of the step) gets to it.
-    /// Later moves are `Propagate`'s.
+    /// Later moves are `PropagateTransforms`'s.
     pub fn place_new(&mut self) {
         let new: Vec<Entity> = match self.storage::<Unplaced>() {
             Some(s) if !s.is_empty() => s.entities().to_vec(),

@@ -1,6 +1,6 @@
 //! Scenes (docs/design/scenes.md): a TOML file of entities and their
 //! components, loaded through content as an asset ([`Scene`], data a
-//! [`DynamicDelta`]), kept by the sim ([`SceneBridge`], [`SceneBackend`]),
+//! [`DynamicDelta`]), kept by the sim ([`SceneUploader`], [`SceneBackend`]),
 //! and instantiated into a world: an entity with a [`Prefab`] gets the
 //! scene's entities as its children, made by database store
 //! ([`Instantiate`], or a `Prefab` set any other way).
@@ -244,7 +244,7 @@ impl Component for Unexpanded {}
 pub const MAX_SCENE_DEPTH: u32 = 32;
 
 /// A scene's data in a world's asset section, by the scene's key: what
-/// instances are made from. [`SceneBridge`] keeps them.
+/// instances are made from. [`SceneUploader`] keeps them.
 #[derive(Debug, Clone)]
 pub enum SceneBackend {
     Loaded(Arc<DynamicDelta>),
@@ -259,7 +259,7 @@ impl Component for SceneBackend {}
 /// [`SceneBackend`] in the asset section (failures too), and each
 /// [`Release<Scene>`] removes it. Scenes' `GpuUploader`.
 #[derive(Ports, Default)]
-pub struct SceneBridge {
+pub struct SceneUploader {
     #[inbox(capacity = 64, requests = Scene::LOADED)]
     pub loaded: Inbox<Loaded<Scene>>,
     #[inbox(capacity = 64, requests = Scene::RELEASE)]
@@ -268,7 +268,7 @@ pub struct SceneBridge {
     pub backends: Out<AssetStore<SceneBackend>>,
 }
 
-impl Block for SceneBridge {
+impl Block for SceneUploader {
     fn process(&mut self, io: &Io) {
         let mut backends = io.write(self.backends);
         for loaded in io.receive(self.loaded) {

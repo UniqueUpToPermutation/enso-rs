@@ -1,11 +1,13 @@
-//! The sim workstream's phases: [`SimBegin`], [`SimWork`], [`Publish`].
+//! The sim workstream's phases: [`SimBegin`], [`SceneClock`], [`Publish`].
 
 use std::time::Instant;
 
 use enso_block::{
     Block, Child, In, Inbox, Io, LateScope, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream,
 };
-use enso_ecs::{Assets, Ecs, EcsParallel, Instantiate, Propagate, Query, Scene, SceneBackend, SceneBridge, Store};
+use enso_ecs::{
+    Assets, Ecs, EcsParallel, Instantiate, PropagateTransforms, Query, Scene, SceneBackend, SceneUploader, Store,
+};
 use enso_visual::{
     MaterialValues, RenderDelta, RenderSceneGlobals,
     enso_asset::Resource,
@@ -72,12 +74,12 @@ pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 
 /// The Parallel phase's blocks:
 ///
-/// - [`SimWork`]: the clock (the scene's time, and [`SIM_STEP`]);
-/// - [`SceneBridge`]: keeps the scenes content loads, so instances can be
+/// - [`SceneClock`]: the clock (the scene's time, and [`SIM_STEP`]);
+/// - [`SceneUploader`]: keeps the scenes content loads, so instances can be
 ///   made of them;
 /// - [`DefaultScene`]: instantiates the default scene once it's here, and
 ///   starts the scene's time;
-/// - [`Propagate`]: the entities' [`WorldTransform`](enso_ecs::WorldTransform)s
+/// - [`PropagateTransforms`]: the entities' [`WorldTransform`](enso_ecs::WorldTransform)s
 ///   (what the renderer draws by), from this step's `Transform`s: a late
 ///   child, so it runs after every block that writes them;
 /// - the game's blocks ([`with_game`](Self::with_game)), labelled as
@@ -85,10 +87,10 @@ pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 ///   stores left unlinked reach the world.
 #[derive(Default)]
 pub struct SimParallel {
-    pub work: Child<SimWork>,
-    pub scenes: Child<SceneBridge>,
-    pub start: Child<DefaultScene>,
-    pub propagate: Child<Propagate>,
+    pub scene_clock: Child<SceneClock>,
+    pub scene_uploader: Child<SceneUploader>,
+    pub default_scene: Child<DefaultScene>,
+    pub propagate_transforms: Child<PropagateTransforms>,
     /// The default scene, until [`DefaultScene`] gets it.
     scene: Option<Resource<Scene>>,
     /// The game's blocks, until `register` adds them.
@@ -133,11 +135,12 @@ impl Ports for SimParallel {
 
 impl Block for SimParallel {
     fn register(&mut self, r: &mut Registrar) {
-        self.work = r.child("work", SimWork::default());
-        self.scenes = r.child("scenes", SceneBridge::default());
-        self.start = r.child("start", DefaultScene::new(self.scene.take()));
-        // Late: it takes every block's transform writes (see `Propagate`).
-        self.propagate = r.late_child("propagate", Propagate::default(), LateScope::Parallel);
+        self.scene_clock = r.child("scene clock", SceneClock::default());
+        self.scene_uploader = r.child("scene uploader", SceneUploader::default());
+        self.default_scene = r.child("default scene", DefaultScene::new(self.scene.take()));
+        // Late: it takes every block's transform writes (see `PropagateTransforms`).
+        self.propagate_transforms =
+            r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel);
         for game in self.game.drain(..) {
             r.child_boxed(game.label, game.block, game.type_name);
         }
@@ -203,7 +206,7 @@ impl Block for DefaultScene {
 ///   `Publish` to take and fill.
 /// - The step's time ([`SIM_CLOCK`]) is measured **after** the wait, so
 ///   it counts from when the step really starts; or, with `fixed_dt`,
-///   every step after the first is that long. [`SimWork`] makes the
+///   every step after the first is that long. [`SceneClock`] makes the
 ///   scene's step ([`SIM_STEP`]) of it.
 ///
 /// The renderer keeps the newest delta it applied until the next comes,
@@ -291,7 +294,7 @@ impl Block for SimBegin {
 /// its time. Until the scene has started ([`SCENE_STARTED`]) the time
 /// stays 0; from then on it counts from that step (whose `dt` is 0).
 #[derive(Ports, Default)]
-pub struct SimWork {
+pub struct SceneClock {
     #[input(requests = SIM_CLOCK)]
     pub clock: In<SimStep>,
     #[input(requests = SCENE_STARTED)]
@@ -309,7 +312,7 @@ pub struct SimWork {
     start: Option<f64>,
 }
 
-impl Block for SimWork {
+impl Block for SceneClock {
     fn process(&mut self, io: &Io) {
         let clock = *io.read(self.clock);
         let step = match (self.start, *io.read(self.started)) {

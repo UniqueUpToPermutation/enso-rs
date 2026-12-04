@@ -317,7 +317,7 @@ impl Build {
         for (at, &(index, scope)) in late.iter().enumerate() {
             // Itself, and late blocks still to come, are not handed over;
             // those that came before are (what they left unlinked, e.g.
-            // `Propagate`'s queries, for database load).
+            // `PropagateTransforms`'s queries, for database load).
             let not_yet = &late_blocks[at..];
             let scope_root = match (scope, self.phases) {
                 (LateScope::Parallel, Some([_, parallel, _])) => parallel,

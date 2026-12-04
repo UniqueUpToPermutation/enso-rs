@@ -78,7 +78,7 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   headless: the project's content and sim modules, a render workstream
   drawing offscreen, stepped by hand on one thread at `fixed_dt` 1/60.
   Their images match the old ones but for moving things, a step behind
-  (`Propagate`; new golden images, for the owner to review). On the way:
+  (`PropagateTransforms`; new golden images, for the owner to review). On the way:
   `Camera` and `Sky` became components, draw components read from scene
   files, `SkeletonImporter`, `World::place_new`. Not ported: `notes`'
   live MIDI input, and shader hot reload in the window. enso-visual's six

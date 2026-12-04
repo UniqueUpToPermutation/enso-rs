@@ -8,7 +8,7 @@ changed in the scene since its previous one, made by its database store) to
 the render workstream each step, and runs its next step while that one is
 drawn. Its Parallel phase holds the clock, the loaded scenes, the
 default scene (`[modules.sim] scene`), the world transforms
-(`Propagate`) and **the game's blocks** (`register_with_game`), which
+(`PropagateTransforms`) and **the game's blocks** (`register_with_game`), which
 move things by writing components. Without a game the first delta
 carries the scene's entity (globals, with the clear colour, and material
 values) and every later one only the time.
@@ -17,8 +17,8 @@ values) and every later one only the time.
 
 - `lib.rs`: crate docs (the pipeline diagram), `WORKSTREAM = "sim"`,
   `SimStep { index, dt, time }` (`Describe`), the tags `SIM_CLOCK`
-  (Begin's step), `SIM_STEP` (the scene's step, from `SimWork`: what game
-  blocks request), `SCENE_STARTED` (`DefaultScene` → `SimWork`) and
+  (Begin's step), `SIM_STEP` (the scene's step, from `SceneClock`: what game
+  blocks request), `SCENE_STARTED` (`DefaultScene` → `SceneClock`) and
   `EMPTY_RENDER_DELTA` (Begin → End), `register`, `register_with_game`.
 - `lib.rs`'s `EMPTY_RENDER_DELTA` is `Tag<Option<RenderDelta>>`: an emptied delta
   from Begin for End to hand database store.
@@ -26,10 +26,10 @@ values) and every later one only the time.
   `workstream_with(&settings, &ecs)` / `workstream_with_parallel(&settings,
   &ecs, SimParallel)` = `enso_ecs::phased(ecs, SimBegin, parallel,
   Publish)` (`SimRoot`); `SimParallel` is a container with children
-  `work` (`SimWork`), `scenes` (`enso_ecs::SceneBridge`:
+  `scene clock` (`SceneClock`), `scene uploader` (`enso_ecs::SceneUploader`:
   `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
-  section; its tags go unmatched without content, a warning), `start`
-  (`DefaultScene`), `propagate` (`enso_ecs::Propagate`) and the game's
+  section; its tags go unmatched without content, a warning), `default scene`
+  (`DefaultScene`), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
   blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
   labels; `with_scene(Option<Resource<Scene>>)` for the default scene).
   `DefaultScene` (`#[state]` scene + done): once `In<Assets<SceneBackend>>`
@@ -81,9 +81,9 @@ n − 1 steps ahead of the renderer.
      can't work. (The render module used to send a first delta of its
      own, which came back too and had to be dropped here; since
      2026-12-02 its first step simply doesn't wait.)
-2. **Parallel:** database load (queries); `SceneBridge` (scene
-   backends); `DefaultScene`; `Propagate`; the game's blocks;
-   **`SimWork`**, the clock: reads `SIM_CLOCK`, `SCENE_STARTED` and
+2. **Parallel:** database load (queries); `SceneUploader` (scene
+   backends); `DefaultScene`; `PropagateTransforms`; the game's blocks;
+   **`SceneClock`**, the clock: reads `SIM_CLOCK`, `SCENE_STARTED` and
    `Query<(RenderSceneGlobals,)>` (`globals`), provides `SIM_STEP` (the
    scene's step: `dt` and `time` 0 until the scene starts, then `time`
    counts from that step, `#[state] start`), stores
@@ -118,13 +118,13 @@ n − 1 steps ahead of the renderer.
 - **A returned delta is refilled the step after it comes back:** database
   store fills the delta Publish handed it the step before. Only the
   buffer waits; each step's changes go out in that step.
-- **Game blocks go in Parallel, next to `SimWork`** (children of
+- **Game blocks go in Parallel, next to `SceneClock`** (children of
   `SimParallel`): anything they give a `RenderSet` component (with
   stores) reaches the renderer by itself, and a `Transform` they write
   shows (as `WorldTransform`, what the renderer draws by) the same step:
-  `Propagate` is a late child of `SimParallel`, so it takes every game
+  `PropagateTransforms` is a late child of `SimParallel`, so it takes every game
   block's transform writes and runs after them.
-  Requesting `SIM_STEP` orders them after `SimWork`.
+  Requesting `SIM_STEP` orders them after `SceneClock`.
 - **Two times:** `SIM_CLOCK` counts from the sim's first step,
   `SIM_STEP` (and the scene's `RenderSceneGlobals::time`) from the step
   the default scene was made. Game blocks use `SIM_STEP`, so what they

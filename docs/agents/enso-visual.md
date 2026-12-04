@@ -290,7 +290,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    - **sky**: the scene's sky material, if of kind sky: 3 vertices;
      `covers_target` unless its shader mentions `discard`.
    - **mesh / sprite / text**: model matrix from the entity's
-     `enso_ecs::WorldTransform` (identity if none; the sim's `Propagate`
+     `enso_ecs::WorldTransform` (identity if none; the sim's `PropagateTransforms`
      makes it from `Transform` and the hierarchy, and `RenderSet` sends
      it, not `Transform`; examples/common syncs it by hand); `InstanceValues` packed into the shader's
      `struct Instance` (by name); pushed into `InstanceBatches`, whose
@@ -333,7 +333,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   default from `Material::with_param` (or 0).
 - The camera, clear colour and sky persist until the sim changes them.
   **Camera and sky are components of their own** (2026-12-03), not
-  fields of `RenderSceneGlobals`: the sim's `SimWork` writes the globals
+  fields of `RenderSceneGlobals`: the sim's `SceneClock` writes the globals
   every step (the time), and a store writes a whole component, so a game
   writing the camera there would lose to it, or overwrite the time;
   switching to another sky material is a cut (no crossfade).

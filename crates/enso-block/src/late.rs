@@ -11,7 +11,7 @@
 //!
 //! Late blocks register in the order they were added. Each is handed what
 //! the late blocks before it left unlinked as well (their own ports
-//! included), never its own: `Propagate` takes the step's transform
+//! included), never its own: `PropagateTransforms` takes the step's transform
 //! writes first and passes them on, for database store, with its own.
 //!
 //! A late block can't name the types it meets (`Query<(Position,

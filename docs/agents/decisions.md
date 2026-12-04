@@ -687,7 +687,7 @@ Agent's choices:
   Receivers map the sender's entities in a map kept in their world
   (`apply_delta`, `mirrored`): a rebuild keeps it. `RenderKey` is gone.
 - **The sim got its ECS** (holding the scene: `RenderSet` components; a
-  scene entity with `RenderSceneGlobals` + `MaterialValues`); `SimWork` sets
+  scene entity with `RenderSceneGlobals` + `MaterialValues`); `SceneClock` sets
   the time. `Publish` hands store an emptied delta with the new
   `Io::replace`, so deltas still circulate without allocating (but for
   components owning memory, cloned when they change).
@@ -709,7 +709,7 @@ flag.)
   `Phased { begin, parallel, end }`, `LateScope::Parallel`,
   `Workstream::parallel::<P>()` / `Engine::parallel::<P>(id)`,
   `EcsParallel<W>`, the graph's "Parallel" band. Block types keep their
-  names (`SimWork`).
+  names (`SceneClock`).
 - **Looping:** `Layout::should_loop` lists every `bool` output tagged
   `SHOULD_LOOP`, anywhere; `should_loop()` is any of them true (several
   are fine now: `SeveralShouldLoop` is gone). `AudioOut` and `Ui` have
@@ -898,7 +898,7 @@ change with them: nothing stores them). Everywhere, docs and history
 included. Not renamed (not asked): the crate `enso-ecs`, `Ecs`,
 `EcsParallel`, `EcsWork`, and "ECS" for the world itself.
 
-**2026-12-03: scenes, ECS (owner).** `Propagate` runs as a block before
+**2026-12-03: scenes, ECS (owner).** `PropagateTransforms` runs as a block before
 database store (not inside it): `WorldTransform` follows `Transform` a
 step later. **All workstreams use the same entity identifiers**: one
 process-wide allocator, deltas apply under the sender's ids (no
@@ -908,7 +908,7 @@ entity maps of the earlier render-delta work. See scenes.md §4, §4b.
 
 **2026-12-03: the sim's scene step (scenes.md step 4; agent's choices,
 on the owner's S7/S8/S11).** `SimBegin` provides `SIM_CLOCK` (the
-wall-clock step, or `fixed_dt`); `SimWork` provides `SIM_STEP`, the
+wall-clock step, or `fixed_dt`); `SceneClock` provides `SIM_STEP`, the
 scene's step, 0 until the default scene is made (`DefaultScene` →
 `SCENE_STARTED`), so game blocks and shaders share one time that starts
 with the scene. Game blocks come from `register_with_game(registry, fn)`,
@@ -917,7 +917,7 @@ to `SimParallel` with `child_boxed`; `GameFn` is `Rc` (modules aren't
 `Send`). The default scene is loaded at configure through
 `ContentPort::from_engine`: content must come before the sim, or the
 sim fails to configure. `RenderSet` holds `WorldTransform` instead of
-`Transform`: the renderer draws what `Propagate` made.
+`Transform`: the renderer draws what `PropagateTransforms` made.
 
 **2026-12-03: content waits for what a file names (owner).** "The
 content workstream should wait before sending out the scene until all
@@ -931,7 +931,7 @@ resource is settled (`Loaded::announce`/`Settle`), so a settled asset's
 mail is already in the renderer's inbox when a scene naming it arrives.
 
 **2026-12-03: `Camera` and `Sky` are components (agent, for scenes
-step 5).** They were fields of `RenderSceneGlobals`, which `SimWork`
+step 5).** They were fields of `RenderSceneGlobals`, which `SceneClock`
 stores every step (the time): a game block storing the camera there the
 same step would race it (a store writes the whole component; the last
 wins). Now the renderer looks through the first `Camera` and draws the
@@ -946,7 +946,7 @@ scenes are engine projects, one test binary each (global registries),
 golden at t = 1 s from content and sim modules plus an offscreen render
 workstream stepped by hand (`enso_examples::headless`). Their images
 were compared with enso-visual's old ones (looked at, with diffs):
-moving things trail by a step (`Propagate`), all else matches; the new
+moving things trail by a step (`PropagateTransforms`), all else matches; the new
 images are the goldens, for the owner to review. Textures are PNGs
 written by `scripts/textures.py`. Things a game moves carry a small
 registered component (`Orbit { index }`, or a `Name`) instead of the
@@ -958,7 +958,7 @@ shader hot reload in the window. enso-visual's scene examples, its
 `note_key` shader and its enso-io dev-dependency are gone.
 
 
-**2026-12-03: `Propagate` has no lag (owner).** It made `WorldTransform`
+**2026-12-03: `PropagateTransforms` has no lag (owner).** It made `WorldTransform`
 from the start-of-step world, so everything a game moved drew a step
 late (the camera, material values and poses did not). Now it's a late
 block in Parallel, registered before database store: it drains every
@@ -984,3 +984,13 @@ parameter's source, not the wrapper's (`source_type`, `WRAPPERS`).
 whole name plus the output extension (`a.png.ktx2`). No two sources can
 meet: a `cube.mesh` source compiles to `cube.mesh.mesh`. A rebuilt source
 whose output name changed has its old file deleted.
+
+**2026-12-03: the sim's Parallel blocks renamed (owner asked for better
+names; agent's choices).** `work` (`SimWork`) → `scene clock`
+(`SceneClock`: it keeps the scene's time, `SIM_STEP`; not `SimClock`,
+which would read as the `SIM_CLOCK` tag it consumes); `scenes`
+(`SceneBridge`) → `scene uploader` (`SceneUploader`, as `GpuUploader`:
+`Loaded<Scene>` in, `SceneBackend`s out); `start` → `default scene`
+(`DefaultScene`, unchanged); `propagate` (`Propagate`) → `propagate
+transforms` (`PropagateTransforms`, owner's name). `SimParallel`'s
+fields follow the labels.

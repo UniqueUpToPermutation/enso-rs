@@ -11,9 +11,9 @@
 //!         measure dt ── SIM_CLOCK                                  (joins every delta,
 //!         the emptied delta (None: none yet) ── EMPTY_RENDER_DELTA keeps the newest,
 //!  Parallel   database load: the queries                                     returns the one before)
-//!         SimParallel: SimWork, the clock (SIM_STEP, the scene's   Parallel: database load applies them
-//!         time), SceneBridge (the scenes content loaded),
-//!         DefaultScene, Propagate, the game's blocks
+//!         SimParallel: SceneClock, the clock (SIM_STEP, the scene's   Parallel: database load applies them
+//!         time), SceneUploader (the scenes content loaded),
+//!         DefaultScene, PropagateTransforms, the game's blocks
 //!         Database store: the step's writes; what changed in                   ▲
 //!         the scene (RenderSet), as a RenderDelta                         │
 //!  End    Publish: take it (giving database store the emptied                  │
@@ -36,7 +36,7 @@
 //!   steps the sim parks until the engine shuts down (the build warns that
 //!   nothing receives `FRAME_DELTA`).
 //! - **The game's blocks** ([`register_with_game`]) join the Parallel
-//!   phase and move things by writing components; [`Propagate`](enso_ecs::Propagate)
+//!   phase and move things by writing components; [`PropagateTransforms`](enso_ecs::PropagateTransforms)
 //!   turns `Transform`s into the `WorldTransform`s the renderer draws by,
 //!   a step later.
 //! - **The default scene** (`scene`) is instantiated once loaded; the
@@ -55,7 +55,7 @@ mod blocks;
 mod module;
 
 pub use blocks::{
-    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SimWork, workstream, workstream_with,
+    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, workstream, workstream_with,
     workstream_with_parallel,
 };
 pub use module::{Game, GameFn, SimModule, SimSettings};
@@ -67,7 +67,7 @@ use enso_visual::RenderDelta;
 pub const WORKSTREAM: &str = "sim";
 
 /// One step of the sim: what [`SimBegin`] provides ([`SIM_CLOCK`]), and
-/// the scene's step [`SimWork`] makes of it ([`SIM_STEP`]).
+/// the scene's step [`SceneClock`] makes of it ([`SIM_STEP`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, enso_block::Describe)]
 pub struct SimStep {
     /// 0, 1, 2, ...
@@ -82,12 +82,12 @@ pub struct SimStep {
 
 /// The scene's step: what game blocks request, with
 /// `#[input(requests = SIM_STEP)] step: In<SimStep>`. Provided by
-/// [`SimWork`]: `time` is the scene's time ([`RenderSceneGlobals::time`](enso_visual::RenderSceneGlobals)),
+/// [`SceneClock`]: `time` is the scene's time ([`RenderSceneGlobals::time`](enso_visual::RenderSceneGlobals)),
 /// 0 (and `dt` 0) until the scene has started ([`SCENE_STARTED`]).
 pub const SIM_STEP: Tag<SimStep> = Tag::named("enso_sim::step");
 
 /// The sim's step as [`SimBegin`] timed it, from the first step on: what
-/// [`SimWork`] makes [`SIM_STEP`] of.
+/// [`SceneClock`] makes [`SIM_STEP`] of.
 pub const SIM_CLOCK: Tag<SimStep> = Tag::named("enso_sim::clock");
 
 /// Whether the scene has started: the default scene is instantiated (or

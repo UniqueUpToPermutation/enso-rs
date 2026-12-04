@@ -51,7 +51,7 @@ fn the_default_scene_is_made_once_loaded_and_its_time_starts_then() {
         ws.step();
         assert_eq!((rings(&ecs), scene_time(&ecs)), (0, 0.0), "not loaded yet: nothing, and no time");
     }
-    // What the scene bridge does when content's mail comes.
+    // What the scene uploader does when content's mail comes.
     ecs.world_mut().set_asset(scene.key(), SceneBackend::Loaded(Arc::new(data)));
     let mut times = Vec::new();
     for _ in 0..3 {

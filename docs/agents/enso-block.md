@@ -362,7 +362,7 @@ For the ECS (docs/design/ecs.md), but domain-agnostic (`late.rs`):
   registers the child normally and records it. In `Build::new`, after
   `resolve_tags`, `register_late` gives each (in registration order) the
   interfaces in its scope (not its own, nor late blocks' still to come:
-  those before it are included, owner 2026-12-03, for `Propagate`) that are **still
+  those before it are included, owner 2026-12-03, for `PropagateTransforms`) that are **still
   unlinked and marked**, as `Unlinked { port: AnyPort, phase, kind,
   type_id, type_name, mark, path }` (`phase`: of the owning block, `None`
   without phases), in registration order, through

@@ -181,9 +181,9 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 │                      Parallel: database load applies them to the render ECS, Render queries and
 │                      draws; End: Repeat
 ├── enso:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
-│                      provides SIM_CLOCK { index, dt, time }; Parallel: database load, SimWork
-│                      (the clock: SIM_STEP, the scene's time), SceneBridge (scenes),
-│                      DefaultScene, Propagate, the game's blocks, database store (makes the
+│                      provides SIM_CLOCK { index, dt, time }; Parallel: database load, SceneClock
+│                      (the clock: SIM_STEP, the scene's time), SceneUploader (scenes),
+│                      DefaultScene, PropagateTransforms, the game's blocks, database store (makes the
 │                      delta, expands new prefabs);
 │                      End: Publish mails the delta (FRAME_DELTA), Repeat
 ├── enso:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase

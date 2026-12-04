@@ -366,7 +366,7 @@ impl<E: Example> Simulation<E> {
     }
 }
 
-/// What a sim's `Propagate` does, for scenes without a hierarchy (every
+/// What a sim's `PropagateTransforms` does, for scenes without a hierarchy (every
 /// example's): each `Transform` as a `WorldTransform`, written only when it
 /// changed, so deltas carry only what moved.
 fn world_transforms(world: &mut World) {
