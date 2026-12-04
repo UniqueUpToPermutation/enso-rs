@@ -4,7 +4,8 @@
 //! A call `lit = { op = "functions/lambert", base_color = "base" }` becomes:
 //!
 //! - a `value` node per input of the function, `lit/base_color`, holding
-//!   what the call gives it (or the input's default);
+//!   what the call gives it (or the input's default; a stage input default
+//!   reads the call's own node for it, below);
 //! - the function's nodes, their ids prefixed: `lit/light`, `lit/output.color`
 //!   (a `for_each`'s body keeps its own ids: it's a scope of its own);
 //! - a node per stage input the function reads (`lit/world_normal` =
@@ -18,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{FunctionGraph, FunctionGraphs, Graph, GraphError, Input, MaterialGraph, Node, Ref, ops};
+use super::{FunctionGraph, FunctionGraphs, Graph, GraphError, Input, InputDefault, MaterialGraph, Node, Ref, ops};
 
 /// `material` with every function call expanded, through `functions`.
 pub fn expand_material(
@@ -133,40 +134,57 @@ fn rename_call_outputs(input: &Input, scopes: &[&Names]) -> Input {
 
 /// Put `call`'s function (`inner`: its graph, expanded) in place of `call`.
 fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(&Input) -> Input, out: &mut Vec<Node>) {
-    let value = |id: String, x: Input| Node {
+    let value = |id: String, x: Input, from_function: bool| Node {
         id,
         op: "value".to_owned(),
         inputs: vec![("x".to_owned(), x)],
         body: None,
         inline: true,
+        from_function,
     };
-    // Its inputs: what the call gives, or the defaults.
-    for input in &function.inputs {
-        let given = call.input(&input.name).map(rename).or(input.default.map(Input::Constant));
-        if let Some(given) = given {
-            out.push(value(format!("{}/{}", call.id, input.name), given));
-        }
-    }
     let mut prefix = Prefix {
         prefix: format!("{}/", call.id),
         names: inner.nodes.iter().map(|n| n.id.clone()).chain(function.inputs.iter().map(|i| i.name.clone())).collect(),
         stage: BTreeSet::new(),
     };
+    // Its inputs: what the call gives (the caller's), or the defaults (the
+    // function's: a value, or a stage input read as the function's own).
+    for input in &function.inputs {
+        let id = format!("{}/{}", call.id, input.name);
+        match (call.input(&input.name), &input.default) {
+            (Some(given), _) => out.push(value(id, rename(given), call.from_function)),
+            (None, Some(InputDefault::Value(default))) => out.push(value(id, Input::Constant(*default), true)),
+            (None, Some(InputDefault::Stage(stage))) => {
+                prefix.stage.insert(stage.clone());
+                out.push(value(id, Input::Ref(Ref::to(format!("{}{stage}", prefix.prefix))), true));
+            }
+            (None, None) => {} // checking refuses it
+        }
+    }
     for node in &inner.nodes {
         let mut copy = node.clone();
         copy.id = format!("{}{}", prefix.prefix, node.id);
         copy.inline = true;
+        mark_from_function(&mut copy);
         prefix.node(&mut copy, &[]);
         out.push(copy);
     }
     let outputs: Vec<(String, Input)> = inner.output.iter().map(|(n, i)| (n.clone(), prefix.input(i, &[]))).collect();
     for name in &prefix.stage {
         let id = format!("{}{name}", prefix.prefix);
-        out.push(Node { id, op: name.clone(), inputs: Vec::new(), body: None, inline: true });
+        out.push(Node { id, op: name.clone(), inputs: Vec::new(), body: None, inline: true, from_function: true });
     }
     // Its outputs, where references to the call now point.
     for (name, input) in outputs {
-        out.push(value(format!("{}.{name}", call.id), input));
+        out.push(value(format!("{}.{name}", call.id), input, true));
+    }
+}
+
+/// `node`, and the nodes of its body, as the function's.
+fn mark_from_function(node: &mut Node) {
+    node.from_function = true;
+    for inner in node.body.iter_mut().flat_map(|b| b.nodes.iter_mut()) {
+        mark_from_function(inner);
     }
 }
 

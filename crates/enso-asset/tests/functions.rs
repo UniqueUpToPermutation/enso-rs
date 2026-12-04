@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use enso_asset::graph::{
-    ENGINE_FUNCTIONS, EngineOnly, FunctionGraph, GraphError, Input, Library, MaterialGraph, NoFunctions, Ref, Type,
-    check_function, check_material, expand_material,
+    ENGINE_FUNCTIONS, EngineOnly, FunctionGraph, GraphError, Input, InputDefault, Library, MaterialGraph, NoFunctions,
+    Ref, Type, check_function, check_material, expand_material,
 };
 
 fn show(errors: &[GraphError]) -> String {
@@ -62,12 +62,22 @@ color = "lit.color.rgb"
     let expanded = expand_material(&material, &library).unwrap();
     assert_eq!(
         ids(&expanded),
-        ["lit/base_color", "lit/normal", "lit/position", "lit/light", "lit/output.color", "lit/lights", "lit.color"],
+        [
+            "lit/base_color",
+            "lit/normal",
+            "lit/position",
+            "lit/light",
+            "lit/output.color",
+            "lit/lights",
+            "lit/world_position",
+            "lit.color"
+        ],
         "inputs (position: its default), the function's nodes, the stage inputs it reads, its output"
     );
     let input = |id: &str| expanded.graph.node(id).unwrap().input("x").cloned();
     assert_eq!(input("lit/base_color"), Some(Input::Ref(Ref::to("tint"))), "what the call gave");
-    assert_eq!(input("lit/position").map(|i| matches!(i, Input::Constant(_))), Some(true), "the default");
+    assert_eq!(input("lit/position"), Some(Input::Ref(Ref::to("lit/world_position"))), "a stage input default");
+    assert_eq!(expanded.graph.node("lit/world_position").unwrap().op, "world_position");
     assert_eq!(
         expanded.graph.output,
         [("color".to_owned(), Input::Ref(Ref { base: "lit.color".into(), path: vec!["rgb".into()] }))],
@@ -189,4 +199,21 @@ fn broken_and_missing_functions_are_named() {
         ["node `x`: `functions/../secret`: `functions/../secret` isn't a path in the content folder"]
     );
     assert!(errors("engine:functions/fancy")[0].starts_with("node `x`: `engine:functions/fancy`: the engine has no such function (it has engine:functions/unlit, engine:functions/lambert"));
+}
+
+#[test]
+fn an_inputs_default_can_be_a_stage_input_of_its_type() {
+    let read = |inputs: &str| {
+        FunctionGraph::parse(&format!("[inputs]\n{inputs}\n[outputs]\nv = \"vec3\"\n[output]\nv = \"p\"\n"))
+            .map(|f| f.inputs[0].default.clone())
+            .map_err(|e| show(&e))
+    };
+    assert_eq!(
+        read("p = { type = \"vec3\", default = \"world_position\" }"),
+        Ok(Some(InputDefault::Stage("world_position".into())))
+    );
+    for bad in ["\"uv\"", "\"nonsense\""] {
+        let err = read(&format!("p = {{ type = \"vec3\", default = {bad} }}")).unwrap_err();
+        assert!(err.contains("`default` isn't a vec3"), "{bad}: {err}");
+    }
 }

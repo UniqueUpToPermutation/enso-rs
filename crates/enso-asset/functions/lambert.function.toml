@@ -3,8 +3,8 @@
 
 [inputs]
 base_color = "vec3"
-normal     = { type = "vec3", default = [0.0, 1.0, 0.0] }
-position   = { type = "vec3", default = [0.0, 0.0, 0.0] }
+normal     = { type = "vec3", default = "world_normal" }
+position   = { type = "vec3", default = "world_position" }
 
 [outputs]
 color = "vec3"

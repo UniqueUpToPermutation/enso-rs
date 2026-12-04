@@ -70,7 +70,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
-| `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
+| `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
 | `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `pass.rs`: `MeshPass`, `VERTEX_BUFFERS` |
 | `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `pass.rs`: `SkinnedPass` (joint storage buffer) |
@@ -79,6 +79,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/sprite/` | `SpriteDraw`, `Billboard`, `PRELUDE`; `pass.rs`: `SpritePass` |
 | `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the passes' query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
+| `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes, validated by naga (no GPU); the light contract stubbed until materials step 4 |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |

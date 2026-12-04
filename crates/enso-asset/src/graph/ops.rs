@@ -131,6 +131,16 @@ pub static OPS: &[Op] = &[
     op("time", &[], Rule::Stage(Type::F32), "the scene's time, in seconds"),
     op("delta_time", &[], Rule::Stage(Type::F32), "the time since the last frame"),
     op("lights", &[], Rule::Stage(Type::Lights), "the scene's lights, for a for_each"),
+    // one domain's own
+    op("sky_dir", &[], Rule::Stage(Type::Vec3), "sky: the direction looked along, length 1"),
+    op("text_coverage", &[], Rule::Stage(Type::F32), "text: how much of the pixel the glyph covers, 0 to 1"),
+    op(
+        "text_distance",
+        &[],
+        Rule::Stage(Type::F32),
+        "text: the distance to the glyph's edge, in screen pixels (inside > 0)",
+    ),
+    op("glyph_index", &[], Rule::Stage(Type::F32), "text: which character of the string, from 0"),
 ];
 
 /// The built-in op named `name`.

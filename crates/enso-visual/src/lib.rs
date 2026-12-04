@@ -82,7 +82,7 @@ pub use scene::{
     CameraQuery, GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
-pub use shader::GLOBALS_WGSL;
+pub use shader::{GLOBALS_WGSL, compose_shader};
 pub use skinned_mesh::SkinnedPass;
 pub use sky::SkyPass;
 pub use sprite::SpritePass;

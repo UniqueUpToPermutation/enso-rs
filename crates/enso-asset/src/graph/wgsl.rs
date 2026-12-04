@@ -1,0 +1,461 @@
+//! WGSL from a compiled material (docs/design/materials.md §4.7): what a
+//! hand-written shader used to be, against its domain's prelude in
+//! enso-visual (`VertexIn`, `InstanceIn`, `instance_model`, ...): its
+//! `struct Material` and `struct Instance` (the slots), and `vs_main` and
+//! `fs_main` (the sky's vertex stage is its prelude's).
+//!
+//! **Lights** are the renderer's: a graph that reads them uses
+//! `enso_light_count() -> u32`, `enso_light(i: u32) -> EnsoLight` and
+//! `struct EnsoLight { position: vec3<f32>, kind: u32, color: vec3<f32>,
+//! intensity: f32, direction: vec3<f32>, range: f32 }` (`kind` 0:
+//! directional, 1: point), which the renderer declares beside the globals.
+
+use std::{collections::HashMap, fmt::Write as _};
+
+use super::{Constant, Type, compile::*, ops};
+use crate::ShaderKind;
+
+/// Texture slots a material has (`texture0`..`texture3`).
+pub const MAX_TEXTURES: usize = 4;
+
+/// Whether `domain` has a vertex stage the compiler writes (the sky's is
+/// its prelude's: an `interpolate` there is computed per pixel).
+pub fn has_vertex_stage(domain: ShaderKind) -> bool {
+    domain != ShaderKind::Sky
+}
+
+/// The stage a material output belongs to.
+pub fn output_stage(name: &str) -> Stage {
+    match name {
+        "offset" | "normal" => Stage::Vertex,
+        _ => Stage::Fragment,
+    }
+}
+
+/// Outputs in the domain's order (lowering's, so canonical).
+pub fn output_order(name: &str) -> usize {
+    ["color", "opacity", "offset", "normal"].iter().position(|n| *n == name).unwrap_or(usize::MAX)
+}
+
+/// Whether stage input `name` exists in `domain`'s `stage`.
+pub fn stage_input_available(domain: ShaderKind, stage: Stage, name: &str) -> bool {
+    stage_input(domain, stage, name).is_some()
+}
+
+/// The WGSL of stage input `name` in `domain`'s `stage`, if it has it.
+fn stage_input(domain: ShaderKind, stage: Stage, name: &str) -> Option<String> {
+    use ShaderKind::*;
+    use Stage::*;
+    let s = |e: &str| Some(e.to_owned());
+    match name {
+        "time" => return s("globals.time"),
+        "delta_time" => return s("globals.delta_time"),
+        "camera_position" => return s("globals.camera_position.xyz"),
+        _ => {}
+    }
+    match (domain, stage, name) {
+        // The sky: one fragment stage.
+        (Sky, Fragment, "sky_dir") => s("normalize(in.view_dir)"),
+        (Sky, Fragment, "screen_uv") => s("in.uv"),
+        (Sky, ..) => None,
+        // Every other domain's fragment stage reads what its vertex stage wrote.
+        (_, Fragment, "uv") => s("in.uv"),
+        (_, Fragment, "world_position") => s("in.world_position"),
+        (_, Fragment, "world_normal") => s("normalize(in.world_normal)"),
+        (_, Fragment, "vertex_color") => s("in.color"),
+        (_, Fragment, "view_dir") => s("normalize(globals.camera_position.xyz - in.world_position)"),
+        (_, Fragment, "screen_uv") => s("(in.clip.xy / globals.resolution)"),
+        (Mesh | Skinned, Fragment, "position") => s("in.position"),
+        (Mesh | Skinned, Fragment, "normal") => s("in.normal"),
+        (Text, Fragment, "text_coverage") => s("text_coverage(in.uv)"),
+        (Text, Fragment, "text_distance") => s("text_screen_distance(in.uv)"),
+        (Text, Fragment, "glyph_index") => s("in.glyph"),
+        // Vertex stages.
+        (Mesh | Skinned, Vertex, "uv") => s("v.uv"),
+        (Mesh | Skinned, Vertex, "position") => s("v.position"),
+        (Mesh | Skinned, Vertex, "normal") => s("v.normal"),
+        (Mesh | Skinned, Vertex, "world_position") => s("(model * vec4<f32>(v.position, 1.0)).xyz"),
+        (Mesh | Skinned, Vertex, "world_normal") => s("normalize((model * vec4<f32>(v.normal, 0.0)).xyz)"),
+        (Mesh | Skinned, Vertex, "vertex_color") => s("i.color"),
+        (Mesh | Skinned, Vertex, "view_dir") => {
+            s("normalize(globals.camera_position.xyz - (model * vec4<f32>(v.position, 1.0)).xyz)")
+        }
+        (Sprite, Vertex, "uv") => s("corner.uv"),
+        (Sprite, Vertex, "world_position") => s("corner.world_position"),
+        (Sprite, Vertex, "world_normal") => s("corner.normal"),
+        (Sprite, Vertex, "vertex_color") => s("sprite.color"),
+        (Sprite, Vertex, "view_dir") => s("normalize(globals.camera_position.xyz - corner.world_position)"),
+        (Text, Vertex, "uv") => s("corner.uv"),
+        (Text, Vertex, "world_position") => s("world.xyz"),
+        (Text, Vertex, "world_normal") => s("normalize(model[2].xyz)"),
+        (Text, Vertex, "vertex_color") => s("glyph.color"),
+        (Text, Vertex, "view_dir") => s("normalize(globals.camera_position.xyz - world.xyz)"),
+        (Text, Vertex, "glyph_index") => s("f32(glyph.index)"),
+        _ => None,
+    }
+}
+
+fn wgsl_type(ty: Type) -> &'static str {
+    match ty {
+        Type::F32 => "f32",
+        Type::Vec2 => "vec2<f32>",
+        Type::Vec3 => "vec3<f32>",
+        Type::Vec4 => "vec4<f32>",
+        Type::Bool => "bool",
+        Type::Texture => "texture_2d<f32>",
+        Type::Light => "EnsoLight",
+        Type::Lights => "u32",
+    }
+}
+
+/// A slot's field type: a bool is an f32 (uniforms can't hold bools).
+fn field_type(ty: Type) -> &'static str {
+    if ty == Type::Bool { "f32" } else { wgsl_type(ty) }
+}
+
+fn literal(c: &Constant) -> String {
+    let f = |v: f32| if v < 0.0 { format!("({v:?})") } else { format!("{v:?}") };
+    match c {
+        Constant::Bool(b) => b.to_string(),
+        Constant::F32(v) => f(*v),
+        other => {
+            let parts: Vec<String> = other.floats().into_iter().map(f).collect();
+            format!("{}({})", wgsl_type(other.ty()), parts.join(", "))
+        }
+    }
+}
+
+/// The shader for `compiled`.
+pub fn generate(compiled: &CompiledMaterial) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "// Generated by enso's material compiler (shader {}). Don't edit.", compiled.key);
+    if !compiled.uniforms.is_empty() {
+        out.push_str("\nstruct Material {\n");
+        for slot in &compiled.uniforms {
+            let _ = writeln!(out, "    {}: {},", slot.field, field_type(slot.ty));
+        }
+        out.push_str("};\n");
+    }
+    if !compiled.instance.is_empty() {
+        out.push_str("\nstruct Instance {\n");
+        for slot in &compiled.instance {
+            let _ = writeln!(out, "    {}: {},", slot.field, field_type(slot.ty));
+        }
+        out.push_str("};\n");
+    }
+    if uses_lights(compiled) {
+        out.push_str(LIGHT_HELPERS);
+    }
+    let domain = compiled.domain;
+    if has_vertex_stage(domain) {
+        out.push_str(&vs_out(compiled));
+        out.push_str(&vertex(compiled));
+    }
+    out.push_str(&fragment(compiled));
+    out
+}
+
+const LIGHT_HELPERS: &str = "
+fn enso_light_direction(light: EnsoLight, position: vec3<f32>) -> vec3<f32> {
+    if light.kind == 0u {
+        return normalize(-light.direction);
+    }
+    return normalize(light.position - position);
+}
+
+fn enso_light_attenuation(light: EnsoLight, position: vec3<f32>) -> f32 {
+    if light.kind == 0u {
+        return 1.0;
+    }
+    let d = length(light.position - position);
+    let fade = saturate(1.0 - pow(d / max(light.range, 0.0001), 4.0));
+    return fade * fade / (d * d + 1.0);
+}
+";
+
+fn uses_lights(compiled: &CompiledMaterial) -> bool {
+    fn block(b: &[Instr]) -> bool {
+        b.iter().any(|i| match &i.kind {
+            InstrKind::ForEach { .. } => true,
+            InstrKind::Op { op, .. } => op.starts_with("light_"),
+            InstrKind::Branch { then, otherwise, .. } => block(then) || block(otherwise),
+        })
+    }
+    compiled.stages().any(|(_, g)| block(&g.block))
+}
+
+/// The fixed varyings of each domain with a vertex stage, then the graph's.
+fn vs_out(compiled: &CompiledMaterial) -> String {
+    let mut out = String::from(
+        "\nstruct VsOut {\n    @builtin(position) clip: vec4<f32>,\n    @location(0) world_position: vec3<f32>,\n    @location(1) world_normal: vec3<f32>,\n    @location(2) uv: vec2<f32>,\n    @location(3) color: vec4<f32>,\n    @location(4) @interpolate(flat) param_slot: u32,\n",
+    );
+    let mut location = 5;
+    match compiled.domain {
+        ShaderKind::Mesh | ShaderKind::Skinned => {
+            out.push_str("    @location(5) position: vec3<f32>,\n    @location(6) normal: vec3<f32>,\n");
+            location = 7;
+        }
+        ShaderKind::Text => {
+            out.push_str("    @location(5) @interpolate(flat) glyph: f32,\n");
+            location = 6;
+        }
+        _ => {}
+    }
+    for (k, ty) in compiled.varyings.iter().enumerate() {
+        let _ = writeln!(out, "    @location({}) var{k}: {},", location + k, wgsl_type(*ty));
+    }
+    out.push_str("};\n");
+    out
+}
+
+fn vertex(compiled: &CompiledMaterial) -> String {
+    let mut out = String::from("\n@vertex\n");
+    let instance = !compiled.instance.is_empty();
+    let (head, tail) = match compiled.domain {
+        ShaderKind::Mesh | ShaderKind::Skinned => {
+            let (input, model) = if compiled.domain == ShaderKind::Mesh {
+                ("v: VertexIn", "instance_model(i)")
+            } else {
+                ("v: SkinnedVertexIn", "instance_model(i) * skin_matrix(v, i)")
+            };
+            (
+                format!(
+                    "fn vs_main({input}, i: InstanceIn) -> VsOut {{\n    let model = {model};\n{}",
+                    if instance { "    let inst = instance_data(i);\n" } else { "" }
+                ),
+                "    let local_normal = NORMAL;\n    let local = v.position + OFFSET;\n    let world = model * vec4<f32>(local, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize((model * vec4<f32>(local_normal, 0.0)).xyz);\n    out.uv = v.uv;\n    out.color = i.color;\n    out.param_slot = i.param_slot;\n    out.position = local;\n    out.normal = local_normal;\n".to_owned(),
+            )
+        }
+        ShaderKind::Sprite => (
+            format!(
+                "fn vs_main(@builtin(vertex_index) vertex: u32, sprite: SpriteIn) -> VsOut {{\n    let corner = sprite_corner(vertex, sprite);\n{}",
+                if instance { "    let inst = instance_data(sprite);\n" } else { "" }
+            ),
+            "    var out: VsOut;\n    out.clip = globals.view_proj * vec4<f32>(corner.world_position, 1.0);\n    out.world_position = corner.world_position;\n    out.world_normal = corner.normal;\n    out.uv = corner.uv;\n    out.color = sprite.color;\n    out.param_slot = sprite.param_slot;\n".to_owned(),
+        ),
+        ShaderKind::Text => (
+            format!(
+                "fn vs_main(@builtin(vertex_index) vertex: u32, glyph: GlyphIn) -> VsOut {{\n    let corner = glyph_corner(vertex, glyph);\n    let model = instance_model(glyph);\n    let world = model * vec4<f32>(corner.position, 0.0, 1.0);\n{}",
+                if instance { "    let inst = instance_data(glyph);\n" } else { "" }
+            ),
+            "    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize(model[2].xyz);\n    out.uv = corner.uv;\n    out.color = glyph.color;\n    out.param_slot = glyph.param_slot;\n    out.glyph = f32(glyph.index);\n".to_owned(),
+        ),
+        ShaderKind::Sky => unreachable!("the sky's vertex stage is its prelude's"),
+    };
+    out.push_str(&head);
+    let mut tail = tail;
+    if let Some(graph) = &compiled.vertex {
+        let mut writer = Writer::new(compiled, Stage::Vertex, graph);
+        writer.block(&graph.block, 1);
+        let output = |name: &str, want: Type, writer: &Writer| {
+            graph.outputs.iter().find(|(n, _)| n == name).map(|(_, o)| writer.widened(o, want))
+        };
+        let normal = output("normal", Type::Vec3, &writer).unwrap_or_else(|| "v.normal".to_owned());
+        let offset = output("offset", Type::Vec3, &writer).unwrap_or_else(|| "vec3<f32>(0.0)".to_owned());
+        tail = tail.replace("NORMAL", &normal).replace("OFFSET", &offset);
+        out.push_str(&writer.out);
+        out.push_str(&tail);
+        for (k, ty) in compiled.varyings.iter().enumerate() {
+            if let Some(value) = output(&format!("varying{k}"), *ty, &writer) {
+                let _ = writeln!(out, "    out.var{k} = {value};");
+            }
+        }
+    } else {
+        out.push_str(&tail.replace("NORMAL", "v.normal").replace("OFFSET", "vec3<f32>(0.0)"));
+    }
+    out.push_str("    return out;\n}\n");
+    without_unused_instance(out)
+}
+
+/// `function` without its `let inst = ..` line if nothing reads `inst`.
+fn without_unused_instance(function: String) -> String {
+    if function.contains("inst.") {
+        return function;
+    }
+    function.lines().filter(|l| !l.trim_start().starts_with("let inst = ")).map(|l| format!("{l}\n")).collect()
+}
+
+fn fragment(compiled: &CompiledMaterial) -> String {
+    let input = if compiled.domain == ShaderKind::Sky { "in: SkyIn" } else { "in: VsOut" };
+    let mut out = format!("\n@fragment\nfn fs_main({input}) -> @location(0) vec4<f32> {{\n");
+    if !compiled.instance.is_empty() {
+        out.push_str("    let inst = instances[in.param_slot];\n");
+    }
+    let graph = &compiled.fragment;
+    let mut writer = Writer::new(compiled, Stage::Fragment, graph);
+    writer.block(&graph.block, 1);
+    out.push_str(&writer.out);
+    let find = |name: &str| graph.outputs.iter().find(|(n, _)| n == name).map(|(_, o)| o);
+    let opacity = find("opacity").map(|o| writer.widened(o, Type::F32)).unwrap_or_else(|| "1.0".to_owned());
+    let color = match find("color") {
+        Some(o) => {
+            let (e, ty) = writer.operand(o);
+            match ty {
+                Type::Vec4 => e,
+                Type::Vec3 => format!("vec4<f32>({e}, {opacity})"),
+                _ => format!("vec4<f32>(vec3<f32>({e}), {opacity})"),
+            }
+        }
+        None => format!("vec4<f32>(1.0, 1.0, 1.0, {opacity})"),
+    };
+    let _ = writeln!(out, "    return {color};\n}}");
+    without_unused_instance(out)
+}
+
+/// Writes a stage's instructions.
+struct Writer<'c> {
+    compiled: &'c CompiledMaterial,
+    stage: Stage,
+    types: HashMap<u32, Type>,
+    out: String,
+}
+
+impl<'c> Writer<'c> {
+    fn new(compiled: &'c CompiledMaterial, stage: Stage, graph: &StageGraph) -> Self {
+        fn collect(block: &[Instr], types: &mut HashMap<u32, Type>) {
+            for instr in block {
+                types.insert(instr.id, instr.ty);
+                match &instr.kind {
+                    InstrKind::ForEach { body, .. } => collect(body, types),
+                    InstrKind::Branch { then, otherwise, .. } => {
+                        collect(then, types);
+                        collect(otherwise, types);
+                    }
+                    InstrKind::Op { .. } => {}
+                }
+            }
+        }
+        let mut types = HashMap::new();
+        collect(&graph.block, &mut types);
+        Self { compiled, stage, types, out: String::new() }
+    }
+
+    fn block(&mut self, block: &[Instr], depth: usize) {
+        let pad = "    ".repeat(depth);
+        for instr in block {
+            let v = format!("v{}", instr.id);
+            let ty = wgsl_type(instr.ty);
+            match &instr.kind {
+                InstrKind::Op { op, args } => {
+                    let expr = self.op(op, args, instr.ty);
+                    let _ = writeln!(self.out, "{pad}let {v}: {ty} = {expr};");
+                }
+                InstrKind::ForEach { init, body, next } => {
+                    let n = format!("n{}", instr.id);
+                    let _ = writeln!(self.out, "{pad}var {v}: {ty} = {};", self.widened(init, instr.ty));
+                    let _ = writeln!(self.out, "{pad}for (var {n} = 0u; {n} < enso_light_count(); {n} += 1u) {{");
+                    let _ = writeln!(self.out, "{pad}    let item{} = enso_light({n});", instr.id);
+                    self.block(body, depth + 1);
+                    let _ = writeln!(self.out, "{pad}    {v} = {};", self.widened(next, instr.ty));
+                    let _ = writeln!(self.out, "{pad}}}");
+                }
+                InstrKind::Branch { condition, then, then_value, otherwise, else_value } => {
+                    let (condition, _) = self.operand(condition);
+                    let _ = writeln!(self.out, "{pad}var {v}: {ty};");
+                    let _ = writeln!(self.out, "{pad}if {condition} {{");
+                    self.block(then, depth + 1);
+                    let _ = writeln!(self.out, "{pad}    {v} = {};", self.widened(then_value, instr.ty));
+                    let _ = writeln!(self.out, "{pad}}} else {{");
+                    self.block(otherwise, depth + 1);
+                    let _ = writeln!(self.out, "{pad}    {v} = {};", self.widened(else_value, instr.ty));
+                    let _ = writeln!(self.out, "{pad}}}");
+                }
+            }
+        }
+    }
+
+    /// An operand's WGSL and type.
+    fn operand(&self, operand: &Operand) -> (String, Type) {
+        let slot = |prefix: &str, slots: &[Slot], n: u32| {
+            let slot = &slots[n as usize];
+            match slot.ty {
+                Type::Bool => (format!("({prefix}.{} != 0.0)", slot.field), Type::Bool),
+                ty => (format!("{prefix}.{}", slot.field), ty),
+            }
+        };
+        let (mut e, mut ty) = match &operand.base {
+            Base::Value(n) | Base::Acc(n) => (format!("v{n}"), self.types.get(n).copied().unwrap_or(Type::F32)),
+            Base::Uniform(n) => slot("material", &self.compiled.uniforms, *n),
+            Base::Instance(n) => slot("inst", &self.compiled.instance, *n),
+            Base::Texture(n) => (format!("texture{n}"), Type::Texture),
+            Base::Stage(name) => (
+                stage_input(self.compiled.domain, self.stage, name).unwrap_or_else(|| format!("/* no {name} */ 0.0")),
+                ops::stage_input(name).unwrap_or(Type::F32),
+            ),
+            Base::Varying(k) => (format!("in.var{k}"), self.compiled.varyings[*k as usize]),
+            Base::Item(f) => (format!("item{f}"), Type::Light),
+            Base::Literal(c) => (literal(c), c.ty()),
+        };
+        for part in &operand.path {
+            if ty == Type::Light {
+                ty = ops::light_field(part).unwrap_or(Type::F32);
+                e = format!("{e}.{part}");
+            } else {
+                let width = part.len();
+                let wide = Type::float(width).unwrap_or(Type::F32);
+                e = match (ty, width) {
+                    (Type::F32, 1) => e,
+                    (Type::F32, _) => format!("{}({e})", wgsl_type(wide)),
+                    _ => format!("({e}).{part}"),
+                };
+                ty = wide;
+            }
+        }
+        (e, ty)
+    }
+
+    /// An operand, an f32 widened to `to` if `to` is a vector.
+    fn widened(&self, operand: &Operand, to: Type) -> String {
+        let (e, ty) = self.operand(operand);
+        if ty == Type::F32 && to.is_vector() { format!("{}({e})", wgsl_type(to)) } else { e }
+    }
+
+    fn op(&self, op: &str, args: &[Operand], ty: Type) -> String {
+        let all = |to: Type| args.iter().map(|a| self.widened(a, to)).collect::<Vec<_>>();
+        let raw = || args.iter().map(|a| self.operand(a)).collect::<Vec<_>>();
+        // The widest argument's type, for ops that reduce to an f32.
+        let common = || {
+            let width = raw().iter().filter_map(|(_, t)| t.width()).max().unwrap_or(1);
+            Type::float(width).unwrap_or(Type::F32)
+        };
+        let call = |name: &str, args: Vec<String>| format!("{name}({})", args.join(", "));
+        let binary = |sym: &str, args: Vec<String>| format!("({} {sym} {})", args[0], args[1]);
+        match op {
+            "add" => binary("+", all(ty)),
+            "sub" => binary("-", all(ty)),
+            "mul" => binary("*", all(ty)),
+            "div" => binary("/", all(ty)),
+            "neg" => format!("(-{})", all(ty)[0]),
+            "interpolate" | "value" => all(ty)[0].clone(),
+            "dot" | "distance" | "length" => call(op, all(common())),
+            "vec2" | "vec3" | "vec4" | "append" => call(wgsl_type(ty), raw().into_iter().map(|(e, _)| e).collect()),
+            "lt" => binary("<", all(Type::F32)),
+            "le" => binary("<=", all(Type::F32)),
+            "gt" => binary(">", all(Type::F32)),
+            "ge" => binary(">=", all(Type::F32)),
+            "eq" => binary("==", all(Type::F32)),
+            "ne" => binary("!=", all(Type::F32)),
+            "and" => binary("&&", all(Type::Bool)),
+            "or" => binary("||", all(Type::Bool)),
+            "not" => format!("(!{})", all(Type::Bool)[0]),
+            "select" => {
+                let (condition, _) = self.operand(&args[0]);
+                format!("select({}, {}, {condition})", self.widened(&args[2], ty), self.widened(&args[1], ty))
+            }
+            "sample" => {
+                let (texture, _) = self.operand(&args[0]);
+                let (uv, _) = self.operand(&args[1]);
+                match self.stage {
+                    // No derivatives per vertex: the top mip.
+                    Stage::Vertex => format!("textureSampleLevel({texture}, material_sampler, {uv}, 0.0)"),
+                    Stage::Fragment => format!("textureSample({texture}, material_sampler, {uv})"),
+                }
+            }
+            "light_direction" | "light_attenuation" => {
+                call(&format!("enso_{op}"), raw().into_iter().map(|(e, _)| e).collect())
+            }
+            // Componentwise functions, named as in WGSL.
+            name => call(name, all(ty)),
+        }
+    }
+}

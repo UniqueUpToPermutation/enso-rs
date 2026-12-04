@@ -17,7 +17,8 @@ depend on this crate and find each other by its tags.
     a number, 2 to 4 numbers, a bool).
   - `file.rs`: `MaterialGraph` (domain = `ShaderKind`, blend,
     double_sided, `Parameter`s, `Graph`, layout), `FunctionGraph`
-    (`FunctionInput`s with optional defaults, outputs, graph), `Graph`
+    (`FunctionInput`s with optional defaults: an `InputDefault`, a
+    value or a stage input of the input's type; outputs, graph), `Graph`
     (`nodes` sorted by id, each followed by the nodes written inline in
     it; `output`), `Node` (`id`, `op`, sorted `inputs`, `body` for
     `for_each`, `inline`), `Input` (`Constant` or `Ref`), `Ref` (`base`
@@ -45,10 +46,22 @@ depend on this crate and find each other by its tags.
     (add a new one to the list).
   - `expand.rs`: `expand_material`/`expand_function`: calls inlined,
     see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`).
-    Check first: expansion doesn't type.
+    Check first: expansion doesn't type. Marks each node it inlines
+    `from_function` (its constants become literals, not slots).
+  - `compile.rs` (step 3): `compile_material(material, functions)` →
+    `CompiledMaterial` (`vertex`/`fragment` `StageGraph`s of `Instr`s,
+    `varyings`, `uniforms`/`instance` `Slot`s, `textures`, canonical
+    `text`, `key`, `wgsl`) or every error. The module docs explain the
+    canonical walk and placement; `canonical_text` prints it.
+  - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
+    input in each domain's stage; `has_vertex_stage`, `output_stage`,
+    `MAX_TEXTURES`) and `generate`. Its names are the preludes'
+    (enso-visual `*/prelude.wgsl`, `material.wgsl`): change both
+    together, and run enso-visual's `tests/material_wgsl.rs`.
   - `mod.rs`: `GraphError { node, input, message }` (`node` is
     `"output"` for the graph's outputs).
-  - Tests: `tests/graph.rs`, `tests/functions.rs`.
+  - Tests: `tests/graph.rs`, `tests/functions.rs`, `tests/compile.rs`;
+    the WGSL is validated in enso-visual's `tests/material_wgsl.rs`.
 - `key.rs`: `AssetKey { id, generation }` (`Copy`, not counted): `id`
   names the path for the life of the process, `generation` counts its
   resources (a path loaded again after its release is the next one).

@@ -36,18 +36,24 @@
 //! about, so the inspector can mark them and a broken material fails alone.
 
 mod check;
+mod compile;
 mod expand;
 mod file;
 mod library;
 pub mod ops;
 mod types;
+mod wgsl;
 
 use std::fmt;
 
 pub use check::{Functions, NoFunctions, OUT, Signature, Typed, check_function, check_material, domain_outputs};
+pub use compile::{
+    Base, CompiledMaterial, Instr, InstrKind, Operand, Slot, Stage, StageGraph, TextureSlot, canonical_text,
+    compile_material,
+};
 pub use expand::{expand_function, expand_material};
 pub use file::{
-    FunctionGraph, FunctionInput, Graph, Input, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
+    FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};

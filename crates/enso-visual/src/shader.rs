@@ -105,17 +105,11 @@ pub(crate) fn instance_group(kind: ShaderKind) -> Option<u32> {
     }
 }
 
-/// Compile the user's WGSL `source` as a shader of `kind`: glued to the
-/// globals, the material contract and the kind's prelude, its parameter
-/// structs reflected, its module made, and one pipeline built to check
-/// it links (entry points, inputs). Errors are returned, never panicked on.
-pub(crate) fn build_shader(
-    ctx: &RenderContext,
-    kind: ShaderKind,
-    label: &str,
-    source: &str,
-) -> Result<ShaderBackend, RenderError> {
-    let composed = match kind {
+/// The whole module a shader of `kind` with WGSL `source` compiles as: the
+/// globals, the material contract, the kind's prelude, the source, and
+/// placeholders for the `Material` / `Instance` structs it doesn't declare.
+pub fn compose_shader(kind: ShaderKind, source: &str) -> String {
+    match kind {
         ShaderKind::Sky => compose_with_structs(&[MATERIAL_WGSL, sky::PRELUDE], source, &["Material"]),
         _ => {
             let prelude = match kind {
@@ -126,7 +120,20 @@ pub(crate) fn build_shader(
             };
             compose_with_structs(&[MATERIAL_WGSL, prelude], source, &["Material", "Instance"])
         }
-    };
+    }
+}
+
+/// Compile the user's WGSL `source` as a shader of `kind`: glued to the
+/// globals, the material contract and the kind's prelude, its parameter
+/// structs reflected, its module made, and one pipeline built to check
+/// it links (entry points, inputs). Errors are returned, never panicked on.
+pub(crate) fn build_shader(
+    ctx: &RenderContext,
+    kind: ShaderKind,
+    label: &str,
+    source: &str,
+) -> Result<ShaderBackend, RenderError> {
+    let composed = compose_shader(kind, source);
     let material_layout = Arc::new(reflect_params(label, &composed, crate::context::MATERIAL_GROUP)?);
     let instance_layout = Arc::new(match instance_group(kind) {
         Some(group) => reflect_params(label, &composed, group)?,

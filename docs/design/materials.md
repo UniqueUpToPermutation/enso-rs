@@ -75,6 +75,45 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
   functions are in **enso-asset** (`crates/enso-asset/functions/`), not
   enso-visual (§7): the compiler is there, and can't depend on the
   renderer. `unlit` and `lambert` so far.
+- **Step 3 (2026-12-03): the compiler** (`graph::compile_material` →
+  `CompiledMaterial`): check, expand, check again, then lower each stage
+  to instructions (`Instr`: an op, a `ForEach` with its body, or a
+  `Branch` with its two blocks), make the slots, write the canonical
+  text, its key and the WGSL. Where it differs from §4:
+  - **Canonical by walking back from the outputs** (color, opacity,
+    offset, normal; each op's inputs in declared order), numbering
+    instructions and slots as they're met, instead of a topological sort
+    with ties broken by content: nothing in that walk depends on ids,
+    names, values or file order. Nodes no output reaches are never met,
+    so they're dropped for free. Equal ops in one block are merged.
+  - **Slots are numbered by kind, not by type:** `s0..` (`struct
+    Material`), `i0..` (`struct Instance`), `texture0..3`. A bool slot
+    is an f32 field, read as `(material.s0 != 0.0)`. A function's
+    constants are written into the code as literals (folding them is
+    left to the GPU compiler); a material's are slots (M9).
+  - **Placement:** a node goes in the innermost `branch` side or
+    `for_each` body holding all its uses, but never into a body it isn't
+    in, and a `sample` never into a branch (its derivatives need every
+    pixel of a quad on the same path; it's computed before the `if`).
+  - **Stages:** the fragment stage is lowered first; each `interpolate`
+    becomes a varying (`var0..`), which the vertex stage then computes
+    along with `offset` and `normal`. A material with neither gets the
+    domain's default vertex stage (`vertex: None`). The sky's vertex
+    stage is its prelude's, so an `interpolate` there is per pixel.
+  - A stage input the domain's stage doesn't have is an error naming the
+    node (`text_coverage` in a mesh, `uv` in the sky). So is a
+    per-instance parameter in the sky (it has no instances), and more
+    than 4 textures. `world_tangent`/`world_bitangent` come with step 4.
+  - **Key:** FNV-1a (64-bit) of the canonical text, 16 hex digits.
+  - **WGSL** (`graph/wgsl.rs`): `struct Material`, `struct Instance`,
+    `VsOut` (the domain's fixed varyings, then `var0..`), `vs_main`,
+    `fs_main`; a `for_each` is a `for` loop over `enso_light(i)`, a
+    `branch` an `if`. Every domain's output validates against its real
+    prelude with naga (enso-visual `tests/material_wgsl.rs`, through the
+    now public `compose_shader`), the light contract (§6) stubbed until
+    step 4.
+  - Function inputs may default to a stage input (§2.2); `lambert`'s
+    `normal` and `position` now do.
 
 ## Today
 
@@ -174,8 +213,8 @@ offset = "up"            # vertex: added to the object-space position
 # engine:functions/lambert.function.toml (embedded in the engine)
 [inputs]
 base_color = "vec3"
-normal     = "vec3"
-position   = "vec3"
+normal     = { type = "vec3", default = "world_normal" }    # unless the call says
+position   = { type = "vec3", default = "world_position" }
 
 [outputs]
 color = "vec3"
@@ -199,6 +238,9 @@ color = { op = "mul", a = "base_color", b = "light" }
 
 - **A function** is a graph with named, typed inputs and outputs. In a
   material, it's a node whose inputs and outputs are those.
+- An input may have a **default**, used when the call leaves it out: a
+  value, or a stage input of its type (`"world_position"`), so a shading
+  model lights the pixel it's on unless told otherwise.
 - A function calls other functions; a cycle is an error that names it.
 - **Built-in ops** (the compiler's own, each a small piece of WGSL):
   - arithmetic: `add`, `sub`, `mul`, `div`, `neg`;
@@ -352,6 +394,12 @@ the content builder, the runtime and the inspector all share it:
 - **The first 16** (directional first) go into a `lights` storage buffer
   in group 0, with their count, beside the globals.
 - **Graphs read them** as the `lights` list, through `for_each`.
+- **The contract** the generated WGSL uses (step 3), which the renderer
+  declares: `struct EnsoLight { position: vec3<f32>, kind: u32, color:
+  vec3<f32>, intensity: f32, direction: vec3<f32>, range: f32 }` (`kind`
+  0: directional, 1: point), `enso_light_count() -> u32` and
+  `enso_light(i: u32) -> EnsoLight`. The shader writes its own
+  `enso_light_direction` and `enso_light_attenuation` from them.
 - **Shadows** and image-based lighting come later.
 
 ## 7. Built-in functions (M10)

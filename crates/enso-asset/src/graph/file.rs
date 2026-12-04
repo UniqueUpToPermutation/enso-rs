@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{Constant, GraphError, Type};
+use super::{Constant, GraphError, Type, ops};
 use crate::{BlendMode, ShaderKind};
 
 /// A `.material.toml` file.
@@ -67,7 +67,16 @@ pub struct FunctionInput {
     pub name: String,
     pub ty: Type,
     /// Used when a node leaves the input out.
-    pub default: Option<Constant>,
+    pub default: Option<InputDefault>,
+}
+
+/// A function input's default: a value, or a stage input of its type
+/// (`position = { type = "vec3", default = "world_position" }`), so a
+/// shading model lights the pixel it's on unless told otherwise.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputDefault {
+    Value(Constant),
+    Stage(String),
 }
 
 /// Nodes, and outputs wired to them. A `for_each` node's body is one too,
@@ -102,6 +111,11 @@ pub struct Node {
     pub body: Option<Graph>,
     /// Written inline in another node's input.
     pub inline: bool,
+    /// Inlined from a function ([`expand_material`](super::expand_material)):
+    /// its constants are the function's, the same for every material, so
+    /// the compiler writes them into the code rather than making them
+    /// slots (docs/design/materials.md M9).
+    pub from_function: bool,
 }
 
 impl Node {
@@ -379,11 +393,21 @@ fn read_function_inputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> Ve
                     errors.push(GraphError::file(format!("input `{name}`: unknown key `{other}` (type, default)")));
                 }
                 let ty = t.get("type").and_then(|v| read_type(v, name, errors));
-                let default = t.get("default").map(Constant::from_toml);
+                let default = t.get("default").map(|v| match v.as_str() {
+                    Some(stage) => (ops::stage_input(stage), Some(InputDefault::Stage(stage.to_owned()))),
+                    None => match Constant::from_toml(v) {
+                        Some(c) => (Some(c.ty()), Some(InputDefault::Value(c))),
+                        None => (None, None),
+                    },
+                });
                 match (ty, default) {
-                    (Some(ty), Some(Some(c))) if c.ty() == ty => (Some(ty), Some(c)),
+                    (Some(ty), Some((Some(of), Some(d)))) if of == ty && d != InputDefault::Stage(name.clone()) => {
+                        (Some(ty), Some(d))
+                    }
                     (Some(ty), Some(_)) => {
-                        errors.push(GraphError::file(format!("input `{name}`: `default` isn't a {ty}")));
+                        errors.push(GraphError::file(format!(
+                            "input `{name}`: `default` isn't a {ty} (a value, or a stage input such as `\"world_position\"`)"
+                        )));
                         (None, None)
                     }
                     (ty, None) => (ty, None),
@@ -437,7 +461,8 @@ fn read_node(
         errors.push(GraphError::node(id, "no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)"));
         return None;
     };
-    let mut node = Node { id: id.to_owned(), op: op.to_owned(), inputs: Vec::new(), body: None, inline };
+    let mut node =
+        Node { id: id.to_owned(), op: op.to_owned(), inputs: Vec::new(), body: None, inline, from_function: false };
     let mut body_output = None;
     for (key, value) in table {
         match key.as_str() {
