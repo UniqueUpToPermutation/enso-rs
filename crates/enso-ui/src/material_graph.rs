@@ -611,7 +611,7 @@ impl<'a> Builder<'a, '_> {
                 });
                 Some((at, 0))
             }
-            PortSource::Stage { name, path } | PortSource::Outer { node: name, path } => {
+            PortSource::Stage { name, path, .. } | PortSource::Outer { node: name, path } => {
                 let outer = matches!(from, PortSource::Outer { .. });
                 let what = match (outer, name.as_str()) {
                     (true, _) => "around the body",
@@ -620,7 +620,12 @@ impl<'a> Builder<'a, '_> {
                     (false, n) if n.starts_with("var") => "varying",
                     _ => "stage input",
                 };
-                let ty = base_ty(path);
+                // Its own type: given (a stage input's), or the reader's when
+                // it reads the whole (not `uv.x`).
+                let ty = match from {
+                    PortSource::Stage { ty, .. } if !ty.is_empty() => ty.clone(),
+                    _ => base_ty(path),
+                };
                 let at = self.source(format!("input:{name}"), |key| ViewNode {
                     key,
                     icon: icons::SIGN_IN,
@@ -1184,7 +1189,10 @@ impl Viewer<'_> {
             ui.spacing_mut().item_spacing.x = 4.0;
             let font = FontId::proportional(PIN_LABEL_SIZE);
             if pin.name.is_empty() {
-                words.label(ui, if pin.ty.is_empty() { "?" } else { &pin.ty }, font, weak);
+                // A source's output: its type (unknown: the `?` icon says so).
+                if !pin.ty.is_empty() {
+                    words.label(ui, &pin.ty, font, weak);
+                }
             } else {
                 words.label(ui, &pin.name, font, name_color);
             }
@@ -1491,7 +1499,12 @@ mod tests {
                     "base",
                     Some(PortSource::Node { node: "base".into(), output: "out".into(), path: vec![] }),
                 ),
-                port("opacity", "f32", "uv.x", Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()] })),
+                port(
+                    "opacity",
+                    "f32",
+                    "uv.x",
+                    Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()], ty: "vec2".into() }),
+                ),
             ],
         }
     }
@@ -1553,6 +1566,7 @@ mod tests {
         assert_eq!(constant.outputs[0].ty, "vec3");
         assert!(matches!(nodes[at("param:tint")].kind, Kind::Parameter(ref p) if p.value.is_some()));
         assert_eq!(nodes[at("input:uv")].title, "stage input");
+        assert_eq!(nodes[at("input:uv")].outputs[0].ty, "vec2", "its own type, though it's read as uv.x");
         // Wires: lit.y → base.a (with its swizzle noted), constant → base.b,
         // tint → lit.x, base → color, uv → opacity. The default isn't one.
         let wires = &built.wires;

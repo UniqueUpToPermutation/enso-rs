@@ -243,12 +243,21 @@ fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]
             return PortSource::Outer { node: r.base.clone(), path: r.path.clone() };
         }
         if in_body && (r.base == "item" || r.base == "acc") {
-            return PortSource::Stage { name: r.base.clone(), path: r.path.clone() };
+            let ty = if r.base == "item" { Type::Light.name().to_owned() } else { String::new() };
+            return PortSource::Stage { name: r.base.clone(), path: r.path.clone(), ty };
         }
         if cx.names.contains(&r.base) {
             return PortSource::Parameter { name: r.base.clone(), path: r.path.clone() };
         }
-        PortSource::Stage { name: r.base.clone(), path: r.path.clone() }
+        let ty = match r.base.as_str() {
+            "lights" => Some(Type::Lights),
+            stage => ops::stage_input(stage),
+        };
+        PortSource::Stage {
+            name: r.base.clone(),
+            path: r.path.clone(),
+            ty: ty.map(|t| t.name().to_owned()).unwrap_or_default(),
+        }
     };
     let port = |key: &str, name: &str, input: &Input| {
         let ty = cx.typed.input(key, name).map(|t| t.name().to_owned()).unwrap_or_default();
@@ -515,15 +524,18 @@ impl CompiledTypes {
 
 fn port(name: &str, operand: &Operand, types: &CompiledTypes) -> InspectedPort {
     let path = operand.path.clone();
+    // A stage input's or varying's own type (before its path).
+    let own = Operand { base: operand.base.clone(), path: Vec::new() };
+    let ty = types.of(&own).map(|t| t.name().to_owned()).unwrap_or_default();
     let from = match &operand.base {
         Base::Value(n) => PortSource::Node { node: format!("v{n}"), output: OUT.to_owned(), path },
         Base::Uniform(n) => PortSource::Parameter { name: format!("s{n}"), path },
         Base::Instance(n) => PortSource::Parameter { name: format!("i{n}"), path },
         Base::Texture(n) => PortSource::Parameter { name: format!("texture{n}"), path },
-        Base::Stage(stage) => PortSource::Stage { name: stage.clone(), path },
-        Base::Varying(k) => PortSource::Stage { name: format!("var{k}"), path },
-        Base::Item(_) => PortSource::Stage { name: "item".to_owned(), path },
-        Base::Acc(_) => PortSource::Stage { name: "acc".to_owned(), path },
+        Base::Stage(stage) => PortSource::Stage { name: stage.clone(), path, ty },
+        Base::Varying(k) => PortSource::Stage { name: format!("var{k}"), path, ty },
+        Base::Item(_) => PortSource::Stage { name: "item".to_owned(), path, ty },
+        Base::Acc(_) => PortSource::Stage { name: "acc".to_owned(), path, ty },
         Base::Literal(c) => PortSource::Constant { value: value(c) },
     };
     InspectedPort {

@@ -160,6 +160,10 @@ pub enum PortSource {
         name: String,
         #[serde(default)]
         path: Vec<String>,
+        /// Its own type, before `path` (`uv`: `"vec2"`, though `uv.x` is an
+        /// `f32`); empty when unknown.
+        #[serde(default)]
+        ty: String,
     },
     /// In a body: a node of the graph around it.
     Outer {

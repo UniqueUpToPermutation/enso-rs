@@ -560,7 +560,8 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   position, a built-in op's doc; each input's type, source text, and
   `from`, a `PortSource`: a node's output (+ swizzle or field path), a
   constant (`InspectedValue`: type and numbers), a parameter, a stage
-  input, or in a body a node around it; a function call's inputs left to
+  input (with its own type, so `uv` read only as `uv.x` is still a
+  `vec2` node), or in a body a node around it; a function call's inputs left to
   their defaults too, `from: None`), every function it
   calls (transitively) with its graph, the compiled stages as graphs
   (`v3` nodes), slots, textures, key, canonical text, WGSL, the materials

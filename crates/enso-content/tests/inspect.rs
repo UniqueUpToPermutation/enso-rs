@@ -81,7 +81,10 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
         mul.inputs[0].from,
         Some(PortSource::Constant { value: InspectedValue { ty: "vec3".into(), values: vec![1.0, 0.5, 0.0] } })
     );
-    assert_eq!(mul.inputs[1].from, Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()] }));
+    assert_eq!(
+        mul.inputs[1].from,
+        Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()], ty: "vec2".into() })
+    );
     assert_eq!(mul.inputs[1].ty, "f32", "a swizzle's type");
 
     assert_eq!(inspection.functions.len(), 1);
