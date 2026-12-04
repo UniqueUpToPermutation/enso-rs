@@ -98,6 +98,12 @@
         "icon": "$(type-hierarchy-sub)"
       },
       {
+        "command": "enso.inspectFunction",
+        "title": "Inspect Function",
+        "category": "enso",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
         "command": "enso.contentNewFolder",
         "title": "New Folder\u2026",
         "category": "enso",
@@ -238,6 +244,11 @@
           "group": "0_inspect"
         },
         {
+          "command": "enso.inspectFunction",
+          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.function\\.toml$/",
+          "group": "0_inspect"
+        },
+        {
           "command": "enso.contentRename",
           "when": "view == enso.projects && viewItem =~ /^content(Subfolder|File)$/",
           "group": "1_edit@2"
@@ -288,6 +299,10 @@
         },
         {
           "command": "enso.inspectMaterial",
+          "when": "false"
+        },
+        {
+          "command": "enso.inspectFunction",
           "when": "false"
         },
         {

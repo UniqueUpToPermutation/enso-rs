@@ -1070,3 +1070,11 @@ literally that folder's `functions/x`); the enso source folder counts as
 its own enso (builds, `--describe` and `--inspect` use its `Cargo.toml`);
 and the tree now lists sources written in TOML (materials, functions),
 which it had hidden as settings files.
+
+**2026-12-04: functions in the material inspector (owner: "I would like
+to be open functions in the inspector").** Agent's choices: one
+inspection type and one app for both (`MaterialInspection::function` set
+for a function), since a function's graph, its calls and its errors are
+shown exactly as a material's; a function isn't compiled on its own (its
+stages and slots depend on the material calling it), so it has no shader
+tab and no stage colours.

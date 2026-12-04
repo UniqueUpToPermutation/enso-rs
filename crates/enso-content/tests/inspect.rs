@@ -106,3 +106,40 @@ fn a_broken_material_still_shows_what_it_can() {
     let unparsed = inspect_material(&content, &out, "unparsed.material.toml");
     assert!(unparsed.graph.is_none() && !unparsed.errors.is_empty(), "{unparsed:?}");
 }
+
+#[test]
+fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
+    let root = scratch("function");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(
+        &content.join("functions/shade.function.toml"),
+        "[inputs]\nx = { type = \"vec3\" }\nk = { type = \"f32\", default = 2.0 }\n[outputs]\ny = \"vec3\"\n\
+         [nodes]\ng = { op = \"functions/glow\", x = \"x\" }\n[output]\ny = { op = \"mul\", a = \"g.y\", b = \"k\" }\n",
+    );
+    write(&content.join("functions/glow.function.toml"), GLOW);
+
+    let inspection = enso_content::inspect(&content, &out, "functions/shade.function.toml");
+    assert!(inspection.errors.is_empty(), "{:?}", inspection.errors);
+    let function = inspection.function.as_ref().expect("a function");
+    assert_eq!(function.path, "functions/shade");
+    assert_eq!(function.outputs, [("y".to_owned(), "vec3".to_owned())]);
+    let k = inspection.parameters.iter().find(|p| p.name == "k").unwrap();
+    assert_eq!((k.default.as_str(), k.per.as_str()), ("2.0", "input"));
+    assert!(inspection.compiled.is_none() && inspection.domain.is_empty());
+    let graph = inspection.graph.as_ref().unwrap();
+    assert!(graph.node("g").is_some());
+    assert_eq!(inspection.functions.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["functions/glow"]);
+
+    // Broken: still described, the error named.
+    write(
+        &content.join("functions/bad.function.toml"),
+        "[inputs]\nx = { type = \"vec3\" }\n[outputs]\ny = \"vec3\"\n[output]\ny = \"nowhere\"\n",
+    );
+    let bad = enso_content::inspect(&content, &out, "functions/bad.function.toml");
+    assert!(bad.function.is_some() && bad.graph.is_some());
+    assert!(!bad.errors.is_empty());
+    // A material still goes to the material inspection.
+    write(&content.join("m.material.toml"), LIT);
+    assert!(enso_content::inspect(&content, &out, "m.material.toml").function.is_none());
+}

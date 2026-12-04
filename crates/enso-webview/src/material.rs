@@ -1,7 +1,9 @@
 //! The **material inspector** (docs/design/materials.md §9): one material's
 //! graph, bindings, shader and errors, from an
 //! [`enso_protocol::material::MaterialInspection`] the extension gets from
-//! `enso-content-builder --inspect`. Read-only.
+//! `enso-content-builder --inspect`. Read-only. It shows a function file
+//! too (`function` set): its graph, inputs and outputs, and errors; no
+//! shader, since a function compiles only inside a material.
 //!
 //! ```text
 //! extension → view   inspection { inspection }     (the material, again after each change)
@@ -11,6 +13,8 @@
 //!                                                   its shader" link was clicked)
 //!                    open_file { path }            (show a material or function file
 //!                                                   in the editor; content-relative)
+//!                    (`open` takes a `.function.toml` too: "Inspect" on a
+//!                    function's graph)
 //!                    refresh                       (inspect it again now)
 //! ```
 //!
@@ -217,7 +221,8 @@ impl MaterialInspector {
                 Tab::Bindings => {
                     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.bindings_tab(ui));
                 }
-                Tab::Shader => self.shader_tab(ui),
+                Tab::Shader if !self.is_function() => self.shader_tab(ui),
+                Tab::Shader => self.bindings_tab(ui),
                 Tab::Errors => {
                     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.errors_tab(ui));
                 }
@@ -225,14 +230,26 @@ impl MaterialInspector {
         });
     }
 
+    /// Whether a function is shown (rather than a material).
+    fn is_function(&self) -> bool {
+        self.inspection.as_ref().is_some_and(|i| i.function.is_some())
+    }
+
     fn header(&mut self, ui: &mut Ui) {
         let Some(inspection) = &self.inspection else { return };
         let path = inspection.path.clone();
-        let mut facts = vec![inspection.domain.clone(), inspection.blend.clone()];
-        if inspection.double_sided {
-            facts.push("double-sided".to_owned());
-        }
+        let facts = match &inspection.function {
+            Some(function) => vec!["function".to_owned(), signature(function)],
+            None => {
+                let mut facts = vec![inspection.domain.clone(), inspection.blend.clone()];
+                if inspection.double_sided {
+                    facts.push("double-sided".to_owned());
+                }
+                facts
+            }
+        };
         let errors = inspection.errors.len();
+        let function = inspection.function.is_some();
         ui.horizontal(|ui| {
             ui.label(RichText::new(&path).strong());
             ui.weak(facts.join(" · "));
@@ -250,8 +267,12 @@ impl MaterialInspector {
         });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
-            ui.selectable_value(&mut self.tab, Tab::Bindings, "Bindings");
-            ui.selectable_value(&mut self.tab, Tab::Shader, "Shader");
+            if function {
+                ui.selectable_value(&mut self.tab, Tab::Bindings, "Inputs and outputs");
+            } else {
+                ui.selectable_value(&mut self.tab, Tab::Bindings, "Bindings");
+                ui.selectable_value(&mut self.tab, Tab::Shader, "Shader");
+            }
             let label = if errors == 0 { "Errors".to_owned() } else { format!("Errors ({errors})") };
             let text = if errors == 0 {
                 RichText::new(label)
@@ -274,11 +295,15 @@ impl MaterialInspector {
                 ui.selectable_value(&mut mode, Mode::Compiled(k), format!("Compiled: {stage}"));
             }
             if stages.is_empty() {
-                ui.weak("(not compiled)");
+                ui.weak(if inspection.function.is_some() {
+                    "(a function compiles only inside a material)"
+                } else {
+                    "(not compiled)"
+                });
             }
             ui.separator();
             let root = match self.mode {
-                Mode::Authored => "material".to_owned(),
+                Mode::Authored => if inspection.function.is_some() { "function" } else { "material" }.to_owned(),
                 Mode::Compiled(k) => stages.get(k).cloned().unwrap_or_default(),
             };
             if ui.link(root).clicked() {
@@ -296,9 +321,14 @@ impl MaterialInspector {
             }
             if let Some(Crumb::Function(path)) = self.crumbs.last()
                 && !path.contains(':')
-                && ui.small_button("Open file").clicked()
             {
-                self.outgoing.push(request(&MaterialRequest::OpenFile { path: format!("{path}.function.toml") }));
+                let file = format!("{path}.function.toml");
+                if ui.small_button("Inspect").on_hover_text("Open this function in an inspector of its own").clicked() {
+                    self.outgoing.push(request(&MaterialRequest::Open { path: file.clone() }));
+                }
+                if ui.small_button("Open file").clicked() {
+                    self.outgoing.push(request(&MaterialRequest::OpenFile { path: file }));
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Fit").clicked() {
@@ -341,6 +371,34 @@ impl MaterialInspector {
 
     fn bindings_tab(&mut self, ui: &mut Ui) {
         let Some(inspection) = &self.inspection else { return };
+        if let Some(function) = &inspection.function {
+            ui.heading("Inputs");
+            if inspection.parameters.is_empty() {
+                ui.weak("None.");
+            }
+            egui::Grid::new("inputs").striped(true).show(ui, |ui| {
+                for p in &inspection.parameters {
+                    ui.label(RichText::new(&p.name).strong());
+                    ui.monospace(&p.ty);
+                    if p.default.is_empty() {
+                        ui.weak("required");
+                    } else {
+                        ui.monospace(format!("default {}", p.default));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.heading("Outputs");
+            egui::Grid::new("outputs").striped(true).show(ui, |ui| {
+                for (name, ty) in &function.outputs {
+                    ui.label(RichText::new(name).strong());
+                    ui.monospace(ty);
+                    ui.end_row();
+                }
+            });
+            return;
+        }
         ui.heading("Parameters");
         if inspection.parameters.is_empty() {
             ui.weak("None.");
@@ -440,6 +498,13 @@ impl MaterialInspector {
             self.marked = Some(node);
         }
     }
+}
+
+/// `(x: vec3, k: f32) → y: vec3`.
+fn signature(function: &enso_protocol::material::InspectedFunction) -> String {
+    let list =
+        |items: &[(String, String)]| items.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
+    format!("({}) → {}", list(&function.inputs), list(&function.outputs))
 }
 
 fn request(request: &MaterialRequest) -> String {
@@ -716,6 +781,33 @@ mod tests {
 
         app.mode = Mode::Compiled(0);
         assert!(app.graph().unwrap().node("v0").is_some());
+        frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn shows_a_function() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        app.receive(r#"{"type":"inspection","inspection":{"path":"functions/shade.function.toml",
+            "function":{"path":"functions/shade","inputs":[["x","vec3"],["k","f32"]],"outputs":[["y","vec3"]]},
+            "parameters":[{"name":"x","ty":"vec3","default":"","per":"input"},{"name":"k","ty":"f32","default":"2.0","per":"input"}],
+            "graph":{"nodes":[{"id":"g","op":"functions/glow","inputs":[{"name":"x","source":"x"}]}],
+                     "outputs":[{"name":"y","source":"g.y","link":"g"}]},
+            "functions":[{"path":"functions/glow","inputs":[["x","vec3"]],"outputs":[["y","vec3"]],
+              "graph":{"nodes":[],"outputs":[{"name":"y","source":"x"}]}}]}}"#);
+        assert!(app.is_function());
+        assert_eq!(
+            signature(app.inspection.as_ref().unwrap().function.as_ref().unwrap()),
+            "(x: vec3, k: f32) → y: vec3"
+        );
+        for tab in [Tab::Graph, Tab::Bindings, Tab::Shader, Tab::Errors] {
+            app.tab = tab;
+            frame(&ctx, &mut app);
+        }
+        app.tab = Tab::Graph;
+        let g = app.graph().unwrap().node("g").unwrap().clone();
+        app.enter(&g);
+        assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into())]);
         frame(&ctx, &mut app);
     }
 

@@ -85,6 +85,9 @@ M18. **An input a material leaves to a function's default is a slot**,
     the last build. The extension inspects again when the material or
     any function file of its content folder changes.
   - Not automated: how it looks (no rendering harness for the webview).
+  - **Functions** open in it too (*Inspect Function*, or *Inspect* on a
+    function's graph): signature, inputs with defaults, outputs, graph,
+    errors; no shader (a function compiles only inside a material).
 - **Step 7 (2026-12-04): the renderer and the examples.** No WGSL is
   written by hand any more (M7): every example is a graph, and every
   golden image is unchanged.

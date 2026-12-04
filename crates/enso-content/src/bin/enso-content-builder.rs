@@ -5,15 +5,16 @@
 //! enso-content-builder <content> <out>      # any folders
 //! enso-content-builder --force ...          # rebuild everything
 //! enso-content-builder --describe           # print the importers and their parameters (JSON)
-//! enso-content-builder --inspect <material> [<content> <out>]
-//!                                           # describe a material for its inspector (JSON)
+//! enso-content-builder --inspect <file> [<content> <out>]
+//!                                           # describe a material or function for its inspector (JSON)
 //! ```
 //!
 //! `--describe` and `--inspect` are for editors: the VS Code content
 //! browser builds its property inspector from the first
 //! (`enso_protocol::content::ContentSchema`), the material inspector shows
 //! the second (`enso_protocol::material::MaterialInspection`; the
-//! material's path is relative to the content folder). Both print one line
+//! file, a `.material.toml` or a `.function.toml`, is a path in the content
+//! folder). Both print one line
 //! of JSON.
 //!
 //! Exits with 1 if any file failed (the others are still built).
@@ -25,25 +26,25 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use enso_content::{BuildOptions, Importers, Inspect, build, inspect_material};
+use enso_content::{BuildOptions, Importers, Inspect, build, inspect};
 use enso_engine::Project;
 
-const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]\n       enso-content-builder --describe\n       enso-content-builder --inspect <material> [<content folder> <output folder>]";
+const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]\n       enso-content-builder --describe\n       enso-content-builder --inspect <material or function> [<content folder> <output folder>]";
 
 fn main() -> ExitCode {
     let mut force = false;
     let mut folders = Vec::new();
-    // `--inspect <material>`: the material to describe instead of building.
-    let mut inspect = None;
+    // `--inspect <file>`: the material or function to describe instead of building.
+    let mut inspected = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--force") => force = true,
             Some("--describe") => return describe(),
             Some("--inspect") => match args.next().and_then(|a| a.into_string().ok()) {
-                Some(material) => inspect = Some(material),
+                Some(file) => inspected = Some(file),
                 None => {
-                    eprintln!("--inspect needs a material (its path in the content folder)");
+                    eprintln!("--inspect needs a material or function (its path in the content folder)");
                     eprintln!("{USAGE}");
                     return ExitCode::FAILURE;
                 }
@@ -80,8 +81,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(material) = inspect {
-        return print_json(&inspect_material(&content, &out, &material));
+    if let Some(file) = inspected {
+        return print_json(&inspect(&content, &out, &file));
     }
     let vscode = match &project {
         Some(project) => project.vscode_address().map(|address| (address, format!("{} · content", project.name()))),

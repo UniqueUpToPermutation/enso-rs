@@ -1,10 +1,10 @@
 // @ts-check
-// The material inspector (docs/design/materials.md §9): a tab per material,
-// running enso-webview's MaterialInspector (crates/enso-webview/src/material.rs).
-// This side asks the project's enso to describe the material
-// (`enso-content-builder --inspect`, content.js) and sends the result over,
-// and asks again whenever the material or a function file of its content
-// folder changes. Message formats: the doc comment at the top of material.rs.
+// The material inspector (docs/design/materials.md §9): a tab per material
+// or function, running enso-webview's MaterialInspector
+// (crates/enso-webview/src/material.rs). This side asks the project's enso
+// to describe the file (`enso-content-builder --inspect`, content.js) and
+// sends the result over, and asks again whenever it or a function file of
+// its content folder changes. Message formats: the doc comment at the top of material.rs.
 "use strict";
 
 const vscode = require("vscode");
@@ -19,18 +19,22 @@ const panels = new Map();
 const SETTLE_MS = 300;
 
 /**
- * Register `enso.inspectMaterial` (at activation). Its argument names the
- * material: `{ project: { path }, content, file }` (a Projects view item,
- * or the content browser's request).
+ * Register `enso.inspectMaterial` and `enso.inspectFunction` (at
+ * activation; the same thing, two menu titles). The argument names the
+ * file: `{ project: { path }, content, file }` (a Projects view item, or
+ * the content browser's request).
  * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
  */
 function register(context, log) {
+  /** @param {any} item */
+  const run = (item) => {
+    if (item && item.project && typeof item.content === "string" && typeof item.file === "string") {
+      inspect(context, item.project.path, item.content, item.file, log);
+    }
+  };
   context.subscriptions.push(
-    vscode.commands.registerCommand("enso.inspectMaterial", (item) => {
-      if (item && item.project && typeof item.content === "string" && typeof item.file === "string") {
-        inspect(context, item.project.path, item.content, item.file, log);
-      }
-    }),
+    vscode.commands.registerCommand("enso.inspectMaterial", run),
+    vscode.commands.registerCommand("enso.inspectFunction", run),
   );
 }
 
@@ -53,7 +57,7 @@ function inspect(context, dir, rel, file, log) {
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   const panel = vscode.window.createWebviewPanel(
     "enso.material",
-    `${path.basename(file)} · material`,
+    `${path.basename(file)} · ${file.toLowerCase().endsWith(".function.toml") ? "function" : "material"}`,
     vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
   );
@@ -129,7 +133,8 @@ function inspect(context, dir, rel, file, log) {
         log.appendLine(`material inspector: ${message.message}`);
         return;
       case "open":
-        // A material that shares the shader: its own inspector.
+        // A material that shares the shader, or a function the graph
+        // calls: its own inspector.
         if (typeof message.path === "string") inspect(context, dir, rel, message.path, log);
         return;
       case "open_file": {

@@ -1,7 +1,9 @@
-//! A material, described for its inspector (docs/design/materials.md §9).
+//! A material or a material function, described for its inspector
+//! (docs/design/materials.md §9).
 //!
-//! `enso-content-builder --inspect <material>` prints a
-//! [`MaterialInspection`] as JSON. The VS Code extension hands it to the
+//! `enso-content-builder --inspect <file>` prints a [`MaterialInspection`]
+//! as JSON (for a `.function.toml`, one with [`MaterialInspection::function`]
+//! set). The VS Code extension hands it to the
 //! material inspector (`enso-webview`'s `material` app), which draws the
 //! graph, the bindings, the shader and the errors. Plain data, so it builds
 //! for WebAssembly. Values are text, as the files write them: the inspector
@@ -9,13 +11,19 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Everything the inspector shows about one material.
+/// Everything the inspector shows about one material, or one function.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaterialInspection {
-    /// The material file, relative to the content folder
-    /// (`materials/brick.material.toml`).
+    /// The file, relative to the content folder
+    /// (`materials/brick.material.toml`, `functions/rim.function.toml`).
     pub path: String,
+    /// Set when the file is a function: its path (`functions/rim`), inputs
+    /// and outputs (and `error` if it doesn't check). Then `graph` is the
+    /// function's, `parameters` its inputs (with their defaults), and
+    /// `domain`, `blend` and `compiled` are empty: a function compiles only
+    /// inside a material.
+    pub function: Option<InspectedFunction>,
     /// `"mesh"`, `"sprite"`, ...; empty when the file didn't parse.
     pub domain: String,
     /// `"opaque"`, `"alpha"` or `"additive"`.

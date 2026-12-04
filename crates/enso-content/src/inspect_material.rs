@@ -1,6 +1,9 @@
-//! A material described for its inspector (docs/design/materials.md §9):
-//! [`inspect_material`] reads a material file and its functions, compiles
-//! it, and describes all of it as an [`MaterialInspection`]
+//! A material or a function described for its inspector
+//! (docs/design/materials.md §9): [`inspect_material`] reads a material file
+//! and its functions, compiles it, and describes all of it as a
+//! [`MaterialInspection`]; [`inspect_function`] does the same for a
+//! function file, short of compiling (a function compiles only inside a
+//! material). [`inspect`] picks by the file's name
 //! (`enso-content-builder --inspect` prints it as JSON).
 //!
 //! It never fails: whatever can't be read or compiled becomes an error in
@@ -11,9 +14,9 @@ use std::{collections::BTreeSet, path::Path};
 
 use enso_asset::{
     graph::{
-        self, CompiledMaterial, FunctionGraphs, FunctionSource, Graph, GraphError, Input, InstrKind, Library,
-        MaterialGraph, Operand, ParamDefault, Per, Stage, StageGraph, Typed, check_function, check_material,
-        operand_text, output_stage,
+        self, CompiledMaterial, FunctionGraph, FunctionGraphs, FunctionSource, Graph, GraphError, Input, InputDefault,
+        InstrKind, Library, MaterialGraph, Operand, ParamDefault, Per, Stage, StageGraph, Typed, check_function,
+        check_material, operand_text, output_stage,
     },
     import::material::SHADERS,
 };
@@ -23,6 +26,71 @@ use enso_protocol::material::{
 };
 
 use crate::manifest::Manifest;
+
+/// Describe the material or function at `path` (relative to `content`,
+/// `/` separated): a `.function.toml` is a function, anything else a
+/// material. `out`: see [`inspect_material`].
+pub fn inspect(content: &Path, out: &Path, path: &str) -> MaterialInspection {
+    if path.to_ascii_lowercase().ends_with(graph::EXTENSION) {
+        inspect_function(content, path)
+    } else {
+        inspect_material(content, out, path)
+    }
+}
+
+/// Describe the function at `path` (`functions/rim.function.toml`,
+/// relative to `content`): its signature, its graph (typed when it
+/// checks), the functions it calls, and every error.
+pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
+    let mut inspection = MaterialInspection { path: path.to_owned(), ..Default::default() };
+    let call = path[..path.len() - graph::EXTENSION.len()].to_owned();
+    let mut signature = InspectedFunction { path: call, ..Default::default() };
+    let file = path.split('/').fold(content.to_path_buf(), |dir, part| dir.join(part));
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) => {
+            inspection.errors.push(error(format!("can't read {}: {err}", file.display())));
+            inspection.function = Some(signature);
+            return inspection;
+        }
+    };
+    let function = match FunctionGraph::parse(&text) {
+        Ok(function) => function,
+        Err(errors) => {
+            inspection.errors.extend(errors.iter().map(inspection_error));
+            inspection.function = Some(signature);
+            return inspection;
+        }
+    };
+    signature.inputs = function.inputs.iter().map(|i| (i.name.clone(), i.ty.name().to_owned())).collect();
+    signature.outputs = function.outputs.iter().map(|(n, t)| (n.clone(), t.name().to_owned())).collect();
+    inspection.parameters = function
+        .inputs
+        .iter()
+        .map(|i| InspectedParameter {
+            name: i.name.clone(),
+            ty: i.ty.name().to_owned(),
+            default: match &i.default {
+                Some(InputDefault::Value(value)) => value.to_string(),
+                Some(InputDefault::Stage(name)) => name.clone(),
+                None => String::new(),
+            },
+            per: "input".to_owned(),
+        })
+        .collect();
+    let library = Library::new(graph::Folder(content.to_path_buf()));
+    let typed = match check_function(&function, &library) {
+        Ok(typed) => typed,
+        Err(errors) => {
+            inspection.errors.extend(errors.iter().map(inspection_error));
+            Typed::default()
+        }
+    };
+    inspection.graph = Some(described(&function.graph, &typed, ""));
+    inspection.functions = functions(&function.graph, &library);
+    inspection.function = Some(signature);
+    inspection
+}
 
 /// Describe the material at `path` (relative to `content`, `/`
 /// separated). `out` is the build's output folder: its manifest says which

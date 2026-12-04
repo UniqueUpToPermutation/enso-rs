@@ -515,7 +515,16 @@ in a project. Builds go to `target/<rel>` of the enso folder
 
 ## The material inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
 
-One editor tab per material (docs/design/materials.md §9), read-only.
+One editor tab per material or function (docs/design/materials.md §9),
+read-only. **Functions** (owner, 2026-12-04): *Inspect Function* on a
+`.function.toml` (same menus; command `enso.inspectFunction`, the same
+handler), or *Inspect* above a function's graph opened from a material
+(`open { path: "<fn>.function.toml" }`). `--inspect` on a function fills
+`MaterialInspection::function` (path, inputs, outputs); `parameters` are
+its inputs (`per = "input"`, defaults: a value, a stage input, or empty =
+required); no `compiled`. The app then shows the signature in the header,
+an *Inputs and outputs* tab instead of Bindings and Shader, and no stage
+colours (a function's stages are its caller's).
 Opened by *Inspect Material* on a `.material.toml`: the Projects view's
 file menu (`viewItem == contentFile` and `resourceFilename` ending
 `.material.toml`) or a content browser tile's (`inspect_material`, which
