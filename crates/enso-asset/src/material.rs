@@ -68,8 +68,9 @@ impl From<Vec4> for ParamValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Material {
     pub shader: Resource<Shader>,
-    /// Bound to `texture0`.. in order; the renderer fills missing slots.
-    pub textures: Vec<Resource<Texture>>,
+    /// Bound to `texture0`.. in order; an empty slot (`None`) or a missing
+    /// one is white.
+    pub textures: Vec<Option<Resource<Texture>>>,
     pub blend: BlendMode,
     /// Draw back faces too (no culling).
     pub double_sided: bool,
@@ -101,8 +102,23 @@ impl Material {
         }
     }
 
+    /// `texture` in the next slot.
     pub fn with_texture(mut self, texture: Resource<Texture>) -> Self {
-        self.textures.push(texture);
+        self.textures.push(Some(texture));
+        self
+    }
+
+    /// `texture` for the texture parameter `name` (a graph material's
+    /// `albedo`, or a slot: `texture1`). A name that is neither changes
+    /// nothing.
+    pub fn with_texture_named(mut self, name: &str, texture: Resource<Texture>) -> Self {
+        let field = self.parameters.iter().find(|(n, _)| n == name).map_or(name, |(_, f)| f.as_str());
+        if let Some(slot) = field.strip_prefix("texture").and_then(|n| n.parse::<usize>().ok()) {
+            if self.textures.len() <= slot {
+                self.textures.resize(slot + 1, None);
+            }
+            self.textures[slot] = Some(texture);
+        }
         self
     }
 
@@ -148,7 +164,7 @@ impl Material {
     pub fn data(&self) -> MaterialData {
         MaterialData {
             shader: self.shader.key(),
-            textures: self.textures.iter().map(Resource::key).collect(),
+            textures: self.textures.iter().map(|t| t.as_ref().map(Resource::key)).collect(),
             blend: self.blend,
             double_sided: self.double_sided,
             defaults: self.defaults.clone(),
@@ -171,7 +187,8 @@ impl Material {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialData {
     pub shader: AssetKey,
-    pub textures: Vec<AssetKey>,
+    /// By slot; `None`: white.
+    pub textures: Vec<Option<AssetKey>>,
     pub blend: BlendMode,
     pub double_sided: bool,
     pub defaults: Vec<(String, ParamValue)>,

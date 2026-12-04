@@ -1,0 +1,19 @@
+# See-through lit surfaces: the draw colour's alpha is the opacity, more
+# where the surface is seen edge-on. Both sides drawn, each lit as facing
+# the eye.
+# Edit and save this file while the example runs: it's compiled again.
+domain = "mesh"
+blend = "alpha"
+double_sided = true
+
+[parameters]
+rim = { type = "f32", default = 0.6 }   # extra opacity edge-on
+
+[nodes]
+n       = { op = "select", if = "front_facing", then = "world_normal", else = { op = "neg", x = "world_normal" } }
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "n", b = { op = "normalize", x = [0.4, 1.0, 0.3] } }, b = 0.0 }, b = 0.6 }, b = 0.4 }
+edge    = { op = "sub", a = 1.0, b = { op = "abs", x = { op = "dot", a = "n", b = "view_dir" } } }
+
+[output]
+color   = { op = "mul", a = "vertex_color.rgb", b = "diffuse" }
+opacity = { op = "clamp", x = { op = "add", a = "vertex_color.a", b = { op = "mul", a = { op = "mul", a = "rim", b = "edge" }, b = "edge" } }, low = 0.0, high = 1.0 }

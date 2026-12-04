@@ -9,10 +9,13 @@ components; `GpuUploader` turns what content mails into GPU backends.
 
 ```rust
 // Assets: loaded by content (or made in code), mailed as Loaded<T> / Release<T>
-let lit: Resource<Shader> = registry.load(&shader_port, "shaders/lit.wgsl");  // kind: TOML setting
+// Materials are graphs (materials.md): content compiles each, sharing its
+// shader in the registry (`@shaders/<key>`); a material names its slots.
+let lit: Resource<Material> = registry.load(&material_port, "materials/lit.material.toml");
 let cube = Mesh::insert(&registry, &mesh_port, "gen:cube", MeshData::cube(1.0));
-let material = Material::new(lit).with_texture(checker).with_blend(BlendMode::Alpha)
-    .with_param("base_color", Vec3::ONE)              // a `struct Material` default
+let water = (*lit.get().unwrap()).clone()                // a material, changed in code
+    .with_texture_named("albedo", checker).with_blend(BlendMode::Alpha)
+    .with_param("base_color", Vec3::ONE)              // by the graph's parameter name
     .insert(&registry, &material_port, "gen:water");
 // Fonts: Font::split(FontAtlas) → registry.insert(&font_port, path, font, data)
 
@@ -79,13 +82,14 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/sprite/` | `SpriteDraw`, `Billboard`, `PRELUDE`; `pass.rs`: `SpritePass` |
 | `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the passes' query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
-| `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes, validated by naga (no GPU); the light contract stubbed until materials step 4 |
+| `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes (and the default vertex stages), validated by naga (no GPU); the generated `VsOut` starts as the default's |
+| `src/*/vertex.wgsl` | Each pass's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
 | `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
-| `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`shaders/lights.wgsl`, hand-written until materials step 7) |
+| `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials/lights.material.toml`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
-| `examples/shaders/*.wgsl` + `*.wgsl.toml` | Example shaders; each TOML sets its `kind` |
+| `examples/materials/*.material.toml` | The examples' material graphs (no WGSL: each computes what its hand-written shader did; the golden images didn't change) |
 | `examples/golden/*.png` | Committed golden images, one per example |
 | `examples/*_pass.rs` | The examples (the scenes moved to enso-examples, as engine projects): one per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
 | `examples/textures/` | Not there: `mesh_pass` loads `missing.png` from it, to show a failed load |
@@ -147,16 +151,19 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
 `examples/common/` is included by each example with `mod common;`.
 Cargo doesn't build it as an example because it is neither `examples/*.rs`
 nor `examples/*/main.rs`. It owns logging, the winit window, the per-frame
-loop, quit (Esc), and shader hot reload.
+loop, quit (Esc), and material hot reload.
 
 - **`Simulation`** builds an `Engine` with one render workstream
   (`runtime::root`, with `E::PASSES`: all by default) and steps it by hand: `step(time)` =
   `simulate(time, &mut Sim)`, set the scene's time, `world.collect` into
   a fresh delta, mail it (`engine.sender_tag(FRAME_DELTA)`), mail
   `Release`s of dropped assets; `draw()` = `engine.step_all()`.
-- **Assets**, as content would: `Setup::shader(file)` loads
-  `examples/shaders/<file>` with `ContentPort::direct::<ShaderImporter>`
-  (kind from `<file>.toml`); `load_texture(file)` loads
+- **Assets**, as content would: `Setup::graph_material(name, file,
+  edit)` compiles `examples/materials/<file>` (`import::load_file::<
+  MaterialImporter>` through a `LoadContext` whose direct shader port
+  finds the generated shader), gives it what code adds (`edit`: textures
+  made in code by parameter name, values, blend) and inserts it as
+  `gen:<name>`; `load_texture(file)` loads
   `examples/textures/<file>` the same way (missing: the checker);
   `texture`, `material`, `mesh`, `skeleton`, `font` insert made-in-code
   assets as `gen:<name>`. Procedural sprite textures (`tree_pixels`,
@@ -164,8 +171,10 @@ loop, quit (Esc), and shader hot reload.
   callback mails `Loaded<T>` straight into `GpuUploader`'s inbox, reached
   by handle (`engine.root::<RenderRoot>` → `begin` → `uploader` →
   `engine.sender(inbox)`).
-- **Hot reload:** a saved shader is mailed again as a `Loaded<Shader>`
-  with the same key; the uploader rebuilds it and its materials.
+- **Hot reload:** a saved material graph is compiled again and each of
+  its materials mailed again as a `Loaded<Material>` (same key, through
+  `edit` again; its shader may be a new one, its slots too); the
+  uploader rebuilds it. The newest front end is kept, holding its shader.
 - **Window:** `ExampleWindow` (a winit `Window` as a `NativeWindow`),
   `WindowSurface::open`, mailed to `SURFACE`; resizes are the `Target`'s.
   Time = wall clock, a stall counts as at most 0.25 s.
@@ -175,10 +184,10 @@ loop, quit (Esc), and shader hot reload.
 1. `examples/<name>.rs`: implement `common::Example` (`TITLE`, optional
    `GOLDEN_TIME`, `init(&mut Setup)`: assets, and the scene's
    entities into `setup.sim` (keep their `Entity`s); `simulate(time,
-   &mut Sim)`: change what moves; the rest stays), and call `common::run::<MyExample>()` from `main`. Load
-   shaders from `examples/shaders/` with `setup.shader(file)` (add a
-   `<file>.toml` with its `kind`) to get hot reload; make the rest with
-   `setup.texture/material/mesh/skeleton/font`. Testing one pass? Set
+   &mut Sim)`: change what moves; the rest stays), and call `common::run::<MyExample>()` from `main`. Write
+   material graphs in `examples/materials/` and use them with
+   `setup.graph_material(name, file, |m| m...)` to get hot reload; make
+   the rest with `setup.texture/mesh/skeleton/font`. Testing one pass? Set
    `const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };`.
    Helpers: `checkerboard`, `hue`.
 2. At the end of the file:
@@ -241,13 +250,16 @@ module, and builds one opaque pipeline to check it links. Pipelines are
 per material (`shader::pipeline`: blend and culling are the material's),
 cached by the uploader per (shader, blend, double-sided).
 
-| Kind | User writes |
+Shaders are generated from material graphs (enso-asset `graph`), never
+written by hand. What a generated source holds, per kind:
+
+| Kind | The compiler writes |
 |---|---|
-| mesh | `vs_main(VertexIn, InstanceIn)`, `fs_main`; optional `struct Material`, `struct Instance` |
-| skinned | `vs_main(SkinnedVertexIn, InstanceIn)`, `fs_main`; optional structs |
+| mesh | `fs_main(VsOut)`, plus `VsOut` and `vs_main(VertexIn, InstanceIn)` if it has a vertex graph (else `vertex.wgsl`'s); optional `struct Material`, `struct Instance` |
+| skinned | the same, with `SkinnedVertexIn` |
 | sky | `fs_main(SkyIn)` (the prelude has `sky_vs_main`); optional `struct Material` |
-| text | `vs_main(@builtin(vertex_index) u32, GlyphIn)`, `fs_main`; optional structs |
-| sprite | `vs_main(@builtin(vertex_index) u32, SpriteIn)`, `fs_main`; optional structs |
+| text | `fs_main(VsOut)`, plus `vs_main(@builtin(vertex_index) u32, GlyphIn)` if it has a vertex graph; optional structs |
+| sprite | `fs_main(VsOut)`, plus `vs_main(@builtin(vertex_index) u32, SpriteIn)` if it has a vertex graph; optional structs |
 
 Bind groups:
 

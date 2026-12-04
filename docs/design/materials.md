@@ -64,7 +64,9 @@ M17. **A material without a vertex graph uses the renderer's default
 
 ## Built so far
 
-- **Step 7 (2026-12-04, in progress): the renderer and the examples.**
+- **Step 7 (2026-12-04): the renderer and the examples.** No WGSL is
+  written by hand any more (M7): every example is a graph, and every
+  golden image is unchanged.
   - **Default vertex stages (M17):** each pass has a `vertex.wgsl`
     (`DEFAULT_VERTEX`: `struct VsOut` and `vs_main`), which
     `compose_shader` adds to a source without a `vs_main`. A material
@@ -87,6 +89,21 @@ M17. **A material without a vertex graph uses the renderer's default
     materials pass every input: **an input left to a function's
     default is the function's constant**, part of its code, so two
     materials leaving different inputs to defaults get two shaders.
+  - **enso-visual's examples are graphs too** (`examples/materials/`),
+    loaded without content: a direct port (`import::load_file`) compiles
+    with a real `CompileContext` and keeps the shared shader in the
+    `LoadContext`, where the direct shader port finds `@shaders/<key>`.
+    `Setup::graph_material(name, file, edit)` adds what code gives a
+    material (`with_texture_named("albedo", ..)`, values) and reloads
+    the graph when saved (its materials mailed again through `edit`).
+  - **Retired:** `.wgsl` sources (a warning in a content folder),
+    `ShaderImporter`'s sources and `kind` setting (it only loads the
+    registry's compiled shaders now), and material files without a
+    `domain` (M15's interim).
+  - **Texture slots may have gaps:** `Material.textures` is by slot,
+    `None` binding white, and a compiled file writes `""` for a slot
+    without a default.
+- **Step 6 (2026-12-04): the registry in content** (see §11, 6).
 
 - **Step 1 (2026-12-03): the graph model** (`enso_asset::graph`, see
   [enso-asset.md](../agents/enso-asset.md)): `MaterialGraph::parse` and
@@ -203,9 +220,9 @@ M17. **A material without a vertex graph uses the renderer's default
     point lights, ridged meshes lit along their tangents), a new golden
     image for the owner to review.
 
-## Today
+## Before materials (2026-12-03)
 
-- A `Material` (enso-asset) is one hand-written WGSL `Shader` plus
+- A `Material` (enso-asset) was one hand-written WGSL `Shader` plus
   textures (`texture0..3`), blend, double-sided, and defaults for the
   fields of the shader's own `struct Material`.
 - The renderer glues each shader to fixed parts before compiling it
@@ -588,7 +605,10 @@ positions go in `[layout]`.
    shared shader (name → slot). Every example's shader becomes a graph;
    `.wgsl` content and `ShaderImporter` go. Golden images: the same
    where the graph computes the same thing; new ones (for the owner)
-   where they're now lit by lights.
+   where they're now lit by lights. **Done** (see Built so far): every
+   graph computes what its shader did, so no golden image changed; the
+   examples' fixed lights stay until the owner wants them lit by
+   `Light`s.
 8. **The inspector** (§9): protocol types, `--inspect`, the webview app.
 9. Docs: enso-asset.md, enso-content.md, enso-visual.md, enso-vscode.md,
    AGENTS.md, decisions.

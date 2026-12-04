@@ -1,17 +1,19 @@
 //! The static mesh pass on its own (`MeshPass`), and the GPU uploader's
 //! materials:
 //!
-//! * a row of **opaque** textured cubes (`lit.wgsl`, a checkerboard made
+//! * a row of **opaque** textured cubes (`lit.material.toml`, a checkerboard made
 //!   in code), and one whose texture **failed to load** (a missing file):
 //!   drawn with the magenta/black checker, impossible to miss;
-//! * a sphere with **material parameters** (`wobble.wgsl`: glow colour
+//! * a sphere with **material parameters** (`wobble.material.toml`: glow colour
 //!   and wobble, set by name every frame);
-//! * **alpha-blended**, double-sided glass cubes (`glass.wgsl`: opacity
-//!   from the instance colour, a material default for the rim);
-//! * **additive** sparks with **instance parameters** (`note_spark.wgsl`:
+//! * **alpha-blended**, double-sided glass cubes (`glass.material.toml`:
+//!   opacity from the instance colour, more edge-on);
+//! * **additive** sparks with **instance parameters** (`note_spark.material.toml`:
 //!   tint and energy per spark, from one material).
 //!
 //! Run with:   cargo run -p enso-visual --example mesh_pass
+//!
+//! The material graphs in `examples/materials/` reload when saved.
 //!
 //! Shaders in `examples/shaders/` reload when saved.
 
@@ -20,7 +22,7 @@ mod common;
 use common::{Example, Setup, Sim, checkerboard, hue};
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, InstanceValues, Param, Passes, Transform,
+    Camera, InstanceValues, Param, Passes, Transform,
     enso_asset::{Material, Resource},
     glam::{Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
@@ -46,25 +48,20 @@ impl Example for MeshPassExample {
     const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let lit = setup.shader("lit.wgsl");
-        let wobble = setup.shader("wobble.wgsl");
-        let glass = setup.shader("glass.wgsl");
-        let spark = setup.shader("note_spark.wgsl");
-
         let checker = setup.texture("checker", 64, 64, checkerboard(64, 8));
         let missing = setup.load_texture("missing.png"); // no such file: the checker
         let cube = setup.mesh("cube", MeshData::cube(0.8));
         let sphere = setup.mesh("sphere", MeshData::uv_sphere(1.0, 48, 24));
         let ball = setup.mesh("ball", MeshData::uv_sphere(1.0, 16, 8));
 
-        let textured = setup.material("textured", Material::new(lit.clone()).with_texture(checker));
-        let failed = setup.material("failed", Material::new(lit).with_texture(missing));
-        let blob = setup.material("blob", Material::new(wobble));
-        let see_through = setup.material(
-            "glass",
-            Material::new(glass).with_blend(BlendMode::Alpha).with_double_sided(true).with_param("rim", 0.6f32),
-        );
-        let sparks_material = setup.material("sparks", Material::new(spark).with_blend(BlendMode::Additive));
+        // One graph, two materials: a texture each, by its parameter's name.
+        let textured =
+            setup.graph_material("textured", "lit.material.toml", move |m| m.with_texture_named("albedo", checker.clone()));
+        let failed =
+            setup.graph_material("failed", "lit.material.toml", move |m| m.with_texture_named("albedo", missing.clone()));
+        let blob = setup.graph_material("blob", "wobble.material.toml", |m| m);
+        let see_through = setup.graph_material("glass", "glass.material.toml", |m| m);
+        let sparks_material = setup.graph_material("sparks", "note_spark.material.toml", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.02, 0.04, 1.0);

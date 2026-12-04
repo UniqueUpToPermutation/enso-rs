@@ -135,6 +135,38 @@ pub fn import<I: Importer>(
     I::load(&I::compile_in(source, params, &CompileContext::detached())?, cx)
 }
 
+/// The file at `path` in `root`, compiled with its TOML settings and
+/// loaded through `cx`, as a [direct](crate::ContentPort::direct) port
+/// loads it (each call compiles it again: for hot reload). As a build
+/// compiles: other files of `root` may be read (a material's functions),
+/// and its shared outputs are kept in `cx`, where a direct port asked for
+/// a generated path (`@shaders/<key>`) finds them.
+pub fn load_file<I: Importer>(
+    root: &Path,
+    path: &str,
+    cx: &LoadContext,
+) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    check_path(path)?;
+    // A generated file (`@shaders/<key>`): what a compile through this
+    // context shared, already compiled.
+    if path.starts_with('@') {
+        let file = format!("{path}.{}", I::OUTPUT);
+        let bytes = cx.generated(&file).ok_or_else(|| {
+            ContentError::Invalid(format!("{file}: no compile made it (yet), and it has no source"))
+        })?;
+        return I::load(&bytes, cx);
+    }
+    let params = params_for::<I>(root, path)?;
+    let file = root.join(path);
+    let source = std::fs::read(&file).map_err(ContentError::io(&file))?;
+    let compile = CompileContext::new(root);
+    let compiled = I::compile_in(&source, &params, &compile)?;
+    for (path, bytes) in compile.finish().shared {
+        cx.add_generated(&path, bytes);
+    }
+    I::load(&compiled, cx)
+}
+
 /// `Ok` if `path` names a file in the content folder: relative, not
 /// empty, no `..`, no `:` (which marks paths of assets made in code,
 /// `gen:cube`, and drive letters).

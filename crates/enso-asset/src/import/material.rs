@@ -1,31 +1,29 @@
-//! Materials: `.material.toml` files (scenes.md S9). A shader, its
-//! textures (bound to `texture0`.. in order) and the rest, by path:
+//! Materials: `.material.toml` files, each a **material graph**
+//! (docs/design/materials.md: `domain`, parameters, nodes, outputs),
+//! compiled by the material compiler ([`crate::graph`]), which reads the
+//! project's function files through the compile's context. Its shader goes
+//! to the **registry**: shared into `@shaders/<key>.shader`, written once
+//! however many materials compute the same thing.
+//!
+//! The compiled file names it, and holds the material's bindings:
 //!
 //! ```toml
-//! shader = "shaders/lit.wgsl"
-//! textures = ["textures/checker.png"]
-//! blend = "opaque"          # opaque (the default), alpha or additive
+//! shader = "@shaders/9876adeda977428a"
+//! textures = ["textures/checker.png", ""]   # by slot; "": none (white)
+//! blend = "opaque"                          # opaque, alpha or additive
 //! double_sided = false
-//! [defaults]                # values for the shader's `struct Material`
-//! glow = 0.5                # a number: f32
-//! glow_color = [0.2, 0.5, 0.9]   # two to four numbers: vec2..vec4
+//! [defaults]                # the shader's `struct Material`, by slot
+//! s0 = 0.5                  # a number: f32
+//! s1 = [0.2, 0.5, 0.9]      # two to four numbers: vec2..vec4
+//! [instance]                # its `struct Instance` fields' defaults
+//! i0 = 1.0
+//! [parameters]              # name → slot
+//! tint = "s1"
+//! albedo = "texture0"
 //! ```
 //!
-//! Compiling checks the file (its fields, paths and values) and keeps it
-//! as it is; loading loads the shader and textures it names, which the
-//! material holds. Whether the defaults fit the shader is the renderer's
-//! to check (it knows the shader's fields).
-//!
-//! **A graph material** (docs/design/materials.md: a file with `domain =`,
-//! parameters and nodes) is compiled by the material compiler
-//! ([`crate::graph`]), reading the project's function files through the
-//! build's context. Its shader goes to the **registry**: shared into
-//! `@shaders/<key>.shader`, written once however many materials compute
-//! the same thing. Its compiled file is the same kind as above: `shader =
-//! "@shaders/<key>"`, the textures in slot order, `defaults` by slot field
-//! (`s0`, ..), plus `parameters` (name → slot: `tint` → `s1`, for step 7's
-//! names over shared shaders) and `instance` (the `struct Instance`
-//! fields' defaults).
+//! Loading loads the shader and textures it names, which the material
+//! holds. Whether the values fit the shader is the renderer's to check.
 
 use std::collections::BTreeMap;
 
@@ -50,11 +48,12 @@ pub struct MaterialImporter;
 #[serde(default, deny_unknown_fields)]
 pub struct MaterialParams {}
 
-/// A material file, and the compiled file (the same, checked).
+/// The compiled file: see the [module docs](self).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MaterialFile {
     shader: String,
+    /// By slot; `""`: none.
     #[serde(default)]
     textures: Vec<String>,
     #[serde(default)]
@@ -77,7 +76,7 @@ impl MaterialFile {
         let text = std::str::from_utf8(bytes).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
         let file: Self = toml::from_str(text).map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
         check_path(&file.shader)?;
-        for texture in &file.textures {
+        for texture in file.textures.iter().filter(|t| !t.is_empty()) {
             check_path(texture)?;
         }
         for (name, value) in file.defaults.iter().chain(&file.instance) {
@@ -108,23 +107,14 @@ fn compile_graph(text: &str, cx: &CompileContext) -> Result<MaterialFile, Conten
         parameters: BTreeMap::new(),
         instance: BTreeMap::new(),
     };
-    // Textures bind in slot order, and a material's list has no gaps: a
-    // texture with no default (white) can't come before one with a path
-    // until the renderer binds slots one by one (step 7).
+    // Textures by slot; one without a default is "" (white), and trailing
+    // ones are left out.
     for (slot, texture) in compiled.textures.iter().enumerate() {
         file.parameters.insert(texture.parameter.clone(), format!("texture{slot}"));
-        match &texture.default {
-            Some(path) if file.textures.len() == slot => file.textures.push(path.clone()),
-            Some(_) => {
-                return Err(ContentError::Invalid(format!(
-                    "texture `{}` has a default, but an earlier one (slot {}) has none: give that one a default \
-                     (until materials step 7, a material's textures can't skip a slot)",
-                    texture.parameter,
-                    file.textures.len()
-                )));
-            }
-            None => {}
-        }
+        file.textures.push(texture.default.clone().unwrap_or_default());
+    }
+    while file.textures.last().is_some_and(String::is_empty) {
+        file.textures.pop();
     }
     for slot in &compiled.uniforms {
         file.defaults.insert(slot.field.clone(), toml_value(&slot.value));
@@ -217,8 +207,18 @@ impl Importer for MaterialImporter {
 
     fn compile_in(source: &[u8], _params: &MaterialParams, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
         let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
-        let is_graph = text.parse::<toml::Table>().is_ok_and(|table| table.contains_key("domain"));
-        let file = if is_graph { compile_graph(text, cx)? } else { MaterialFile::read(source)? };
+        let table = text.parse::<toml::Table>().map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
+        if !table.contains_key("domain") {
+            let hint = if table.contains_key("shader") {
+                ": hand-written shaders are gone (materials.md M7); write the shader's work as the material's graph"
+            } else {
+                ""
+            };
+            return Err(ContentError::Invalid(format!(
+                "a material is a graph: it needs a `domain` (mesh, skinned, sky, sprite or text){hint}"
+            )));
+        }
+        let file = compile_graph(text, cx)?;
         let text = toml::to_string(&file).map_err(|err| ContentError::Invalid(err.to_string()))?;
         Ok(text.into_bytes())
     }
@@ -228,7 +228,7 @@ impl Importer for MaterialImporter {
         let mut material =
             Material::new(cx.load(&file.shader)?).with_blend(file.blend).with_double_sided(file.double_sided);
         for texture in &file.textures {
-            material = material.with_texture(cx.load(texture)?);
+            material.textures.push(if texture.is_empty() { None } else { Some(cx.load(texture)?) });
         }
         for (name, value) in &file.defaults {
             material = material.with_param(name, param(name, value)?);
@@ -253,21 +253,31 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_checked() {
-        assert!(compile("shader = \"a.wgsl\"\nblend = \"alpha\"\n[defaults]\nx = 1\nc = [1.0, 2.0, 3.0]").is_ok());
+    fn a_material_is_a_graph() {
         let err = |text: &str| compile(text).unwrap_err().to_string();
-        assert!(err("textures = []").contains("shader"), "the shader is required");
-        assert!(err("shader = \"a.wgsl\"\nblend = \"glow\"").contains("glow"));
-        assert!(err("shader = \"a.wgsl\"\ncolour = 1").contains("colour"), "unknown fields");
-        assert!(err("shader = \"../a.wgsl\"").contains("content folder"));
-        assert!(err("shader = \"a.wgsl\"\n[defaults]\nc = [1.0]").contains("`c`"));
-        assert!(err("shader = \"a.wgsl\"\n[defaults]\nc = \"red\"").contains("`c`"));
+        assert!(err("shader = \"a.wgsl\"").contains("hand-written shaders are gone"));
+        assert!(err("blend = \"alpha\"").contains("needs a `domain`"));
+        let bad_blend = err("domain = \"mesh\"\nblend = \"glow\"\n[output]\ncolor = [1.0, 0.0, 0.0]");
+        assert!(bad_blend.contains("`blend` is"), "{bad_blend}");
+        assert!(compile("domain = \"mesh\"\n[output]\ncolor = [1.0, 0.0, 0.0]").is_ok());
     }
 
     #[test]
-    fn without_a_shader_loader_it_fails() {
-        let compiled = compile("shader = \"a.wgsl\"").unwrap();
-        let err = MaterialImporter::load(&compiled, &LoadContext::default()).unwrap_err();
-        assert!(err.to_string().contains("nothing loads a shader"), "{err}");
+    fn textures_keep_their_slots() {
+        let text = "domain = \"mesh\"\n[parameters]\na = { type = \"texture\" }\nb = { type = \"texture\", default = \"b.png\" }\nc = { type = \"texture\" }\n[output]\ncolor = { op = \"add\", a = { op = \"sample\", texture = \"a\", uv = \"uv\" }, b = { op = \"add\", a = { op = \"sample\", texture = \"b\", uv = \"uv\" }, b = { op = \"sample\", texture = \"c\", uv = \"uv\" } } }\n";
+        let file = MaterialFile::read(&compile(text).unwrap()).unwrap();
+        assert_eq!(file.textures, ["", "b.png"], "a gap before, none after");
+        assert_eq!(file.parameters["c"], "texture2");
+    }
+
+    #[test]
+    fn a_compiled_file_is_checked_when_loaded() {
+        let err =
+            |text: &str| MaterialImporter::load(text.as_bytes(), &LoadContext::default()).unwrap_err().to_string();
+        assert!(err("textures = []").contains("shader"), "the shader is required");
+        assert!(err("shader = \"@shaders/a\"\ncolour = 1").contains("colour"), "unknown fields");
+        assert!(err("shader = \"../a\"").contains("content folder"));
+        assert!(err("shader = \"@shaders/a\"\n[defaults]\nc = [1.0]").contains("`c`"));
+        assert!(err("shader = \"@shaders/a\"").contains("nothing loads a shader"));
     }
 }

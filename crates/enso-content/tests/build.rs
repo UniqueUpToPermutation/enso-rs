@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use enso_asset::{
-    Asset, ContentPort, LoadState, Material, Mesh, Registry, Shader, ShaderKind, Texture, TextureData, TextureFormat,
+    Asset, ContentPort, LoadState, Material, Mesh, Registry, Shader, Texture, TextureData, TextureFormat,
     mesh::MeshData,
 };
 use enso_block::{Delivery, Engine, Workstream};
@@ -251,32 +251,14 @@ fn the_content_workstream_loads_and_releases_resources() {
 }
 
 #[test]
-fn shaders_build_with_their_kind_and_load() {
+fn a_wgsl_file_is_not_content_any_more() {
     let root = scratch("shaders");
     let content = root.join("content");
-    let out = root.join("out");
-    write(&content.join("shaders/shaders.toml"), "kind = \"sprite\"\n");
     write(&content.join("shaders/glow.wgsl"), "// glow\n");
-    write(&content.join("shaders/sky.wgsl"), "// sky\n");
-    write(&content.join("shaders/sky.wgsl.toml"), "kind = \"sky\"\n");
-    write(&content.join("loose.wgsl"), "// no kind\n");
-
-    let report = run(&content, &out);
-    assert_eq!(report.compiled, ["shaders/glow.wgsl", "shaders/sky.wgsl"]);
-    assert_eq!(report.failed.len(), 1, "loose.wgsl has no kind: {:?}", report.failed);
-
-    let registry = Registry::new();
-    let mut engine = Engine::new();
-    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
-    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
-    let port = ContentPort::<Shader>::from_engine(&engine).expect("a shader loader");
-    let loaded = engine.listen_tag(Shader::LOADED, Delivery::Queue(8)).unwrap();
-    let glow = registry.load(&port, "shaders/glow.wgsl");
-    let sky = registry.load(&port, "shaders/sky.wgsl");
-    engine.step_all();
-    assert_eq!((glow.get().unwrap().kind, sky.get().unwrap().kind), (ShaderKind::Sprite, ShaderKind::Sky));
-    let sources: Vec<_> = loaded.drain().map(|l| l.result.unwrap().data.source.clone()).collect();
-    assert_eq!(sources, ["// glow\n", "// sky\n"]);
+    let report = run(&content, &root.join("out"));
+    assert!(report.compiled.is_empty() && report.failed.is_empty());
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("shaders/glow.wgsl: not used: shaders aren't written by hand"), "{report:?}");
 }
 
 #[test]
@@ -346,19 +328,20 @@ fn materials_and_meshes_build_from_files_and_load_what_they_name() {
     let root = scratch("materials");
     let content = root.join("content");
     let out = root.join("out");
-    write(&content.join("shaders/shaders.toml"), "kind = \"mesh\"\n");
-    write(&content.join("shaders/lit.wgsl"), "// lit\n");
-    write(&content.join("materials/red.material.toml"), "shader = \"shaders/lit.wgsl\"\n[defaults]\ntint = [1.0, 0.0, 0.0]\n");
-    write(&content.join("materials/bad.material.toml"), "shader = \"shaders/lit.wgsl\"\nblend = \"glow\"\n");
+    write(
+        &content.join("materials/red.material.toml"),
+        "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [1.0, 0.0, 0.0] }\n[output]\ncolor = \"tint\"\n",
+    );
+    write(&content.join("materials/bad.material.toml"), "domain = \"mesh\"\nblend = \"glow\"\n[output]\ncolor = [1.0, 0.0, 0.0]\n");
     write(&content.join("meshes/crate.mesh.toml"), "primitive = \"cube\"\nsize = 0.5\n");
 
     let report = run(&content, &out);
-    assert_eq!(report.compiled, ["materials/red.material.toml", "meshes/crate.mesh.toml", "shaders/lit.wgsl"]);
+    assert_eq!(report.compiled, ["materials/red.material.toml", "meshes/crate.mesh.toml"]);
     assert_eq!(report.failed.len(), 1, "bad.material.toml: {:?}", report.failed);
     assert!(report.warnings.is_empty(), "material and mesh files aren't stray settings: {:?}", report.warnings);
     // `<name>.<kind>.toml` compiles to `<name>.<kind>`, not `<name>.<kind>.toml.<kind>`.
     assert!(out.join("meshes/crate.mesh").is_file() && out.join("materials/red.material").is_file());
-    assert!(out.join("shaders/lit.wgsl.shader").is_file());
+    assert_eq!(report.shared_written.len(), 1, "its shader, in the registry");
 
     // An output under the name it had before: rebuilt under the new one,
     // the old file deleted.
@@ -384,7 +367,7 @@ fn materials_and_meshes_build_from_files_and_load_what_they_name() {
     engine.step_all(); // the shader, requested while the material loaded, may wait a step
     let material = red.get().expect("the material");
     assert!(material.shader.is_loaded(), "its shader was loaded by the content workstream");
-    assert_eq!(shaders_loaded.drain().map(|l| l.path.to_string()).collect::<Vec<_>>(), ["shaders/lit.wgsl"]);
+    assert_eq!(shaders_loaded.drain().map(|l| format!("{}.shader", l.path)).collect::<Vec<_>>(), report.shared_written);
     assert_eq!(crate_mesh.get().unwrap().indices, 36);
 }
 

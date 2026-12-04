@@ -1,0 +1,17 @@
+# A glowing spark rising from a struck key (additive). Its tint and energy
+# are set per spark by the example.
+# Edit and save this file while the example runs: it's compiled again.
+domain = "mesh"
+blend = "additive"
+
+[parameters]
+tint   = { type = "vec3", default = [0.0, 0.0, 0.0], per = "instance" }
+energy = { type = "f32", default = 0.0, per = "instance" }   # 1 when born, fading to 0
+
+[nodes]
+# Brightest where the surface faces the camera: a soft ball of light.
+facing = { op = "max", a = { op = "dot", a = "world_normal", b = "view_dir" }, b = 0.0 }
+light  = { op = "mul", a = { op = "mul", a = { op = "mul", a = "tint", b = "energy" }, b = { op = "pow", a = "facing", b = 2.0 } }, b = 2.5 }
+
+[output]
+color = { op = "append", a = "light", b = "energy" }

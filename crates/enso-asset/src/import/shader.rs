@@ -1,13 +1,7 @@
-//! Shaders: `.wgsl` files. What a shader draws comes from a setting, per
-//! file or folder (render-blocks.md §6):
-//!
-//! ```toml
-//! # shaders.toml (a folder's defaults) or name.wgsl.toml (one file's)
-//! kind = "sprite"   # mesh, skinned, sky, sprite or text; required
-//! ```
-//!
-//! Compiling checks only that the kind is set and the file is UTF-8: the
-//! renderer checks the WGSL itself, against its prelude for the kind.
+//! Shaders: made only by the material compiler (materials.md M7), which
+//! shares each into the registry (`@shaders/<key>.shader`); there are no
+//! shader source files. This importer loads those compiled files: the
+//! kind, then the WGSL, as TOML.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,20 +11,10 @@ use crate::{Shader, ShaderData, ShaderKind};
 /// Shaders: see the [module docs](self).
 pub struct ShaderImporter;
 
-/// How a shader is compiled.
+/// Nothing to set: shaders have no sources.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ShaderParams {
-    /// What it draws. No default: a shader without one doesn't compile.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ShaderKind>,
-}
-
-impl ShaderParams {
-    pub fn kind(kind: ShaderKind) -> Self {
-        Self { kind: Some(kind) }
-    }
-}
+pub struct ShaderParams {}
 
 /// The compiled file: the kind, then the source, as TOML.
 #[derive(Serialize, Deserialize)]
@@ -52,22 +36,15 @@ impl Importer for ShaderImporter {
 
     const KIND: &'static str = "shader";
     const CONFIG: &'static str = "shaders.toml";
-    const EXTENSIONS: &'static [&'static str] = &["wgsl"];
+    /// None: shaders are generated (by the material compiler).
+    const EXTENSIONS: &'static [&'static str] = &[];
     const OUTPUT: &'static str = "shader";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
-    fn compile(source: &[u8], params: &ShaderParams) -> Result<Vec<u8>, ContentError> {
-        let kind = params.kind.ok_or_else(|| {
-            ContentError::Invalid(
-                "no shader kind: set kind = \"mesh\", \"skinned\", \"sky\", \"sprite\" or \"text\" \
-                 in shaders.toml or <file>.wgsl.toml"
-                    .into(),
-            )
-        })?;
-        let source =
-            std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?.to_owned();
-        let text = toml::to_string(&Compiled { kind, source }).map_err(|err| ContentError::Invalid(err.to_string()))?;
-        Ok(text.into_bytes())
+    fn compile(_source: &[u8], _params: &ShaderParams) -> Result<Vec<u8>, ContentError> {
+        Err(ContentError::Invalid(
+            "shaders aren't written by hand: a material graph makes its own (materials.md M7)".into(),
+        ))
     }
 
     fn load(compiled: &[u8], _cx: &super::LoadContext) -> Result<(Shader, ShaderData), ContentError> {
@@ -81,29 +58,20 @@ impl Importer for ShaderImporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::import::{apply_overrides, import};
 
     const WGSL: &str = "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4(1.0); }\n";
 
     #[test]
-    fn round_trips_kind_and_source() {
-        let (shader, data) =
-            import::<ShaderImporter>(WGSL.as_bytes(), &ShaderParams::kind(ShaderKind::Sprite), &Default::default()).unwrap();
+    fn a_compiled_file_round_trips() {
+        let bytes = compiled_file(ShaderKind::Sprite, WGSL.to_owned()).unwrap();
+        let (shader, data) = ShaderImporter::load(&bytes, &Default::default()).unwrap();
         assert_eq!(shader.kind, ShaderKind::Sprite);
         assert_eq!(data.source, WGSL);
     }
 
     #[test]
-    fn a_kind_is_required() {
+    fn there_are_no_shader_sources() {
         let err = ShaderImporter::compile(WGSL.as_bytes(), &ShaderParams::default()).unwrap_err();
-        assert!(err.to_string().contains("no shader kind"), "{err}");
-    }
-
-    #[test]
-    fn the_kind_comes_from_toml() {
-        let overrides: toml::Table = "kind = \"sky\"".parse().unwrap();
-        assert_eq!(apply_overrides(&ShaderParams::default(), &overrides), Ok(ShaderParams::kind(ShaderKind::Sky)));
-        let typo: toml::Table = "kind = \"skies\"".parse().unwrap();
-        assert!(apply_overrides(&ShaderParams::default(), &typo).is_err());
+        assert!(err.to_string().contains("material graph"), "{err}");
     }
 }

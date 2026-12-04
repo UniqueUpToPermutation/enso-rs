@@ -10,9 +10,10 @@
 //!   workstream would; each frame, what changed in it ([`RenderDelta`]) is
 //!   mailed to the render workstream, which draws it; **Esc** quits;
 //! * its assets made and mailed to the renderer's `GpuUploader`, as content
-//!   would ([`Setup::shader`], [`Setup::texture`], ...), and released
-//!   when dropped;
-//! * shader hot reload: a saved shader is mailed again;
+//!   would ([`Setup::graph_material`], [`Setup::texture`], ...), and
+//!   released when dropped;
+//! * material hot reload: a saved material graph is compiled again, and
+//!   its materials mailed again;
 //! * a headless golden-image test ([`assert_golden`], test builds only).
 
 // Each example uses a different subset of this module; don't warn about the rest.
@@ -33,9 +34,9 @@ use enso_ecs::{Component, Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     Camera, MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Sky, Target, Transform,
     enso_asset::{
-        Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, ShaderData,
-        Skeleton, Texture, TextureData, TextureFormat,
-        import::{ShaderImporter, TextureImporter},
+        Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
+        Texture, TextureData, TextureFormat,
+        import::{LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file},
         mesh::MeshGeometry,
     },
     glam::Vec4,
@@ -127,16 +128,24 @@ impl Sim<'_> {
 }
 
 impl Setup<'_> {
-    /// Load `examples/shaders/<file>`; its kind is in `<file>.toml`. In the
-    /// window it is mailed again whenever the file is saved; a broken edit
-    /// logs the error and keeps the previous version running.
-    pub fn shader(&mut self, file: &str) -> Resource<Shader> {
-        let shader = self.assets.registry.load(&self.assets.shaders, file);
-        if let Some(err) = shader.error() {
-            panic!("{file}: {err}");
-        }
-        self.assets.watched.push(WatchedShader::new(shader.clone()));
-        shader
+    /// The material graph `examples/materials/<file>`, compiled (its
+    /// shader generated, as content would), given what code adds by `edit`
+    /// (textures made in code, by parameter name; values), as material
+    /// `name`. In the window the file is compiled again whenever saved, and
+    /// the material mailed again (through `edit` again); a broken edit logs
+    /// the error and keeps the previous version running.
+    pub fn graph_material(
+        &mut self,
+        name: &str,
+        file: &str,
+        edit: impl Fn(Material) -> Material + 'static,
+    ) -> Resource<Material> {
+        let path = format!("materials/{file}");
+        let loaded = self.assets.compile(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
+        let material = self.material(name, edit(loaded));
+        let modified = modified_time(&examples_dir().join(&path));
+        self.assets.watched.push(WatchedGraph { path, modified, material: material.clone(), edit: Box::new(edit), current: None });
+        material
     }
 
     /// Load `examples/textures/<file>` (an image, through the texture
@@ -173,12 +182,15 @@ impl Setup<'_> {
 
 // ---- assets, mailed to the renderer ----------------------------------------------
 
-/// What content would do in an engine: assets loaded (shaders, from
-/// `examples/shaders/`) or made in code, their `Loaded` mailed to the
-/// uploader at once, and their `Release` once dropped.
+/// What content would do in an engine: assets loaded (material graphs
+/// from `examples/materials/`, their shaders generated) or made in code,
+/// their `Loaded` mailed to the uploader at once, and their `Release` once
+/// dropped.
 struct Assets {
     registry: Registry,
-    shaders: ContentPort<Shader>,
+    /// Loads material graphs: their generated shaders, textures from
+    /// `examples/textures/`.
+    load: LoadContext,
     textures: ContentPort<Texture>,
     /// Textures from files, in `examples/textures/`.
     texture_files: ContentPort<Texture>,
@@ -187,9 +199,9 @@ struct Assets {
     skeletons: ContentPort<Skeleton>,
     materials: ContentPort<Material>,
     /// For hot reload.
-    shader_mail: MailSender<Loaded<Shader>>,
+    material_mail: MailSender<Loaded<Material>>,
     releases: Releases,
-    watched: Vec<WatchedShader>,
+    watched: Vec<WatchedGraph>,
     last_check: Option<Instant>,
 }
 
@@ -215,17 +227,23 @@ impl Assets {
         let uploader = engine.get(begin.uploader).unwrap();
         let shader_mail = engine.sender(uploader.shaders).unwrap();
         let texture_mail = engine.sender(uploader.textures).unwrap();
-        let textures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/textures");
+        let material_mail = engine.sender(uploader.materials).unwrap();
+        let textures_dir = examples_dir().join("textures");
+        let registry = Registry::new();
+        let load = LoadContext::new(registry.clone());
+        load.set_port(ContentPort::direct_in::<ShaderImporter>(examples_dir(), &load, mailing(shader_mail)));
+        let texture_files = ContentPort::direct_in::<TextureImporter>(&textures_dir, &load, mailing(texture_mail.clone()));
+        load.set_port(texture_files.clone());
         Self {
-            registry: Registry::new(),
-            shaders: ContentPort::direct::<ShaderImporter>(&shaders_dir(), mailing(shader_mail.clone())),
-            textures: ContentPort::made_in_code(mailing(texture_mail.clone())),
-            texture_files: ContentPort::direct::<TextureImporter>(&textures_dir, mailing(texture_mail)),
+            registry,
+            load,
+            textures: ContentPort::made_in_code(mailing(texture_mail)),
+            texture_files,
             fonts: ContentPort::made_in_code(mailing(engine.sender(uploader.fonts).unwrap())),
             meshes: ContentPort::made_in_code(mailing(engine.sender(uploader.meshes).unwrap())),
             skeletons: ContentPort::made_in_code(mailing(engine.sender(uploader.skeletons).unwrap())),
-            materials: ContentPort::made_in_code(mailing(engine.sender(uploader.materials).unwrap())),
-            shader_mail,
+            materials: ContentPort::made_in_code(mailing(material_mail.clone())),
+            material_mail,
             releases: Releases {
                 textures: engine.sender(uploader.texture_releases).unwrap(),
                 fonts: engine.sender(uploader.font_releases).unwrap(),
@@ -255,51 +273,59 @@ impl Assets {
         mail(r, &s.skeletons);
     }
 
-    /// Check (at most 4 times a second) for edited shader files, and mail
-    /// each again: the uploader rebuilds it, and the materials using it.
+    /// `examples/<path>`, a material graph, compiled and loaded (each call
+    /// compiles it again).
+    fn compile(&self, path: &str) -> Result<Material, String> {
+        load_file::<MaterialImporter>(&examples_dir(), path, &self.load).map(|(m, _)| m).map_err(|e| e.to_string())
+    }
+
+    /// Check (at most 4 times a second) for edited material graphs, and
+    /// mail each material again: its shader may be another (loaded through
+    /// `load`), its slots too; the uploader rebuilds it.
     fn reload_changed(&mut self) {
         if self.last_check.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
             return;
         }
         self.last_check = Some(Instant::now());
-        for watched in &mut self.watched {
-            let path = shaders_dir().join(watched.shader.path());
-            let modified = modified_time(&path);
-            if modified == watched.modified {
+        for i in 0..self.watched.len() {
+            let path = self.watched[i].path.clone();
+            let modified = modified_time(&examples_dir().join(&path));
+            if modified == self.watched[i].modified {
                 continue;
             }
-            watched.modified = modified;
-            let label = watched.shader.path();
-            match std::fs::read_to_string(&path) {
-                Ok(source) => {
-                    let front = *watched.shader.get().expect("loaded at setup");
-                    self.shader_mail.send(Loaded {
-                        key: watched.shader.key(),
-                        path: label.into(),
-                        result: Ok(Contents { front: Arc::new(front), data: Arc::new(ShaderData { source }) }),
+            self.watched[i].modified = modified;
+            match self.compile(&path) {
+                Ok(loaded) => {
+                    let watched = &mut self.watched[i];
+                    let material = (watched.edit)(loaded);
+                    self.material_mail.send(Loaded {
+                        key: watched.material.key(),
+                        path: watched.material.path().into(),
+                        result: Ok(Contents { data: Arc::new(material.data()), front: Arc::new(material.clone()) }),
                     });
-                    log::info!("reloading {label}");
+                    // Holds its (new) shader and textures while it's drawn.
+                    watched.current = Some(material);
+                    log::info!("reloading {path}");
                 }
-                Err(err) => log::error!("{label}: {err}"),
+                Err(err) => log::error!("{path}: {err}"),
             }
         }
     }
 }
 
-struct WatchedShader {
-    shader: Resource<Shader>,
+/// A material made from a graph file, compiled again when the file changes.
+struct WatchedGraph {
+    path: String,
     modified: Option<SystemTime>,
+    material: Resource<Material>,
+    /// What code adds to it.
+    edit: Box<dyn Fn(Material) -> Material>,
+    /// The material as last reloaded (the resource keeps the first).
+    current: Option<Material>,
 }
 
-impl WatchedShader {
-    fn new(shader: Resource<Shader>) -> Self {
-        let modified = modified_time(&shaders_dir().join(shader.path()));
-        Self { shader, modified }
-    }
-}
-
-fn shaders_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shaders")
+fn examples_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")
 }
 
 fn modified_time(path: &PathBuf) -> Option<SystemTime> {

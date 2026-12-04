@@ -212,7 +212,7 @@ impl Block for GpuUploader {
             .materials
             .iter()
             .filter(|(key, data)| {
-                let depends = changed.contains(&data.shader) || data.textures.iter().any(|t| changed.contains(t));
+                let depends = changed.contains(&data.shader) || data.textures.iter().flatten().any(|t| changed.contains(t));
                 depends || (!known.built.contains(key) && !known.broken.contains(key))
             })
             .map(|(key, _)| *key)
@@ -220,7 +220,7 @@ impl Block for GpuUploader {
         for key in todo {
             let data = known.materials[&key].clone();
             let Some(shader) = known.shaders.get(&data.shader).cloned() else { continue }; // not yet
-            if data.textures.iter().take(MAX_TEXTURES).any(|t| !known.textures.contains_key(t)) {
+            if data.textures.iter().take(MAX_TEXTURES).flatten().any(|t| !known.textures.contains_key(t)) {
                 continue; // not yet
             }
             match material_backend(&ctx, known, &data, &shader) {
@@ -365,8 +365,11 @@ fn material_backend(
         log::warn!("render: a material takes at most {MAX_TEXTURES} textures; the rest are ignored");
     }
     let mut views: [wgpu::TextureView; MAX_TEXTURES] = std::array::from_fn(|_| ctx.white.clone());
+    // A slot without a texture stays white.
     for (slot, key) in views.iter_mut().zip(&data.textures) {
-        *slot = known.textures[key].view.clone();
+        if let Some(key) = key {
+            *slot = known.textures[key].view.clone();
+        }
     }
 
     // Parameter names → the shared shader's fields (a graph material's).

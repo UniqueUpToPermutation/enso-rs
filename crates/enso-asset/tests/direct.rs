@@ -8,8 +8,8 @@ use std::{
 };
 
 use enso_asset::{
-    Asset, BlendMode, ContentPort, Loaded, Material, Mesh, MeshGeometry, ParamValue, Registry, Shader, ShaderKind,
-    Skeleton, Texture,
+    Asset, BlendMode, ContentPort, Loaded, Material, Mesh, MeshGeometry, ParamValue, Registry, Shader, ShaderData,
+    ShaderKind, Skeleton, Texture,
     glam::Vec3,
     import::{LoadContext, MaterialImporter, MeshImporter, ShaderImporter, TextureImporter},
     mesh::{MeshData, SkinnedMeshData},
@@ -38,61 +38,23 @@ fn keep<T: Asset>() -> (Inbox<T>, impl Fn(Loaded<T>) + Send + Sync + 'static) {
     (inbox, move |loaded| sink.lock().unwrap().push(loaded))
 }
 
-const WGSL: &str = "// a shader\n";
-
-#[test]
-fn a_shader_s_kind_comes_from_its_folder_or_its_own_toml() {
-    let root = folder("kinds");
-    write(&root, "shaders.toml", "kind = \"mesh\"");
-    write(&root, "a.wgsl", WGSL);
-    write(&root, "sprites/shaders.toml", "kind = \"sprite\"");
-    write(&root, "sprites/b.wgsl", WGSL);
-    write(&root, "sprites/c.wgsl", WGSL);
-    write(&root, "sprites/c.wgsl.toml", "kind = \"text\"");
-
-    let registry = Registry::new();
-    let (inbox, sink) = keep::<Shader>();
-    let port = ContentPort::direct::<ShaderImporter>(&root, sink);
-    let kind = |path| registry.load(&port, path).get().map(|shader: &Shader| shader.kind);
-    assert_eq!(kind("a.wgsl"), Some(ShaderKind::Mesh));
-    assert_eq!(kind("sprites/b.wgsl"), Some(ShaderKind::Sprite));
-    assert_eq!(kind("sprites/c.wgsl"), Some(ShaderKind::Text));
-
-    let inbox = inbox.lock().unwrap();
-    assert_eq!(inbox.len(), 3, "one Loaded per load, at once");
-    assert_eq!(inbox[0].result.as_ref().unwrap().data.source, WGSL);
-}
-
-#[test]
-fn a_shader_without_a_kind_fails_and_says_so() {
-    let root = folder("no_kind");
-    write(&root, "a.wgsl", WGSL);
-    let registry = Registry::new();
-    let (inbox, sink) = keep::<Shader>();
-    let port = ContentPort::direct::<ShaderImporter>(&root, sink);
-
-    let shader = registry.load(&port, "a.wgsl");
-    assert!(shader.is_failed());
-    assert!(shader.error().unwrap().contains("no shader kind"), "{:?}", shader.error());
-    let error = inbox.lock().unwrap()[0].result.as_ref().err().cloned().unwrap();
-    assert!(error.contains("no shader kind"), "announced too: {error}");
-}
-
 #[test]
 fn missing_files_broken_toml_and_bad_paths_fail() {
     let root = folder("failures");
-    write(&root, "broken/shaders.toml", "kind = ");
-    write(&root, "broken/a.wgsl", WGSL);
+    write(&root, "broken/textures.toml", "mips = ");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255])).save(root.join("broken/a.png")).unwrap();
     let registry = Registry::new();
-    let (inbox, sink) = keep::<Shader>();
-    let port = ContentPort::direct::<ShaderImporter>(&root, sink);
+    let (inbox, sink) = keep::<Texture>();
+    let port = ContentPort::direct::<TextureImporter>(&root, sink);
 
-    let missing = registry.load(&port, "missing.wgsl");
-    let broken = registry.load(&port, "broken/a.wgsl");
-    let escaping = registry.load(&port, "../a.wgsl");
+    let missing = registry.load(&port, "missing.png");
+    let broken = registry.load(&port, "broken/a.png");
+    let escaping = registry.load(&port, "../a.png");
     assert!(missing.is_failed() && broken.is_failed() && escaping.is_failed());
-    assert!(broken.error().unwrap().contains("shaders.toml"), "names the file: {:?}", broken.error());
+    assert!(broken.error().unwrap().contains("textures.toml"), "names the file: {:?}", broken.error());
     assert_eq!(inbox.lock().unwrap().len(), 3);
+    let generated = registry.load(&port, "@textures/x");
+    assert!(generated.error().unwrap().contains("no compile made it"), "{:?}", generated.error());
 }
 
 #[test]
@@ -134,15 +96,18 @@ fn meshes_and_skeletons_are_made_in_code() {
 
 #[test]
 fn a_material_keeps_its_shader_alive() {
-    let root = folder("material");
-    write(&root, "water.wgsl", WGSL);
-    write(&root, "water.wgsl.toml", "kind = \"mesh\"");
     let registry = Registry::new();
-    let shader_port = ContentPort::direct::<ShaderImporter>(&root, |_| {});
+    let shader_port = ContentPort::made_in_code(|_| {});
     let (materials, sink) = keep::<Material>();
     let material_port = ContentPort::made_in_code(sink);
+    let shader = registry.insert(
+        &shader_port,
+        "gen:water",
+        Shader { kind: ShaderKind::Mesh },
+        ShaderData { source: String::new() },
+    );
 
-    let water = Material::new(registry.load(&shader_port, "water.wgsl"))
+    let water = Material::new(shader)
         .with_blend(BlendMode::Alpha)
         .with_param("tint", Vec3::new(0.2, 0.5, 0.9))
         .with_param("tint", 1.0)
@@ -150,47 +115,77 @@ fn a_material_keeps_its_shader_alive() {
     assert_eq!(water.get().unwrap().defaults, vec![("tint".to_owned(), ParamValue::F32(1.0))], "replaced");
     assert_eq!(materials.lock().unwrap().len(), 1);
 
-    assert!(registry.get::<Shader>("water.wgsl").is_some(), "held by the material");
+    assert!(registry.get::<Shader>("gen:water").is_some(), "held by the material");
     materials.lock().unwrap().clear(); // its `Loaded` holds a copy of the front end, so the shader too
     drop(water);
-    assert!(registry.get::<Shader>("water.wgsl").is_none(), "released with it");
+    assert!(registry.get::<Shader>("gen:water").is_none(), "released with it");
     let released: Vec<_> = registry.take_released::<Shader>().into_iter().map(|r| r.path).collect();
-    assert_eq!(released, vec!["water.wgsl".into()]);
+    assert_eq!(released, vec!["gen:water".into()]);
 }
 
+/// A graph material, as a project writes it, using a function of its own.
+const GLOWING: &str = r#"
+domain = "mesh"
+blend = "additive"
+[parameters]
+tint  = { type = "vec3", default = [0.1, 0.2, 0.3] }
+decal = { type = "texture" }
+skin  = { type = "texture", default = "green.png" }
+[nodes]
+both = { op = "mul", a = { op = "sample", texture = "decal", uv = "uv" }, b = { op = "sample", texture = "skin", uv = "uv" } }
+[output]
+color = { op = "functions/glow", x = "both.rgb", tint = "tint" }
+"#;
+
 #[test]
-fn a_material_file_loads_the_assets_it_names() {
+fn a_material_graph_loads_directly_with_its_generated_shader() {
     let root = folder("material_file");
-    write(&root, "shaders/lit.wgsl", WGSL);
-    write(&root, "shaders/shaders.toml", "kind = \"mesh\"");
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])).save(root.join("green.png")).unwrap();
     write(
         &root,
-        "materials/lit.material.toml",
-        "shader = \"shaders/lit.wgsl\"\ntextures = [\"green.png\"]\nblend = \"additive\"\n[defaults]\nglow = [0.1, 0.2, 0.3]",
+        "functions/glow.function.toml",
+        "[inputs]\nx = \"vec3\"\ntint = \"vec3\"\n[outputs]\ny = \"vec3\"\n[output]\ny = { op = \"mul\", a = \"x\", b = \"tint\" }\n",
     );
+    write(&root, "materials/a.material.toml", GLOWING);
+    write(&root, "materials/b.material.toml", &GLOWING.replace("[0.1, 0.2, 0.3]", "[0.9, 0.9, 0.9]"));
 
     let registry = Registry::new();
     let cx = LoadContext::new(registry.clone());
-    cx.set_port(ContentPort::direct_in::<ShaderImporter>(&root, &cx, |_| {}));
+    let (shaders, sink) = keep::<Shader>();
+    cx.set_port(ContentPort::direct_in::<ShaderImporter>(&root, &cx, sink));
     cx.set_port(ContentPort::direct_in::<TextureImporter>(&root, &cx, |_| {}));
     let (materials, sink) = keep::<Material>();
     cx.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &cx, sink));
 
-    let lit = cx.load::<Material>("materials/lit.material.toml").unwrap();
-    let material = lit.get().expect("loaded, with what it names");
-    assert_eq!(material.shader.path(), "shaders/lit.wgsl");
-    assert_eq!(material.shader.get().unwrap().kind, ShaderKind::Mesh);
-    assert!(material.textures[0].is_loaded());
-    assert_eq!(material.blend, BlendMode::Additive);
-    assert_eq!(material.defaults, vec![("glow".to_owned(), ParamValue::Vec3(Vec3::new(0.1, 0.2, 0.3)))]);
+    let a = cx.load::<Material>("materials/a.material.toml").unwrap();
+    let b = cx.load::<Material>("materials/b.material.toml").unwrap();
+    let (a, b) = (a.get().unwrap_or_else(|| panic!("{:?}", a.error())), b.get().expect("loaded"));
+    assert!(a.shader.path().starts_with("@shaders/"), "{}", a.shader.path());
+    assert_eq!(a.shader.get().unwrap().kind, ShaderKind::Mesh);
+    assert_eq!(a.shader.key(), b.shader.key(), "one shader for both");
+    assert_eq!(shaders.lock().unwrap().len(), 1, "loaded once");
+    assert!(a.textures[0].is_none(), "decal: no default, white");
+    assert!(a.textures[1].as_ref().unwrap().is_loaded(), "skin: its default");
+    assert_eq!(a.blend, BlendMode::Additive);
+    assert!(a.parameters.contains(&("tint".to_owned(), "s0".to_owned())), "{:?}", a.parameters);
+    assert_eq!(b.defaults, vec![("s0".to_owned(), ParamValue::Vec3(Vec3::new(0.9, 0.9, 0.9)))]);
     let data = materials.lock().unwrap()[0].result.as_ref().unwrap().data.clone();
-    assert_eq!(data.shader, material.shader.key(), "the backends get the keys");
+    assert_eq!(data.shader, a.shader.key(), "the backends get the keys");
 
-    // Without a port for its shader's kind, a material fails, saying why.
+    // A texture set by its parameter's name.
+    let red = registry.insert(
+        &ContentPort::made_in_code(|_| {}),
+        "gen:red",
+        Texture::d2(enso_asset::TextureFormat::Rgba8UnormSrgb, 1, 1, 1),
+        enso_asset::TextureData { levels: vec![vec![255, 0, 0, 255]] },
+    );
+    let decorated = a.clone().with_texture_named("decal", red.clone()).with_texture_named("nothing", red);
+    assert!(decorated.textures[0].is_some() && decorated.textures.len() == 2);
+
+    // Without a port for shaders, a material fails, saying why.
     let bare = LoadContext::new(Registry::new());
     bare.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &bare, |_| {}));
-    let failed = bare.load::<Material>("materials/lit.material.toml").unwrap();
+    let failed = bare.load::<Material>("materials/a.material.toml").unwrap();
     assert!(failed.error().unwrap().contains("nothing loads a shader"), "{:?}", failed.error());
 }
 

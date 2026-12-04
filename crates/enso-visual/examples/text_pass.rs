@@ -4,7 +4,7 @@
 //! Run with:   cargo run -p enso-visual --example text_pass
 //!
 //! The font (Noto Sans, SIL Open Font License) is built into an atlas at
-//! startup by enso-content's font builder. `examples/shaders/text_glow.wgsl`
+//! startup by enso-content's font builder. `examples/materials/text_glow.material.toml`
 //! reloads when saved.
 
 mod common;
@@ -12,8 +12,7 @@ mod common;
 use common::{Example, Setup, Sim};
 use enso_ecs::Entity;
 use enso_visual::{
-    BlendMode, Camera, InstanceValues, Param, Passes, TextString, Transform,
-    enso_asset::Material,
+    Camera, InstanceValues, Param, Passes, TextString, Transform,
     glam::{Vec3, Vec4},
     text::{TextAlign, TextDraw},
 };
@@ -34,17 +33,12 @@ impl Example for TextPassExample {
     const PASSES: Passes = Passes { texts: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let shader = setup.shader("text_glow.wgsl");
         let atlas = enso_content::font::build_atlas(FONT, &Default::default()).unwrap();
         let font = setup.font("Noto Sans", atlas);
-        let outlined = setup.material(
-            "outlined",
-            Material::new(shader.clone())
-                .with_blend(BlendMode::Alpha)
-                .with_param("outline_color", Vec3::new(0.25, 0.05, 0.15))
-                .with_param("outline_px", 2.5f32),
-        );
-        let plain = setup.material("plain", Material::new(shader).with_blend(BlendMode::Alpha));
+        let outlined = setup.graph_material("outlined", "text_glow.material.toml", |m| {
+            m.with_param("outline_color", Vec3::new(0.25, 0.05, 0.15)).with_param("outline_px", 2.5f32)
+        });
+        let plain = setup.graph_material("plain", "text_glow.material.toml", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.05, 0.06, 0.10, 1.0);

@@ -1028,3 +1028,18 @@ function's inputs and nodes, `<call>.<output>` for its outputs (what
 references to the call become), and a node of its own for each stage
 input a function reads. A `value` op (identity) carries inputs and
 outputs; simplification (step 3) removes it.
+
+**2026-12-04: materials steps 6–7, the registry and the examples (owner:
+M14–M17 in materials.md).** Importers get a compile context, safe to run
+in parallel: a compile only reads and returns data, and the build alone
+writes shared outputs (M14). A key collision is an error (M16). A
+material without a vertex graph uses its domain's default vertex stage,
+WGSL in the renderer (M17). Agent's choices: a direct port compiles as a
+build does and keeps shared outputs in its `LoadContext`, so a graph
+material loads without content (enso-visual's examples); an input left
+to a function's default is the function's constant, so the example
+projects pass every input to share a shader; texture slots may have
+gaps (`None`: white); `ShaderImporter` stays only to load the
+registry's compiled shaders; a `.wgsl` file in content is a warning.
+The examples' graphs compute what their shaders did, so every golden
+image is unchanged (their fixed light directions included).

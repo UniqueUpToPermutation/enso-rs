@@ -5,7 +5,7 @@
 //!
 //! The sky covers the target, so the frame isn't cleared first (`Compose`
 //! uses a don't-care load op): any pixel it missed would show garbage.
-//! `examples/shaders/sky.wgsl` reloads when saved.
+//! `examples/materials/sky.material.toml` reloads when saved.
 
 mod common;
 
@@ -30,13 +30,9 @@ impl Example for SkyPassExample {
     const PASSES: Passes = Passes { sky: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let shader = setup.shader("sky.wgsl");
-        let sky = setup.material(
-            "sky",
-            Material::new(shader)
-                .with_param("horizon", Vec3::new(0.95, 0.60, 0.40))
-                .with_param("zenith", Vec3::new(0.08, 0.15, 0.40)),
-        );
+        let sky = setup.graph_material("sky", "sky.material.toml", |m| {
+            m.with_param("horizon", Vec3::new(0.95, 0.60, 0.40)).with_param("zenith", Vec3::new(0.08, 0.15, 0.40))
+        });
         let sim = &mut setup.sim;
         sim.set_sky(sky.clone());
         // Looking a little above the horizon, towards the sun.

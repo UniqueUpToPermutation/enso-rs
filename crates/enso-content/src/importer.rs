@@ -26,7 +26,8 @@ impl Importers {
     }
 
     /// enso's importers: textures (`png`, `jpg`, `jpeg`), fonts (`ttf`,
-    /// `otf`), shaders (`wgsl`), materials (`material.toml`), meshes
+    /// `otf`), shaders (no sources: the registry's, `@shaders/`), materials
+    /// (`material.toml`, graphs), meshes
     /// (`mesh.toml`), skeletons (`skeleton.toml`) and scenes
     /// (`scene.toml`).
     pub fn builtin() -> Self {

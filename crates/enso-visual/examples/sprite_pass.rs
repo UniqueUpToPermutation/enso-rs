@@ -7,7 +7,7 @@
 //!
 //! Run with:   cargo run -p enso-visual --example sprite_pass
 //!
-//! `examples/shaders/sprite.wgsl` reloads when saved.
+//! `examples/materials/sprite.material.toml` reloads when saved.
 
 mod common;
 
@@ -35,20 +35,25 @@ impl Example for SpritePassExample {
     const PASSES: Passes = Passes { sprites: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let sprite = setup.shader("sprite.wgsl");
         let mut texture = |name: &str, (w, h, pixels): (u32, u32, Vec<u8>)| setup.texture(name, w, h, pixels);
         let tree_texture = texture("tree", tree_pixels(64, 128));
         let dot_texture = texture("soft dot", soft_dot_pixels(64));
         let ring_texture = texture("ring", ring_pixels(256));
         let sheet_texture = setup.texture("sheet", 64, 64, checkerboard(64, 8));
 
-        let tree = setup.material("tree", Material::new(sprite.clone()).with_texture(tree_texture).with_param("cutoff", 0.5f32));
-        let card = setup.material("card", Material::new(sprite.clone()).with_texture(sheet_texture));
-        let orb = setup.material(
-            "orb",
-            Material::new(sprite.clone()).with_blend(BlendMode::Additive).with_texture(dot_texture).with_param("emissive", 0.5f32),
-        );
-        let decal = setup.material("decal", Material::new(sprite).with_blend(BlendMode::Alpha).with_texture(ring_texture));
+        // One graph (one shader), four materials: each its image, values
+        // and blend.
+        let file = "sprite.material.toml";
+        let tree = setup.graph_material("tree", file, move |m| {
+            m.with_texture_named("image", tree_texture.clone()).with_param("cutoff", 0.5f32)
+        });
+        let card = setup.graph_material("card", file, move |m| m.with_texture_named("image", sheet_texture.clone()));
+        let orb = setup.graph_material("orb", file, move |m| {
+            m.with_blend(BlendMode::Additive).with_texture_named("image", dot_texture.clone()).with_param("emissive", 0.5f32)
+        });
+        let decal = setup.graph_material("decal", file, move |m| {
+            m.with_blend(BlendMode::Alpha).with_texture_named("image", ring_texture.clone())
+        });
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.03, 0.06, 1.0);

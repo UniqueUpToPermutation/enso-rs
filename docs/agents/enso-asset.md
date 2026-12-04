@@ -99,11 +99,18 @@ depend on this crate and find each other by its tags.
   { key, path }`, `ContentPort<T>`: a `MailSender<LoadRequest<T>>`
   (`new`, `from_engine` finds the inbox providing `T::LOAD`) or a function
   (`from_fn`): `direct::<I>(root, loaded)` loads source files on the
-  caller's thread (`params_for`, `import`) and hands `Loaded` to
+  caller's thread (`import::load_file`) and hands `Loaded` to
   `loaded` (with an empty `LoadContext`: files naming other assets
   fail); `direct_in::<I>(root, &cx, loaded)` loads those through `cx`,
   holding it weakly (`WeakLoadContext`: no cycle when the port is in
   `cx` itself); `made_in_code(loaded)` passes inserts on and fails loads.
+  `import::load_file::<I>(root, path, cx)` (public, for hot reload) is
+  a direct load: it compiles with a `CompileContext::new(root)` (so a
+  material reads its project functions) and keeps the shared outputs in
+  `cx` (`LoadContext::add_generated`/`generated`); a path starting with
+  `@` (`@shaders/<key>`) loads those bytes, already compiled. So a
+  material graph loads without content, its shader generated, shared by
+  every material computing the same thing.
 - `texture.rs`: `Texture` (format, dimension, width, height, depth,
   mips; `d2`, `level_size`, `level_bytes`), `TextureFormat`
   (`Rgba8Unorm`, `Rgba8UnormSrgb`), `TextureDimension`, `TextureData`
@@ -179,11 +186,13 @@ depend on this crate and find each other by its tags.
   read through the context), shares `@shaders/<key>.shader` (WGSL +
   canonical text as comments) and writes a `.material` naming
   `@shaders/<key>`, `textures` in slot order, `defaults` (`s<n>`),
-  `instance` (`i<n>`) and `parameters` (name → slot). Without `domain`
-  the old file: checked (fields, paths, defaults: a number or 2–4
-  numbers → `ParamValue`) and kept as TOML (M15, until step 7); `load`
-  loads the shader and textures through the context, and gives the
-  `Material` its `parameters` (name → field) and `instance_defaults`.
+  `instance` (`i<n>`) and `parameters` (name → slot). `textures` are by
+  slot, `""` for one without a default (white): slots may have gaps. A
+  source without `domain` is refused (hand-written shaders are gone,
+  M7); `load` checks the compiled file (fields, paths, values: a number
+  or 2–4 numbers → `ParamValue`), loads the shader and textures through
+  the context, and gives the `Material` its `parameters` (name → field)
+  and `instance_defaults`.
   `BlendMode` reads as `"opaque" | "alpha" | "additive"`.
   - `skeleton.rs`: `SkeletonImporter` (`skeleton.toml` → `skeleton`,
   config `skeletons.toml`): `primitive = "chain"`, `joints`, `length`
@@ -203,9 +212,10 @@ depend on this crate and find each other by its tags.
   by content's `Override` blocks too) and `params_for::<I>(root, file)`
   (defaults, then `I::CONFIG` in `root` and each folder down, then
   `<file>.toml`; a broken file is an error naming it).
-  - `shader.rs`: `ShaderImporter` (`wgsl` → `shader`, config
-  `shaders.toml`; `ShaderParams { kind: Option<ShaderKind> }`, required;
-  compiled = kind and source as TOML).
+  - `shader.rs`: `ShaderImporter` (no sources, `EXTENSIONS` empty:
+  shaders are generated, M7; it loads the registry's compiled
+  `@shaders/<key>.shader` files = kind and source as TOML, which
+  `compiled_file` writes; `compile` refuses).
   - `ktx.rs`: KTX2 for 8-bit RGBA (`Rgba8`: width, height, srgb, levels).
   Reading, header/level-index serialisation and the data format
   descriptor (`dfd::Basic::from_format`) come from the `ktx2` crate; it

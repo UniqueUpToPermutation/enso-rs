@@ -31,7 +31,7 @@
 //! |---|---|---|
 //! | [`Texture`] | [`TextureData`]: texels per mip | `.png`/`.jpg` ([`import::TextureImporter`]) |
 //! | [`Font`] | [`FontData`]: the MSDF atlas | `.ttf`/`.otf` ([`import::FontImporter`]) |
-//! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | `.wgsl` + `kind` in TOML ([`import::ShaderImporter`]) |
+//! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | generated from a material's graph (`@shaders/<key>`, [`import::ShaderImporter`]) |
 //! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | `.mesh.toml` → binary `.mesh` ([`import::MeshImporter`]), or code ([`Mesh::insert`]) |
 //! | [`Skeleton`]: joints, rest pose | [`SkeletonData`]: inverse binds | code ([`Skeleton::insert`]) |
 //! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | `.material.toml` ([`import::MaterialImporter`]), or code ([`Material::insert`]) |

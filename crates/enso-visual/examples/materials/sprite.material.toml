@@ -1,0 +1,18 @@
+# A textured sprite: `image` (set by the example) tinted by the sprite's
+# colour. One graph for cut-outs (texels under `cutoff` alpha are
+# discarded), glows (`emissive`) and decals, with different blend modes:
+# one shader for them all.
+# Edit and save this file while the example runs: it's compiled again.
+domain = "sprite"
+
+[parameters]
+image    = { type = "texture" }
+cutoff   = { type = "f32", default = 0.0 }   # 0: nothing is cut
+emissive = { type = "f32", default = 0.0 }   # extra brightness
+
+[nodes]
+texel = { op = "mul", a = { op = "sample", texture = "image", uv = "uv" }, b = "vertex_color" }
+
+[output]
+color   = { op = "append", a = { op = "mul", a = "texel.rgb", b = { op = "add", a = 1.0, b = "emissive" } }, b = "texel.a" }
+discard = { op = "lt", a = "texel.a", b = "cutoff" }

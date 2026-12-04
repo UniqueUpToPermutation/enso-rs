@@ -5,13 +5,13 @@
 use enso_protocol::content::{ContentKind, ContentSchema, PropertyEditor, PropertySchema, PropertyValue};
 use serde::Serialize;
 
-use enso_asset::{
-    ShaderKind,
-    import::{FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, SkeletonImporter, TextureImporter},
+use enso_asset::import::{
+    FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, SkeletonImporter, TextureImporter,
 };
 
 /// Nothing to set: the file says everything.
 impl ImporterProperties for MaterialImporter {}
+impl ImporterProperties for ShaderImporter {}
 impl ImporterProperties for MeshImporter {}
 impl ImporterProperties for SkeletonImporter {}
 impl ImporterProperties for enso_ecs::SceneImporter {}
@@ -53,21 +53,6 @@ impl ImporterProperties for FontImporter {
     }
 }
 
-impl ImporterProperties for ShaderImporter {
-    /// `kind` by hand: it has no default, so the inferred list (from the
-    /// defaults' TOML) leaves it out.
-    fn properties() -> Vec<PropertySchema> {
-        let mut options = vec![String::new()];
-        options.extend(ShaderKind::ALL.iter().map(|kind| kind.name().to_owned()));
-        vec![PropertySchema {
-            name: "kind".into(),
-            label: None,
-            doc: "What the shader draws: mesh, skinned, sky, sprite or text. Required.".into(),
-            editor: PropertyEditor::Choice { options },
-            default: PropertyValue::Text(String::new()),
-        }]
-    }
-}
 
 /// `params`' top-level fields as properties, in declaration order: name,
 /// type and default from its TOML form, plain editors, no docs. Fields
@@ -188,11 +173,9 @@ mod tests {
             }
         }
         assert_eq!(schema.kind_for_extension("PNG").unwrap().config, "textures.toml");
-        // A shader's kind, though it has no default.
         assert_eq!(schema.kind_for_file("crate.mesh.toml").unwrap().kind, "mesh");
         assert!(schema.kind_for_file("meshes.toml").is_none(), "a folder's settings");
         assert!(schema.kind_for_file("a.mesh.toml.toml").is_none(), "a file's settings");
-        let shader = schema.kind_for_extension("wgsl").unwrap();
-        assert_eq!(shader.properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["kind"]);
+        assert!(schema.kind_for_extension("wgsl").is_none(), "shaders are generated, not sources");
     }
 }

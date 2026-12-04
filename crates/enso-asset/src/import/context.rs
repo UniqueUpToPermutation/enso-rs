@@ -4,13 +4,15 @@ use std::{
     any::{Any, TypeId},
     cell::RefCell,
     collections::HashMap,
-    sync::{Arc, RwLock, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
 use super::{ContentError, check_path};
 use crate::{Asset, ContentPort, Dependency, Registry, Resource};
 
 type Ports = RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>;
+/// Generated files by path in the output (`@shaders/<key>.shader`).
+type Generated = Mutex<HashMap<String, Arc<[u8]>>>;
 
 thread_local! {
     /// The context `Resource`s read with serde load through.
@@ -31,6 +33,7 @@ thread_local! {
 pub struct LoadContext {
     registry: Registry,
     ports: Arc<Ports>,
+    generated: Arc<Generated>,
 }
 
 /// A [`LoadContext`] that doesn't keep its ports alive: what a port that
@@ -39,12 +42,13 @@ pub struct LoadContext {
 pub(crate) struct WeakLoadContext {
     registry: Registry,
     ports: Weak<Ports>,
+    generated: Arc<Generated>,
 }
 
 impl WeakLoadContext {
     pub(crate) fn upgrade(&self) -> LoadContext {
         let ports = self.ports.upgrade().unwrap_or_default();
-        LoadContext { registry: self.registry.clone(), ports }
+        LoadContext { registry: self.registry.clone(), ports, generated: self.generated.clone() }
     }
 }
 
@@ -66,7 +70,20 @@ impl std::fmt::Debug for LoadContext {
 impl LoadContext {
     /// Loads through `registry`, with no ports yet.
     pub fn new(registry: Registry) -> Self {
-        Self { registry, ports: Arc::default() }
+        Self { registry, ports: Arc::default(), generated: Arc::default() }
+    }
+
+    /// Keep a generated file (a compile's shared output, path starting with
+    /// `@`) for ports loading without content: a direct port asked for
+    /// `@shaders/<key>` loads this one's bytes, as content loads the file
+    /// its build wrote.
+    pub fn add_generated(&self, path: &str, bytes: impl Into<Arc<[u8]>>) {
+        self.generated.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_owned(), bytes.into());
+    }
+
+    /// The generated file at `path`, if one was added.
+    pub fn generated(&self, path: &str) -> Option<Arc<[u8]>> {
+        self.generated.lock().unwrap_or_else(|p| p.into_inner()).get(path).cloned()
     }
 
     pub fn registry(&self) -> &Registry {
@@ -143,6 +160,10 @@ impl LoadContext {
     }
 
     pub(crate) fn downgrade(&self) -> WeakLoadContext {
-        WeakLoadContext { registry: self.registry.clone(), ports: Arc::downgrade(&self.ports) }
+        WeakLoadContext {
+            registry: self.registry.clone(),
+            ports: Arc::downgrade(&self.ports),
+            generated: self.generated.clone(),
+        }
     }
 }

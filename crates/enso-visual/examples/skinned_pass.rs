@@ -5,7 +5,7 @@
 //!
 //! Run with:   cargo run -p enso-visual --example skinned_pass
 //!
-//! `examples/shaders/skinned_lit.wgsl` reloads when saved.
+//! `examples/materials/skinned_lit.material.toml` reloads when saved.
 
 mod common;
 
@@ -13,7 +13,7 @@ use common::{Example, Setup, Sim, hue};
 use enso_ecs::Entity;
 use enso_visual::{
     Camera, Passes, Pose, Transform,
-    enso_asset::{Material, Skeleton},
+    enso_asset::Skeleton,
     glam::{Quat, Vec3, Vec4},
     skinned_mesh::{SkinnedDraw, SkinnedMeshData},
 };
@@ -36,12 +36,11 @@ impl Example for SkinnedPassExample {
     const PASSES: Passes = Passes { skinned: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let shader = setup.shader("skinned_lit.wgsl");
         let chain = Skeleton::chain(JOINTS, LENGTH);
         let rest_pose = chain.rest_pose.clone();
         let mesh = setup.mesh("tube", SkinnedMeshData::tube(0.2, LENGTH, 16, 32, JOINTS));
         let skeleton = setup.skeleton("chain", chain);
-        let material = setup.material("tube", Material::new(shader));
+        let material = setup.graph_material("tube", "skinned_lit.material.toml", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.03, 0.03, 0.05, 1.0);

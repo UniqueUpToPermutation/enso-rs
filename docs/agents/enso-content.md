@@ -16,7 +16,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `compile(bytes, params) -> bytes`, `load(bytes, &LoadContext) -> (Asset, Asset::Data)`:
   `Asset` is an `enso_asset::Asset` front end, `enso_asset::Texture` or
   `Font`, and its data, `TextureData` or `FontData`),
-  `ContentError`, `Importers` (`builtin()` = texture, font, shader,
+  `ContentError`, `Importers` (`builtin()` = texture, font, shader (no
+  sources: it loads the registry's generated shaders),
   material, mesh, skeleton, scene (`enso_ecs::SceneImporter`: content depends on
   enso-ecs for it); `add::<I>()`). `AnyImporter::handles(file_name)`
   matches a **name suffix** (`enso_asset::import::handles`), so an
@@ -40,6 +41,7 @@ library and the `enso-content-builder` executable (`src/bin/`).
   one pass). Unused TOML files → warnings, except files an importer's
   compiles read (`Importer::READS`: `function.toml`). A file whose path
   starts with `@` is an error: `@` is the output folder's generated part.
+  A `.wgsl` file is a warning: shaders aren't written by hand any more.
 - `build.rs`: `build(content, out, importers, options)`. Dirty = checksum
   differs from the manifest, or (compile) the output is missing, a file
   it read (`dependencies`) changed or is gone, or a shared output it

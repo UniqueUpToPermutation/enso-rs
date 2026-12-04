@@ -1,6 +1,7 @@
 //! The scene's lights (`Light` components, materials.md §6) and mesh
-//! tangents (§8), drawn by the static mesh pass with a hand-written shader
-//! (`lights.wgsl`; material graphs reach the renderer later):
+//! tangents (§8), drawn by the static mesh pass with a material graph
+//! (`examples/materials/lights.material.toml`, a `for_each` over the
+//! lights; it reloads when saved):
 //!
 //! * a floor, a ball and a cube, with ridges across their `u` direction
 //!   (lit along their tangents: wrong tangents would light them wrongly);
@@ -16,7 +17,6 @@ use common::{Example, Setup, Sim};
 use enso_ecs::Entity;
 use enso_visual::{
     Camera, Light, Passes, Transform,
-    enso_asset::Material,
     glam::{Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -37,12 +37,11 @@ impl Example for LightsExample {
     const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };
 
     fn init(setup: &mut Setup<'_>) -> Self {
-        let shader = setup.shader("lights.wgsl");
         let floor_mesh = setup.mesh("floor", MeshData::quad(8.0));
         let ball_mesh = setup.mesh("ball", MeshData::uv_sphere(1.0, 64, 32));
         let cube_mesh = setup.mesh("cube", MeshData::cube(1.0));
-        let floor_material = setup.material("floor", Material::new(shader.clone()).with_param("bumps", 8.0f32));
-        let bumpy = setup.material("bumpy", Material::new(shader).with_param("bumps", 3.0f32));
+        let floor_material = setup.graph_material("floor", "lights.material.toml", |m| m.with_param("bumps", 8.0f32));
+        let bumpy = setup.graph_material("bumpy", "lights.material.toml", |m| m.with_param("bumps", 3.0f32));
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.01, 0.01, 0.02, 1.0);

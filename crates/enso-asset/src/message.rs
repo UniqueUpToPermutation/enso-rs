@@ -242,6 +242,8 @@ impl<T: Asset> ContentPort<T> {
 
     /// [`direct`](Self::direct), loading the assets a file names through
     /// `cx` (give it a port per kind: `cx.set_port(ContentPort::direct_in::<ShaderImporter>(root, &cx, ..))`).
+    /// A material graph's shader is generated: compiling it keeps the
+    /// shader in `cx`, where the shader port finds it.
     /// The port doesn't keep `cx`'s ports alive.
     pub fn direct_in<I>(
         root: impl Into<PathBuf>,
@@ -311,11 +313,7 @@ fn load_source<I: Importer>(
     path: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), import::ContentError> {
-    import::check_path(path)?;
-    let params = import::params_for::<I>(root, path)?;
-    let file = root.join(path);
-    let source = std::fs::read(&file).map_err(import::ContentError::io(&file))?;
-    import::import::<I>(&source, &params, cx)
+    import::load_file::<I>(root, path, cx)
 }
 
 impl<T: Asset> Clone for ContentPort<T> {
