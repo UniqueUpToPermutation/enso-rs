@@ -1,0 +1,28 @@
+# Diffuse lighting: every light, by the angle it meets the surface at.
+# `engine:functions/lambert`.
+
+[inputs]
+base_color = "vec3"
+normal     = { type = "vec3", default = [0.0, 1.0, 0.0] }
+position   = { type = "vec3", default = [0.0, 0.0, 0.0] }
+
+[outputs]
+color = "vec3"
+
+[nodes.light]
+op   = "for_each"
+over = "lights"
+init = [0.0, 0.0, 0.0]
+
+[nodes.light.body]
+l        = { op = "light_direction", light = "item", position = "position" }
+n_dot_l  = { op = "saturate", x = { op = "dot", a = "normal", b = "l" } }
+strength = { op = "mul", a = "item.intensity", b = { op = "light_attenuation", light = "item", position = "position" } }
+added    = { op = "mul", a = "item.color", b = { op = "mul", a = "n_dot_l", b = "strength" } }
+next     = { op = "add", a = "acc", b = "added" }
+
+[nodes.light.output]
+acc = "next"
+
+[output]
+color = { op = "mul", a = "base_color", b = "light" }

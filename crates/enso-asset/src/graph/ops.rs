@@ -39,6 +39,8 @@ enum Rule {
     Light(Type),
     /// No inputs: a value of the stage (`uv`, `time`).
     Stage(Type),
+    /// One input, of any type: that type.
+    Identity,
 }
 
 const fn op(name: &'static str, inputs: &'static [&'static str], rule: Rule, doc: &'static str) -> Op {
@@ -111,6 +113,8 @@ pub static OPS: &[Op] = &[
         Rule::Light(Type::F32),
         "how much of the light reaches position (1 for a directional one)",
     ),
+    // naming a value (a function's inputs and outputs, once inlined)
+    op("value", X, Rule::Identity, "x, as it is"),
     // the stage
     op("interpolate", &["value"], Rule::Same, "computed per vertex, interpolated across the triangle"),
     op("uv", &[], Rule::Stage(Type::Vec2), "the mesh's texture coordinates"),
@@ -162,6 +166,7 @@ impl Op {
         let named = || self.inputs.iter().copied().zip(inputs.iter().copied());
         match self.rule {
             Rule::Stage(ty) => Ok(ty),
+            Rule::Identity => Ok(inputs[0]),
             Rule::Same => same(named()),
             Rule::SameVector => {
                 let ty = same(named())?;

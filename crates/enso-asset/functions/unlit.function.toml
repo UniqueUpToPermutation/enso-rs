@@ -1,0 +1,10 @@
+# No lighting: the colour as it is. `engine:functions/unlit`.
+
+[inputs]
+color = "vec3"
+
+[outputs]
+color = "vec3"
+
+[output]
+color = "color"

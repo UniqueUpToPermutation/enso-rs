@@ -1019,3 +1019,12 @@ reference can spell. A node may shadow a stage input (`uv = { op = "uv"
 }`), not a parameter. No `split` op: swizzles split, `append` joins. An
 f32 `color` widens to grey (as Unreal); a vec4 `color` and an `opacity`
 together are refused.
+
+**2026-12-03: materials step 2, functions (agent's choices).** The
+embedded functions live in enso-asset (`functions/`), beside the
+compiler, not in enso-visual as the design first said. Inlining names
+things so nothing can clash or be captured: `<call>/<x>` for the
+function's inputs and nodes, `<call>.<output>` for its outputs (what
+references to the call become), and a node of its own for each stage
+input a function reads. A `value` op (identity) carries inputs and
+outputs; simplification (step 3) removes it.

@@ -36,9 +36,19 @@ depend on this crate and find each other by its tags.
     then stage inputs; a node may shadow a stage input (`uv = { op =
     "uv" }`), not a parameter. A failed node isn't reported again by the
     nodes that use it.
+  - `library.rs` (step 2): `Library<S: FunctionSource>` (`Folder`,
+    a `BTreeMap` of texts, `EngineOnly`): `function(path)` (read, parsed,
+    checked with the library itself, cached; a cycle's chain named),
+    `dependencies()` (project files read; `engine:` ones aren't files);
+    implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS`:
+    `include_str!` of `crates/enso-asset/functions/*.function.toml`
+    (add a new one to the list).
+  - `expand.rs`: `expand_material`/`expand_function`: calls inlined,
+    see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`).
+    Check first: expansion doesn't type.
   - `mod.rs`: `GraphError { node, input, message }` (`node` is
     `"output"` for the graph's outputs).
-  - Tests: `tests/graph.rs`.
+  - Tests: `tests/graph.rs`, `tests/functions.rs`.
 - `key.rs`: `AssetKey { id, generation }` (`Copy`, not counted): `id`
   names the path for the life of the process, `generation` counts its
   resources (a path loaded again after its release is the next one).

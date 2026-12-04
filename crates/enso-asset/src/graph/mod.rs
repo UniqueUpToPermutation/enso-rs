@@ -27,21 +27,30 @@
 //!   functions it calls), `for_each` bodies, cycles. They return each
 //!   node's types ([`Typed`]), or every error found.
 //!
+//! - A [`Library`] reads functions by path (a content folder's, through a
+//!   [`FunctionSource`], and the engine's, `engine:`), checks each once,
+//!   and refuses cycles; [`expand_material`] then inlines every call, so
+//!   what's left is built-in ops.
+//!
 //! Errors are values ([`GraphError`]), each naming the node and input it's
 //! about, so the inspector can mark them and a broken material fails alone.
 
 mod check;
+mod expand;
 mod file;
+mod library;
 pub mod ops;
 mod types;
 
 use std::fmt;
 
 pub use check::{Functions, NoFunctions, OUT, Signature, Typed, check_function, check_material, domain_outputs};
+pub use expand::{expand_function, expand_material};
 pub use file::{
     FunctionGraph, FunctionInput, Graph, Input, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
 };
+pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
 pub use types::{Constant, Type};
 
 /// A problem with a graph: the node and input it's about, when it's about

@@ -61,6 +61,20 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
   Differences from §2: no `split` op (a swizzle does it; `append` builds
   vec4 from vec3 and f32); an f32 `color` widens to grey; a vec4 `color`
   with `opacity` is an error (its alpha is the opacity).
+- **Step 2 (2026-12-03): functions** (`graph::Library`, `expand_material`):
+  a library reads functions by path, from a `FunctionSource` (a content
+  folder: `<path>.function.toml`) or embedded (`engine:`), checks each
+  once, refuses cycles (naming the chain), and lists the project files it
+  read (`dependencies`, for content's rebuilds). Expansion inlines every
+  call: a `value` node per input (`lit/base_color`, the call's value or
+  the default), the function's nodes prefixed (`lit/light`; a body keeps
+  its ids), a node per stage input it reads (`lit/lights`, so the
+  caller's nodes can't capture the name), and a `value` node per output
+  (`lit.color`), which references to the call are renamed to. A new
+  built-in op `value` (identity) makes that possible. The embedded
+  functions are in **enso-asset** (`crates/enso-asset/functions/`), not
+  enso-visual (§7): the compiler is there, and can't depend on the
+  renderer. `unlit` and `lambert` so far.
 
 ## Today
 
@@ -343,7 +357,7 @@ the content builder, the runtime and the inspector all share it:
 ## 7. Built-in functions (M10)
 
 Embedded in the engine and addressed as `engine:functions/<name>`. They
-are ordinary `.function.toml` files in enso-visual's source (shown by the
+are ordinary `.function.toml` files in enso-asset's source (`functions/`) (shown by the
 inspector like any other). A project's own functions are content files.
 
 - **Shading models:** `unlit`, `lambert`, `blinn_phong`, `cook_torrance`
