@@ -660,7 +660,14 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     regression, so a crowd spreads around where it wants to be instead of
     pushing everything after it down; owner: the sky's "large blocks
     aren't laid out properly"). A box sits against the right of its
-    column, next to what it feeds, a wider comment ending where it does. A node nothing reads keeps its depth (one
+    column, next to what it feeds, a wider comment ending where it does.
+    Sizes are estimated (`estimated_size`) only until drawn: once a
+    graph's nodes have been drawn, `lay_out_as_drawn` keeps each one's
+    drawn size (`measured`, by key, kept across re-inspections) and lays
+    out again by them, moving only what's still where the layout put it,
+    not reported as a move (owner, 2026-12-04: the sky's wide `horizon`
+    boxes over their neighbours; a parameter's monospace value draws far
+    wider than counting characters guesses). A node nothing reads keeps its depth (one
     right of the deepest node it reads); in an expanded call, which has
     no outputs node, it ends the box. Nothing laid out overlaps (owner,
     2026-12-04): each node takes a band of its column, its name and the

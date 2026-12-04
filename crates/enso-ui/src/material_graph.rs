@@ -987,16 +987,16 @@ fn above(target: Rect, size: Vec2, named: bool) -> Pos2 {
 
 /// Comments, after the rest is laid out: on a box, above it; free, where
 /// `[layout]` puts it, else under everything, one after another.
-fn place_comments(built: &Built, positions: &mut [Pos2]) {
+fn place_comments(built: &Built, size_of: &[Vec2], positions: &mut [Pos2]) {
     let bottom = (0..built.nodes.len())
         .filter(|&k| !is_comment(&built.nodes[k]))
-        .map(|k| positions[k].y + estimated_size(&built.nodes[k]).y)
+        .map(|k| positions[k].y + size_of[k].y)
         .fold(0.0f32, f32::max);
     let mut next = pos2(0.0, bottom + 2.0 * GAP);
     let mut stacked: HashMap<usize, f32> = HashMap::new();
     for (k, node) in built.nodes.iter().enumerate() {
         let Kind::Comment { on, .. } = &node.kind else { continue };
-        let size = estimated_size(node);
+        let size = size_of[k];
         positions[k] = match (on, node.position) {
             (Some(name), _) => match comment_target(built, name) {
                 // A box's comments stack up from it, the first lowest
@@ -1004,7 +1004,7 @@ fn place_comments(built: &Built, positions: &mut [Pos2]) {
                 Some(t) => {
                     let under = stacked.entry(t).or_default();
                     let target = &built.nodes[t];
-                    let own = estimated_size(target) - vec2(0.0, name_room(target));
+                    let own = size_of[t] - vec2(0.0, name_room(target));
                     let at = above(Rect::from_min_size(positions[t], own), size, !target.name.is_empty())
                         - vec2(0.0, *under);
                     *under += size.y + COMMENT_GAP;
@@ -1029,13 +1029,13 @@ fn comment_target(built: &Built, name: &str) -> Option<usize> {
 
 /// What a box takes beyond itself, for laying out: above it, its name and
 /// the comments on it (stacked); its comments' width.
-fn room_above(built: &Built) -> Vec<(f32, f32)> {
+fn room_above(built: &Built, size_of: &[Vec2]) -> Vec<(f32, f32)> {
     let mut room: Vec<(f32, f32)> = built.nodes.iter().map(|n| (name_room(n), 0.0)).collect();
-    for node in &built.nodes {
+    for (k, node) in built.nodes.iter().enumerate() {
         if let Kind::Comment { on: Some(name), .. } = &node.kind
             && let Some(t) = comment_target(built, name)
         {
-            let size = estimated_size(node);
+            let size = size_of[k];
             room[t].0 += size.y + COMMENT_GAP;
             room[t].1 = room[t].1.max(size.x);
         }
@@ -1068,10 +1068,10 @@ fn settle(wanted: &[f32], heights: &[f32]) -> Vec<f32> {
 }
 
 /// Roughly how far below the top of a node's box its pin `row` (of
-/// `count` inputs or outputs) is: a box's rows under its header, a compact
-/// node's spread over it.
-fn pin_offset(node: &ViewNode, row: usize, count: usize) -> f32 {
-    let height = estimated_size(node).y - name_room(node);
+/// `count` inputs or outputs) is, the node `size` (its name's room in):
+/// a box's rows under its header, a compact node's spread over it.
+fn pin_offset(node: &ViewNode, size: Vec2, row: usize, count: usize) -> f32 {
+    let height = size.y - name_room(node);
     if node.compact {
         height * (row as f32 + 0.5) / count.max(1) as f32
     } else {
@@ -1133,6 +1133,13 @@ struct Arranged {
     size: Vec2,
 }
 
+/// [`layout_sized`] by estimated sizes (the view uses drawn ones).
+#[cfg(test)]
+fn layout(built: &Built) -> Vec<Pos2> {
+    let sizes: Vec<Vec2> = built.nodes.iter().map(estimated_size).collect();
+    layout_sized(built, &sizes)
+}
+
 /// Where each node goes. Each graph (the one given, each expanded
 /// function's) is laid out backwards from its end: the outputs in the last
 /// column, every member one column left of the leftmost member reading it
@@ -1142,10 +1149,13 @@ struct Arranged {
 /// a graph without them (an expanded function's inside). An expanded
 /// function is one box in its graph, laid out inside the same way.
 /// `[layout]` positions win (in the graph given).
-fn layout(built: &Built) -> Vec<Pos2> {
+///
+/// Each node is `size_of` it (its name's room in): estimated, or as drawn
+/// once it has been ([`MaterialGraphView::measured`]).
+fn layout_sized(built: &Built, size_of: &[Vec2]) -> Vec<Pos2> {
     let scopes = built.scope_group.len();
     let mut arranged = vec![Arranged::default(); scopes];
-    let room = room_above(built);
+    let room = room_above(built, size_of);
     // An expanded function's scope comes after the scope it's in.
     for s in (0..scopes).rev() {
         let members: Vec<Member> = (0..built.nodes.len())
@@ -1159,7 +1169,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
         let size = |m: Member| match m {
             Member::Node(k) => {
                 let (above, wide) = room[k];
-                let own = estimated_size(&built.nodes[k]);
+                let own = size_of[k];
                 vec2(own.x.max(wide), own.y + above - name_room(&built.nodes[k]))
             }
             Member::Group(g) => arranged[built.groups[g].scope].size + vec2(2.0 * GROUP_PAD, GROUP_HEADER + GROUP_PAD),
@@ -1222,7 +1232,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
             Member::Node(i) if i == node => {
                 let view = &built.nodes[i];
                 let count = if output { view.outputs.len() } else { view.inputs.len() };
-                room[i].0 + pin_offset(view, row, count)
+                room[i].0 + pin_offset(view, size_of[i], row, count)
             }
             _ => sizes[index[&m]].y / 2.0,
         };
@@ -1313,7 +1323,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
                 // Its box against the right of its column, next to what it
                 // feeds (its comments, maybe wider, end there too).
                 let wide = match members[k] {
-                    Member::Node(i) => estimated_size(&built.nodes[i]).x,
+                    Member::Node(i) => size_of[i].x,
                     Member::Group(_) => sizes[k].x,
                 };
                 let right = x[column[k]] + width[column[k]] - wide;
@@ -1341,7 +1351,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
             }
         }
     }
-    place_comments(built, &mut positions);
+    place_comments(built, size_of, &mut positions);
     positions
 }
 
@@ -1467,6 +1477,15 @@ pub struct MaterialGraphView {
     /// Where the last layout put each node (by key): a node elsewhere was
     /// moved by the user, and stays where they put it.
     auto: HashMap<String, Pos2>,
+    /// Each node's size as drawn (by key; its name's room in), for laying
+    /// out by what's really there rather than estimates: a box's text
+    /// (a parameter's value in monospace) is wider than counting guesses.
+    measured: HashMap<String, Vec2>,
+    /// Whether the nodes built last have been laid out again by their
+    /// drawn sizes ([`Self::lay_out_as_drawn`]).
+    as_drawn: bool,
+    /// The graph is new to the view: once laid out as drawn, show it all.
+    fresh: bool,
     /// Where each node the file's `[layout]` can name was when last built
     /// or reported moved (by key): one elsewhere, with the pointer let go,
     /// is a move to report ([`GraphEvent::Moved`]).
@@ -1510,6 +1529,9 @@ impl Default for MaterialGraphView {
             shown: None,
             expanded: HashSet::new(),
             auto: HashMap::new(),
+            measured: HashMap::new(),
+            as_drawn: false,
+            fresh: false,
             settled: HashMap::new(),
             attached: Vec::new(),
             editing: None,
@@ -1536,6 +1558,8 @@ impl MaterialGraphView {
             self.generation += 1;
             self.expanded.clear();
             self.auto.clear();
+            self.measured.clear();
+            self.fresh = true;
             self.snarl = Snarl::new();
         }
         self.shown = Some(identity.to_owned());
@@ -1563,7 +1587,7 @@ impl MaterialGraphView {
             editable: source.editable,
         };
         let built = build(&source.graph, &cx, &self.expanded);
-        let auto = layout(&built);
+        let auto = layout_sized(&built, &self.sizes_of(&built));
         let moved: HashMap<String, Pos2> = self
             .snarl
             .nodes_info()
@@ -1602,7 +1626,65 @@ impl MaterialGraphView {
         self.groups = built.groups;
         self.snarl = snarl;
         self.rects.clear();
+        self.as_drawn = false;
         self.settled = self.saved_places().map(|(key, _, at)| (key.to_owned(), at)).collect();
+    }
+
+    /// Each built node's size: as drawn, or else estimated.
+    fn sizes_of(&self, built: &Built) -> Vec<Vec2> {
+        built.nodes.iter().map(|n| self.measured.get(&n.key).copied().unwrap_or_else(|| estimated_size(n))).collect()
+    }
+
+    /// Once the nodes built last have been drawn: their sizes as drawn, and
+    /// if those aren't what they were laid out by, laid out again, moving
+    /// only what's still where the layout put it (not what was dragged or
+    /// placed by `[layout]`, which the layout keeps anyway). Not reported
+    /// as moves. A graph new to the view is then shown whole.
+    fn lay_out_as_drawn(&mut self, ctx: &egui::Context) {
+        if self.as_drawn || self.rects.is_empty() {
+            return;
+        }
+        self.as_drawn = true;
+        let mut changed = false;
+        for (id, rect) in &self.rects {
+            let Some(node) = self.snarl.get_node(*id) else { continue };
+            let size = if is_comment(node) { rect.size() } else { rect.size() + vec2(0.0, name_room(node)) };
+            let was = self.measured.insert(node.key.clone(), size);
+            changed |= was.is_none_or(|was| (was - size).length() > 0.5);
+        }
+        if !changed {
+            return;
+        }
+        let Some(source) = &self.source else { return };
+        let cx = GraphContext {
+            parameters: &source.parameters,
+            errors: &source.errors,
+            marked: source.marked.as_deref(),
+            functions: &source.functions,
+            numbered: source.numbered,
+            editable: source.editable,
+        };
+        let built = build(&source.graph, &cx, &self.expanded);
+        let places = layout_sized(&built, &self.sizes_of(&built));
+        let ids: Vec<(NodeId, String)> = self.snarl.node_ids().map(|(id, n)| (id, n.key.clone())).collect();
+        for (node, at) in built.nodes.iter().zip(places) {
+            let Some((id, _)) = ids.iter().find(|(_, key)| *key == node.key) else { continue };
+            let Some(info) = self.snarl.get_node_info_mut(*id) else { continue };
+            let untouched = self.auto.get(&node.key).is_some_and(|was| was.distance(info.pos) <= 0.5);
+            if untouched {
+                info.pos = at;
+                if self.settled.contains_key(&node.key) {
+                    self.settled.insert(node.key.clone(), at);
+                }
+            }
+            if untouched || !self.auto.contains_key(&node.key) {
+                self.auto.insert(node.key.clone(), at);
+            }
+        }
+        if std::mem::take(&mut self.fresh) {
+            self.fit();
+        }
+        ctx.request_repaint();
     }
 
     /// Each node the file's `[layout]` can name: its key, that name, and
@@ -1709,6 +1791,7 @@ impl MaterialGraphView {
             self.comment_request(request);
         }
         self.comment_window(ui);
+        self.lay_out_as_drawn(ui.ctx());
         self.report_moves(ui);
 
         // The frames' titles, over the graph (in screen space: egui can
@@ -2728,7 +2811,9 @@ mod tests {
         assert!(place[at("param:tint")].x < place[at("node:early")].x);
         // Its wire nearly flat: its output near `mid`'s input (it shares
         // its column with `tint`'s copy for `late`, so the two make room).
-        let pin = |key: &str| place[at(key)].y + pin_offset(&built.nodes[at(key)], 0, 1);
+        let pin = |key: &str| {
+            place[at(key)].y + pin_offset(&built.nodes[at(key)], estimated_size(&built.nodes[at(key)]), 0, 1)
+        };
         assert!((pin("node:early") - pin("node:mid")).abs() < GAP, "{} {}", pin("node:early"), pin("node:mid"));
     }
 
@@ -2777,8 +2862,9 @@ mod tests {
         let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:lit").unwrap().0;
         view.snarl.get_node_info_mut(id).unwrap().pos = pos2(-500.0, -500.0);
         view.reset_layout();
-        let fresh = layout(&build(&graph(), &GraphContext::default(), &HashSet::new()));
+        // Laid out as it would be from scratch, by the sizes as drawn.
         let built = build(&graph(), &GraphContext::default(), &HashSet::new());
+        let fresh = layout_sized(&built, &view.sizes_of(&built));
         for key in ["node:base", "node:lit"] {
             assert_eq!(view.node(key).unwrap().1, fresh[at(&built, key)], "{key} laid out again");
         }
@@ -2868,7 +2954,7 @@ mod tests {
         let pin = |node: usize, row: usize, output: bool| {
             let view = &built.nodes[node];
             let count = if output { view.outputs.len() } else { view.inputs.len() };
-            place[node].y + pin_offset(view, row, count)
+            place[node].y + pin_offset(view, estimated_size(view), row, count)
         };
         let wires: Vec<(f32, f32, f32, f32, String)> = built
             .wires
@@ -2939,6 +3025,99 @@ mod tests {
         let at = settle(&[0.0, 10.0, 200.0], &[300.0, 20.0, 20.0]);
         assert!(at[1] >= at[0] + 300.0 && at[2] >= at[1] + 20.0);
         assert!(at[0] < 0.0, "the tall one moves up some: {at:?}");
+    }
+
+    #[test]
+    fn laid_out_again_by_the_sizes_drawn() {
+        // The sky's middle: `horizon` and `zenith` into two `mix`es, a
+        // comment on one. In the extension a parameter's box (its value in
+        // monospace) draws far wider than estimated; the test fonts don't,
+        // so it's drawn here wider still: 400.
+        let value = |v: [f32; 3]| Some(InspectedValue { ty: "vec3".into(), values: v.to_vec() });
+        let param =
+            |name: &str, v| ParamInfo { name: name.into(), ty: "vec3".into(), value: value(v), ..Default::default() };
+        let params = [param("horizon", [0.3, 0.45, 0.55]), param("zenith", [0.04, 0.08, 0.2])];
+        let from = |node: &str| Some(PortSource::Node { node: node.into(), output: "out".into(), path: vec![] });
+        let f32_in = |name: &str| {
+            port(name, "f32", "t", Some(PortSource::Stage { name: "t".into(), path: vec![], ty: "f32".into() }))
+        };
+        let mix = |id: &str, b: &str| {
+            node(
+                id,
+                "mix",
+                vec![
+                    port("a", "vec3", "horizon", super::tests::param("horizon")),
+                    port("b", "vec3", b, super::tests::param(b)),
+                    f32_in("t"),
+                ],
+                vec![out("out", "vec3")],
+            )
+        };
+        let graph = InspectedGraph {
+            nodes: vec![
+                mix("below", "horizon"),
+                mix("above", "zenith"),
+                node(
+                    "base",
+                    "select",
+                    vec![port("then", "vec3", "below", from("below")), port("else", "vec3", "above", from("above"))],
+                    vec![out("out", "vec3")],
+                ),
+            ],
+            outputs: vec![port("color", "vec3", "base", from("base"))],
+            layout: Vec::new(),
+            comments: vec![InspectedComment {
+                id: "ground".into(),
+                text: "Below the horizon: fading to a darker ground.".into(),
+                node: Some("below".into()),
+            }],
+        };
+        let cx = GraphContext { parameters: &params, ..Default::default() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("sky", &graph, &cx);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut view);
+        let ids: Vec<(NodeId, bool)> =
+            view.snarl.node_ids().map(|(id, n)| (id, matches!(n.kind, Kind::Parameter(_)))).collect();
+        let wide = |view: &mut MaterialGraphView| {
+            for &(id, param) in &ids {
+                if param {
+                    let rect = view.rects[&id];
+                    view.rects.insert(id, Rect::from_min_size(rect.min, vec2(400.0, rect.height())));
+                }
+            }
+        };
+        wide(&mut view);
+        view.as_drawn = false;
+        view.lay_out_as_drawn(&ctx);
+        // Drawn again (still that wide): comments follow their boxes.
+        for _ in 0..2 {
+            frame(&ctx, &mut view);
+            wide(&mut view);
+        }
+        // What's drawn: each box (as drawn), the name over it.
+        let mut drawn: Vec<(String, Rect)> = Vec::new();
+        for (id, node) in view.snarl.node_ids() {
+            let pos = view.snarl.get_node_info(id).unwrap().pos;
+            let rect = Rect::from_min_size(pos, view.rects[&id].size());
+            drawn.push((node.key.clone(), rect));
+            if !node.name.is_empty() {
+                let room = name_room(node);
+                let name = Rect::from_center_size(rect.center_top() - vec2(0.0, room / 2.0), vec2(1.0, room));
+                drawn.push((format!("{} (name)", node.key), name));
+            }
+        }
+        let mut found = Vec::new();
+        for (k, (a, ra)) in drawn.iter().enumerate() {
+            for (b, rb) in &drawn[k + 1..] {
+                if ra.shrink(0.5).intersects(rb.shrink(0.5)) {
+                    found.push((a.clone(), b.clone()));
+                }
+            }
+        }
+        assert_eq!(found, Vec::<(String, String)>::new());
+        frame(&ctx, &mut view);
+        assert!(view.take_events().is_empty(), "laying out again isn't a move to save");
     }
 
     #[test]

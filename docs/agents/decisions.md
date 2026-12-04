@@ -1264,3 +1264,15 @@ push everything after it far below what it feeds. Agent's choices:
 - Over every graph in the repo, by estimated sizes: total wire drop
   76,437 → 50,541 px (sky 4,592 → 2,725), no overlaps, crossings
   30 → 34 (ties that fall the other way once nodes move).
+
+**2026-12-04: laid out by drawn sizes (owner: "There is still wierd
+overlap", the sky's `horizon` boxes over each other and a comment).**
+The layout's checks used the same estimates as the layout, so a box
+drawn wider than estimated (a parameter's value in monospace, the type
+name beside it) went unseen. Agent's choices: lay out by estimates for
+the first frame, then once by the sizes snarl drew (`final_node_rect`,
+graph space: crisp text is off), only moving what the user hasn't, and
+remember the sizes by node key so the next re-inspection starts right
+(no jump every save). A new graph is fitted after that second layout.
+Headless tests can't draw the extension's fonts, so the test gives the
+view the sizes it should have drawn.
