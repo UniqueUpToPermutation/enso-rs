@@ -6,7 +6,9 @@
 //! shader, since a function compiles only inside a material.
 //!
 //! ```text
-//! extension → view   inspection { inspection }     (the material, again after each change)
+//! extension → view   inspection { inspection, text? }
+//!                                                  (the material, again after each change;
+//!                                                   `text`: the file's, to edit `[layout]`)
 //!                    busy                          (inspecting it again)
 //!                    error { message }             (inspecting failed: cargo's error)
 //! view → extension   open { path }                 (inspect another material: a "shares
@@ -19,6 +21,9 @@
 //!                    read { path }                 (a texture's bytes, for a parameter's
 //!                                                   picture; answered by `bytes`)
 //! extension → view   bytes { path, mtime, data?, error? }
+//! view → extension   edit { before, after }        (the file's text, with `[layout]`
+//!                                                   changed: nodes were moved; written
+//!                                                   only if it's still `before`)
 //! ```
 //!
 //! **The graph tab** is enso-ui's [`MaterialGraphView`] (egui-snarl): every
@@ -26,7 +31,9 @@
 //! own (a constant with its colour swatch, a parameter with its default or
 //! its texture, a stage input); a function's node with each of its
 //! outputs. Nodes go in columns by depth, or where the file's `[layout]`
-//! puts them, and can be dragged. A node's open button opens its
+//! puts them, and can be dragged; letting go of a move in the file's own
+//! graph saves where every node is into its `[layout]` (with `toml_edit`,
+//! which keeps the rest of the file as written). A node's open button opens its
 //! function's graph, a `for_each` its body; the path back is above the
 //! graph. A toggle shows the compiled stages instead: canonical values,
 //! which is why two materials share a shader.
@@ -48,6 +55,9 @@ use crate::preview::{Preview, Previews};
 pub enum MaterialMessage {
     Inspection {
         inspection: Box<MaterialInspection>,
+        /// The file's text, as the editor has it.
+        #[serde(default)]
+        text: Option<String>,
     },
     Busy,
     Error {
@@ -69,10 +79,21 @@ pub enum MaterialMessage {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MaterialRequest {
-    Open { path: String },
-    OpenFile { path: String },
+    Open {
+        path: String,
+    },
+    OpenFile {
+        path: String,
+    },
     Refresh,
-    Read { path: String },
+    Read {
+        path: String,
+    },
+    /// Replace the file's text `before` with `after`.
+    Edit {
+        before: String,
+        after: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +123,9 @@ enum Crumb {
 /// The material inspector's app: see the [module docs](self).
 pub struct MaterialInspector {
     inspection: Option<MaterialInspection>,
+    /// The file's text (to save `[layout]` into), as last received or
+    /// edited.
+    text: Option<String>,
     busy: bool,
     error: Option<String>,
     tab: Tab,
@@ -123,6 +147,7 @@ impl Default for MaterialInspector {
     fn default() -> Self {
         Self {
             inspection: None,
+            text: None,
             busy: false,
             error: None,
             tab: Tab::Graph,
@@ -147,7 +172,8 @@ impl MaterialInspector {
     /// fatal.
     pub fn receive(&mut self, json: &str) {
         match serde_json::from_str::<MaterialMessage>(json) {
-            Ok(MaterialMessage::Inspection { inspection }) => {
+            Ok(MaterialMessage::Inspection { inspection, text }) => {
+                self.text = text;
                 let same = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
                 if !same {
                     // Another material: start at its top, fitted.
@@ -414,10 +440,31 @@ impl MaterialInspector {
             view.show(ui, &mut textures);
         });
         for event in self.view.take_events() {
-            let GraphEvent::Open { node } = event;
-            if let Some(node) = graph.node(&node) {
-                self.enter(&node.clone());
+            match event {
+                GraphEvent::Open { node } => {
+                    if let Some(node) = graph.node(&node) {
+                        self.enter(&node.clone());
+                    }
+                }
+                GraphEvent::Moved { layout } => self.save_layout(&layout),
             }
+        }
+    }
+
+    /// Save where the nodes are into the file's `[layout]`: only the file's
+    /// own graph (not a compiled stage, a function's or a body inside it).
+    fn save_layout(&mut self, layout: &[(String, [f32; 2])]) {
+        if self.mode != Mode::Authored || !self.crumbs.is_empty() {
+            return;
+        }
+        let Some(before) = self.text.clone() else { return };
+        match with_layout(&before, layout) {
+            Ok(after) if after != before => {
+                self.text = Some(after.clone());
+                self.post(&MaterialRequest::Edit { before, after });
+            }
+            Ok(_) => {}
+            Err(err) => self.error = Some(format!("couldn't save where the nodes are: {err}")),
         }
     }
 
@@ -611,6 +658,29 @@ impl MaterialInspector {
 }
 
 /// `(x: vec3, k: f32) → y: vec3`.
+/// `text` (a material or function file) with `layout`'s entries in its
+/// `[layout]` table (made at the end if there's none; other entries kept),
+/// everything else as written.
+fn with_layout(text: &str, layout: &[(String, [f32; 2])]) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
+    let table = doc
+        .entry("layout")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("`layout` isn't a table")?;
+    for (name, [x, y]) in layout {
+        let same = table.get(name).and_then(|item| item.as_array()).is_some_and(|old| {
+            let at: Vec<f64> = old.iter().filter_map(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).collect();
+            at == [f64::from(*x), f64::from(*y)]
+        });
+        if !same {
+            let at: toml_edit::Array = [f64::from(*x), f64::from(*y)].into_iter().collect();
+            table.insert(name, toml_edit::value(at));
+        }
+    }
+    Ok(doc.to_string())
+}
+
 fn signature(function: &enso_protocol::material::InspectedFunction) -> String {
     let list =
         |items: &[(String, String)]| items.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
@@ -859,6 +929,37 @@ mod tests {
         app.enter(&g);
         assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into())]);
         frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn moving_nodes_saves_the_layout_keeping_the_file() {
+        let text = "# a brick\ndomain = \"mesh\" # comment kept\n\n[layout]\nkeep = [1.0, 2.0]\nbase = [0.0, 0.0]\n";
+        let after = with_layout(text, &[("base".into(), [10.0, -5.0]), ("base.b".into(), [3.0, 4.0])]).unwrap();
+        assert_eq!(
+            after,
+            "# a brick\ndomain = \"mesh\" # comment kept\n\n[layout]\nkeep = [1.0, 2.0]\nbase = [10.0, -5.0]\n\"base.b\" = [3.0, 4.0]\n"
+        );
+        // What the file can read back: `base.b` a name, not a table.
+        let made = with_layout("domain = \"mesh\"\n", &[("uv.x".into(), [1.0, 2.0])]).unwrap();
+        assert!(made.ends_with("[layout]\n\"uv.x\" = [1.0, 2.0]\n"), "{made}");
+        let read: toml_edit::DocumentMut = made.parse().unwrap();
+        assert!(read["layout"]["uv.x"].is_array());
+        assert!(with_layout("layout = 3\n", &[("a".into(), [0.0, 0.0])]).is_err());
+
+        // The view's move: an edit, from the text it was given.
+        let mut app = MaterialInspector::new();
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        app.save_layout(&[("base".into(), [0.0, 0.0])]);
+        assert_eq!(app.take_outgoing(), Vec::<String>::new(), "where it already is: nothing to save");
+        app.save_layout(&[("base".into(), [10.0, -5.0])]);
+        let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
+        assert_eq!((sent["type"].as_str(), sent["before"].as_str()), (Some("edit"), Some(text)));
+        assert!(sent["after"].as_str().unwrap().contains("base = [10.0, -5.0]"));
+        // Inside a function's graph, or a compiled stage: not the file's.
+        app.mode = Mode::Compiled(0);
+        app.save_layout(&[("base".into(), [99.0, 99.0])]);
+        assert_eq!(app.take_outgoing(), Vec::<String>::new());
     }
 
     #[test]

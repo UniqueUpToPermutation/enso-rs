@@ -65,6 +65,11 @@ pub struct InspectedGraph {
     /// The graph's outputs (a material's `color`, a function's outputs, a
     /// body's `acc`, a compiled stage's outputs).
     pub outputs: Vec<InspectedPort>,
+    /// The file's `[layout]`, every entry: where the inspector draws each
+    /// box, by the name it saves it under (a node's id, `output`, a
+    /// parameter's or stage input's name, a constant's `<node>.<input>`).
+    /// Empty but in the file's own graph.
+    pub layout: Vec<(String, [f32; 2])>,
 }
 
 impl InspectedGraph {
@@ -293,6 +298,7 @@ mod tests {
                     source: "base".into(),
                     from: Some(PortSource::Node { node: "base".into(), output: "out".into(), path: Vec::new() }),
                 }],
+                layout: vec![("base".into(), [10.0, -20.0])],
             }),
             errors: vec![InspectionError { node: Some("base".into()), input: None, message: "bad".into() }],
             ..Default::default()

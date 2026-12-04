@@ -72,7 +72,8 @@ and builds for WebAssembly.
   `type_color` (the workstream viewer's hash colour per Rust type).
 - `material_graph.rs`: `MaterialGraphView`, a material's or function's
   graph from an `enso_protocol::material::InspectedGraph`, on egui-snarl,
-  read-only for now (nodes drag; wiring is a no-op). Its nodes are drawn
+  read-only for now but for positions (nodes drag, a background drag
+  selects, `SnarlStyle::drag_select`; wiring is a no-op). Its nodes are drawn
   with `canvas` (`node_frame`, `NodeHeader`; snarl's own header frame,
   drag space and shadow switched off). `set_graph(identity, graph,
   &GraphContext { parameters: &[ParamInfo], errors, marked, functions })`
@@ -81,7 +82,10 @@ and builds for WebAssembly.
   `identity` is the same; another identity is a new view, fitted);
   expanding or collapsing a call builds it again. `fit()`, `show(ui, &mut
   dyn Textures)` (the app's texture source), `take_events()`
-  (`GraphEvent::Open { node }`). Pure parts, tested without egui:
+  (`GraphEvent::Open { node }`; `GraphEvent::Moved { layout }` when moved
+  nodes are let go: every box's place by its `[layout]` name,
+  `ViewNode::save`, read back through `InspectedGraph::layout`). Pure
+  parts, tested without egui:
   `build` (scopes: the graph given and each expanded call's function
   graph, keys prefixed `<call>/`; every source a node:
   `const:<node>.<input>` per use, `param:<name>` and `input:<name>`

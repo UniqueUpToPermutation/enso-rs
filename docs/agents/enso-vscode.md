@@ -516,7 +516,7 @@ in a project. Builds go to `target/<rel>` of the enso folder
 ## The material inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
 
 One editor tab per material or function (docs/design/materials.md §9),
-read-only. **It is their default editor** (owner, 2026-12-04): a custom
+read-only but for where the nodes are (saved into `[layout]`, below). **It is their default editor** (owner, 2026-12-04): a custom
 editor, `customEditors` view type `enso.inspector`, `priority: "default"`
 for `*.material.toml` and `*.function.toml`, so clicking one in VS Code's
 Explorer (or `vscode.open`, a content browser double-click) opens the
@@ -597,20 +597,27 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
     `compact_title`) is drawn small: its symbol in the middle of the box
     (drawn in `final_node_rect`, once snarl has sized it), the name above
-    the box if the file named it, no icon, no pin labels or type icons
-    (the tooltips say them). `clamp`, `mix`, `smoothstep`, `select`,
+    the box if the file named it, no pin labels or type icons (the
+    tooltips say them). A **symbol** (`+ − × ÷`, comparisons; `is_symbol`)
+    is drawn big in a **circle** (owner, 2026-12-04; the frame's corner
+    radius maxed and its margins making it as tall as wide,
+    `circle_diameter`); a **name** (`cos`, `normalize`) has the op icon
+    (`symbol-method`) next to it, both centred. `clamp`, `mix`, `smoothstep`, `select`,
     `sample`, the `vec` constructors and the light ops keep their labels.
     A **constant** is one line: its colour (a `vec3`/`vec4`, the numbers
     taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
-    value, and its type's icon. A
-    **stage input** is one line: its name and its type's icon.
+    value, with the `symbol-constant` icon before it and its type's icon
+    after (owner: "put icons back on constants and inputs"). A
+    **stage input** is one line: `sign-in`, its name, its type's icon.
   - **Inline nodes have no name** (owner: "we don't name intermediate
     values like this"): a node written inline (`slope.a.x`) shows only
     its op (and stage); its id is in the tooltip, for errors naming it.
   - **A swizzle or field is a small node** (owner: "`a.rgb` … done with
     an rgb block"): `texel.rgb`, `uv.x`, `item.intensity` go source →
-    `rgb` / `x` / `intensity` → reader, one such node per source and
-    path, however many read it.
+    `rgb` / `r` / `intensity` → reader, one such node per source and
+    path, however many read it. Components are titled as colour channels
+    (`xyzw` → `rgba`, `swizzle_title`; owner: `x` read as a
+    multiplication); a field as written.
   - **Every source is a node**, so every input is a wire: a constant gets
     a node of its own per use, a parameter one node however many read it
     (its default: a swatch and value, or **the texture itself**, a 72 px
@@ -629,6 +636,35 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again.
+  - **Selecting:** dragging the background draws a selection rectangle
+    (owner, 2026-12-04; `SnarlStyle::drag_select`, our change to the
+    vendored snarl, third_party/README.md); shift adds to the selection,
+    command takes away, a click on the background clears it; dragging a
+    selected node moves them all. The **right or middle button**, or
+    scrolling (two fingers on a trackpad), pans; pinch or ctrl+scroll
+    zooms.
+  - **Positions are saved** into the file's `[layout]` (owner,
+    2026-12-04: "so that next time I load it, all of the nodes are in the
+    same place"). Every box the file can name has a layout name
+    (`ViewNode::save`): a node its id, the outputs `output`, a parameter or
+    stage input its name, a constant `<node>.<input>` (`output.<name>` for
+    an output's), a swizzle `<source>.<part>` as written (`uv.x`;
+    `<node>.<output>.<part>` of a node with more outputs); not what's
+    inside an expanded call, nor its `default` nodes. Letting go of a
+    move (no button down, a named box not where it was built or last
+    reported, `report_moves`) gives `GraphEvent::Moved` with **every**
+    named box's place, rounded. The app, in the file's own graph only
+    (authored, no crumbs), writes them into `[layout]` with `toml_edit`
+    (`with_layout`: other entries and the rest of the file kept, dotted
+    names quoted) over the text the extension sent with the inspection
+    (`inspection { inspection, text }`, the editor document's), and posts
+    `edit { before, after }`. `materialPanel.js` applies it to the custom
+    editor's `TextDocument` as one `WorkspaceEdit` and saves it (the
+    builder reads the file from disk), only if the document is still
+    `before` (else it inspects again); VS Code's undo for the document
+    covers it. The save re-inspects, and the inspection's
+    `InspectedGraph::layout` (the whole table; function files may have
+    one too) places every box, sources included.
   - **A function call expands in place** (owner, 2026-12-04: "expandable
     so I can see inside them"): its **›** replaces the node with its
     function's nodes in a frame titled `⌄ glow  lit`, wired straight

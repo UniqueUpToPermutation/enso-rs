@@ -532,6 +532,15 @@ pub struct SnarlStyle {
     /// If set to false, nodes intersecting with selection rect will be selected.
     pub select_rect_contained: Option<bool>,
 
+    /// (enso) If set to true, dragging the background with the primary
+    /// button draws a selection rect without shift; the secondary and
+    /// middle buttons (and scrolling) pan instead.
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
+    pub drag_select: Option<bool>,
+
     /// Style for node selection.
     #[cfg_attr(
         feature = "serde",
@@ -679,6 +688,10 @@ impl SnarlStyle {
         self.select_rect_contained.unwrap_or(false)
     }
 
+    fn get_drag_select(&self) -> bool {
+        self.drag_select.unwrap_or(false)
+    }
+
     fn get_select_style(&self, style: &Style) -> SelectionStyle {
         self.select_style.unwrap_or_else(|| SelectionStyle {
             margin: style.spacing.window_margin,
@@ -778,6 +791,7 @@ impl SnarlStyle {
             select_stoke: None,
             select_fill: None,
             select_rect_contained: None,
+            drag_select: None,
             select_style: None,
             crisp_magnified_text: None,
             wire_smoothness: None,
@@ -989,9 +1003,15 @@ where
     clamp_scale(&mut to_global, min_scale, max_scale, ui_rect);
 
     let mut snarl_resp = ui.response();
-    Scene::new()
-        .zoom_range(min_scale..=max_scale)
-        .register_pan_and_zoom(&ui, &mut snarl_resp, &mut to_global);
+    let drag_select = style.get_drag_select();
+    let mut scene = Scene::new().zoom_range(min_scale..=max_scale);
+    if drag_select {
+        // (enso) The primary button selects; the others pan.
+        scene = scene.drag_pan_buttons(
+            egui::containers::DragPanButtons::SECONDARY | egui::containers::DragPanButtons::MIDDLE,
+        );
+    }
+    scene.register_pan_and_zoom(&ui, &mut snarl_resp, &mut to_global);
 
     if snarl_resp.changed() {
         ui.ctx().request_repaint();
@@ -1032,8 +1052,14 @@ where
 
     // Process selection rect.
     let mut rect_selection_ended = None;
-    if modifiers.shift || snarl_state.is_rect_selection() {
-        let select_resp = ui.interact(snarl_resp.rect, snarl_id.with("select"), Sense::drag());
+    if drag_select || modifiers.shift || snarl_state.is_rect_selection() {
+        // (enso) With `drag_select`, the background's own response: a
+        // widget over it would take the drags that pan too.
+        let select_resp = if drag_select {
+            snarl_resp.clone()
+        } else {
+            ui.interact(snarl_resp.rect, snarl_id.with("select"), Sense::drag())
+        };
 
         if select_resp.dragged_by(PointerButton::Primary)
             && let Some(pos) = select_resp.interact_pointer_pos()
@@ -1238,7 +1264,8 @@ where
         snarl_state.look_at(nodes_bb, ui_rect, min_scale, max_scale);
     }
 
-    if modifiers.command && snarl_resp.clicked_by(PointerButton::Primary) {
+    // (enso) With `drag_select`, a plain click on the background too.
+    if (modifiers.command || drag_select) && snarl_resp.clicked_by(PointerButton::Primary) {
         snarl_state.deselect_all_nodes();
     }
 

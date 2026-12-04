@@ -59,6 +59,9 @@ pub struct FunctionGraph {
     pub inputs: Vec<FunctionInput>,
     pub outputs: Vec<(String, Type)>,
     pub graph: Graph,
+    /// Where the inspector draws each node (`[layout]`, optional), as a
+    /// material's.
+    pub layout: Vec<(String, [f32; 2])>,
 }
 
 /// One of a function's inputs.
@@ -263,9 +266,11 @@ impl FunctionGraph {
         let mut errors = Vec::new();
         let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
         let mut graph = Graph::default();
+        let mut layout = Vec::new();
         for (key, value) in &table {
             match (key.as_str(), value.as_table()) {
                 ("inputs", Some(t)) => inputs = read_function_inputs(t, &mut errors),
+                ("layout", Some(t)) => layout = read_layout(t, &mut errors),
                 ("outputs", Some(t)) => {
                     for (name, ty) in t {
                         match read_type(ty, name, &mut errors) {
@@ -276,11 +281,11 @@ impl FunctionGraph {
                 }
                 ("nodes", Some(t)) => graph.nodes = read_nodes(t, &mut errors),
                 ("output", Some(t)) => read_output(t, &mut graph, &mut errors),
-                ("inputs" | "outputs" | "nodes" | "output", None) => {
+                ("inputs" | "outputs" | "nodes" | "output" | "layout", None) => {
                     errors.push(GraphError::file(format!("`[{key}]` is a table")))
                 }
                 (other, _) => errors.push(GraphError::file(format!(
-                    "unknown key `{other}` (a function has [inputs], [outputs], [nodes], [output])"
+                    "unknown key `{other}` (a function has [inputs], [outputs], [nodes], [output], [layout])"
                 ))),
             }
         }
@@ -297,7 +302,7 @@ impl FunctionGraph {
                 errors.push(GraphError::at("output", name, format!("`{name}` isn't one of the `[outputs]`")));
             }
         }
-        if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph }) } else { Err(errors) }
+        if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph, layout }) } else { Err(errors) }
     }
 }
 

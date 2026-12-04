@@ -89,7 +89,9 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
     let (typed, errors) = check_function_partly(&function, &library);
     inspection.errors.extend(errors.iter().map(inspection_error));
     let names = function.inputs.iter().map(|i| i.name.clone()).collect();
-    inspection.graph = Some(described(&function.graph, &Describe { typed: &typed, names, functions: &library }, ""));
+    let mut graph = described(&function.graph, &Describe { typed: &typed, names, functions: &library }, "");
+    graph.layout = function.layout.clone();
+    inspection.graph = Some(graph);
     inspection.functions = functions(&function.graph, &library);
     inspection.function = Some(signature);
     inspection
@@ -130,6 +132,7 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
         node.stages = placed.iter().filter(|(id, _)| *id == node.id).map(|(_, s)| s.name().to_owned()).collect();
         node.position = material.layout.iter().find(|(id, _)| *id == node.id).map(|(_, at)| *at);
     }
+    authored.layout = material.layout.clone();
     inspection.graph = Some(authored);
     inspection.functions = functions(&material.graph, &library);
 
@@ -340,7 +343,7 @@ fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]
             described
         })
         .collect();
-    InspectedGraph { nodes, outputs }
+    InspectedGraph { nodes, outputs, layout: Vec::new() }
 }
 
 /// The stages each top-level node of the material runs in, as written: a
@@ -588,5 +591,5 @@ fn block(instrs: &[Instr], types: &CompiledTypes) -> InspectedGraph {
             }
         })
         .collect();
-    InspectedGraph { nodes, outputs: Vec::new() }
+    InspectedGraph { nodes, outputs: Vec::new(), layout: Vec::new() }
 }

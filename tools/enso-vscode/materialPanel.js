@@ -40,15 +40,16 @@ function register(context, log) {
     vscode.window.registerCustomEditorProvider(
       VIEW_TYPE,
       {
-        // The inspector reads the file from disk (the builder does), so the
-        // document is only what names it.
+        // The inspector reads the file from disk (the builder does); the
+        // document names it, and takes the inspector's one edit: where the
+        // nodes are (`[layout]`).
         resolveCustomTextEditor(document, panel) {
           const at = projects.locateContent(document.uri.fsPath);
           if (!at) {
             panel.webview.html = notInContent(document.uri.fsPath);
             return;
           }
-          attach(context, panel, at.dir, at.rel, at.file, log);
+          attach(context, panel, document, at.dir, at.rel, at.file, log);
         },
       },
       // One inspector per file; keep its state while the tab is hidden.
@@ -80,12 +81,12 @@ async function inspect(_context, dir, rel, file, _log) {
 }
 
 /**
- * Run the inspector in `panel` (a custom editor's) for `file` (a path in
- * project `dir`'s content folder `rel`).
+ * Run the inspector in `panel` (a custom editor's, of `document`) for
+ * `file` (a path in project `dir`'s content folder `rel`).
  * @param {vscode.ExtensionContext} context @param {vscode.WebviewPanel} panel
- * @param {string} dir @param {string} rel @param {string} file @param {vscode.OutputChannel} log
+ * @param {vscode.TextDocument} document @param {string} dir @param {string} rel @param {string} file @param {vscode.OutputChannel} log
  */
-function attach(context, panel, dir, rel, file, log) {
+function attach(context, panel, document, dir, rel, file, log) {
   const root = path.join(dir, ...rel.split("/"));
   const full = path.join(root, ...file.split("/"));
   const key = projects.pathKey(full);
@@ -112,7 +113,7 @@ function attach(context, panel, dir, rel, file, log) {
     post({ type: "busy" });
     try {
       const inspection = await content.inspectMaterial(dir, file, root, out);
-      if (!disposed) post({ type: "inspection", inspection });
+      if (!disposed) post({ type: "inspection", inspection, text: document.getText() });
     } catch (err) {
       const message = String(/** @type {Error} */ (err).message || err);
       log.appendLine(`material inspector: ${file}: ${message}`);
@@ -167,6 +168,24 @@ function attach(context, panel, dir, rel, file, log) {
       case "read":
         // A parameter's texture, for its node's picture.
         if (typeof message.path === "string") post(content.readPreview(root, message.path));
+        return;
+      case "edit":
+        // Nodes were moved: the file with its `[layout]` changed. Only over
+        // the text the view had (else it gets the file again, and the
+        // user moves again); saved, since the builder reads the file.
+        if (typeof message.before !== "string" || typeof message.after !== "string") return;
+        if (document.getText() !== message.before) {
+          run();
+          return;
+        }
+        {
+          const edit = new vscode.WorkspaceEdit();
+          const whole = new vscode.Range(document.positionAt(0), document.positionAt(message.before.length));
+          edit.replace(document.uri, whole, message.after);
+          if (!(await vscode.workspace.applyEdit(edit)) || !(await document.save())) {
+            log.appendLine(`material inspector: ${file}: couldn't save where the nodes are`);
+          }
+        }
         return;
       case "open_file": {
         const target = content.resolveInside(root, message.path);

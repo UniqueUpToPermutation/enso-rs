@@ -32,7 +32,8 @@ const LIT: &str = "domain = \"mesh\"\n\
     [output]\n\
     color = \"base\"\n\
     [layout]\n\
-    base = [300.0, 40.0]\n";
+    base = [300.0, 40.0]\n\
+    \"base.b\" = [100.0, 90.0]\n";
 
 #[test]
 fn a_material_is_described_with_its_functions_stages_and_bindings() {
@@ -58,6 +59,8 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(stages("base"), ["fragment"]);
     let base = graph.node("base").unwrap();
     assert_eq!(base.position, Some([300.0, 40.0]));
+    // Every entry, for the boxes that aren't nodes (a parameter's, a constant's).
+    assert_eq!(graph.layout, [("base".to_owned(), [300.0, 40.0]), ("base.b".to_owned(), [100.0, 90.0])]);
     assert_eq!(base.outputs, [InspectedOutput { name: "out".into(), ty: "vec3".into() }]);
     let a = base.inputs.iter().find(|p| p.name == "a").unwrap();
     assert_eq!((a.source.as_str(), a.node(), a.ty.as_str()), ("lifted", Some("lifted"), "vec3"));
@@ -142,7 +145,8 @@ fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
     write(
         &content.join("functions/shade.function.toml"),
         "[inputs]\nx = { type = \"vec3\" }\nk = { type = \"f32\", default = 2.0 }\n[outputs]\ny = \"vec3\"\n\
-         [nodes]\ng = { op = \"functions/glow\", x = \"x\" }\n[output]\ny = { op = \"mul\", a = \"g.y\", b = \"k\" }\n",
+         [nodes]\ng = { op = \"functions/glow\", x = \"x\" }\n[output]\ny = { op = \"mul\", a = \"g.y\", b = \"k\" }\n\
+         [layout]\ng = [10.0, 20.0]\n",
     );
     write(&content.join("functions/glow.function.toml"), GLOW);
 
@@ -156,6 +160,7 @@ fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
     assert!(inspection.compiled.is_none() && inspection.domain.is_empty());
     let graph = inspection.graph.as_ref().unwrap();
     assert!(graph.node("g").is_some());
+    assert_eq!(graph.layout, [("g".to_owned(), [10.0, 20.0])], "a function's `[layout]` too");
     assert_eq!(graph.node("g").unwrap().inputs[0].from, Some(PortSource::Parameter { name: "x".into(), path: vec![] }));
     assert_eq!(inspection.functions.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["functions/glow"]);
 

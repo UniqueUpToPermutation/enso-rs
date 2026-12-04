@@ -98,11 +98,16 @@ impl Textures for NoTextures {
 }
 
 /// What the user asked for in the last [`MaterialGraphView::show`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GraphEvent {
     /// Open node `node` (of the graph given) on its own: its function's
     /// graph, or its body.
     Open { node: String },
+    /// The user moved nodes (and let go): where every node shown that
+    /// the file's `[layout]` can name is now, by that name (see
+    /// [`InspectedGraph::layout`]), rounded to whole units. Only for the
+    /// graph given (not inside an expanded function).
+    Moved { layout: Vec<(String, [f32; 2])> },
 }
 
 // ---- the nodes the view draws (pure: built and laid out without egui) -------------
@@ -173,6 +178,10 @@ pub struct ViewNode {
     /// Drawn small: no icon, no pin labels or type icons (a primitive op,
     /// a constant, a swizzle).
     compact: bool,
+    /// The name its place is saved under in the file's `[layout]`; `None`
+    /// for what the file can't name (inside an expanded function, a
+    /// default).
+    save: Option<String>,
 }
 
 /// A wire: (node, output) → (node, input), by index.
@@ -253,6 +262,29 @@ fn swatch(value: &InspectedValue) -> Option<Color32> {
         }
         _ => None,
     }
+}
+
+/// A swizzle as titled: by colour channel (`rgb`, `r`), so that `x` isn't
+/// read as a multiplication; a field (`intensity`) as written.
+fn swizzle_title(part: &str) -> String {
+    let channels = !part.is_empty() && part.len() <= 4 && part.chars().all(|c| "xyzw".contains(c));
+    if !channels {
+        return part.to_owned();
+    }
+    part.chars()
+        .map(|c| match c {
+            'x' => 'r',
+            'y' => 'g',
+            'z' => 'b',
+            _ => 'a',
+        })
+        .collect()
+}
+
+/// Whether a compact op's title is a symbol (`×`, `≤`: drawn big, in a
+/// circle) rather than a name (`cos`: drawn with the op icon).
+fn is_symbol(title: &str) -> bool {
+    !title.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Whether an op names a function (a path) rather than a built-in op.
@@ -423,7 +455,13 @@ impl<'a> Builder<'a, '_> {
             .collect()
     }
 
-    fn push(&mut self, node: ViewNode) -> usize {
+    fn push(&mut self, mut node: ViewNode) -> usize {
+        if node.position.is_none()
+            && let Some(name) = &node.save
+        {
+            let layout = &self.scopes[0].graph.layout;
+            node.position = layout.iter().find(|(id, _)| id == name).map(|(_, [x, y])| pos2(*x, *y));
+        }
         self.by_key.insert(node.key.clone(), self.out.nodes.len());
         self.out.nodes.push(node);
         self.out.nodes.len() - 1
@@ -527,6 +565,7 @@ impl<'a> Builder<'a, '_> {
                 marked: root && self.cx.marked == Some(node.id.as_str()),
                 position: if root { node.position.map(|[x, y]| pos2(x, y)) } else { None },
                 scope: s,
+                save: root.then(|| node.id.clone()),
             };
             self.push(node);
         }
@@ -546,6 +585,7 @@ impl<'a> Builder<'a, '_> {
                 position: None,
                 scope: 0,
                 compact: false,
+                save: Some("output".to_owned()),
             };
             self.push(node);
         }
@@ -592,10 +632,15 @@ impl<'a> Builder<'a, '_> {
         let part = path.join(".");
         let key = format!("swizzle:{}#{output}.{part}", source.key);
         let (scope, in_ty) = (source.scope, source.outputs[output].ty.clone());
+        // `texel.rgb`; of a node with more outputs, `lit.diffuse.rgb`.
+        let save = source.save.as_ref().map(|name| match source.outputs.len() {
+            1 => format!("{name}.{part}"),
+            _ => format!("{name}.{}.{part}", source.outputs[output].name),
+        });
         let at = self.source(key, |key| ViewNode {
             key,
             icon: icons::SYMBOL_METHOD,
-            title: part.clone(),
+            title: swizzle_title(&part),
             subtitle: String::new(),
             tip: format!("{}: part of a value ({})", path_note(path), port.source),
             kind: Kind::Swizzle,
@@ -606,6 +651,7 @@ impl<'a> Builder<'a, '_> {
             position: None,
             scope,
             compact: true,
+            save,
         });
         if !self.out.wires.contains(&(base, (at, 0))) {
             self.out.wires.push((base, (at, 0)));
@@ -635,6 +681,11 @@ impl<'a> Builder<'a, '_> {
                 self.resolve(inner, made.from.as_ref()?, made, &format!("{key}/output"))
             }
             PortSource::Constant { value } => {
+                // `base.b`, `output.color`.
+                let save = (s == 0).then(|| {
+                    let reader = consumer.strip_prefix("node:").unwrap_or("output");
+                    format!("{reader}.{}", port.name)
+                });
                 let at = self.source(format!("const:{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     icon: icons::SYMBOL_CONSTANT,
@@ -649,6 +700,7 @@ impl<'a> Builder<'a, '_> {
                     position: None,
                     scope: s,
                     compact: true,
+                    save,
                 });
                 Some((at, 0))
             }
@@ -675,6 +727,7 @@ impl<'a> Builder<'a, '_> {
                                 position: None,
                                 scope: outer,
                                 compact: false,
+                                save: None,
                             });
                             Some((at, 0))
                         }
@@ -703,6 +756,7 @@ impl<'a> Builder<'a, '_> {
                     position: None,
                     scope: 0,
                     compact: false,
+                    save: Some(name.clone()),
                 });
                 Some((at, 0))
             }
@@ -735,6 +789,7 @@ impl<'a> Builder<'a, '_> {
                     position: None,
                     scope: 0,
                     compact: true,
+                    save: Some(name.clone()),
                 });
                 // Learn the type from a reference without a path.
                 let pin = &mut self.out.nodes[at].outputs[0];
@@ -781,9 +836,15 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
             Kind::Constant { .. } | Kind::Input | Kind::Swizzle => {
                 vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0)
             }
-            // A primitive op: its symbol in the middle, its name above.
+            // A symbol: a circle.
+            _ if is_symbol(&node.title) => {
+                let d = circle_diameter(node);
+                return vec2(d, d + if node.subtitle.is_empty() { 0.0 } else { 14.0 });
+            }
+            // A primitive op: its icon and name in the middle, its own
+            // name above.
             _ => vec2(
-                (text_width(&node.title, TITLE_SIZE + 2.0) + 14.0).max(30.0),
+                text_width(&node.title, TITLE_SIZE) + ICON + 18.0,
                 if node.subtitle.is_empty() { 0.0 } else { 14.0 },
             ),
         };
@@ -1024,6 +1085,10 @@ pub struct MaterialGraphView {
     /// Where the last layout put each node (by key): a node elsewhere was
     /// moved by the user, and stays where they put it.
     auto: HashMap<String, Pos2>,
+    /// Where each node the file's `[layout]` can name was when last built
+    /// or reported moved (by key): one elsewhere, with the pointer let go,
+    /// is a move to report ([`GraphEvent::Moved`]).
+    settled: HashMap<String, Pos2>,
     groups: Vec<Group>,
     /// Per group, the snarl nodes inside it (nested ones too).
     group_nodes: Vec<Vec<NodeId>>,
@@ -1045,6 +1110,9 @@ impl Default for MaterialGraphView {
             pin_placement: Some(PinPlacement::Edge),
             pin_size: Some(2.0 * PIN_RADIUS),
             pin_stroke: Some(Stroke::NONE),
+            // Drag the background to select (our change to snarl); the
+            // right or middle button, or scrolling, pans.
+            drag_select: Some(true),
             wire_width: Some(1.8),
             min_scale: Some(0.1),
             max_scale: Some(3.0),
@@ -1056,6 +1124,7 @@ impl Default for MaterialGraphView {
             shown: None,
             expanded: HashSet::new(),
             auto: HashMap::new(),
+            settled: HashMap::new(),
             groups: Vec::new(),
             group_nodes: Vec::new(),
             rects: HashMap::new(),
@@ -1131,6 +1200,30 @@ impl MaterialGraphView {
         self.groups = built.groups;
         self.snarl = snarl;
         self.rects.clear();
+        self.settled = self.saved_places().map(|(key, _, at)| (key.to_owned(), at)).collect();
+    }
+
+    /// Each node the file's `[layout]` can name: its key, that name, and
+    /// where it is.
+    fn saved_places(&self) -> impl Iterator<Item = (&str, &str, Pos2)> {
+        self.snarl.nodes_info().filter_map(|n| Some((n.value.key.as_str(), n.value.save.as_deref()?, n.pos)))
+    }
+
+    /// Report moved nodes once the pointer is let go.
+    fn report_moves(&mut self, ui: &Ui) {
+        if ui.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let moved =
+            self.saved_places().any(|(key, _, at)| self.settled.get(key).is_none_or(|was| was.distance(at) > 0.5));
+        if !moved {
+            return;
+        }
+        let mut layout: Vec<(String, [f32; 2])> =
+            self.saved_places().map(|(_, name, at)| (name.to_owned(), [at.x.round(), at.y.round()])).collect();
+        layout.sort_by(|a, b| a.0.cmp(&b.0));
+        self.settled = self.saved_places().map(|(key, _, at)| (key.to_owned(), at)).collect();
+        self.events.push(GraphEvent::Moved { layout });
     }
 
     /// Forget the graph.
@@ -1192,6 +1285,7 @@ impl MaterialGraphView {
         );
         let to_global = viewer.to_global;
         let mut toggles = std::mem::take(&mut viewer.toggles);
+        self.report_moves(ui);
 
         // The frames' titles, over the graph (in screen space: egui can
         // only click what's on a layer, and the frames are drawn under the
@@ -1335,9 +1429,21 @@ fn one_line(node: &ViewNode) -> bool {
     node.compact && matches!(node.kind, Kind::Constant { .. } | Kind::Input | Kind::Swizzle)
 }
 
-/// A primitive op's symbol (`×`, `cos`).
+/// A primitive op's symbol (`×`, `≤`), big in its circle.
 fn symbol_font() -> FontId {
-    FontId::proportional(TITLE_SIZE + 2.0)
+    FontId::proportional(TITLE_SIZE + 8.0)
+}
+
+/// A primitive op's name (`cos`), next to its icon.
+fn op_name_font() -> FontId {
+    FontId::proportional(TITLE_SIZE)
+}
+
+/// How wide a symbol op's circle is: room for its pins' rows, and at
+/// least for the symbol.
+fn circle_diameter(node: &ViewNode) -> f32 {
+    let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
+    (rows * ROW_HEIGHT + 6.0).max(36.0)
 }
 
 /// `tip`, then each error on a line of its own.
@@ -1361,8 +1467,13 @@ impl Viewer<'_> {
     fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        let kind_icon = match view.kind {
+            Kind::Constant { .. } | Kind::Input => Some(view.icon),
+            _ => None,
+        };
         let row = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
+            // Laid out from the pin leftwards: type icon, content, what it is.
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
             draw_type_icon(ui, &words, rect, &pin.ty);
             match &view.kind {
@@ -1378,6 +1489,10 @@ impl Viewer<'_> {
                 _ => {
                     words.label(ui, &view.title, FontId::proportional(PIN_LABEL_SIZE + 1.0), text);
                 }
+            }
+            if let Some(icon) = kind_icon {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+                words.text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(ICON), weak);
             }
         });
         row.response.on_hover_text(format!("{}\n{}: {}", view.tip, pin_ty(pin), type_doc(&pin.ty)));
@@ -1439,7 +1554,16 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             node_stroke(&self.visuals, false, false)
         };
         let frame = node_frame(&self.visuals, stroke);
-        if node.compact {
+        if node.compact && !one_line(node) && is_symbol(&node.title) {
+            // A circle: as tall as wide, its pins' rows in the middle.
+            let d = circle_diameter(node);
+            let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
+            let side = COMPACT_INSET as i8;
+            let top = ((d - rows * ROW_HEIGHT) / 2.0).floor() as i8;
+            frame
+                .inner_margin(egui::Margin { left: side, right: side, top, bottom: top })
+                .corner_radius(egui::CornerRadius::same(u8::MAX))
+        } else if node.compact {
             let side = COMPACT_INSET as i8;
             frame.inner_margin(egui::Margin { left: side, right: side, top: 3, bottom: 3 })
         } else {
@@ -1476,8 +1600,13 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             // A primitive op: only room for its symbol, which is drawn in
             // the middle of the box once its size is known
             // (`final_node_rect`), its name above the box.
-            let width = ui.painter().layout_no_wrap(view.title.clone(), symbol_font(), Color32::WHITE).size().x;
-            ui.allocate_exact_size(vec2((width + 14.0).max(30.0), 0.0), Sense::hover());
+            let width = if is_symbol(&view.title) {
+                circle_diameter(view) - 2.0 * COMPACT_INSET
+            } else {
+                let name = ui.painter().layout_no_wrap(view.title.clone(), op_name_font(), Color32::WHITE).size().x;
+                name + ICON + 18.0
+            };
+            ui.allocate_exact_size(vec2(width, 0.0), Sense::hover());
             return;
         }
         let words = self.words(ui);
@@ -1621,7 +1750,17 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         // gave one) above the box.
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        words.text(rect.center(), Align2::CENTER_CENTER, &view.title, symbol_font(), text);
+        if is_symbol(&view.title) {
+            words.text(rect.center(), Align2::CENTER_CENTER, &view.title, symbol_font(), text);
+        } else {
+            // The op icon and its name, together in the middle.
+            let name = ui.painter().layout_no_wrap(view.title.clone(), op_name_font(), text).size().x;
+            let left = rect.center().x - (ICON + 4.0 + name) / 2.0;
+            let y = rect.center().y;
+            let icon_font = FontId::proportional(ICON);
+            words.text(pos2(left + ICON / 2.0, y), Align2::CENTER_CENTER, view.icon, icon_font, weak);
+            words.text(pos2(left + ICON + 4.0, y), Align2::LEFT_CENTER, &view.title, op_name_font(), text);
+        }
         if !view.subtitle.is_empty() {
             let font = FontId::proportional(SUBTITLE_SIZE);
             words.text(rect.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &view.subtitle, font, weak);
@@ -1713,6 +1852,7 @@ mod tests {
                     Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()], ty: "vec2".into() }),
                 ),
             ],
+            layout: Vec::new(),
         }
     }
 
@@ -1735,6 +1875,7 @@ mod tests {
                     output("y", Some(PortSource::Node { node: "scaled".into(), output: "out".into(), path: vec![] })),
                     output("z", param("k")),
                 ],
+                layout: Vec::new(),
             }),
             error: None,
         }]
@@ -1838,6 +1979,7 @@ mod tests {
                 vec![out("out", "f32")],
             )],
             outputs: vec![port("acc", "vec3", "diffuse", None)],
+            layout: Vec::new(),
         };
         let graph = InspectedGraph {
             nodes: vec![
@@ -1848,6 +1990,7 @@ mod tests {
                 },
             ],
             outputs: vec![],
+            layout: Vec::new(),
         };
         let built = build(&graph, &GraphContext::default(), &HashSet::new());
         let light = at(&built, "node:light");
@@ -1930,5 +2073,56 @@ mod tests {
 
         view.set_graph("other", &graph(), &cx);
         assert_ne!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
+    }
+
+    #[test]
+    fn the_layout_names_and_places_what_the_file_can_name() {
+        let params = params();
+        let placed_graph =
+            InspectedGraph { layout: vec![("base.b".into(), [-200.0, 300.0]), ("uv.x".into(), [5.0, 6.0])], ..graph() };
+        let built = build(&placed_graph, &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
+        let save = |key: &str| built.nodes[at(&built, key)].save.clone();
+        assert_eq!(save("node:base").as_deref(), Some("base"));
+        assert_eq!(save("outputs").as_deref(), Some("output"));
+        assert_eq!(save("const:node:base.b").as_deref(), Some("base.b"));
+        assert_eq!(save("param:tint").as_deref(), Some("tint"));
+        assert_eq!(save("input:uv").as_deref(), Some("uv"));
+        // A swizzle by its source and part; of a node with more outputs, by
+        // the output too. Titled by colour channel (`x` is `r`).
+        assert_eq!(save("swizzle:input:uv#0.x").as_deref(), Some("uv.x"));
+        assert_eq!(built.nodes[at(&built, "swizzle:input:uv#0.x")].title, "r");
+        assert_eq!(save("swizzle:node:lit#0.rgb").as_deref(), Some("lit.y.rgb"));
+        // `[layout]` places them.
+        let placed = layout(&built);
+        assert_eq!(placed[at(&built, "const:node:base.b")], pos2(-200.0, 300.0));
+        assert_eq!(placed[at(&built, "swizzle:input:uv#0.x")], pos2(5.0, 6.0));
+
+        // Inside an expanded function, and its defaults: not the file's.
+        let functions = functions();
+        let cx = GraphContext { functions: &functions, ..Default::default() };
+        let built = build(&graph(), &cx, &HashSet::from(["node:lit".to_owned()]));
+        assert_eq!(built.nodes[at(&built, "node:lit/scaled")].save, None);
+        assert_eq!(built.nodes[at(&built, "default:node:lit.k")].save, None);
+    }
+
+    #[test]
+    fn letting_go_of_moved_nodes_reports_where_everything_is() {
+        let params = params();
+        let cx = GraphContext { parameters: &params, ..Default::default() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("m", &graph(), &cx);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut view);
+        assert_eq!(view.take_events(), [], "nothing moved yet");
+        let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:base").unwrap().0;
+        view.snarl.get_node_info_mut(id).unwrap().pos = pos2(100.4, -20.6);
+        frame(&ctx, &mut view);
+        let events = view.take_events();
+        let [GraphEvent::Moved { layout }] = events.as_slice() else { panic!("{events:?}") };
+        assert!(layout.contains(&("base".to_owned(), [100.0, -21.0])));
+        let names: Vec<&str> = layout.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["base", "base.b", "lit", "lit.y.rgb", "output", "tint", "uv", "uv.x"]);
+        frame(&ctx, &mut view);
+        assert_eq!(view.take_events(), [], "once");
     }
 }

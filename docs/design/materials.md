@@ -347,7 +347,10 @@ offset = "up"            # vertex: added to the object-space position
   only an optimisation: without it, everything that reaches `color` runs
   per pixel.
 - **An optional `[layout]` table** keeps node positions for the
-  inspector (`base = [320, 80]`); the compiler ignores it.
+  inspector (`base = [320, 80]`; also a function file's); the compiler
+  ignores it. The inspector writes it when nodes are moved, naming every
+  box it draws: nodes by id, `output`, parameters and stage inputs by
+  name, a constant `"<node>.<input>"`, a swizzle `"<source>.<part>"`.
 
 ### 2.2 A material function
 
@@ -602,9 +605,9 @@ content browser or the Projects tree (*Inspect Material*).
   - the extension runs it again when the material, or a function it
     uses, changes.
 
-Editing graphs in the inspector (moving nodes, wiring, writing the TOML
-back) is a later step. The format allows it: every node has an id, and
-positions go in `[layout]`.
+Moving nodes is saved into `[layout]` (owner, 2026-12-04). Editing the
+graph itself in the inspector (wiring, adding nodes, writing the TOML
+back) is a later step; the format allows it, since every node has an id.
 
 ## 10. Open
 

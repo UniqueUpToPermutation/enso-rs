@@ -1152,3 +1152,29 @@ keeps the name under its symbol; one swizzle node per source and path,
 shared by its readers; light fields (`item.intensity`) the same as
 swizzles; one-line nodes draw on their output's row, with an empty
 header.
+
+**2026-12-04: the inspector saves node positions, selects by dragging,
+and draws ops in circles (owner: "save the positions of nodes into the
+toml so that next time I load it, all of the nodes are in the same
+place"; "select multiple nodes with click and drag"; `+ × − ÷` bigger, in
+a circle; named ops such as `cos` with the op icon; the `x` swizzle as
+`r`; icons back on constants and inputs).** Agent's choices:
+- **Every box is saved, not only nodes:** a constant, parameter, stage
+  input or swizzle has a `[layout]` name too (`base.b`, `tint`, `uv`,
+  `uv.x`), so the whole picture comes back. Moving one node saves every
+  box's place, so boxes laid out automatically don't move when the
+  others reload. Boxes inside an expanded call aren't saved (the file
+  can't name them).
+- **The view edits the TOML** (`toml_edit` in the webview, like the
+  Properties view's settings), and the extension applies it to the
+  editor's document and saves: VS Code's undo covers it, and the
+  builder, which reads the file from disk, sees it. A stale `before` is
+  dropped and the file inspected again.
+- **Function files take `[layout]` too**, since the inspector opens them.
+- **A background drag selects; the right or middle button pans**
+  (scrolling pans too). Snarl only selects with shift, so the vendored
+  copy gets an opt-in `SnarlStyle::drag_select` (third_party/README.md).
+  The patch editor keeps snarl's default.
+- **Circles for symbols** (arithmetic and comparisons), the op icon for
+  names; the swizzle's `xyzw` is titled `rgba` (its saved name keeps
+  what the file wrote).
