@@ -1196,3 +1196,16 @@ nodes … can either be attached to a node or can be free floating"; then
   function). Ids are made from the first words of the text, so the TOML
   stays readable. Moving an attached comment does nothing (it stays on
   its box); *Detach* frees it where it is.
+
+**2026-12-04: graphs laid out back from the output (owner: "move
+backwards from the output and arrange things so that they are to the
+left of everything that depends on them, but if something is fairly late
+in the graph, it should be further right").** Agent's choices:
+- **Columns as late as possible:** each node one column left of its
+  leftmost reader, worked out deepest first so its readers are placed
+  before it. Depth (the old rule) only orders that pass and places what
+  nothing reads, which stays put rather than jumping to the output.
+- **Rows from the right too:** each node level with the middle of the
+  nodes it feeds, pushed down when that spot is taken, so wires run
+  mostly flat. Not a crossing-minimiser; cheap and good enough until a
+  graph shows otherwise.

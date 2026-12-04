@@ -95,7 +95,8 @@ and builds for WebAssembly.
   a node with a body gets a pin per node around it that the body reads,
   `ports_of`;
   `resolve` wires through expanded calls both ways) and `layout`
-  (compound: each scope in columns, an expanded call one box in its
+  (compound: each scope in columns back from its end, rows level with
+  what each member feeds, an expanded call one box in its
   parent's). The frames are painted in `draw_background` from the node
   rects of the last frame (`final_node_rect`); their titles (collapse,
   open) are `egui::Area`s over the canvas, since nothing under the nodes

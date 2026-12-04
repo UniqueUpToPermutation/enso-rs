@@ -1047,11 +1047,14 @@ struct Arranged {
 }
 
 /// Where each node goes. Each graph (the one given, each expanded
-/// function's) in columns by depth (a member one right of the deepest one
-/// it reads), a source (constant, parameter, input, default) just left of
-/// the first member reading it, the outputs last; an expanded function is
-/// one box in its graph, laid out inside the same way. `[layout]`
-/// positions win (in the graph given).
+/// function's) is laid out backwards from its end: the outputs in the last
+/// column, every member one column left of the leftmost member reading it
+/// (so as far right as it can go: what's late in the graph sits near the
+/// end), and in its column level with the members it feeds. A member
+/// nothing reads stays where its depth puts it beside the outputs, or ends
+/// a graph without them (an expanded function's inside). An expanded
+/// function is one box in its graph, laid out inside the same way.
+/// `[layout]` positions win (in the graph given).
 fn layout(built: &Built) -> Vec<Pos2> {
     let scopes = built.scope_group.len();
     let mut arranged = vec![Arranged::default(); scopes];
@@ -1076,13 +1079,14 @@ fn layout(built: &Built) -> Vec<Pos2> {
             })
             .collect();
         let n = members.len();
-        let mut level = vec![0usize; n];
-        // Longest path (graphs are acyclic; a broken one stops after n rounds).
+        // Depth: one more than the deepest member it reads (graphs are
+        // acyclic; a broken one stops after n rounds).
+        let mut depth = vec![0usize; n];
         for _ in 0..n {
             let mut changed = false;
             for &(a, b) in &edges {
-                if level[b] < level[a] + 1 {
-                    level[b] = level[a] + 1;
+                if depth[b] < depth[a] + 1 {
+                    depth[b] = depth[a] + 1;
                     changed = true;
                 }
             }
@@ -1090,31 +1094,62 @@ fn layout(built: &Built) -> Vec<Pos2> {
                 break;
             }
         }
-        let is = |k: usize, f: fn(&Kind) -> bool| matches!(members[k], Member::Node(i) if f(&built.nodes[i].kind));
-        let source =
-            |kind: &Kind| matches!(kind, Kind::Constant { .. } | Kind::Parameter(_) | Kind::Input | Kind::Default);
-        for k in (0..n).filter(|&k| is(k, source)) {
-            if let Some(first) = edges.iter().filter(|e| e.0 == k).map(|e| level[e.1]).min() {
-                level[k] = first.saturating_sub(1);
-            }
+        let outputs = (0..n).find(|&k| matches!(members[k], Member::Node(i) if built.nodes[i].kind == Kind::Outputs));
+        let last = (0..n).filter(|&k| Some(k) != outputs).map(|k| depth[k] + usize::from(outputs.is_some())).max();
+        let last = last.unwrap_or(0);
+        let readers: Vec<Vec<usize>> =
+            (0..n).map(|k| edges.iter().filter(|e| e.0 == k && e.1 != k).map(|e| e.1).collect()).collect();
+        // Backwards: deepest first, so a member's readers have their
+        // columns before it does.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&k| std::cmp::Reverse(depth[k]));
+        let mut column = vec![0usize; n];
+        for &k in &order {
+            column[k] = if Some(k) == outputs {
+                last
+            } else if let Some(first) = readers[k].iter().map(|&r| column[r]).min() {
+                first.saturating_sub(1)
+            } else if outputs.is_some() {
+                depth[k]
+            } else {
+                last
+            };
         }
-        if let Some(o) = (0..n).find(|&k| is(k, |kind| *kind == Kind::Outputs)) {
-            level[o] = (0..n).filter(|&k| k != o).map(|k| level[k] + 1).max().unwrap_or(0);
-        }
-        let columns = level.iter().max().map_or(1, |m| m + 1);
+        let columns = last + 1;
         let sizes: Vec<Vec2> = members.iter().map(|m| size(*m)).collect();
         let mut width = vec![0.0f32; columns];
         for k in 0..n {
-            width[level[k]] = width[level[k]].max(sizes[k].x);
+            width[column[k]] = width[column[k]].max(sizes[k].x);
         }
         let x: Vec<f32> = width.iter().scan(0.0, |at, w| Some(std::mem::replace(at, *at + w + COLUMN_GAP))).collect();
-        let mut heights = vec![0.0f32; columns];
+        // Rows, from the last column back: each member level with the middle
+        // of what it feeds (in the columns already placed), below the one
+        // above it; members feeding nothing placed go under, in order.
+        let mut y = vec![0.0f32; n];
+        for c in (0..columns).rev() {
+            let wanted = |k: usize| {
+                let placed: Vec<f32> =
+                    readers[k].iter().filter(|&&r| column[r] > c).map(|&r| y[r] + sizes[r].y / 2.0).collect();
+                (!placed.is_empty()).then(|| placed.iter().sum::<f32>() / placed.len() as f32 - sizes[k].y / 2.0)
+            };
+            let mut here: Vec<(usize, Option<f32>)> =
+                (0..n).filter(|&k| column[k] == c).map(|k| (k, wanted(k))).collect();
+            here.sort_by(|a, b| match (a.1, b.1) {
+                (Some(p), Some(q)) => p.total_cmp(&q).then(a.0.cmp(&b.0)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.0.cmp(&b.0),
+            });
+            let mut below = 0.0f32;
+            for (k, want) in here {
+                y[k] = want.unwrap_or(below).max(below);
+                below = y[k] + sizes[k].y + GAP;
+            }
+        }
         let mut total = Vec2::ZERO;
         let places = (0..n)
             .map(|k| {
-                let c = level[k];
-                let mut at = vec2(x[c], heights[c]);
-                heights[c] += sizes[k].y + GAP;
+                let mut at = vec2(x[column[k]], y[k]);
                 if let Member::Node(i) = members[k]
                     && let Some(p) = built.nodes[i].position
                 {
@@ -2475,6 +2510,34 @@ mod tests {
         assert!(place[at("node:lit")].x < place[rgb].x && place[rgb].x < place[at("node:base")].x);
         assert_eq!(place[at("const:node:base.b")].x, place[rgb].x, "just left of base");
         assert!(place[at("outputs")].x > place[at("node:base")].x);
+    }
+
+    #[test]
+    fn laid_out_backwards_from_the_output() {
+        let from = |node: &str| Some(PortSource::Node { node: node.into(), output: "out".into(), path: vec![] });
+        let graph = InspectedGraph {
+            nodes: vec![
+                node("early", "normalize", vec![port("x", "vec3", "tint", param("tint"))], vec![out("out", "vec3")]),
+                node("mid", "saturate", vec![port("x", "vec3", "early", from("early"))], vec![out("out", "vec3")]),
+                node("late", "abs", vec![port("x", "vec3", "tint", param("tint"))], vec![out("out", "vec3")]),
+            ],
+            outputs: vec![port("color", "vec3", "mid", from("mid")), port("emissive", "vec3", "late", from("late"))],
+            layout: Vec::new(),
+            comments: Vec::new(),
+        };
+        let built = build(&graph, &GraphContext::default(), &HashSet::new());
+        let at = |key: &str| at(&built, key);
+        let place = layout(&built);
+        let center = |key: &str| place[at(key)].y + estimated_size(&built.nodes[at(key)]).y / 2.0;
+        // `late` reads only a parameter, but the output reads it: it sits
+        // beside `mid`, just left of the output, not at the start.
+        assert_eq!(place[at("node:late")].x, place[at("node:mid")].x);
+        assert!(place[at("node:early")].x < place[at("node:mid")].x);
+        assert!(place[at("node:mid")].x < place[at("outputs")].x);
+        // The parameter is left of the first member reading it.
+        assert!(place[at("param:tint")].x < place[at("node:early")].x);
+        // Alone in its column, `early` is level with what it feeds.
+        assert_eq!(center("node:early"), center("node:mid"));
     }
 
     #[test]

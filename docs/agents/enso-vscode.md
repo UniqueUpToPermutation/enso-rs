@@ -646,9 +646,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     `for_each`): a node with a body gets an input pin per node around it
     that the body reads (`ports_of`; nested bodies' reads too), wired
     from it, so nothing only a body uses looks unused.
-  - Layout: columns by depth (a node one right of the deepest node it
-    reads), a source one column left of the first node reading it, the
-    outputs node last; `[layout]` wins. Nodes can be dragged (kept while
+  - Layout: backwards from the end (owner, 2026-12-04): the outputs
+    node last, every node one column left of the leftmost node reading
+    it (so as far right as it can be: what's late in the graph sits near
+    the end, not with the sources), and in its column level with the
+    middle of what it feeds. A node nothing reads keeps its depth (one
+    right of the deepest node it reads); in an expanded call, which has
+    no outputs node, it ends the box. `[layout]` wins. Nodes can be dragged (kept while
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again.
