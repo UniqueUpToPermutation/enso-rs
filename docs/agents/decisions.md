@@ -1312,3 +1312,14 @@ graph's canvas below its toolbar. Agent's choices: it shows on Bindings
 too (where its values are changed, which is pointless without seeing
 it), not on Shader and Errors; it can be collapsed, which also pauses
 the process (no frame shown, none acknowledged).
+
+**2026-12-04: the preview window is square (owner: "Why is the preview
+window not square? Also get rid of the home button and get rid of the
+renderer description and make 'preview' a little smaller").** It was a
+freely resizable window whose image was the shorter side, under a row
+of controls. Now it holds only the frame, a square, and sizes itself to
+it; a grip in its bottom-left corner resizes the square (egui windows
+can't keep an aspect). Agent's choices: "renderer description" read as
+the domain label (`mesh`); *Reset values* left the window too (Bindings
+has it); a double-click still brings the camera home; status and errors
+are drawn over the frame.

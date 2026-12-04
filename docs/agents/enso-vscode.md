@@ -592,13 +592,21 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   (owner, 2026-12-04: "a resizable window at the top right corner on the
   graph screen"; `MaterialInspector::preview_window`) pinned to the top
   right of the graph's canvas (below its toolbar), and of Bindings':
-  `pivot(RIGHT_TOP)` + `fixed_pos`, so it stays in the corner and is
-  resized from its left and bottom edges, `constrain_to` the area;
-  collapsible (collapsed, nothing is decoded or acknowledged, so the
-  process waits). Not on the Shader and Errors tabs. It decodes the
+  `pivot(RIGHT_TOP)` + `fixed_pos`, so it stays in the corner,
+  `constrain_to` the area; collapsible (collapsed, nothing is decoded or
+  acknowledged, so the process waits). Not on the Shader and Errors
+  tabs. **Square** (owner: "why is the preview window not square? …
+  get rid of the home button and the renderer description, make
+  'preview' a little smaller"): the window is `auto_sized` around one
+  square of `LivePreview::side` points, resized by a grip drawn in its
+  bottom-left corner (egui can't keep a window's aspect, and a plain
+  `Window` is 340 wide by default); nothing else in it but a 13 pt
+  title. Starting, stopped (with *Start again*) and errors are drawn
+  over the frame in a child `Ui` that takes no room (`new_child`,
+  clipped), so the square stays square. It decodes the
   newest JPEG into one texture each frame and then acknowledges it
   (`frame`), so the process draws only as fast as frames are shown;
-  dragging the image sends `orbit`, a double-click or *Home* `home`. In
+  dragging the image sends `orbit`, a double-click `home`. In
   **Bindings** each `f32`/`vec2`/`vec3`/`vec4` parameter gets an editor
   while the preview is on (`DragValue`s; a colour button for a vec3 or
   vec4, linear), a ↺ back to the file's value, and *Reset values*; the

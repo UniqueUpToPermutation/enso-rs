@@ -239,6 +239,8 @@ impl FileChange {
 
 /// The preview window's distance from its corner.
 const PREVIEW_MARGIN: f32 = 8.0;
+/// About its title bar's height and frame.
+const PREVIEW_TITLE: f32 = 40.0;
 
 /// The preview window's id (one inspector per webview: unique).
 fn preview_window_id() -> egui::Id {
@@ -433,22 +435,25 @@ impl MaterialInspector {
     /// The preview (owner, 2026-12-04: "a resizable window at the top
     /// right corner on the graph screen"): over the graph's top-right
     /// corner, and Bindings' (where its values are changed). Pinned there
-    /// (its right and top edges stay), resized from its left and bottom
-    /// edges; collapsed, it isn't drawn, so the process waits.
+    /// (its right and top edges stay). Square (owner: "why is the preview
+    /// window not square?"): sized by the frame, which `LivePreview`
+    /// resizes from its bottom-left grip. Collapsed, it isn't drawn, so
+    /// the process waits.
     fn preview_window(&mut self, ui: &mut Ui) {
         let shown_here = matches!(self.tab, Tab::Graph | Tab::Bindings) && self.inspection.is_some();
         let Some(area) = self.preview_area.filter(|_| self.live.is_on() && shown_here) else { return };
         let mut again = false;
-        egui::Window::new("Preview")
+        // As big as fits under the title bar, inside the area.
+        let max_side = area.width().min(area.height() - PREVIEW_TITLE) - 2.0 * PREVIEW_MARGIN;
+        egui::Window::new(RichText::new("Preview").size(13.0))
             .id(preview_window_id())
             .pivot(egui::Align2::RIGHT_TOP)
             .fixed_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN, PREVIEW_MARGIN))
             .constrain_to(area.shrink(PREVIEW_MARGIN))
-            .resizable(true)
-            .default_size([300.0, 330.0])
-            .min_size([160.0, 160.0])
+            // Sized by its square (resized by its own grip).
+            .auto_sized()
             .collapsible(true)
-            .show(ui.ctx(), |ui| again = self.live.ui(ui));
+            .show(ui.ctx(), |ui| again = self.live.ui(ui, max_side));
         if again {
             self.live.turn_on();
             self.post(&MaterialRequest::PreviewStart);
@@ -1529,6 +1534,9 @@ mod tests {
         assert!(canvas.min.y > 30.0, "below the header and toolbar: {canvas:?}");
         assert!((window.right() - (canvas.right() - PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
         assert!((window.top() - (canvas.top() + PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
+        // Square but for the title bar.
+        let title = window.height() - window.width();
+        assert!((10.0..40.0).contains(&title), "{window:?}");
         app.tab = Tab::Bindings;
         frame(&ctx, &mut app);
         app.take_outgoing(); // the graph's texture, read

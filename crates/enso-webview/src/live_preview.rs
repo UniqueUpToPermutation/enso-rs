@@ -70,11 +70,27 @@ enum Status {
 
 /// Radians the camera turns per point dragged.
 const TURN: f32 = 0.01;
+/// The preview's side at first, and at least (points).
+const SIDE: f32 = 280.0;
+const MIN_SIDE: f32 = 120.0;
+/// The resize grip's side.
+const GRIP: f32 = 14.0;
+
+/// What's wrong, over the bottom of the frame, on a dark band.
+fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        egui::Frame::new().fill(egui::Color32::from_black_alpha(190)).inner_margin(6).corner_radius(4).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+    });
+}
 
 /// The live preview's state: see the [module docs](self).
 pub struct LivePreview {
     status: Status,
-    domain: Option<String>,
+    /// The square's side (points), as resized.
+    side: f32,
     /// The last frame's bytes, not yet decoded (decoding needs the UI's
     /// context).
     jpeg: Option<Vec<u8>>,
@@ -89,7 +105,7 @@ impl Default for LivePreview {
     fn default() -> Self {
         Self {
             status: Status::Off,
-            domain: None,
+            side: SIDE,
             jpeg: None,
             texture: None,
             error: None,
@@ -127,9 +143,8 @@ impl LivePreview {
                     self.commands.push(PreviewCommand::Set { name: name.clone(), value: value.clone() });
                 }
             }
-            PreviewEvent::Loaded { domain } => {
+            PreviewEvent::Loaded { .. } => {
                 self.status = Status::Running;
-                self.domain = Some(domain);
                 self.error = None;
             }
             PreviewEvent::Frame { jpeg, .. } => match base64::engine::general_purpose::STANDARD.decode(jpeg) {
@@ -193,57 +208,81 @@ impl LivePreview {
         }
     }
 
-    /// The preview window's contents. Returns whether "Start again" was
+    /// The preview window's contents: one square, `side` points (resized
+    /// from its bottom-left corner, up to `max_side`), the frame in it,
+    /// and what's wrong over it. Returns whether "Start again" was
     /// clicked.
-    pub fn ui(&mut self, ui: &mut Ui) -> bool {
+    pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
         self.decode(ui.ctx());
-        let mut again = false;
-        ui.horizontal(|ui| {
-            if let Some(domain) = &self.domain {
-                ui.weak(domain);
+        let side = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+        match &self.texture {
+            Some(texture) => {
+                egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size())).paint_at(ui, rect);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Home").on_hover_text("The camera back where it started").clicked() {
-                    self.commands.push(PreviewCommand::Home);
-                }
-                if self.has_values()
-                    && ui.button("Reset values").on_hover_text("Every parameter back to the file's").clicked()
-                {
-                    self.reset(None);
-                }
-            });
-        });
+            None => {
+                ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+            }
+        }
+        let drag = response.drag_delta();
+        if drag != egui::Vec2::ZERO {
+            self.commands.push(PreviewCommand::Orbit { yaw: -drag.x * TURN, pitch: drag.y * TURN });
+        }
+        if response.double_clicked() {
+            self.commands.push(PreviewCommand::Home);
+        }
+
+        // What's wrong, over the frame.
+        let mut again = false;
+        let inner = egui::UiBuilder::new().max_rect(rect.shrink(6.0));
+        // A child that takes no room: the square stays the window's size,
+        // whatever's said (clipped to it).
+        let mut over = ui.new_child(inner);
+        over.set_clip_rect(rect.intersect(ui.clip_rect()));
         match &self.status {
-            Status::Starting => {
-                ui.horizontal(|ui| {
+            Status::Starting if self.texture.is_none() => {
+                over.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 2.0 - 24.0);
                     ui.spinner();
-                    ui.weak("Starting the preview (the first time builds enso-material-preview: minutes)…");
+                    let text = RichText::new("Starting (the first time builds it: minutes)…").weak();
+                    ui.add(egui::Label::new(text).wrap());
                 });
             }
             Status::Stopped(message) => {
-                ui.colored_label(ui.visuals().warn_fg_color, "The preview stopped.");
-                if let Some(message) = message {
-                    ui.add(egui::Label::new(RichText::new(message).monospace().small()).wrap());
+                overlay(&mut over, |ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, "The preview stopped.");
+                    if let Some(message) = message {
+                        ui.add(egui::Label::new(RichText::new(message).monospace().small()).wrap());
+                    }
+                    again = ui.button("Start again").clicked();
+                });
+            }
+            _ => {
+                if let Some(error) = &self.error {
+                    overlay(&mut over, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color).small()).wrap(),
+                        );
+                    });
                 }
-                again = ui.button("Start again").clicked();
             }
-            Status::Off | Status::Running => {}
         }
-        if let Some(error) = &self.error {
-            ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color).small()).wrap());
+
+        // The grip: the bottom-left corner (the window is pinned by its
+        // top right), dragged out or in.
+        let grip = egui::Rect::from_min_size(rect.left_bottom() - egui::vec2(0.0, GRIP), egui::vec2(GRIP, GRIP));
+        let grip = ui.interact(grip, response.id.with("grip"), egui::Sense::drag());
+        if grip.hovered() || grip.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNeSw);
         }
-        if let Some(texture) = &self.texture {
-            let side = ui.available_width().min(ui.available_height()).max(64.0);
-            let image = egui::Image::new(egui::load::SizedTexture::new(texture.id(), egui::vec2(side, side)))
-                .sense(egui::Sense::click_and_drag());
-            let response = ui.add(image).on_hover_text("Drag to turn the camera, double-click for where it started");
-            let drag = response.drag_delta();
-            if drag != egui::Vec2::ZERO {
-                self.commands.push(PreviewCommand::Orbit { yaw: -drag.x * TURN, pitch: drag.y * TURN });
-            }
-            if response.double_clicked() {
-                self.commands.push(PreviewCommand::Home);
-            }
+        let pull = grip.drag_delta();
+        if pull != egui::Vec2::ZERO {
+            self.side = (side + (pull.y - pull.x) / 2.0).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+        }
+        let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
+        let corner = rect.left_bottom();
+        for k in [4.0, 8.0] {
+            ui.painter().line_segment([corner + egui::vec2(2.0, -2.0 - k), corner + egui::vec2(2.0 + k, -2.0)], stroke);
         }
         again
     }
@@ -336,21 +375,40 @@ mod tests {
         live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
         assert!(live.take_commands().is_empty(), "not shown yet");
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            live.ui(ui);
+            live.ui(ui, 300.0);
         });
         out.textures_delta.clear();
         assert_eq!(live.texture.as_ref().map(|t| t.size()), Some([8, 8]));
         assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
-        assert_eq!(live.domain.as_deref(), Some("mesh"));
+        assert_eq!(live.status, Status::Running);
 
         // A broken frame: said, and acknowledged all the same.
         live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: "AAAA".into() });
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            live.ui(ui);
+            live.ui(ui, 300.0);
         });
         out.textures_delta.clear();
         assert!(live.error.is_some());
         assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+    }
+
+    #[test]
+    fn a_small_preview_is_square_whatever_it_says() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview { side: MIN_SIDE, ..LivePreview::default() };
+        for status in [Status::Starting, Status::Stopped(Some("error: ".repeat(40)))] {
+            live.status = status;
+            live.error = Some("a long error ".repeat(20));
+            let mut size = egui::Vec2::ZERO;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.vertical(|ui| {
+                    live.ui(ui, 300.0);
+                    size = ui.min_rect().size();
+                });
+            });
+            out.textures_delta.clear();
+            assert_eq!(size, egui::vec2(MIN_SIDE, MIN_SIDE), "{:?}", live.status);
+        }
     }
 
     #[test]
