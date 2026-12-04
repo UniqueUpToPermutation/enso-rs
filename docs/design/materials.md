@@ -177,7 +177,12 @@ color = { op = "mul", a = "base_color", b = "light" }
     `saturate`, `pow`, `exp`, `sin`, `cos`, `fract`, `floor`, `min`,
     `max`, `step`, `smoothstep`, `reflect`, …;
   - building and splitting vectors: `vec2..4`, `split`;
-  - comparisons and choice: `select` (no branches in graphs);
+  - comparisons and choice: `select` (both sides are computed, then one
+    is picked: for cheap per-pixel choices) and `branch` (a real `if`:
+    only the side taken runs, so a branch on a parameter, the same for
+    every pixel of a draw, skips the other side's work almost for free;
+    one on a per-pixel value costs both sides where pixels of a warp
+    disagree);
   - textures: `sample`;
   - stage inputs: `uv`, `position` (object), `world_position`,
     `world_normal`, `world_tangent`, `view_dir`, `time`, `vertex_color`,
@@ -375,7 +380,12 @@ positions go in `[layout]`.
 ## 10. Open
 
 - **Static switches** (Unreal's compile-time parameters, one shader per
-  value): later, or now?
+  value): later, perhaps never. A `branch` on a parameter already skips
+  the work not taken (the whole draw takes one side); what a static
+  switch saves beyond that is the registers the untaken side reserves
+  (occupancy) and optimisation across the branch. Worth it for heavy
+  optional features if profiling shows it. They'd be resolved before
+  canonicalisation, so the registry would share them as it is.
 - **The inspector** in VS Code (proposed, beside the content browser),
   or in the engine's window too?
 - **`for_each` over other lists:** only `lights` now. Later perhaps
