@@ -18,8 +18,8 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-const GLOW: &str =
-    "[inputs]\nx = { type = \"vec3\" }\n[outputs]\ny = \"vec3\"\n[output]\ny = { op = \"mul\", a = \"x\", b = 2.0 }\n";
+const GLOW: &str = "[inputs]\nx = { type = \"vec3\" }\n[outputs]\ny = \"vec3\"\n[output]\ny = { op = \"mul\", a = \"x\", b = 2.0 }\n\
+     [layout]\nx = [5.0, 6.0]\n";
 
 /// `pre` runs per vertex (it feeds an `interpolate`), the rest per pixel.
 const LIT: &str = "domain = \"mesh\"\n\
@@ -95,6 +95,8 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(glow.path, "functions/glow");
     assert_eq!(glow.inputs, [("x".to_owned(), "vec3".to_owned())]);
     assert!(glow.graph.as_ref().is_some_and(|g| g.nodes.len() == 1), "{glow:?}");
+    // Its file's `[layout]`, to draw it as saved there.
+    assert_eq!(glow.graph.as_ref().unwrap().layout, [("x".to_owned(), [5.0, 6.0])]);
 
     let compiled = inspection.compiled.as_ref().expect("it compiles");
     assert_eq!(compiled.shared_with, ["materials/twin.material.toml"]);

@@ -21,9 +21,12 @@
 //!                    read { path }                 (a texture's bytes, for a parameter's
 //!                                                   picture; answered by `bytes`)
 //! extension → view   bytes { path, mtime, data?, error? }
-//! view → extension   edit { before, after }        (the file's text, with `[layout]`
+//! view → extension   edit { path?, before, after } (the file's text, with `[layout]`
 //!                                                   changed: nodes were moved; written
-//!                                                   only if it's still `before`)
+//!                                                   only if it's still `before`; `path`:
+//!                                                   a function's file, content-relative,
+//!                                                   instead of this one, its text
+//!                                                   read first with `read`)
 //! ```
 //!
 //! **The graph tab** is enso-ui's [`MaterialGraphView`] (egui-snarl): every
@@ -89,8 +92,11 @@ pub enum MaterialRequest {
     Read {
         path: String,
     },
-    /// Replace the file's text `before` with `after`.
+    /// Replace the file's text `before` with `after`; `path`: another
+    /// file (a function's, content-relative) instead of the inspected one.
     Edit {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
         before: String,
         after: String,
     },
@@ -141,7 +147,28 @@ pub struct MaterialInspector {
     /// Parameters' textures.
     previews: Previews,
     outgoing: Vec<String>,
+    /// Function files' texts (content-relative path → text), read to save
+    /// moves in their graphs; forgotten with each inspection (it may be
+    /// one of them changing).
+    files: HashMap<String, String>,
+    /// Moves to save into a function's file once its text has been read.
+    pending: Vec<(String, Layout)>,
 }
+
+/// Where the graph shown saves its places: a file (`None` the one
+/// inspected, or a function's, content-relative) and what names start with
+/// in its `[layout]` (`light/` in node `light`'s body).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LayoutTarget {
+    file: Option<String>,
+    prefix: String,
+}
+
+/// `[layout]` entries: a name and a place.
+type Layout = Vec<(String, [f32; 2])>;
+
+/// A function file's ending, after its path (`functions/glow`).
+const FUNCTION_FILE: &str = ".function.toml";
 
 impl Default for MaterialInspector {
     fn default() -> Self {
@@ -159,6 +186,8 @@ impl Default for MaterialInspector {
             stale: true,
             previews: Previews::default(),
             outgoing: Vec::new(),
+            files: HashMap::new(),
+            pending: Vec::new(),
         }
     }
 }
@@ -174,6 +203,7 @@ impl MaterialInspector {
         match serde_json::from_str::<MaterialMessage>(json) {
             Ok(MaterialMessage::Inspection { inspection, text }) => {
                 self.text = text;
+                self.files.clear();
                 let same = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
                 if !same {
                     // Another material: start at its top, fitted.
@@ -198,6 +228,9 @@ impl MaterialInspector {
             Ok(MaterialMessage::Error { message }) => {
                 self.busy = false;
                 self.error = Some(message);
+            }
+            Ok(MaterialMessage::Bytes { path, data, error, .. }) if path.ends_with(FUNCTION_FILE) => {
+                self.function_text(path, data, error)
             }
             Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
             Ok(MaterialMessage::Unknown) => {}
@@ -411,12 +444,12 @@ impl MaterialInspector {
             ui.weak("Nothing to draw: the file didn't parse (see Errors).");
             return;
         };
-        // A body's places are in the file's `[layout]` too, under its
+        // A body's places are in its file's `[layout]` too, under its
         // node's id (`light/diffuse`).
-        if let Some(prefix) = self.layout_prefix().filter(|p| !p.is_empty())
-            && let Some(root) = self.inspection.as_ref().and_then(|i| i.graph.as_ref())
+        if let Some(target) = self.layout_target().filter(|t| !t.prefix.is_empty())
+            && let Some(root) = self.file_graph(target.file.as_deref())
         {
-            graph.layout = layout_under(&root.layout, &prefix);
+            graph.layout = layout_under(&root.layout, &target.prefix);
         }
         let marked = if self.mode == Mode::Authored && self.crumbs.is_empty() { self.marked.clone() } else { None };
         // The view keeps its own nodes (where they were dragged): give it
@@ -459,40 +492,108 @@ impl MaterialInspector {
         }
     }
 
-    /// Save where the nodes are into the file's `[layout]`: the file's own
-    /// graph's, or a body's in it under its prefix ([`Self::layout_prefix`]);
-    /// not a compiled stage's or a called function's.
+    /// Save where the nodes are into their file's `[layout]`
+    /// ([`Self::layout_target`]): the inspected file's, or a function's
+    /// (read first, through the extension); not a compiled stage's.
     fn save_layout(&mut self, layout: &[(String, [f32; 2])]) {
-        let Some(prefix) = self.layout_prefix() else { return };
-        let Some(before) = self.text.clone() else { return };
+        let Some(LayoutTarget { file, prefix }) = self.layout_target() else { return };
         let layout: Vec<(String, [f32; 2])> =
             layout.iter().map(|(name, at)| (format!("{prefix}{name}"), *at)).collect();
-        match with_layout(&before, &layout) {
-            Ok(after) if after != before => {
+        let Some(path) = file else {
+            let Some(before) = self.text.clone() else { return };
+            if let Some(after) = self.with_layout_or_error(&before, &layout) {
                 self.text = Some(after.clone());
-                self.post(&MaterialRequest::Edit { before, after });
+                self.post(&MaterialRequest::Edit { path: None, before, after });
             }
-            Ok(_) => {}
-            Err(err) => self.error = Some(format!("couldn't save where the nodes are: {err}")),
+            return;
+        };
+        if self.files.contains_key(&path) {
+            self.save_to(&path, &layout);
+            return;
+        }
+        // Read it, then save (`function_text`).
+        if !self.pending.iter().any(|(p, _)| *p == path) {
+            self.post(&MaterialRequest::Read { path: path.clone() });
+        }
+        self.pending.push((path, layout));
+    }
+
+    /// `before` with `layout` in its `[layout]`, if that changes it; an
+    /// error is shown.
+    fn with_layout_or_error(&mut self, before: &str, layout: &[(String, [f32; 2])]) -> Option<String> {
+        match with_layout(before, layout) {
+            Ok(after) => (after != before).then_some(after),
+            Err(err) => {
+                self.error = Some(format!("couldn't save where the nodes are: {err}"));
+                None
+            }
         }
     }
 
-    /// What the names of the graph shown's places start with in the file's
-    /// `[layout]`: nothing in the file's own graph, `light/` in node
-    /// `light`'s body (`light/inner/` in a body in that). `None` where the
-    /// file doesn't place things: a compiled stage, a function's graph
-    /// (its own file).
-    fn layout_prefix(&self) -> Option<String> {
+    /// Save `layout` (names in full) into function file `path`, read.
+    fn save_to(&mut self, path: &str, layout: &[(String, [f32; 2])]) {
+        let Some(before) = self.files.get(path).cloned() else { return };
+        if let Some(after) = self.with_layout_or_error(&before, layout) {
+            self.files.insert(path.to_owned(), after.clone());
+            self.post(&MaterialRequest::Edit { path: Some(path.to_owned()), before, after });
+        }
+    }
+
+    /// A function file's text, read for [`Self::save_layout`]: the moves
+    /// waiting for it are saved now.
+    fn function_text(&mut self, path: String, data: Option<String>, error: Option<String>) {
+        use base64::Engine as _;
+        let text = data
+            .ok_or_else(|| error.unwrap_or_default())
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|err| err.to_string()))
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|err| err.to_string()));
+        let (waiting, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.pending).into_iter().partition(|(p, _)| *p == path);
+        self.pending = rest;
+        match text {
+            Ok(text) => {
+                self.files.insert(path.clone(), text);
+                for (_, layout) in waiting {
+                    self.save_to(&path, &layout);
+                }
+            }
+            Err(err) => self.error = Some(format!("couldn't read {path} to save where the nodes are: {err}")),
+        }
+    }
+
+    /// Where the graph shown saves its places: the inspected file, or the
+    /// last function stepped into (its file: `functions/glow.function.toml`),
+    /// with `light/` before each name in node `light`'s body (`light/inner/`
+    /// in a body in that). `None` in a compiled stage, or in an engine
+    /// function (`engine:…`, not a file here).
+    fn layout_target(&self) -> Option<LayoutTarget> {
         if self.mode != Mode::Authored {
             return None;
         }
-        self.crumbs
-            .iter()
-            .map(|crumb| match crumb {
-                Crumb::Body(id) => Some(format!("{id}/")),
-                Crumb::Function(_) => None,
-            })
-            .collect()
+        let mut target = LayoutTarget { file: None, prefix: String::new() };
+        for crumb in &self.crumbs {
+            match crumb {
+                Crumb::Body(id) => target.prefix.push_str(&format!("{id}/")),
+                Crumb::Function(path) if path.contains(':') => return None,
+                Crumb::Function(path) => {
+                    target = LayoutTarget { file: Some(format!("{path}{FUNCTION_FILE}")), prefix: String::new() };
+                }
+            }
+        }
+        Some(target)
+    }
+
+    /// The whole graph of `file` (`None`: the inspected file's; else a
+    /// function file, as [`Self::layout_target`] names it).
+    fn file_graph(&self, file: Option<&str>) -> Option<&InspectedGraph> {
+        let inspection = self.inspection.as_ref()?;
+        match file {
+            None => inspection.graph.as_ref(),
+            Some(file) => {
+                let path = file.strip_suffix(FUNCTION_FILE)?;
+                inspection.functions.iter().find(|f| f.path == path)?.graph.as_ref()
+            }
+        }
     }
 
     /// The name of the graph shown, for the view (the same name: the same
@@ -1012,8 +1113,29 @@ mod tests {
         assert!(sent["after"].as_str().unwrap().contains("\"light/diffuse\" = [7.0, 8.0]"));
         let root = [("light/diffuse".to_owned(), [7.0, 8.0]), ("light".to_owned(), [1.0, 2.0])];
         assert_eq!(layout_under(&root, "light/"), [("diffuse".to_owned(), [7.0, 8.0])]);
-        // Inside a function's graph (its own file), or a compiled stage: not here.
-        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        // Inside a function's graph: its own file, read first, then edited.
+        app.crumbs = vec![Crumb::Function("functions/glow".into()), Crumb::Body("each".into())];
+        app.save_layout(&[("scaled".into(), [3.0, 4.0])]);
+        app.save_layout(&[("scaled".into(), [5.0, 6.0])]);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"read","path":"functions/glow.function.toml"}"#], "read once");
+        let glow = "[outputs]\ny = \"vec3\"\n";
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(glow);
+        app.receive(
+            &serde_json::json!({"type": "bytes", "path": "functions/glow.function.toml", "mtime": 1.0, "data": data})
+                .to_string(),
+        );
+        let sent: Vec<serde_json::Value> =
+            app.take_outgoing().iter().map(|m| serde_json::from_str(m).unwrap()).collect();
+        assert_eq!(sent.len(), 2, "each move saved: {sent:?}");
+        assert_eq!(sent[0]["path"], "functions/glow.function.toml");
+        assert_eq!(sent[0]["before"], glow);
+        assert!(sent[1]["after"].as_str().unwrap().ends_with("[layout]\n\"each/scaled\" = [5.0, 6.0]\n"));
+        // The next move: no reading again.
+        app.save_layout(&[("scaled".into(), [7.0, 8.0])]);
+        assert!(app.take_outgoing()[0].starts_with(r#"{"type":"edit","path":"functions/glow.function.toml""#));
+        // An engine function (not a file here), or a compiled stage: not saved.
+        app.crumbs = vec![Crumb::Function("engine:functions/lambert".into())];
         app.save_layout(&[("base".into(), [99.0, 99.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new());
         app.crumbs.clear();

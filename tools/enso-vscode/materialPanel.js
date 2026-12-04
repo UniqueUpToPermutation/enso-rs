@@ -169,24 +169,30 @@ function attach(context, panel, document, dir, rel, file, log) {
         // A parameter's texture, for its node's picture.
         if (typeof message.path === "string") post(content.readPreview(root, message.path));
         return;
-      case "edit":
-        // Nodes were moved: the file with its `[layout]` changed. Only over
-        // the text the view had (else it gets the file again, and the
-        // user moves again); saved, since the builder reads the file.
+      case "edit": {
+        // Nodes were moved: the file with its `[layout]` changed, this one
+        // or (`path`) a function's in the content folder. Only over the
+        // text the view had (else it gets the file again, and the user
+        // moves again); saved, since the builder reads the file.
         if (typeof message.before !== "string" || typeof message.after !== "string") return;
-        if (document.getText() !== message.before) {
+        let target = document;
+        if (typeof message.path === "string") {
+          const full = content.resolveInside(root, message.path);
+          if (!full) return;
+          target = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
+        }
+        if (target.getText() !== message.before) {
           run();
           return;
         }
-        {
-          const edit = new vscode.WorkspaceEdit();
-          const whole = new vscode.Range(document.positionAt(0), document.positionAt(message.before.length));
-          edit.replace(document.uri, whole, message.after);
-          if (!(await vscode.workspace.applyEdit(edit)) || !(await document.save())) {
-            log.appendLine(`material inspector: ${file}: couldn't save where the nodes are`);
-          }
+        const edit = new vscode.WorkspaceEdit();
+        const whole = new vscode.Range(target.positionAt(0), target.positionAt(message.before.length));
+        edit.replace(target.uri, whole, message.after);
+        if (!(await vscode.workspace.applyEdit(edit)) || !(await target.save())) {
+          log.appendLine(`material inspector: ${message.path || file}: couldn't save where the nodes are`);
         }
         return;
+      }
       case "open_file": {
         const target = content.resolveInside(root, message.path);
         // As text: "default" is the text editor, not this inspector.

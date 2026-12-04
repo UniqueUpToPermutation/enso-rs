@@ -673,8 +673,16 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     body in it (authored; owner, 2026-12-04: moves inside a `for_each`
     weren't kept), writes them into `[layout]` with `toml_edit`, a body's
     under its node's id (`"light/diffuse"`, `"light/item"`;
-    `layout_prefix`, read back with `layout_under`; not in a called
-    function's graph, which is its own file; `with_layout`: other entries and the rest of the file kept, dotted
+    read back with `layout_under`), and in a function's graph opened from
+    it into **the function's own file** (owner, 2026-12-04: "moves to
+    functions also to be saved"; `layout_target`: the last function crumb
+    names the file, bodies after it the prefix). Its text is read first
+    (`read { path }` → `bytes`, kept until the next inspection; moves
+    made meanwhile wait in `pending`), and the edit names it: `edit { path,
+    before, after }`, which `materialPanel.js` applies to that file's
+    document (`openTextDocument`) and saves. Not saved: compiled stages,
+    and engine functions (`engine:…`, not a file in the content folder).
+    `with_layout`: other entries and the rest of the file kept, dotted
     names quoted) over the text the extension sent with the inspection
     (`inspection { inspection, text }`, the editor document's), and posts
     `edit { before, after }`. `materialPanel.js` applies it to the custom

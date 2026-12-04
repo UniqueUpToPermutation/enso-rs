@@ -410,7 +410,10 @@ fn functions<S: FunctionSource>(graph: &Graph, library: &Library<S>) -> Vec<Insp
                 let (typed, _) = check_function_partly(&graph_, library);
                 let names = graph_.inputs.iter().map(|i| i.name.clone()).collect();
                 let cx = Describe { typed: &typed, names, functions: library };
-                function.graph = Some(described(&graph_.graph, &cx, ""));
+                let mut described = described(&graph_.graph, &cx, "");
+                // Its file's `[layout]`, so it's drawn as saved there.
+                described.layout = graph_.layout.clone();
+                function.graph = Some(described);
                 calls(&graph_.graph, &mut paths);
             }
             Err(err) => function.error = Some(err),

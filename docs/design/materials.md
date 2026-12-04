@@ -352,7 +352,8 @@ offset = "up"            # vertex: added to the object-space position
   box it draws: nodes by id, `output`, parameters and stage inputs by
   name, a constant `"<node>.<input>"`, a swizzle `"<source>.<part>"`;
   inside a `for_each`'s body the same, after the node's id
-  (`"light/diffuse"`).
+  (`"light/diffuse"`). A function's graph, opened from a material, saves
+  into the function's own file.
 
 ### 2.2 A material function
 
