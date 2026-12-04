@@ -78,7 +78,7 @@ function describe(dir) {
   } catch {}
   return {
     path: dir,
-    name: name ? name[1] : path.basename(dir),
+    name: name ? name[1] : isEnsoSource(dir) ? "enso" : path.basename(dir),
     modules,
     exists: manifest !== null,
     /** Its `.enso` link leads to an enso source folder on this machine. */
@@ -166,9 +166,12 @@ const ENSO_LINK = ".enso";
  * The enso source folder a project is linked to (its `.enso` link,
  * resolved), or null if the link is missing or leads elsewhere. Projects
  * never name enso's location in their files; the link is per machine.
+ * The enso source folder itself (the Projects view's *enso* entry) is its
+ * own.
  * @param {string} dir
  */
 function ensoSourceOf(dir) {
+  if (isEnsoSource(dir)) return dir;
   try {
     const source = fs.realpathSync(path.join(dir, ENSO_LINK));
     return isEnsoSource(source) ? source : null;
@@ -212,10 +215,28 @@ const WORKSPACE_FILE = "enso.code-workspace";
  * the builder finds the project from the current folder.
  * @param {string} [rel]
  */
-function buildContentCommand(rel = CONTENT_DIR) {
-  const base = `cargo run --manifest-path ${ENSO_LINK}/Cargo.toml -p enso-content --bin enso-content-builder`;
+function buildContentCommand(rel = CONTENT_DIR, dir = "") {
+  const base = `cargo run --manifest-path ${cargoManifest(dir)} -p enso-content --bin enso-content-builder`;
   // Double quotes work in every shell VS Code opens (bash, zsh, PowerShell, cmd).
   return rel === CONTENT_DIR ? base : `${base} -- "${rel}" "target/${rel}"`;
+}
+
+/**
+ * The Cargo.toml (relative to `dir`) that builds the enso `dir` uses: its
+ * `.enso` link's, or, in the enso source folder itself, its own.
+ * @param {string} [dir]
+ */
+function cargoManifest(dir) {
+  return dir && isEnsoSource(dir) ? "Cargo.toml" : `${ENSO_LINK}/Cargo.toml`;
+}
+
+/**
+ * Where content folder `rel` of project `dir` is built to: `target/content`
+ * for the project's own, `target/<rel>` for others (as `buildContentCommand`).
+ * @param {string} dir @param {string} rel
+ */
+function outputFolder(dir, rel) {
+  return path.join(dir, "target", ...rel.split("/"));
 }
 
 /** The name of content folders: the project's own, and any inside a crate. */
@@ -279,6 +300,8 @@ function contentFolders(dir) {
 module.exports = {
   WORKSPACE_FILE,
   buildContentCommand,
+  cargoManifest,
+  outputFolder,
   contentFolders,
   CONTENT_DIR,
   ENSO_LINK,

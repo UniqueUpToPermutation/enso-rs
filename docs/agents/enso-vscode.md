@@ -365,7 +365,9 @@ view** (see above). The folder tree is in the **Projects view** instead (owner's
 each content folder: `contentFolder` items (collapsed if they have
 folders or files, else leaves) with `contentSubfolder` children
 (`content.subfolders`, hidden left out) and then `contentFile` children
-(`content.contentFiles`: not hidden, Markdown or `.toml`; icons from the
+(`content.contentFiles`: not hidden, Markdown or settings (a one-part
+`textures.toml`, or `<file>.toml` beside its file): sources written in
+TOML, `lit.material.toml`, `lambert.function.toml`, are listed; icons from the
 file icon theme via `resourceUri`), all carrying `{ project, content,
 folder, file? }` (`folder` `""` for the content folder, a file's own
 folder for a file). Click → `showContent(…, folder, file)`, which sends
@@ -380,6 +382,22 @@ Drops on any of these items:
 `importInto(…, folder)`. The tree refreshes on `contentPanel.onDidChangeFiles`
 (fired after every browser file operation) and on `**/content` /
 `**/content/**` create/delete (workspace only, 200 ms debounce).
+
+**The *enso* entry** (owner's request, 2026-12-04): first in the
+Projects view when the enso source folder is known (`enso.sourceFolder`,
+or an open workspace folder that is enso; never asks), item
+`contextValue == "engine"` with `{ project: { path, name: "enso", engine:
+true } }`. Its children are its content folders, found like a project's:
+`crates/enso-asset/content` (the engine's own: the `engine:` functions,
+`engine:functions/x` = `content/functions/x.function.toml`) and each
+example project's `crates/enso-examples/projects/<name>/content`.
+Everything a project's content folder does works there, because the
+enso source folder is **its own enso**: `ensoSourceOf(source)` is
+`source`, and `cargoManifest(dir)` (used by `buildContentCommand`,
+`describeArgs`, `inspectArgs`) is `Cargo.toml` there, `.enso/Cargo.toml`
+in a project. Builds go to `target/<rel>` of the enso folder
+(`projects.outputFolder`, which the material inspector also reads its
+*shared with* from).
 
 - **Files stay on the extension side** (webviews can't read them).
   `content.js` (plain Node, tested): `scanContent` (like the build's scan:

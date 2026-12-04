@@ -86,6 +86,28 @@ test("content is built through the .enso link, by a relative path", () => {
   );
 });
 
+test("the enso source folder is its own enso: its content builds with its own Cargo.toml", () => {
+  const enso = scratch();
+  fs.mkdirSync(path.join(enso, "crates", "enso-engine"), { recursive: true });
+  fs.writeFileSync(path.join(enso, "crates", "enso-engine", "Cargo.toml"), "");
+  fs.mkdirSync(path.join(enso, "crates", "enso-asset", "content", "functions"), { recursive: true });
+  fs.writeFileSync(path.join(enso, "crates", "enso-asset", "Cargo.toml"), "");
+  assert.strictEqual(projects.ensoSourceOf(enso), enso);
+  assert.strictEqual(projects.describe(enso).name, "enso");
+  assert.strictEqual(projects.cargoManifest(enso), "Cargo.toml");
+  assert.strictEqual(projects.cargoManifest(scratch()), ".enso/Cargo.toml");
+  assert.deepStrictEqual(projects.contentFolders(enso), ["crates/enso-asset/content"]);
+  assert.match(
+    projects.buildContentCommand("crates/enso-asset/content", enso),
+    /--manifest-path Cargo\.toml .* -- "crates\/enso-asset\/content" "target\/crates\/enso-asset\/content"$/,
+  );
+  assert.strictEqual(
+    projects.outputFolder(enso, "crates/enso-asset/content"),
+    path.join(enso, "target", "crates", "enso-asset", "content"),
+  );
+  assert.strictEqual(projects.outputFolder(enso, "content"), path.join(enso, "target", "content"));
+});
+
 test("finds the project's content folder and those inside crates", () => {
   const dir = scratch();
   for (const d of [

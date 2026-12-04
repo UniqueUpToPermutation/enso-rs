@@ -419,7 +419,7 @@ async function buildContent(dir, rel = projects.CONTENT_DIR) {
     return;
   }
   const what = rel === projects.CONTENT_DIR ? " (content)" : ` (${rel})`;
-  inTerminal(dir, what, projects.buildContentCommand(rel));
+  inTerminal(dir, what, projects.buildContentCommand(rel, dir));
 }
 
 // ---- the page -----------------------------------------------------------------------
@@ -651,7 +651,25 @@ class ProjectTree {
         return Object.assign(item, arg);
       });
     }
-    return allProjects()
+    return this.topLevel();
+  }
+
+  /** The enso engine (its own content: `engine:` functions, the example projects), then the projects. */
+  async topLevel() {
+    const source = await ensoSource({ ask: false });
+    /** @type {vscode.TreeItem[]} */
+    const engine = [];
+    if (source) {
+      const project = { ...projects.describe(source), path: path.resolve(source), engine: true };
+      const item = new vscode.TreeItem("enso", vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = `engine::${project.path}`;
+      item.description = "engine";
+      item.tooltip = `${project.path}\nThe enso source folder: its content folders (the engine's own, \`engine:\` functions; the example projects').`;
+      item.iconPath = new vscode.ThemeIcon("library");
+      item.contextValue = "engine";
+      engine.push(Object.assign(item, { project }));
+    }
+    const listed = allProjects()
       .filter((p) => p.exists)
       .map((project) => {
         const inWorkspace = project.inWorkspace;
@@ -668,6 +686,7 @@ class ProjectTree {
         item.command = { command: "enso.openProject", title: "Open", arguments: [{ project }] };
         return Object.assign(item, { project });
       });
+    return [...engine, ...listed];
   }
 }
 

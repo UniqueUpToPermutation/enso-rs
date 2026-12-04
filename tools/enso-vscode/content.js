@@ -8,7 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { ENSO_LINK } = require("./projects");
+const { cargoManifest } = require("./projects");
 
 const CONTENT = "content";
 /** Notes about the content (README.md), not content: the browser doesn't list them. */
@@ -109,17 +109,21 @@ function readPreview(root, rel) {
 }
 
 /**
- * The arguments of `cargo` that run the project's enso-content-builder
- * with `args`, run in the project.
- * @param {string[]} args
+ * The arguments of `cargo` that run the enso-content-builder of `project`
+ * (through its `.enso` link; the enso source folder's own) with `args`,
+ * run in the project.
+ * @param {string[]} args @param {string} [project]
  */
-function builderArgs(args) {
-  return ["run", "--quiet", "--manifest-path", `${ENSO_LINK}/Cargo.toml`, "-p", "enso-content", "--bin", "enso-content-builder", "--", ...args];
+function builderArgs(args, project) {
+  return ["run", "--quiet", "--manifest-path", cargoManifest(project), "-p", "enso-content", "--bin", "enso-content-builder", "--", ...args];
 }
 
-/** The arguments of `cargo` that print the importers' schema, run in the project. */
-function describeArgs() {
-  return builderArgs(["--describe"]);
+/**
+ * The arguments of `cargo` that print the importers' schema, run in the project.
+ * @param {string} [project]
+ */
+function describeArgs(project) {
+  return builderArgs(["--describe"], project);
 }
 
 /**
@@ -127,10 +131,10 @@ function describeArgs() {
  * path in the content folder `contentRoot`) for the material inspector;
  * `out` is the build's output folder (which other materials share its
  * shader, as of the last build).
- * @param {string} material @param {string} contentRoot @param {string} out
+ * @param {string} material @param {string} contentRoot @param {string} out @param {string} [project]
  */
-function inspectArgs(material, contentRoot, out) {
-  return builderArgs(["--inspect", material, contentRoot, out]);
+function inspectArgs(material, contentRoot, out, project) {
+  return builderArgs(["--inspect", material, contentRoot, out], project);
 }
 
 /**
@@ -141,7 +145,7 @@ function inspectArgs(material, contentRoot, out) {
  * @returns {Promise<any>} the schema
  */
 function describe(project, cargo = "cargo") {
-  return runBuilder(project, describeArgs(), cargo);
+  return runBuilder(project, describeArgs(project), cargo);
 }
 
 /**
@@ -153,7 +157,7 @@ function describe(project, cargo = "cargo") {
  * @returns {Promise<any>}
  */
 function inspectMaterial(project, material, contentRoot, out, cargo = "cargo") {
-  return runBuilder(project, inspectArgs(material, contentRoot, out), cargo);
+  return runBuilder(project, inspectArgs(material, contentRoot, out, project), cargo);
 }
 
 /**
@@ -199,17 +203,36 @@ function subfolders(dir) {
 }
 
 /**
+ * Whether `name` (in a folder holding `here`, lowercase) is a settings
+ * file: `<one part>.toml` (a folder's: `textures.toml`), or `<file>.toml`
+ * beside that file.
+ * @param {string} name @param {Set<string>} here
+ */
+function isSettingsFile(name, here) {
+  const lower = name.toLowerCase();
+  if (!lower.endsWith(".toml")) return false;
+  const stem = lower.slice(0, -".toml".length);
+  return !stem.includes(".") || here.has(stem);
+}
+
+/**
  * The content files directly in `dir`, sorted: not hidden, not Markdown
- * (notes), not `.toml` (settings, edited in the browser's inspector).
+ * (notes), not settings (edited in the browser's inspector): a folder's
+ * (`textures.toml`) or a file's own (`a.png.toml` beside `a.png`). A
+ * source written in TOML (`lit.material.toml`, `lambert.function.toml`)
+ * is content.
  * @param {string} dir
  */
 function contentFiles(dir) {
   try {
-    return fs
+    const names = fs
       .readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isFile() && !e.name.startsWith("."))
-      .map((e) => e.name)
-      .filter((n) => ![...IGNORED_EXTENSIONS, ".toml"].some((ext) => n.toLowerCase().endsWith(ext)))
+      .map((e) => e.name);
+    const here = new Set(names.map((n) => n.toLowerCase()));
+    return names
+      .filter((n) => !IGNORED_EXTENSIONS.some((ext) => n.toLowerCase().endsWith(ext)))
+      .filter((n) => !isSettingsFile(n, here))
       .sort((a, b) => a.localeCompare(b));
   } catch {
     return [];

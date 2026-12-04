@@ -43,8 +43,10 @@ depend on this crate and find each other by its tags.
     `dependencies()` (project files read; `engine:` ones aren't files);
     implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS` (14:
     shading models, primitives, noise, colour; materials.md §7):
-    `include_str!` of `crates/enso-asset/functions/*.function.toml`
-    (add a new one to the list).
+    `include_str!` of `crates/enso-asset/content/functions/*.function.toml`
+    (add a new one to the list). A `content/` folder, so the VS Code
+    Projects view lists them under its *enso* entry: `engine:functions/x`
+    is `content/functions/x.function.toml`.
   - `expand.rs`: `expand_material`/`expand_function`: calls inlined,
     see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`,
     `lit/position.default`; a body's nodes prefixed too: `lit/next`).

@@ -150,7 +150,7 @@ M18. **An input a material leaves to a function's default is a slot**,
   caller's nodes can't capture the name), and a `value` node per output
   (`lit.color`), which references to the call are renamed to. A new
   built-in op `value` (identity) makes that possible. The embedded
-  functions are in **enso-asset** (`crates/enso-asset/functions/`), not
+  functions are in **enso-asset** (`crates/enso-asset/content/functions/`), not
   enso-visual (§7): the compiler is there, and can't depend on the
   renderer. `unlit` and `lambert` then; the rest in step 5.
 - **Step 3 (2026-12-03): the compiler** (`graph::compile_material` →
@@ -193,7 +193,7 @@ M18. **An input a material leaves to a function's default is a slot**,
   - Function inputs may default to a stage input (§2.2); `lambert`'s
     `normal` and `position` now do.
 - **Step 5 (2026-12-04): the built-in functions** (§7), each a file in
-  `crates/enso-asset/functions/`: `blinn_phong`, `cook_torrance`,
+  `crates/enso-asset/content/functions/`: `blinn_phong`, `cook_torrance`,
   `fresnel_schlick`, `normal_from_map`, `rim`, `triplanar`, `remap`,
   `rotate_uv`, `noise`, `srgb_to_linear`, `linear_to_srgb`, and `hash`
   (what noise is made of, useful alone). Choices:

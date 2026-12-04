@@ -61,8 +61,9 @@ function inspect(context, dir, rel, file, log) {
   panels.set(key, panel);
   /** @param {any} message */
   const post = (message) => panel.webview.postMessage(message);
-  // The build's output folder (as enso-content-builder's own default).
-  const out = path.join(dir, "target", "content");
+  // Where Build puts this content folder (which other materials share
+  // the shader, as of then).
+  const out = projects.outputFolder(dir, rel);
 
   // One inspection at a time; a change during one runs another after it.
   let ready = false;

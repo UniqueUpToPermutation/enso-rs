@@ -213,3 +213,14 @@ test("content files: sorted, settings, notes and hidden files left out", () => {
   fs.mkdirSync(path.join(dir, "sub"));
   assert.deepStrictEqual(content.contentFiles(dir), ["a.ttf", "b.png"]);
 });
+
+test("content files written in TOML are content, not settings", () => {
+  const dir = scratch();
+  write(dir, {
+    "lit.material.toml": "x",
+    "lambert.function.toml": "x",
+    "lit.material.toml.toml": "x", // the material's own settings
+    "materials.toml": "x",
+  });
+  assert.deepStrictEqual(content.contentFiles(dir), ["lambert.function.toml", "lit.material.toml"]);
+});

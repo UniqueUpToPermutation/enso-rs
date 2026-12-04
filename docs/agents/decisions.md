@@ -1059,3 +1059,14 @@ never builds; any function file's change re-inspects (which ones a
 material reads is the compiler's to know); errors are marked only in
 the material's own graph (they name its nodes). Whether the inspector
 belongs in the engine's window too stays open.
+
+**2026-12-04: the enso engine in the Projects view (owner: "add the enso
+engine itself to the projects view, so that I can see all of the content
+underneath").** An *enso* entry lists the enso source folder's content
+folders. Agent's choices: the engine's functions moved from
+`crates/enso-asset/functions` to `crates/enso-asset/content/functions`,
+so they are a content folder like any other (`engine:functions/x` is now
+literally that folder's `functions/x`); the enso source folder counts as
+its own enso (builds, `--describe` and `--inspect` use its `Cargo.toml`);
+and the tree now lists sources written in TOML (materials, functions),
+which it had hidden as settings files.
