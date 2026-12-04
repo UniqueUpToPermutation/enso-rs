@@ -2,12 +2,16 @@
 //! ([`WorldTransform`], the [`Propagate`] block) and [`Name`]
 //! (docs/design/scenes.md S6, S11).
 
+use std::{any::TypeId, collections::HashMap};
+
 use enso_asset::Transform;
-use enso_block::{Block, In, Io, Out, Ports};
+use enso_block::{
+    AnyPort, Block, In, InterfaceKind, Io, Marked, Merge, MergeMode, Out, Phase, Ports, Registrar, Unlinked,
+};
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
-use crate::{Component, Entity, Query, Store, Without, World};
+use crate::{Component, Entity, Query, Store, Without, World, store::StoreInfo};
 
 /// An entity's name, as a scene file gives it: how game blocks find
 /// "cube" (`Query<(Name, ..)>`). Not unique: two instances of a scene
@@ -102,18 +106,34 @@ impl Component for WorldTransform {}
 /// [`Propagate`]'s query for roots without a transform.
 pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 
-/// Keeps every [`WorldTransform`] up to date with the hierarchy, a block
-/// in the Parallel phase: like any block that writes the world, it runs
-/// before database store. An entity has a world transform when it has a
-/// [`Transform`] or a [`Parent`]: its parent's world transform (identity
-/// for a root) times its own `Transform` (identity if it has none, so a
-/// child of an untransformed group still follows its ancestors). Stale
-/// ones are removed.
+/// Keeps every [`WorldTransform`] up to date with the hierarchy, with
+/// **no lag**: the world transforms database store applies at the end of a
+/// step are made from that step's `Transform`s. An entity has a world
+/// transform when it has a [`Transform`] or a [`Parent`]: its parent's
+/// world transform (identity for a root) times its own `Transform`
+/// (identity if it has none, so a child of an untransformed group still
+/// follows its ancestors). Stale ones are removed.
 ///
-/// It reads the world as it was at the start of the step (its queries), so
-/// a `Transform` written this step shows in the `WorldTransform` the step
-/// after. Writes only values that changed, so a watched world sends only
-/// those.
+/// A **late** block in the Parallel phase, added before database store
+/// (whose late registration comes after the workstream's own blocks):
+///
+/// ```ignore
+/// r.late_child("propagate", Propagate::default(), LateScope::Parallel)
+/// ```
+///
+/// Built late, it takes every unlinked `Out<Store<Transform>>` in Parallel
+/// (so it runs after every block that moves things), lays those writes
+/// over the start-of-step transforms its queries read, and passes them on
+/// unchanged (`transforms`), with the world transforms (`write`), to
+/// database store. Added as an ordinary child it would still work, but a
+/// step behind: from the start-of-step transforms only.
+///
+/// Not seen this step (the step after): a `Parent` written this step (the
+/// hierarchy is the start of the step's), and an entity that had no
+/// `Transform` at the start of the step (spawned, or given its first):
+/// database store places those itself ([`World::place_new`]). Blocks that
+/// read `WorldTransform` this step see the last step's. Writes only values
+/// that changed, so a watched world sends only those.
 #[derive(Ports, Default)]
 pub struct Propagate {
     /// Roots with a transform.
@@ -130,17 +150,61 @@ pub struct Propagate {
     pub world_transforms: In<Query<(WorldTransform,)>>,
     #[output]
     pub write: Out<Store<WorldTransform>>,
-    /// Reused each step.
+    /// This step's `Transform` writes, passed on for database store.
+    #[output]
+    pub moved: Out<Store<Transform>>,
+    /// Every block's `Transform` writes, drained (made by `register_late`;
+    /// `None` if no block writes transforms, or built as an ordinary child).
+    writes: Option<AnyPort>,
+    /// Reused each step: this step's transforms, by entity (`None`: removed).
+    overlay: HashMap<Entity, Option<Transform>>,
     stack: Vec<(Entity, Mat4, bool)>,
     computed: Vec<(Entity, Mat4)>,
 }
 
 impl Block for Propagate {
+    fn register_late(&mut self, r: &mut Registrar<'_>, unlinked: &[Unlinked]) {
+        let mark = <Store<Transform> as Marked>::mark();
+        let Some(info) = mark.info.downcast_ref::<StoreInfo>() else { return };
+        let pins: Vec<&Unlinked> = unlinked
+            .iter()
+            .filter(|u| u.kind == InterfaceKind::Out && u.phase == Some(Phase::Parallel))
+            .filter(|u| u.type_id == TypeId::of::<Store<Transform>>())
+            .collect();
+        if pins.is_empty() {
+            return;
+        }
+        let port = r.input_of("writes", &info.port, MergeMode::Drain);
+        for pin in pins {
+            // Same type, so this can't fail but for a bug: never panic in a build.
+            let _ = r.connect_late(pin.port, port);
+        }
+        self.writes = Some(port);
+    }
+
     fn process(&mut self, io: &Io) {
+        // This step's transform writes: laid over the world's, then passed on.
+        self.overlay.clear();
+        if let Some(port) = self.writes {
+            let mut buffer = io.write_any(port);
+            if let Some(writes) = buffer.downcast_mut::<Store<Transform>>() {
+                // In the order they ran: the last write wins, as in database store.
+                // Placeholders aren't entities yet (`place_new`'s).
+                let real = writes.writes().iter().filter(|(e, _)| !e.is_placeholder());
+                self.overlay.extend(real.map(|&(e, t)| (e, t)));
+                io.write(self.moved).drain(writes);
+            }
+        }
+
         let (roots, groups) = (io.read(self.roots), io.read(self.groups));
         let (transforms, children) = (io.read(self.transforms), io.read(self.children));
         let current = io.read(self.world_transforms);
         let (transforms, children, current) = (transforms.view(), children.view(), current.view());
+        let overlay = &self.overlay;
+        let local_of = |entity: Entity| match overlay.get(&entity) {
+            Some(written) => *written,
+            None => transforms.get(entity).map(|(t,)| *t),
+        };
 
         // (entity, its parent's world transform, whether it has a parent)
         self.stack.clear();
@@ -148,7 +212,7 @@ impl Block for Propagate {
         self.stack.extend(groups.entities().iter().map(|&e| (e, Mat4::IDENTITY, false)));
         self.computed.clear();
         while let Some((entity, parent, has_parent)) = self.stack.pop() {
-            let local = transforms.get(entity).map(|(t,)| t);
+            let local = local_of(entity);
             let matrix = match local {
                 Some(t) => parent * t.to_matrix(),
                 None => parent,
@@ -189,8 +253,9 @@ impl World {
     /// world transforms where they have them, else their transforms).
     /// Database store runs it at the end of every step, after expanding
     /// prefabs: a spawned thing, or a scene's, is drawn where it is from
-    /// its first frame, not at the origin until [`Propagate`] (a step
-    /// behind) gets to it. Later moves are `Propagate`'s.
+    /// its first frame, not at the origin until [`Propagate`] (which only
+    /// sees what had a transform at the start of the step) gets to it.
+    /// Later moves are `Propagate`'s.
     pub fn place_new(&mut self) {
         let new: Vec<Entity> = match self.storage::<Unplaced>() {
             Some(s) if !s.is_empty() => s.entities().to_vec(),

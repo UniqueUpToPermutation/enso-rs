@@ -1,6 +1,6 @@
 //! [`RenderContext`]: what every render block shares once the GPU is open:
 //! the GPU, the target's formats, and the bind group and pipeline layouts
-//! (GpuBridge builds pipelines with them, the passes bind against them, so
+//! (GpuUploader builds pipelines with them, the passes bind against them, so
 //! they must be the same objects).
 
 use std::sync::Arc;

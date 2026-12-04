@@ -585,18 +585,27 @@ const STD_CRATES: [&str; 3] = ["core", "alloc", "std"];
 /// `With<B>` is about `B`.
 const FILTERS: [&str; 2] = ["With", "Without"];
 
+/// ECS wrappers always looked past: the asset section's, whose one
+/// parameter is what matters (`Assets<SceneBackend>` opens `SceneBackend`).
+const WRAPPERS: [&str; 2] = ["Assets", "AssetStore"];
+
 /// The type to open for a full type name: the outermost one with a path
 /// that isn't the standard library's (`a::Query<(b::X,)>` → `a::Query`;
 /// `core::option::Option<alloc::sync::Arc<dyn b::Window>>` → `b::Window`).
 /// With `skip_filters`, ECS filters are looked past too (`With<b::X>` →
-/// `b::X`). `None` if nothing is left to open (`f32`,
-/// `core::option::Option<f32>`, `alloc::string::String`).
+/// `b::X`). The asset section's wrappers are always looked past
+/// (`Assets<b::X>` → `b::X`, see [`WRAPPERS`]). `None` if nothing is left
+/// to open (`f32`, `core::option::Option<f32>`, `alloc::string::String`).
 pub fn source_type(type_name: &str, skip_filters: bool) -> Option<String> {
+    let looked_past = |word: &str| {
+        let name = word.rsplit("::").next().unwrap_or(word);
+        WRAPPERS.contains(&name) || (skip_filters && FILTERS.contains(&name))
+    };
     type_name
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .filter(|word| word.contains("::"))
         .filter(|word| !STD_CRATES.contains(&word.split("::").next().unwrap_or(word)))
-        .find(|word| !skip_filters || !FILTERS.contains(&word.rsplit("::").next().unwrap_or(word)))
+        .find(|word| !looked_past(word))
         .map(str::to_owned)
 }
 
@@ -1636,6 +1645,11 @@ mod tests {
         assert_eq!(source_type(query, false).as_deref(), Some("enso_ecs::query::Query"));
         assert_eq!(source_type("core::option::Option<x::Values>", true).as_deref(), Some("x::Values"));
         assert_eq!(source_type("enso_ecs::query::With<x::Frozen>", true).as_deref(), Some("x::Frozen"));
+        // The asset section's wrappers: what they hold, on the line too.
+        let assets = "enso_ecs::query::Assets<enso_ecs::scene::SceneBackend>";
+        assert_eq!(source_type(assets, false).as_deref(), Some("enso_ecs::scene::SceneBackend"));
+        let store = "enso_ecs::store::AssetStore<x::Backend>";
+        assert_eq!(source_type(store, false).as_deref(), Some("x::Backend"));
         assert_eq!(source_type("f32", false), None, "a primitive has no source here");
         assert_eq!(source_type("(f32, bool)", false), None);
         // The standard library's wrappers are looked past, `dyn` too.

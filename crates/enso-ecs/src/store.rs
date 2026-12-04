@@ -35,6 +35,11 @@ impl<T: Component> Store<T> {
         self.writes.push((entity, None));
     }
 
+    /// Writes staged so far this step, in order (`None`: a removal).
+    pub(crate) fn writes(&self) -> &[(Entity, Option<T>)] {
+        &self.writes
+    }
+
     /// Writes staged so far this step.
     pub fn len(&self) -> usize {
         self.writes.len()

@@ -14,7 +14,7 @@ asset is a **front-end struct** (a texture's format, width, height, depth,
 mips, ...), handed out by a **global content registry**, wrapped in a
 reference-counted `Resource<T>`, and loaded in the background. When the
 last reference goes, content says so, and whoever keeps a backend for it
-(the renderer's `GpuBridge`) unloads it.
+(the renderer's `GpuUploader`) unloads it.
 
 ## Decisions so far (owner)
 
@@ -41,13 +41,13 @@ A7. **Content announces releases** (2026-12-03): a block in the content
 A8. **The renderer keeps backends in its ECS**: a `TextureBackend`
     component (a `FontBackend`, ...) per resource, removed when its
     `Release<T>` comes.
-A9. **`GpuBridge`** (2026-12-03), a block of the renderer, receives
+A9. **`GpuUploader`** (2026-12-03), a block of the renderer, receives
     `Loaded<T>` and `Release<T>`, uploads to the GPU, and turns both into
     **ECS changes fed to database load at the beginning of the frame**.
 A10. **Audio later**: samples and audio nodes keep their current scheme
     for now.
 A11. **The renderer isn't woken for loads** (2026-12-03): a load that
-    finishes while no delta comes is picked up by `GpuBridge` on the next
+    finishes while no delta comes is picked up by `GpuUploader` on the next
     frame, whenever that is.
 A12. **Textures and fonts first** (2026-12-03): meshes, shaders and
     materials are handled later.
@@ -83,7 +83,7 @@ speaks paths (`LoadRequest { path }`).
   `AssetQuery<Q>` became this, as nothing needs several asset types
   joined) and `Out<AssetStore<T>>`. A Begin block's
   `Out<DatabaseDelta<S>>` with asset changes is applied before the step reads
-  them (tested: GpuBridge's pattern).
+  them (tested: GpuUploader's pattern).
 - **Step 3 (2026-12-03): content** (see
   [enso-content.md](../agents/enso-content.md)): `Importer::Asset` is the
   front end (`enso_asset::Texture`, `Font`) and `load` gives `(front,
@@ -104,13 +104,13 @@ speaks paths (`LoadRequest { path }`).
    ── LoadRequest { key, path } ──▶ Load<texture>
                                      reads, fills the front end
                                      (flag: loaded)
-                                     ── Loaded<Texture> { key, data } ──▶ Begin: GpuBridge
+                                     ── Loaded<Texture> { key, data } ──▶ Begin: GpuUploader
  draw components hold the                                                  uploads → TextureBackend
  Resource; the delta carries it ──────────────────────────────────────────▶ (asset section, at key)
                                                                           Parallel: database load applies
  last reference dropped                                                   the deltas, Render draws
    → registry's release queue ───▶ Release (block)                        (finds backends by key)
-                                     ── Release<Texture> { key } ──────▶ GpuBridge removes the
+                                     ── Release<Texture> { key } ──────▶ GpuUploader removes the
                                                                           TextureBackend
 ```
 
@@ -126,9 +126,9 @@ A small new crate, **`enso-asset`** (depends on enso-block for
 - the messages (`LoadRequest`, `Loaded<T>`, `Release<T>`) and their tags.
 
 `enso-content` (importers, `Load`, `Release`) and `enso-visual`
-(`GpuBridge`, backends) both depend on it. They connect **by tag**:
+(`GpuUploader`, backends) both depend on it. They connect **by tag**:
 content's outboxes `provide` `LOADED_TEXTURE`, `RELEASE_TEXTURE`, ...;
-`GpuBridge`'s inboxes `request` them. Neither names the other.
+`GpuUploader`'s inboxes `request` them. Neither names the other.
 
 ## 3. Front ends and `Resource<T>` (A4–A6)
 
@@ -247,7 +247,7 @@ content  Content
 render  (phased, with an ECS)
 ├─ begin     RenderBegin
 │   ├─ await deltas   AwaitDeltas   (as now)        ──▶ delta: Out<RenderDelta>
-│   └─ gpu bridge     GpuBridge     Loaded<T>, Release<T> ──▶ gpu: Out<DatabaseDelta<GpuSet>>
+│   └─ gpu uploader     GpuUploader     Loaded<T>, Release<T> ──▶ gpu: Out<DatabaseDelta<GpuSet>>
 ├─ work      EcsWork<Render>
 │   ├─ database load     applies both deltas, refreshes queries
 │   ├─ Render       draws; In<AssetQuery<TextureBackend>> finds backends by key
@@ -255,7 +255,7 @@ render  (phased, with an ECS)
 └─ end       Repeat
 ```
 
-- **`GpuBridge`** (Begin, the render thread):
+- **`GpuUploader`** (Begin, the render thread):
   - `Loaded<Texture>`: if the key is still alive (`registry().is_alive`),
     create the wgpu texture, upload the data, and **set** a
     `TextureBackend { texture, view }` at the key in its delta. If the load
@@ -270,7 +270,7 @@ render  (phased, with an ECS)
     beginning of the frame's Parallel phase**, before any query is refreshed,
     so a texture uploaded this frame is drawn this frame.
   - **The GPU device:** `OpenGpu` mails a `Gpu` to a new tag (`GPU`) as
-    well as the surface. Until it comes, `GpuBridge` keeps `Loaded`
+    well as the surface. Until it comes, `GpuUploader` keeps `Loaded`
     messages pending (`#[state]`).
 - **Backends live in the render world's asset section**, at the
   resource's key. `TextureBackend` holds wgpu handles, which are `Clone`
@@ -281,7 +281,7 @@ render  (phased, with an ECS)
   silently**, as missing resources are now. A failed one draws with the
   default (above).
 - **Not woken for loads** (A11): Begin still parks only for deltas;
-  `GpuBridge` takes whatever `Loaded`/`Release` mail has come each time
+  `GpuUploader` takes whatever `Loaded`/`Release` mail has come each time
   it runs.
 - **No backend outlives its use:** `Release` comes only after *every*
   reference is gone, including the render world's copies of the draw
@@ -308,7 +308,7 @@ impl World {
   `Out<AssetStore<T>>` (staged set and remove).
 - **Deltas:** `Changes<T>` gains an asset list (set or removed, by key);
   applying it needs no map. `DatabaseDelta::set_asset` and `remove_asset` fill
-  it by hand (`GpuBridge`); watched sets collect it like the entity lists.
+  it by hand (`GpuUploader`); watched sets collect it like the entity lists.
 - `AssetKey` lives in enso-asset; enso-ecs depends on it, or takes a
   generic key. (Proposal: depend on it.)
 
@@ -344,7 +344,7 @@ textures alive; hot reload will need a replaceable front end (e.g.
    resources and mails `Loaded`; the `Release` block; `port::<T>()`.
 4. *(Now [render-blocks.md](render-blocks.md), 2026-12-03: the renderer
    becomes blocks, every kind an asset, importers move to enso-asset.)*
-   **enso-visual:** `GpuBridge`, `TextureBackend`/`FontBackend` (and the
+   **enso-visual:** `GpuUploader`, `TextureBackend`/`FontBackend` (and the
    default texture for failed loads), draw components holding `Resource`s,
    typed IDs and `create_*` removed for textures and fonts (meshes,
    shaders, materials keep theirs for now); every example ported, **golden images

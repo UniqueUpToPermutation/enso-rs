@@ -257,7 +257,7 @@ impl Component for SceneBackend {}
 /// Keeps the scenes content loads, a block in the Parallel phase of a
 /// workstream with an ECS (the sim's): each [`Loaded<Scene>`] becomes a
 /// [`SceneBackend`] in the asset section (failures too), and each
-/// [`Release<Scene>`] removes it. Scenes' `GpuBridge`.
+/// [`Release<Scene>`] removes it. Scenes' `GpuUploader`.
 #[derive(Ports, Default)]
 pub struct SceneBridge {
     #[inbox(capacity = 64, requests = Scene::LOADED)]

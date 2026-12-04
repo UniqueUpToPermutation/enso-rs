@@ -1,4 +1,4 @@
-//! [`GpuBridge`]: from assets to backends (render-blocks.md §2).
+//! [`GpuUploader`]: from assets to backends (render-blocks.md §2).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -43,7 +43,7 @@ use crate::{
 /// - **Before the GPU is open** (no context yet) mail waits in the inboxes
 ///   (they never drop anything).
 #[derive(Ports, Default)]
-pub struct GpuBridge {
+pub struct GpuUploader {
     #[input(requests = CONTEXT)]
     pub context: In<Option<RenderContext>>,
     #[inbox(capacity = 64, requests = Texture::LOADED)]
@@ -79,7 +79,7 @@ pub struct GpuBridge {
     known: Known,
 }
 
-/// What GpuBridge remembers between steps: the backends materials are
+/// What GpuUploader remembers between steps: the backends materials are
 /// built from, and every live material's data.
 #[derive(Default)]
 struct Known {
@@ -95,7 +95,7 @@ struct Known {
     pipelines: HashMap<(AssetKey, BlendMode, bool), wgpu::RenderPipeline>,
 }
 
-impl Block for GpuBridge {
+impl Block for GpuUploader {
     fn process(&mut self, io: &Io) {
         let Some(ctx) = io.read(self.context).clone() else { return };
         let mut delta = io.write(self.delta);

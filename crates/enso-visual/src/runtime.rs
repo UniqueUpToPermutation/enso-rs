@@ -18,7 +18,7 @@
 //!                         ◀── the previous delta, emptied, DRAWN ──  its first step); joins every one
 //!                                                                    that came, for database load
 //!  content ── Loaded<T>, Release<T> ─────────────────▶  Target: the RenderContext; this frame's target
-//!                                                       GpuBridge: backends made and dropped (a delta)
+//!                                                       GpuUploader: backends made and dropped (a delta)
 //!                                                     Parallel (RenderParallel): database load applies
 //!                                                       both deltas and refreshes the pins; then
 //!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPass
@@ -54,9 +54,9 @@
 //!   refreshes the pins, so the frame drawn includes them; the passes read
 //!   the scene and the backends through query and asset pins. Other
 //!   Parallel blocks may read them too.
-//! - **Assets arrive by mail** ([`GpuBridge`](crate::GpuBridge)): content
+//! - **Assets arrive by mail** ([`GpuUploader`](crate::GpuUploader)): content
 //!   (or a game making them in code) announces each `Loaded<T>` and
-//!   `Release<T>`; the bridge turns them into backends. A draw whose
+//!   `Release<T>`; the uploader turns them into backends. A draw whose
 //!   assets have no backend yet isn't drawn.
 //! - **Deltas circulate** (the sim's are reused, nothing allocates per
 //!   frame once warm, but for components owning memory): Begin keeps the
@@ -77,7 +77,7 @@ use enso_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Compose, Frame, GpuBridge, MeshPass, RenderDelta, SkinnedPass, SkyPass, SpritePass, Target, TextPass,
+    Compose, Frame, GpuUploader, MeshPass, RenderDelta, SkinnedPass, SkyPass, SpritePass, Target, TextPass,
     target::{SURFACE, WindowSurface},
 };
 
@@ -194,18 +194,18 @@ impl Block for AwaitDeltas {
 
 /// The `render` workstream's Begin phase: [`AwaitDeltas`], then the
 /// [`Target`] (once a delta came, so a window's texture is acquired just
-/// before it's drawn into), then [`GpuBridge`] (which needs the target's
+/// before it's drawn into), then [`GpuUploader`] (which needs the target's
 /// context).
 pub struct RenderBegin {
     parts: Option<Target>,
     pub deltas: Child<AwaitDeltas>,
     pub target: Child<Target>,
-    pub bridge: Child<GpuBridge>,
+    pub uploader: Child<GpuUploader>,
 }
 
 impl RenderBegin {
     pub fn new(target: Target) -> Self {
-        Self { parts: Some(target), deltas: Child::default(), target: Child::default(), bridge: Child::default() }
+        Self { parts: Some(target), deltas: Child::default(), target: Child::default(), uploader: Child::default() }
     }
 }
 
@@ -219,7 +219,7 @@ impl Block for RenderBegin {
         let Some(target) = self.parts.take() else { return };
         self.deltas = r.child("await deltas", AwaitDeltas::default());
         self.target = r.child("target", target);
-        self.bridge = r.child("gpu bridge", GpuBridge::default());
+        self.uploader = r.child("gpu uploader", GpuUploader::default());
         r.order(self.deltas, self.target);
     }
 }
@@ -316,7 +316,7 @@ pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
 }
 
 /// A render workstream's root: its blocks are reached from it by handle
-/// (`root.begin` → [`RenderBegin::bridge`], ...).
+/// (`root.begin` → [`RenderBegin::uploader`], ...).
 pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
 
 /// A render workstream's root, on `scene`, drawing into `target` with

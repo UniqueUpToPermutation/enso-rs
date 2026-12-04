@@ -5,7 +5,7 @@
 The renderer is **blocks** of the `render` workstream (render-blocks.md,
 step 3); there is no `Renderer` trait any more. Assets are
 `enso_asset::Resource`s, named by path; the scene names them in its
-components; `GpuBridge` turns what content mails into GPU backends.
+components; `GpuUploader` turns what content mails into GPU backends.
 
 ```rust
 // Assets: loaded by content (or made in code), mailed as Loaded<T> / Release<T>
@@ -42,7 +42,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 - **Parameters are by name**: `Param::<T>::new("name")`. Checked handles:
   `Param::checked(backend.material_params(), "name")` where a
   `ShaderBackend` is at hand (render side). Unknown names are ignored.
-- **Crate root**: the blocks (`Target`, `GpuBridge`, `Frame`, `SkyPass`,
+- **Crate root**: the blocks (`Target`, `GpuUploader`, `Frame`, `SkyPass`,
   `MeshPass`, `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`,
   `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
   `TARGET`, `SURFACE`, `FRAME`, `*_PASS`), the backends
@@ -62,7 +62,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/lib.rs` | Module list + `pub use` re-exports + crate docs |
 | `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform`; `bundle_encoder` |
 | `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
-| `src/bridge.rs` | `GpuBridge` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
+| `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta` |
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
 | `src/compose.rs` | `Compose` block (Parallel, last): one render pass, bundles in draw order, depth buffer (state), submit, present |
@@ -111,7 +111,7 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
   scene and the backends live in the workstream's ECS** (the scene a
   mirror of the sim's; the backends in its asset section, by key).
   - **Begin, `RenderBegin`:** `AwaitDeltas` → `Target` (ordered with
-    `r.order`) → `GpuBridge` (linked by the `CONTEXT` tag).
+    `r.order`) → `GpuUploader` (linked by the `CONTEXT` tag).
     - `AwaitDeltas` waits for a delta mailed to `FRAME_DELTA`, **with no
       timeout: the thread parks until one comes** (owner, 2026-12-01: no
       redrawing unchanged frames; a resize shows the last frame until the
@@ -124,7 +124,7 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
       the `WindowSurface` mail; offscreen: at construction) and outputs
       this frame's target; `None` (no window yet, minimised, surface
       lost) skips the frame.
-    - `GpuBridge` turns this step's `Loaded`/`Release` mail into its
+    - `GpuUploader` turns this step's `Loaded`/`Release` mail into its
       `BackendDelta`. Without a context, mail waits.
   - **Parallel, database load** (on the pool): applies both deltas
     (`BackendDelta`, `RenderDelta`) and refreshes every query and asset
@@ -157,11 +157,11 @@ loop, quit (Esc), and shader hot reload.
   `texture`, `material`, `mesh`, `skeleton`, `font` insert made-in-code
   assets as `gen:<name>`. Procedural sprite textures (`tree_pixels`,
   `soft_dot_pixels`, `ring_pixels`) are shared helpers. Every port's
-  callback mails `Loaded<T>` straight into `GpuBridge`'s inbox, reached
-  by handle (`engine.root::<RenderRoot>` → `begin` → `bridge` →
+  callback mails `Loaded<T>` straight into `GpuUploader`'s inbox, reached
+  by handle (`engine.root::<RenderRoot>` → `begin` → `uploader` →
   `engine.sender(inbox)`).
 - **Hot reload:** a saved shader is mailed again as a `Loaded<Shader>`
-  with the same key; the bridge rebuilds it and its materials.
+  with the same key; the uploader rebuilds it and its materials.
 - **Window:** `ExampleWindow` (a winit `Window` as a `NativeWindow`),
   `WindowSurface::open`, mailed to `SURFACE`; resizes are the `Target`'s.
   Time = wall clock, a stall counts as at most 0.25 s.
@@ -232,7 +232,7 @@ Instance` placeholders when the user source doesn't declare them, since
 the preludes bind both), reflects the parameter structs, makes the
 module, and builds one opaque pipeline to check it links. Pipelines are
 per material (`shader::pipeline`: blend and culling are the material's),
-cached by the bridge per (shader, blend, double-sided).
+cached by the uploader per (shader, blend, double-sided).
 
 | Kind | User writes |
 |---|---|
@@ -269,7 +269,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 ## Frame flow (one step of the render workstream)
 
 1. **Begin:** deltas joined (`AwaitDeltas`), target acquired (`Target`),
-   backends made (`GpuBridge`): textures uploaded (all mips; a failure →
+   backends made (`GpuUploader`): textures uploaded (all mips; a failure →
    the checker, `failed: true`), fonts (atlas `Rgba8Unorm` + info buffer
    + bind group, `FontLayout`), shaders built (an error keeps the
    previous backend), meshes, skeletons; materials (re)built once their
@@ -363,7 +363,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   uniform/storage layout rules, e.g. `vec3` aligns to 16), and the struct
   size, which becomes the uniform buffer size or the storage array stride.
 - `Param<T>` is an interned *name* + type marker, not an offset. Hot
-  reload re-reflects (a new `ShaderBackend`); the bridge rebuilds the
+  reload re-reflects (a new `ShaderBackend`); the uploader rebuilds the
   shader's materials (new buffers sized to the new struct); handles keep
   working; values for vanished fields or a changed kind are ignored
   silently.
@@ -402,7 +402,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   (`enso_content::font`, see [enso-content.md](enso-content.md)): a
   `.ttf`/`.otf` in a project's `content/` compiles to a KTX2 atlas, loaded
   as an `enso_asset::Font` (metrics, the front end) plus `FontData`
-  (pixels). The bridge checks it (`Font::check`) and uploads the pixels
+  (pixels). The uploader checks it (`Font::check`) and uploads the pixels
   as `Rgba8Unorm` (linear, not sRGB); `FontBackend` keeps the metrics
   for layout. Glyph metrics are in ems; `TextDraw::size` = world units per em.
   The `text` example builds its atlas at startup with
@@ -449,5 +449,5 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 4. Add the pass to `RenderParallel`, `Passes`, and `Compose` (an input
    requesting its tag, in draw order).
 5. New asset kinds: a backend in `backend.rs` (and `Backends`), inboxes
-   in `GpuBridge`.
+   in `GpuUploader`.
 6. Add an example (with golden test) that exercises it.

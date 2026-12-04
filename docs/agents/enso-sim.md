@@ -57,7 +57,7 @@ values) and every later one only the time.
   content failing. `tests/game.rs` (stepped by hand, `deltas = 1000` so
   nothing waits, `fixed_dt = 0.5`): fixed steps, the default scene made
   once its backend is there with its time starting then, a game block
-  moving a `Transform` and `WorldTransform` following a step behind.
+  moving a `Transform` and `WorldTransform` following in the same step.
 
 ## How deltas circulate
 
@@ -121,7 +121,9 @@ n − 1 steps ahead of the renderer.
 - **Game blocks go in Parallel, next to `SimWork`** (children of
   `SimParallel`): anything they give a `RenderSet` component (with
   stores) reaches the renderer by itself, and a `Transform` they write
-  shows (as `WorldTransform`, what the renderer draws by) a step later.
+  shows (as `WorldTransform`, what the renderer draws by) the same step:
+  `Propagate` is a late child of `SimParallel`, so it takes every game
+  block's transform writes and runs after them.
   Requesting `SIM_STEP` orders them after `SimWork`.
 - **Two times:** `SIM_CLOCK` counts from the sim's first step,
   `SIM_STEP` (and the scene's `RenderSceneGlobals::time`) from the step

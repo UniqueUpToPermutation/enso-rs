@@ -10,7 +10,7 @@
 //! + <user source>          (your vs_main / fs_main)
 //! ```
 //!
-//! Compilation errors are *returned*, not panicked on: GpuBridge logs them
+//! Compilation errors are *returned*, not panicked on: GpuUploader logs them
 //! and a shader replaced by a broken one keeps its previous backend.
 
 use std::sync::Arc;

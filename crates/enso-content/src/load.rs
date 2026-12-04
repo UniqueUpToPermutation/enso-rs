@@ -249,7 +249,7 @@ impl<T: Asset> Block for Inserts<T> {
 
 /// A kind's release block in the `content` workstream: each step, sends a
 /// [`Release<T>`] (tag [`Asset::RELEASE`]) for every resource of its kind
-/// whose last reference went, so backends (the renderer's `GpuBridge`)
+/// whose last reference went, so backends (the renderer's `GpuUploader`)
 /// drop theirs.
 #[derive(Ports)]
 pub struct Releases<T: Asset> {

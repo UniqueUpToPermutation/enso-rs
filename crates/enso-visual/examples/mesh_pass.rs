@@ -1,4 +1,4 @@
-//! The static mesh pass on its own (`MeshPass`), and the GPU bridge's
+//! The static mesh pass on its own (`MeshPass`), and the GPU uploader's
 //! materials:
 //!
 //! * a row of **opaque** textured cubes (`lit.wgsl`, a checkerboard made

@@ -1,6 +1,6 @@
 //! Backends: the GPU side of each asset, kept in the render world's asset
 //! section by [`AssetKey`](enso_asset::AssetKey) (render-blocks.md §2).
-//! [`GpuBridge`](crate::GpuBridge) makes them from `Loaded<T>` and drops
+//! [`GpuUploader`](crate::GpuUploader) makes them from `Loaded<T>` and drops
 //! them on `Release<T>`, through a [`BackendDelta`]; the passes read them
 //! through `In<Assets<…Backend>>` pins. Every handle in them is a cheap,
 //! shared clone (wgpu handles are reference-counted).
@@ -124,9 +124,9 @@ impl Component for MeshBackend {}
 impl Component for SkeletonBackend {}
 impl Component for MaterialBackend {}
 
-/// Every backend: what GpuBridge's delta carries.
+/// Every backend: what GpuUploader's delta carries.
 pub type Backends = (TextureBackend, FontBackend, ShaderBackend, MeshBackend, SkeletonBackend, MaterialBackend);
 
-/// Backends made and dropped this frame, by asset key: from GpuBridge to
+/// Backends made and dropped this frame, by asset key: from GpuUploader to
 /// database load (applied before the scene's delta's queries are refreshed).
 pub type BackendDelta = DatabaseDelta<Backends>;

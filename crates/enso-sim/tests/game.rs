@@ -106,9 +106,9 @@ fn game_blocks_run_in_the_sim_and_its_world_transforms_follow() {
     ws.step();
     assert_eq!(x(&ecs), (0.0, Some(0.0)));
     ws.step();
-    assert_eq!(x(&ecs), (0.5, Some(0.0)), "world transforms are a step behind");
+    assert_eq!(x(&ecs), (0.5, Some(0.5)), "world transforms are the step's, not a step behind");
     ws.step();
-    assert_eq!(x(&ecs), (1.0, Some(0.5)));
+    assert_eq!(x(&ecs), (1.0, Some(1.0)));
 }
 
 #[test]

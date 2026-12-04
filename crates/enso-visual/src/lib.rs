@@ -8,7 +8,7 @@
 //!   sim ECS ── RenderDelta ──┐             Loaded<T>, Release<T> ──┐
 //!   (database store: what    │                                     │
 //!    changed)                ▼                                     ▼
-//!   render  Begin:    AwaitDeltas ─▶ Target ─▶ GpuBridge (backends, by asset key)
+//!   render  Begin:    AwaitDeltas ─▶ Target ─▶ GpuUploader (backends, by asset key)
 //!           Parallel: database load (the scene and the backends, into the render ECS)
 //!                     Frame ─▶ SkyPass, MeshPass, SkinnedPass, SpritePass, TextPass
 //!                           ─▶ Compose (one render pass, present)
@@ -22,7 +22,7 @@
 //!   [`RenderSet`]). Applied in order to the render ECS, deltas mirror
 //!   the sim's scene there; the passes draw it from ECS queries as it then
 //!   is (no interpolation: the sim steps once per frame).
-//! * **Assets become backends** ([`GpuBridge`]): every `Loaded<T>` mailed
+//! * **Assets become backends** ([`GpuUploader`]): every `Loaded<T>` mailed
 //!   (textures, fonts, shaders, meshes, skeletons, materials) is uploaded
 //!   into a backend ([`TextureBackend`], ...), kept in the render ECS's
 //!   asset section by key; a `Release<T>` drops it. A failed texture is a
@@ -44,7 +44,7 @@
 //!   a `render` workstream that draws into the window module's window.
 
 mod backend;
-mod bridge;
+mod uploader;
 mod camera;
 mod compose;
 mod context;
@@ -64,11 +64,11 @@ mod target;
 pub mod text;
 
 // Re-exports: the crate's public API, flattened so users write
-// `enso_visual::GpuBridge` instead of `enso_visual::bridge::GpuBridge`.
+// `enso_visual::GpuUploader` instead of `enso_visual::uploader::GpuUploader`.
 pub use backend::{
     BackendDelta, Backends, FontBackend, MaterialBackend, MeshBackend, ShaderBackend, SkeletonBackend, TextureBackend,
 };
-pub use bridge::GpuBridge;
+pub use uploader::GpuUploader;
 pub use camera::Camera;
 pub use compose::Compose;
 pub use context::{DEPTH_FORMAT, MAX_TEXTURES, RenderContext};

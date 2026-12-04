@@ -8,7 +8,7 @@
 //!
 //! * A font ([`enso_asset::Font`]) is an atlas built ahead of time by
 //!   `enso-content` (its font importer, or `enso_content::font::build_atlas`);
-//!   [`GpuBridge`](crate::GpuBridge) uploads it when it loads.
+//!   [`GpuUploader`](crate::GpuUploader) uploads it when it loads.
 //! * Text shaders are written against [`PRELUDE`]; materials and named
 //!   parameters work as for meshes.
 //! * An object's text is a [`TextDraw`] (how it looks,

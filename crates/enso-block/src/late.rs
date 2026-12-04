@@ -9,6 +9,11 @@
 //! unlinked query pin type in the Parallel phase, database store an input per
 //! unlinked store pin type. Nothing here knows about the ECS.
 //!
+//! Late blocks register in the order they were added. Each is handed what
+//! the late blocks before it left unlinked as well (their own ports
+//! included), never its own: `Propagate` takes the step's transform
+//! writes first and passes them on, for database store, with its own.
+//!
 //! A late block can't name the types it meets (`Query<(Position,
 //! Velocity)>` is the user's), so marks carry what it needs, type-erased:
 //! a [`PortType`] to declare a port of that type, and whatever else the

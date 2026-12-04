@@ -101,7 +101,7 @@ scene = "scenes/tree.scene.toml"
   a scene's assets load with it, and its data holds them.
 - Content's `Load<SceneImporter>` mails `Loaded<Scene>` (tag
   `Scene::LOADED`); the sim workstream has a `SceneBridge` block (its
-  `GpuBridge`) that stores each scene's delta as a `SceneBackend` in the
+  `GpuUploader`) that stores each scene's delta as a `SceneBackend` in the
   sim ECS's asset section, and drops it on `Release<Scene>`.
 
 ## 3. Instances (S4, S5, Proposal)
@@ -133,11 +133,14 @@ scene = "scenes/tree.scene.toml"
   (`RenderSet` sends it instead of `Transform`). Entities without a
   parent: world = local.
 - **`Propagate` is a block** (owner, 2026-12-03), in the sim's Parallel
-  phase, so it runs before database store like every block writing the
-  world. It reads the world as it was at the start of the step, so a
-  `Transform` the game writes shows in `WorldTransform` (and so on
-  screen) one step later. It writes only values that changed, so the
-  delta stays small.
+  phase, before database store. **No lag** (owner, 2026-12-03): it's
+  built late, takes every block's unlinked `Store<Transform>` (so it
+  runs after every block that moves things), lays those writes over the
+  start-of-step transforms, and hands them on to database store with
+  the world transforms it made. A `Transform` the game writes is on
+  screen that step. Not seen until the next: a `Parent` written this
+  step; blocks reading `WorldTransform` see the last step's. It writes
+  only values that changed, so the delta stays small.
 - The world refuses a `Parent` that would make a cycle or that doesn't
   exist. `Component::map_entities` remaps entities held in values
   (`Parent`) where they move to new ids: stores (placeholders) and scene
@@ -256,8 +259,6 @@ ports); the blocks become children of `SimParallel`, linked by tag
 
 - MIDI in the engine (the `notes` example played from MIDI inputs
   before it became a project): a module mailing note events to the sim?
-- Moving things trail the camera by a step (`Propagate` reads the
-  start-of-step world). New ones are placed at once (`World::place_new`).
 
 - An instance of a scene that hasn't loaded yet: wait (staged until it
   loads), the agent's default.

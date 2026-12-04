@@ -54,7 +54,11 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - `hierarchy.rs`: `Name(String)` (serde transparent), `Parent` (private
   field: `new`, `get`; overrides `map_entities`), `Children` (`pub(crate)`
   Vec, read-only outside: `iter`, `as_slice`), `WorldTransform(Mat4)`,
-  `Propagate`, a Parallel block (queries: roots `(Transform,
+  `Propagate`, a **late** Parallel block (`r.late_child(.., LateScope::Parallel)`, added
+  before database store; its `register_late` drains every unlinked
+  `Out<Store<Transform>>` into an input `writes`, lays them over the
+  start-of-step transforms (placeholders skipped) and passes them on as
+  its output `moved`; queries: roots `(Transform,
   Without<Parent>)`, `Groups` (children, no parent, no transform),
   `(Transform,)`, `(Children,)` and `(WorldTransform,)` for lookups via
   `view().get`; output `Store<WorldTransform>`): roots walked with a
@@ -217,8 +221,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
 - **Draining** means a store output can't also be read by another block
   (`SharedTake` at build): give the other reader its own query instead.
 - `Store<T>` needs no `Clone` (merging only ever moves).
-- **`WorldTransform` is a step behind `Transform`** (`Propagate` reads
-  the start-of-step world, owner's choice), **but for new things:** an
+- **`WorldTransform` is the step's** (owner, 2026-12-03): `Propagate`
+  makes it from this step's transform writes over the start-of-step
+  world. Still a step behind: a `Parent` written this step (the
+  hierarchy is the start of the step's), and blocks reading
+  `WorldTransform` (they see the last step's). Added with `r.child`
+  instead of `late_child`, `Propagate` is a step behind. **New things:** an
   entity given a `Transform` while it has no `WorldTransform` is marked
   (`Unplaced`, crate-private, set in `World::insert`) and placed by
   `World::place_new` in database store, after `expand_prefabs`: its

@@ -1,6 +1,6 @@
 //! The asset section: components by `AssetKey`, change tracking, deltas
 //! without an entity map, and the `Assets`/`AssetStore` pins in a
-//! workstream (a Begin block feeding database load, as the renderer's GpuBridge
+//! workstream (a Begin block feeding database load, as the renderer's GpuUploader
 //! will).
 
 use enso_asset::AssetKey;
@@ -104,7 +104,7 @@ fn asset_changes_by_hand_apply_in_order() {
 // ---- in a workstream ----------------------------------------------------------------
 
 /// Begin: turns the asset changes it's given into a delta for database load
-/// (as the renderer's GpuBridge turns `Loaded`/`Release` mail into one).
+/// (as the renderer's GpuUploader turns `Loaded`/`Release` mail into one).
 #[derive(Ports, Default)]
 struct Bridge {
     #[input(take)]

@@ -53,13 +53,13 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   content: the shader importer is built in, and the made-in-code kinds get
   an `Inserts<T>` loader and a `Releases<T>` block.
 - **Step 3 (2026-12-03): enso-visual as blocks** (§1, §2): `Target`,
-  `GpuBridge` and the backends, `Frame`, `SkyPass`, `MeshPass`,
+  `GpuUploader` and the backends, `Frame`, `SkyPass`, `MeshPass`,
   `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`; `RenderBegin` and
   `RenderParallel` (with `Passes`, to leave passes out); the render
   workstream rebuilt on them. `Renderer`, `WgpuRenderer`, the IDs,
   `create_*`, `SceneQueries` and the old descriptors are gone; draw
   components hold `Resource`s. The six examples run on a hand-stepped
-  render workstream, their assets mailed to the bridge as content would
+  render workstream, their assets mailed to the uploader as content would
   (`ContentPort::direct` for shaders, `made_in_code` for the rest): **all
   six golden images pass unchanged.** Differences from the proposal
   below: the GPU comes from `Target` (its `CONTEXT` output, made when the
@@ -91,7 +91,7 @@ render  (phased, with an ECS)
 ├─ begin     RenderBegin
 │   ├─ await deltas  AwaitDeltas    (as now)                          ──▶ Out<RenderDelta>
 │   ├─ target        Target         window surface or texture          ──▶ CONTEXT, TARGET  (as built)
-│   └─ gpu bridge    GpuBridge      Loaded<T>, Release<T> per kind     ──▶ Out<DatabaseDelta<Backends>>
+│   └─ gpu uploader    GpuUploader      Loaded<T>, Release<T> per kind     ──▶ Out<DatabaseDelta<Backends>>
 ├─ parallel  EcsParallel<RenderParallel>
 │   ├─ database load      applies both deltas, refreshes queries
 │   ├─ frame         Frame          globals, camera, target size      ──▶ Out<FrameInfo>
@@ -117,11 +117,11 @@ render  (phased, with an ECS)
   texture (headless, for golden images: enso-visual's examples and the
   engine examples alike).
 - **The GPU** (device, queue) comes by mail (`OpenGpu`, tag `GPU`) to
-  whoever needs it: `GpuBridge`, the passes, `Compose`.
+  whoever needs it: `GpuUploader`, the passes, `Compose`.
 
 ## 2. Backends (Proposal)
 
-`GpuBridge` turns `Loaded<T>` into a backend at the asset's key (the render
+`GpuUploader` turns `Loaded<T>` into a backend at the asset's key (the render
 world's asset section, assets.md §6) and `Release<T>` into its removal:
 
 | Asset | Backend | Notes |
@@ -134,7 +134,7 @@ world's asset section, assets.md §6) and `Release<T>` into its removal:
 
 - **Dependencies:** a material's front end holds `Resource<Shader>` and
   `Resource<Texture>`s, so its textures stay alive while it does. When a
-  dependency's backend appears or changes, `GpuBridge` (re)builds the
+  dependency's backend appears or changes, `GpuUploader` (re)builds the
   materials using it.
 - **Draw components hold `Resource`s:** `MeshDraw { mesh: Resource<Mesh>,
   material: Resource<Material>, color }`, `TextDraw { font, material, .. }`,
@@ -196,7 +196,7 @@ In enso-asset, beside `Texture` and `Font`:
 
 - **enso-visual:** one example per pass block: `sky`, `static_mesh`,
   `skinned_mesh`, `sprites`, `text`. Each builds a small workstream
-  (`GpuBridge`, `Frame`, its pass, `Compose`), loads its assets
+  (`GpuUploader`, `Frame`, its pass, `Compose`), loads its assets
   directly, and is golden-tested headless. **New golden images**, to be
   reviewed by the owner.
 - **enso-examples:** today's six scenes (`notes`, `sky`, `sprites`,
@@ -220,7 +220,7 @@ In enso-asset, beside `Texture` and `Font`:
    enso-content's blocks use them. Tests unchanged.
 2. **New asset kinds** (V7): `Shader` (+ importer), `Mesh`, `Skeleton`,
    `Material`; `ContentPort::direct`.
-3. **enso-visual as blocks** (V1, V4): backends and `GpuBridge`, `Frame`,
+3. **enso-visual as blocks** (V1, V4): backends and `GpuUploader`, `Frame`,
    the five passes, `Compose` (window and headless targets), the render
    workstream rebuilt on them; `Renderer`, IDs and `create_*` removed.
 4. **enso-visual's examples** (V2): one per pass, new golden images.

@@ -54,11 +54,11 @@ cargo xtask golden                             # review failures (examples/golde
 - **Camera and sky** are scene entities' components (`[entity.Camera]`,
   `[entity.Sky]`): game blocks write `Camera` (keeping the file's
   `target`), never `RenderSceneGlobals` (the sim writes it every step).
-- **Moving things trail by a step** in the images, compared with the old
-  enso-visual examples: `Propagate` makes `WorldTransform` from the
-  previous step's `Transform`, while the camera, material values, poses
-  and sprite fields are the step's. New entities are placed at once
-  (`World::place_new`).
+- **The images match the old enso-visual examples** (2026-12-03,
+  within the tolerance), but `sprites`, 0.1% off: a few overlapping
+  translucent dots drawn in another order. Moving things are where the
+  step puts them (`Propagate` is late: no lag); new entities are placed
+  at once (`World::place_new`).
 - **The scene's time starts when the scene is made** (`SIM_STEP`), after
   content has loaded it and everything it names: write motion against
   `SIM_STEP`, not wall time.

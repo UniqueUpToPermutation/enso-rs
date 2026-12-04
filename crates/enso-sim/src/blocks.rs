@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream};
+use enso_block::{
+    Block, Child, In, Inbox, Io, LateScope, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream,
+};
 use enso_ecs::{Assets, Ecs, EcsParallel, Instantiate, Propagate, Query, Scene, SceneBackend, SceneBridge, Store};
 use enso_visual::{
     MaterialValues, RenderDelta, RenderSceneGlobals,
@@ -76,7 +78,8 @@ pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 /// - [`DefaultScene`]: instantiates the default scene once it's here, and
 ///   starts the scene's time;
 /// - [`Propagate`]: the entities' [`WorldTransform`](enso_ecs::WorldTransform)s
-///   (what the renderer draws by), a step behind the `Transform`s;
+///   (what the renderer draws by), from this step's `Transform`s: a late
+///   child, so it runs after every block that writes them;
 /// - the game's blocks ([`with_game`](Self::with_game)), labelled as
 ///   added. They link to the rest, and to each other, by tag; queries and
 ///   stores left unlinked reach the world.
@@ -133,7 +136,8 @@ impl Block for SimParallel {
         self.work = r.child("work", SimWork::default());
         self.scenes = r.child("scenes", SceneBridge::default());
         self.start = r.child("start", DefaultScene::new(self.scene.take()));
-        self.propagate = r.child("propagate", Propagate::default());
+        // Late: it takes every block's transform writes (see `Propagate`).
+        self.propagate = r.late_child("propagate", Propagate::default(), LateScope::Parallel);
         for game in self.game.drain(..) {
             r.child_boxed(game.label, game.block, game.type_name);
         }

@@ -731,7 +731,7 @@ flag.)
 
 **2026-12-03: the renderer is blocks** (owner: render-blocks.md V1, V4;
 "Go." for step 3).
-- `Target` → `GpuBridge` in Begin (after `AwaitDeltas`); `Frame`, a pass
+- `Target` → `GpuUploader` in Begin (after `AwaitDeltas`); `Frame`, a pass
   per kind and `Compose` in Parallel, linked by tags; backends in the
   render ECS's asset section, by `AssetKey`. Each pass records a render
   bundle; `Compose` plays them back in one render pass.
@@ -742,12 +742,12 @@ flag.)
   "Subrenderers are private" rules are replaced by "The renderer is
   blocks".
 - **Blend is the material's** (a pipeline per shader, blend and
-  culling, cached by the bridge), not the shader's.
+  culling, cached by the uploader), not the shader's.
 - **Parameter handles are unchecked by default** (`Param::new`):
   checking needs the shader's backend, which lives on the render side
   (`Param::checked`). Unknown names were already ignored at runtime.
 - **Unresolved tags:** a render workstream without content leaves the
-  bridge's inboxes unresolved, and one without some passes leaves
+  uploader's inboxes unresolved, and one without some passes leaves
   `Compose`'s requests unresolved: warnings, by design.
 - The examples' golden images pass unchanged: the blocks draw what the
   trait drew.
@@ -778,7 +778,7 @@ path, not entity; a front-end struct per kind (a texture's format, size,
 depth, mips) in a reference-counted `Resource<T>` from a global registry
 that any block can load from, given a port to content's loader; a loaded
 flag; failed loads announced, never retried; content mails a release when
-the last reference goes; the renderer's `GpuBridge` keeps backends in its
+the last reference goes; the renderer's `GpuUploader` keeps backends in its
 ECS. design/assets.md A1–A14, replacing render-delta.md R5.)
 Agent's choices (step 1, the crate):
 - **A crate of its own, `enso-asset`**, so content and the renderer
@@ -957,3 +957,23 @@ sparks). Not ported: `notes`' MIDI input (wants an engine module), and
 shader hot reload in the window. enso-visual's scene examples, its
 `note_key` shader and its enso-io dev-dependency are gone.
 
+
+**2026-12-03: `Propagate` has no lag (owner).** It made `WorldTransform`
+from the start-of-step world, so everything a game moved drew a step
+late (the camera, material values and poses did not). Now it's a late
+block in Parallel, registered before database store: it drains every
+unlinked `Out<Store<Transform>>`, lays the writes over the start-of-step
+transforms, and passes them on (`moved`) with the world transforms
+(`write`); database store applies both. For it, a late block is now
+handed what the late blocks before it left unlinked (their ports
+included), never its own. Still a step behind: a `Parent` written this
+step, and `WorldTransform` as blocks read it. enso-examples' goldens now
+match enso-visual's old images within tolerance (`sprites` 0.1% off:
+draw order of overlapping translucent dots); new images, for the owner.
+
+**2026-12-03: `GpuBridge` is `GpuUploader` (owner).** Block, label
+(`gpu uploader`), `RenderBegin::uploader`, `src/uploader.rs`.
+
+**2026-12-03: `Assets<T>` links to `T` (owner).** In the Properties
+view, clicking `Assets<SceneBackend>` (or `AssetStore<T>`) opens the
+parameter's source, not the wrapper's (`source_type`, `WRAPPERS`).

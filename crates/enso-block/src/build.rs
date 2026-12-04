@@ -314,7 +314,11 @@ impl Build {
             return Ok(());
         }
         let late_blocks: Vec<u32> = late.iter().map(|&(b, _)| b).collect();
-        for &(index, scope) in &late {
+        for (at, &(index, scope)) in late.iter().enumerate() {
+            // Itself, and late blocks still to come, are not handed over;
+            // those that came before are (what they left unlinked, e.g.
+            // `Propagate`'s queries, for database load).
+            let not_yet = &late_blocks[at..];
             let scope_root = match (scope, self.phases) {
                 (LateScope::Parallel, Some([_, parallel, _])) => parallel,
                 (LateScope::Parallel, None) => {
@@ -338,7 +342,7 @@ impl Build {
                 .order
                 .iter()
                 .copied()
-                .filter(|b| scope.contains(b) && !late_blocks.contains(b))
+                .filter(|b| scope.contains(b) && !not_yet.contains(b))
                 .flat_map(|b| self.block(b).ports.clone())
                 .filter(|&p| !self.is_linked(p))
                 .filter_map(|p| {

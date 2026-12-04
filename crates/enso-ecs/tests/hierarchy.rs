@@ -2,7 +2,7 @@
 //! component registry (docs/design/scenes.md S6, S10, S11).
 
 use enso_asset::Transform;
-use enso_block::{Block, Child, In, Io, Nothing, Out, Ports, Registrar, Workstream};
+use enso_block::{Block, Child, In, Io, LateScope, Nothing, Out, Ports, Registrar, Workstream};
 use enso_ecs::{
     Children, Component, ComponentError, ComponentRegistry, DatabaseDelta, DynamicDelta, Ecs, Entity, Name, Parent,
     Propagate, Query, Spawn, Store, Without, World, WorldTransform,
@@ -161,7 +161,7 @@ impl<W: Block> Block for WithPropagate<W> {
     fn register(&mut self, r: &mut Registrar) {
         let Some(work) = self.work.take() else { return };
         self.main = r.child("main", work);
-        self.propagate = r.child("propagate", Propagate::default());
+        self.propagate = r.late_child("propagate", Propagate::default(), LateScope::Parallel);
     }
 }
 
@@ -250,7 +250,7 @@ impl Block for Slide {
 }
 
 #[test]
-fn propagate_follows_the_game_a_step_later() {
+fn propagate_follows_the_game_in_the_same_step() {
     let ecs = Ecs::new();
     let (root, child) = {
         let mut world = ecs.world_mut();
@@ -265,8 +265,8 @@ fn propagate_follows_the_game_a_step_later() {
     ws.step();
     let world = ecs.world();
     assert_eq!(world.get::<Transform>(root).unwrap().translation.x, 2.0);
-    assert_eq!(world_x(&world, root), Some(1.0), "propagated from the start of the step");
-    assert_eq!(world_x(&world, child), Some(11.0));
+    assert_eq!(world_x(&world, root), Some(2.0), "from this step's transform, not the last");
+    assert_eq!(world_x(&world, child), Some(12.0), "and its children with it");
 }
 
 /// Spawns one entity, under `parent`, at x = 3 (once).

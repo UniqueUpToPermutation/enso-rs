@@ -9,7 +9,7 @@
 //!   ([`run`]): the example keeps its scene in a sim ECS world, as a sim
 //!   workstream would; each frame, what changed in it ([`RenderDelta`]) is
 //!   mailed to the render workstream, which draws it; **Esc** quits;
-//! * its assets made and mailed to the renderer's `GpuBridge`, as content
+//! * its assets made and mailed to the renderer's `GpuUploader`, as content
 //!   would ([`Setup::shader`], [`Setup::texture`], ...), and released
 //!   when dropped;
 //! * shader hot reload: a saved shader is mailed again;
@@ -175,7 +175,7 @@ impl Setup<'_> {
 
 /// What content would do in an engine: assets loaded (shaders, from
 /// `examples/shaders/`) or made in code, their `Loaded` mailed to the
-/// bridge at once, and their `Release` once dropped.
+/// uploader at once, and their `Release` once dropped.
 struct Assets {
     registry: Registry,
     shaders: ContentPort<Shader>,
@@ -208,31 +208,31 @@ fn mailing<T: Asset>(mail: MailSender<Loaded<T>>) -> impl Fn(Loaded<T>) + Send +
 }
 
 impl Assets {
-    /// Mailing to the bridge of the render workstream in `engine`.
+    /// Mailing to the uploader of the render workstream in `engine`.
     fn new(engine: &Engine, render: enso_block::WorkstreamId) -> Self {
         let root = engine.root::<RenderRoot>(render).unwrap();
         let begin = engine.get(root.begin).unwrap();
-        let bridge = engine.get(begin.bridge).unwrap();
-        let shader_mail = engine.sender(bridge.shaders).unwrap();
-        let texture_mail = engine.sender(bridge.textures).unwrap();
+        let uploader = engine.get(begin.uploader).unwrap();
+        let shader_mail = engine.sender(uploader.shaders).unwrap();
+        let texture_mail = engine.sender(uploader.textures).unwrap();
         let textures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/textures");
         Self {
             registry: Registry::new(),
             shaders: ContentPort::direct::<ShaderImporter>(&shaders_dir(), mailing(shader_mail.clone())),
             textures: ContentPort::made_in_code(mailing(texture_mail.clone())),
             texture_files: ContentPort::direct::<TextureImporter>(&textures_dir, mailing(texture_mail)),
-            fonts: ContentPort::made_in_code(mailing(engine.sender(bridge.fonts).unwrap())),
-            meshes: ContentPort::made_in_code(mailing(engine.sender(bridge.meshes).unwrap())),
-            skeletons: ContentPort::made_in_code(mailing(engine.sender(bridge.skeletons).unwrap())),
-            materials: ContentPort::made_in_code(mailing(engine.sender(bridge.materials).unwrap())),
+            fonts: ContentPort::made_in_code(mailing(engine.sender(uploader.fonts).unwrap())),
+            meshes: ContentPort::made_in_code(mailing(engine.sender(uploader.meshes).unwrap())),
+            skeletons: ContentPort::made_in_code(mailing(engine.sender(uploader.skeletons).unwrap())),
+            materials: ContentPort::made_in_code(mailing(engine.sender(uploader.materials).unwrap())),
             shader_mail,
             releases: Releases {
-                textures: engine.sender(bridge.texture_releases).unwrap(),
-                fonts: engine.sender(bridge.font_releases).unwrap(),
-                shaders: engine.sender(bridge.shader_releases).unwrap(),
-                meshes: engine.sender(bridge.mesh_releases).unwrap(),
-                skeletons: engine.sender(bridge.skeleton_releases).unwrap(),
-                materials: engine.sender(bridge.material_releases).unwrap(),
+                textures: engine.sender(uploader.texture_releases).unwrap(),
+                fonts: engine.sender(uploader.font_releases).unwrap(),
+                shaders: engine.sender(uploader.shader_releases).unwrap(),
+                meshes: engine.sender(uploader.mesh_releases).unwrap(),
+                skeletons: engine.sender(uploader.skeleton_releases).unwrap(),
+                materials: engine.sender(uploader.material_releases).unwrap(),
             },
             watched: Vec::new(),
             last_check: None,
@@ -256,7 +256,7 @@ impl Assets {
     }
 
     /// Check (at most 4 times a second) for edited shader files, and mail
-    /// each again: the bridge rebuilds it, and the materials using it.
+    /// each again: the uploader rebuilds it, and the materials using it.
     fn reload_changed(&mut self) {
         if self.last_check.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
             return;
