@@ -591,15 +591,30 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     edge, each label as far from its pin as in the workstream viewer and
     the type icon inward of it. Icons: `symbol-method` built-in op,
     `symbol-namespace` function call or `for_each`, `symbol-constant`,
-    `symbol-parameter`, `sign-in` stage input, `sign-out` the outputs.
+    `symbol-parameter`, `sign-out` the outputs.
+  - **Small nodes** (owner, 2026-12-04): a **primitive op** (arithmetic
+    as `+ − × ÷`, comparisons as `< ≤ = …`, one- or two-input math by
+    name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
+    `compact_title`) is drawn small: its symbol, the name under it if
+    the file named it, no icon, no pin labels or type icons (the
+    tooltips say them). `clamp`, `mix`, `smoothstep`, `select`,
+    `sample`, the `vec` constructors and the light ops keep their labels.
+    A **constant** is one line: its colour (a `vec3`/`vec4`, the numbers
+    taken as linear and clamped) or value, and its type's icon. A
+    **stage input** is one line: its name and its type's icon.
+  - **Inline nodes have no name** (owner: "we don't name intermediate
+    values like this"): a node written inline (`slope.a.x`) shows only
+    its op (and stage); its id is in the tooltip, for errors naming it.
+  - **A swizzle or field is a small node** (owner: "`a.rgb` … done with
+    an rgb block"): `texel.rgb`, `uv.x`, `item.intensity` go source →
+    `rgb` / `x` / `intensity` → reader, one such node per source and
+    path, however many read it.
   - **Every source is a node**, so every input is a wire: a constant gets
-    a node of its own per use (`constant` over its value; a `vec3`/`vec4`
-    shows its colour, the numbers taken as linear and clamped), a
-    parameter one node however many read it (its default: a swatch and
-    value, or **the texture itself**, a 72 px thumbnail), a stage input
-    (`uv`, `time`), a body's `item`/`acc`, a node around a body: one
-    node each. A swizzle is written dimmed after the input it feeds; an
-    input left to a function's default has no wire and says its default.
+    a node of its own per use, a parameter one node however many read it
+    (its default: a swatch and value, or **the texture itself**, a 72 px
+    thumbnail), a stage input (`uv`, `time`), a body's `item`/`acc`, a
+    node around a body: one node each. An input left to a function's
+    default has no wire and says its default.
   - **A node has every output it has** (a function's each, named).
   - **A body's reads are wires** (owner: `ridged`'s `normal` "doesn't
     seem to go anywhere"; its readers were inside the lights'

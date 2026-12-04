@@ -1138,3 +1138,17 @@ M18 stays as it was (a default left out is a slot; `Node::left_to_default`
 marks it, `Slot::default_of` says which call input it is); the inspector's
 Shader tab comments the WGSL with this material's names, while the shared
 shader file stays numbered (M8: it is every sharing material's).
+
+**2026-12-04: small nodes in the material graph (owner: don't name
+intermediate values; `a.rgb` as a very small `rgb` block; primitive ops
+such as `mul`, `exp` smaller, without type or input annotations; constants
+just their colour and icon; stage inputs just their name and an icon).**
+Agent's choices: which ops count as primitive (arithmetic, comparisons,
+and math of one or two inputs that reads without labels; `clamp`, `mix`,
+`smoothstep`, `select`, `sample`, `vec*` and the light ops keep labels,
+since their inputs' order isn't obvious); arithmetic and comparisons drawn
+as symbols (`×`, `≤`), the rest by name; a primitive op the file named
+keeps the name under its symbol; one swizzle node per source and path,
+shared by its readers; light fields (`item.intensity`) the same as
+swizzles; one-line nodes draw on their output's row, with an empty
+header.

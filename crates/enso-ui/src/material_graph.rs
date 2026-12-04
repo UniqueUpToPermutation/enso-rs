@@ -143,6 +143,8 @@ enum Kind {
     Input,
     /// An expanded function's input left to its default.
     Default,
+    /// Part of a value: a swizzle (`rgb`) or a light's field (`intensity`).
+    Swizzle,
     /// The graph's outputs.
     Outputs,
 }
@@ -168,6 +170,9 @@ pub struct ViewNode {
     position: Option<Pos2>,
     /// The graph it's in: 0 the one given, others expanded functions'.
     scope: usize,
+    /// Drawn small: no icon, no pin labels or type icons (a primitive op,
+    /// a constant, a swizzle).
+    compact: bool,
 }
 
 /// A wire: (node, output) → (node, input), by index.
@@ -257,6 +262,31 @@ fn is_function(op: &str) -> bool {
 /// `lambert`).
 fn short_op(op: &str) -> String {
     op.rsplit(['/', ':']).next().unwrap_or(op).to_owned()
+}
+
+/// A built-in op drawn small, by its symbol or name with no labels:
+/// arithmetic, comparisons, and math of one or two inputs that reads
+/// plainly without them. The rest (`clamp`, `mix`, `sample`, `vec3`, ...)
+/// keep their input names.
+fn compact_title(op: &str) -> Option<String> {
+    let symbol = match op {
+        "add" => "+",
+        "sub" => "−",
+        "mul" => "×",
+        "div" => "÷",
+        "neg" => "−x",
+        "lt" => "<",
+        "le" => "≤",
+        "gt" => ">",
+        "ge" => "≥",
+        "eq" => "=",
+        "ne" => "≠",
+        "and" | "or" | "not" | "min" | "max" | "pow" | "abs" | "sign" | "floor" | "ceil" | "round" | "fract"
+        | "sqrt" | "exp" | "exp2" | "log" | "log2" | "sin" | "cos" | "tan" | "saturate" | "normalize" | "dot"
+        | "distance" | "length" | "cross" => op,
+        _ => return None,
+    };
+    Some(symbol.to_owned())
 }
 
 /// Where a node runs, as its subtitle says it.
@@ -377,16 +407,8 @@ impl<'a> Builder<'a, '_> {
         ports
             .iter()
             .map(|p| {
-                let note = match &p.from {
-                    None => p.source.clone(),
-                    Some(
-                        PortSource::Node { path, .. }
-                        | PortSource::Parameter { path, .. }
-                        | PortSource::Stage { path, .. }
-                        | PortSource::Outer { path, .. },
-                    ) => path_note(path),
-                    Some(PortSource::Constant { .. }) => String::new(),
-                };
+                // A default, for an input left out (a swizzle is a node).
+                let note = if p.from.is_none() { p.source.clone() } else { String::new() };
                 let ty = if p.ty.is_empty() { "?" } else { &p.ty };
                 PinView {
                     name: p.name.clone(),
@@ -446,21 +468,43 @@ impl<'a> Builder<'a, '_> {
                 continue;
             }
             let errors = if root { self.errors_of(&node.id) } else { Vec::new() };
-            let subtitle = match stage_name(&node.stages) {
-                Some(stage) => format!("{} · {stage}", node.id),
-                None => node.id.clone(),
+            // Written inline (`slope.a.x`): no name of its own, so none is
+            // shown (the tooltip says where it is, for errors naming it).
+            let inline = node.id.contains('.');
+            let compact = if function || node.body.is_some() { None } else { compact_title(&node.op) };
+            let name = (!inline).then_some(node.id.as_str());
+            let stage = stage_name(&node.stages);
+            let subtitle = match (compact.is_some(), name, stage) {
+                (true, name, _) => name.unwrap_or_default().to_owned(),
+                (false, Some(name), Some(stage)) => format!("{name} · {stage}"),
+                (false, Some(name), None) => name.to_owned(),
+                (false, None, stage) => stage.unwrap_or_default().to_owned(),
             };
-            let tip = match (function, node.doc.is_empty()) {
+            let mut tip = match (function, node.doc.is_empty()) {
                 (true, _) => format!("function {}", node.op),
-                (false, false) => node.doc.clone(),
+                (false, false) => format!("{}: {}", node.op, node.doc),
                 (false, true) => node.op.clone(),
             };
+            if compact.is_some() {
+                for input in &node.inputs {
+                    tip.push_str(&format!("\n{} ← {}", input.name, input.source));
+                }
+            }
+            if let Some(stage) = stage
+                && compact.is_some()
+            {
+                tip.push_str(&format!("\nruns {stage}"));
+            }
+            if inline {
+                tip.push_str(&format!("\n(written inline: {})", node.id));
+            }
             let node = ViewNode {
                 key,
                 icon: if function || node.body.is_some() { icons::SYMBOL_NAMESPACE } else { icons::SYMBOL_METHOD },
-                title: short_op(&node.op),
+                title: compact.clone().unwrap_or_else(|| short_op(&node.op)),
                 subtitle,
                 tip,
+                compact: compact.is_some(),
                 kind: Kind::Op {
                     id: node.id.clone(),
                     expandable: inner.is_some(),
@@ -499,6 +543,7 @@ impl<'a> Builder<'a, '_> {
                 marked: self.cx.marked == Some("output"),
                 position: None,
                 scope: 0,
+                compact: false,
             };
             self.push(node);
         }
@@ -526,8 +571,53 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The node and output that `from` (read by input `port` of node
-    /// `consumer`, in scope `s`) is wired from, made if it's a source.
+    /// `consumer`, in scope `s`) is wired from, made if it's a source; a
+    /// path after it (`.rgb`, `.intensity`) is a swizzle node in between,
+    /// one per source and path.
     fn resolve(&mut self, s: usize, from: &PortSource, port: &InspectedPort, consumer: &str) -> Option<(usize, usize)> {
+        let base = self.resolve_base(s, from, port, consumer)?;
+        let path = match from {
+            PortSource::Node { path, .. }
+            | PortSource::Parameter { path, .. }
+            | PortSource::Stage { path, .. }
+            | PortSource::Outer { path, .. } => path,
+            PortSource::Constant { .. } => return Some(base),
+        };
+        if path.is_empty() {
+            return Some(base);
+        }
+        let (source, output) = (&self.out.nodes[base.0], base.1);
+        let part = path.join(".");
+        let key = format!("swizzle:{}#{output}.{part}", source.key);
+        let (scope, in_ty) = (source.scope, source.outputs[output].ty.clone());
+        let at = self.source(key, |key| ViewNode {
+            key,
+            icon: icons::SYMBOL_METHOD,
+            title: part.clone(),
+            subtitle: String::new(),
+            tip: format!("{}: part of a value ({})", path_note(path), port.source),
+            kind: Kind::Swizzle,
+            inputs: vec![PinView { ty: in_ty, ..PinView::default() }],
+            outputs: source_pin(&port.ty, format!("{part}: {}", port.ty)),
+            errors: Vec::new(),
+            marked: false,
+            position: None,
+            scope,
+            compact: true,
+        });
+        if !self.out.wires.contains(&(base, (at, 0))) {
+            self.out.wires.push((base, (at, 0)));
+        }
+        Some((at, 0))
+    }
+
+    fn resolve_base(
+        &mut self,
+        s: usize,
+        from: &PortSource,
+        port: &InspectedPort,
+        consumer: &str,
+    ) -> Option<(usize, usize)> {
         let base_ty = |path: &[String]| if path.is_empty() { port.ty.clone() } else { String::new() };
         match from {
             PortSource::Node { node, output, .. } => {
@@ -546,9 +636,9 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("const:{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     icon: icons::SYMBOL_CONSTANT,
-                    title: "constant".to_owned(),
-                    subtitle: value_text(value),
-                    tip: format!("{}: {}", value_text(value), value.ty),
+                    title: value_text(value),
+                    subtitle: String::new(),
+                    tip: format!("constant {}: {}", value_text(value), value.ty),
                     kind: Kind::Constant { value: value.clone() },
                     inputs: Vec::new(),
                     outputs: source_pin(&value.ty, format!("{}: {}", value_text(value), value.ty)),
@@ -556,6 +646,7 @@ impl<'a> Builder<'a, '_> {
                     marked: false,
                     position: None,
                     scope: s,
+                    compact: true,
                 });
                 Some((at, 0))
             }
@@ -581,6 +672,7 @@ impl<'a> Builder<'a, '_> {
                                 marked: false,
                                 position: None,
                                 scope: outer,
+                                compact: false,
                             });
                             Some((at, 0))
                         }
@@ -608,6 +700,7 @@ impl<'a> Builder<'a, '_> {
                     marked: false,
                     position: None,
                     scope: 0,
+                    compact: false,
                 });
                 Some((at, 0))
             }
@@ -629,8 +722,8 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("input:{name}"), |key| ViewNode {
                     key,
                     icon: icons::SIGN_IN,
-                    title: what.to_owned(),
-                    subtitle: name.clone(),
+                    title: name.clone(),
+                    subtitle: String::new(),
                     tip: format!("{name}: {what}"),
                     kind: Kind::Input,
                     inputs: Vec::new(),
@@ -639,6 +732,7 @@ impl<'a> Builder<'a, '_> {
                     marked: false,
                     position: None,
                     scope: 0,
+                    compact: true,
                 });
                 // Learn the type from a reference without a path.
                 let pin = &mut self.out.nodes[at].outputs[0];
@@ -662,6 +756,8 @@ enum Member {
 }
 
 const COLUMN_GAP: f32 = 70.0;
+/// A compact node's content inset at the sides (no labels by its pins).
+const COMPACT_INSET: f32 = 8.0;
 const GAP: f32 = 20.0;
 /// Inside an expanded function's frame, around its nodes.
 const GROUP_PAD: f32 = 14.0;
@@ -676,6 +772,17 @@ fn text_width(text: &str, size: f32) -> f32 {
 
 /// Rough size of a node before snarl measures it.
 fn estimated_size(node: &ViewNode) -> Vec2 {
+    if node.compact {
+        let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
+        let header = match &node.kind {
+            Kind::Constant { value } if swatch(value).is_some() => vec2(36.0 + ICON + 4.0, 20.0),
+            _ => vec2(
+                text_width(&node.title, TITLE_SIZE).max(text_width(&node.subtitle, SUBTITLE_SIZE)) + 8.0,
+                if node.subtitle.is_empty() { 20.0 } else { 34.0 },
+            ),
+        };
+        return vec2(header.x.max(24.0) + 2.0 * COMPACT_INSET, header.y + rows * (ROW_HEIGHT + 3.0) + 8.0);
+    }
     let header =
         (text_width(&node.title, TITLE_SIZE) + TITLE_SIZE * 1.5).max(text_width(&node.subtitle, SUBTITLE_SIZE));
     let buttons = if matches!(node.kind, Kind::Op { .. }) { 40.0 } else { 0.0 };
@@ -1215,6 +1322,61 @@ impl Viewer<'_> {
     }
 }
 
+/// A node drawn as one line, on its output's row: a constant (its colour
+/// or value), a stage input (its name), a swizzle (its part); each with its
+/// type's icon.
+fn one_line(node: &ViewNode) -> bool {
+    node.compact && matches!(node.kind, Kind::Constant { .. } | Kind::Input | Kind::Swizzle)
+}
+
+/// `tip`, then each error on a line of its own.
+fn with_errors(tip: &str, errors: &[String]) -> String {
+    std::iter::once(tip)
+        .chain(errors.iter().map(String::as_str))
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Viewer<'_> {
+    /// A compact node's pin: room for its hover text, nothing drawn.
+    fn bare_pin(&self, ui: &mut Ui, pin: &PinView) {
+        let (_, response) = ui.allocate_exact_size(vec2(4.0, ROW_HEIGHT - 4.0), Sense::hover());
+        response.on_hover_text(with_errors(&pin.tip, pin.error.as_slice()));
+    }
+
+    /// A one-line node's content: its colour or value or name, then its
+    /// type's icon (next to the pin: outputs lay out from the pin leftwards).
+    fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
+        let words = self.words(ui);
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        let row = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+            draw_type_icon(ui, &words, rect, &pin.ty);
+            match &view.kind {
+                Kind::Constant { value } => match swatch(value) {
+                    Some(color) => {
+                        let (rect, _) = ui.allocate_exact_size(vec2(30.0, 14.0), Sense::hover());
+                        ui.painter().rect(rect, 3.0, color, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
+                    }
+                    None => {
+                        words.label(ui, &view.title, FontId::monospace(PIN_LABEL_SIZE), text);
+                    }
+                },
+                _ => {
+                    words.label(ui, &view.title, FontId::proportional(PIN_LABEL_SIZE + 1.0), text);
+                }
+            }
+        });
+        row.response.on_hover_text(format!("{}\n{}: {}", view.tip, pin_ty(pin), type_doc(&pin.ty)));
+    }
+}
+
+fn pin_ty(pin: &PinView) -> &str {
+    if pin.ty.is_empty() { "?" } else { &pin.ty }
+}
+
 impl SnarlViewer<ViewNode> for Viewer<'_> {
     fn title(&mut self, node: &ViewNode) -> String {
         node.title.clone()
@@ -1265,7 +1427,13 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         } else {
             node_stroke(&self.visuals, false, false)
         };
-        node_frame(&self.visuals, stroke)
+        let frame = node_frame(&self.visuals, stroke);
+        if node.compact {
+            let side = COMPACT_INSET as i8;
+            frame.inner_margin(egui::Margin { left: side, right: side, top: 3, bottom: 3 })
+        } else {
+            frame
+        }
     }
 
     /// No frame of its own: the header is the top of the node's box.
@@ -1290,18 +1458,33 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
     ) {
         let view = &snarl[node];
         let words = self.words(ui);
+        if one_line(view) {
+            // All on its output's row.
+            return;
+        }
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        if view.compact {
+            // A primitive op: its symbol (and its name, if the file gave one).
+            let response = ui
+                .vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    words.label(ui, &view.title, FontId::proportional(TITLE_SIZE + 1.0), text);
+                    if !view.subtitle.is_empty() {
+                        words.label(ui, &view.subtitle, FontId::proportional(SUBTITLE_SIZE), weak);
+                    }
+                })
+                .response;
+            response.on_hover_text(with_errors(&view.tip, &view.errors));
+            return;
+        }
         let header = NodeHeader { icon: view.icon, title: &view.title, subtitle: &view.subtitle };
         let size = header.size(ui.painter());
-        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let mut toggle = false;
         let mut open = None;
         ui.horizontal(|ui| {
             let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
             header.draw(&words, rect.min, text, weak);
-            let mut tip = view.tip.clone();
-            for error in &view.errors {
-                tip = format!("{tip}\n{error}");
-            }
+            let tip = with_errors(&view.tip, &view.errors);
             if !tip.is_empty() {
                 response.on_hover_text(tip);
             }
@@ -1337,8 +1520,13 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         ui: &mut Ui,
         snarl: &mut Snarl<ViewNode>,
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        let view = snarl[pin.id.node].inputs[pin.id.input].clone();
-        self.pin_row(ui, &view, true, !pin.remotes.is_empty());
+        let node = &snarl[pin.id.node];
+        let view = node.inputs[pin.id.input].clone();
+        if node.compact {
+            self.bare_pin(ui, &view);
+        } else {
+            self.pin_row(ui, &view, true, !pin.remotes.is_empty());
+        }
         let info = type_pin(&view.ty);
         // Unwired (left to a default): hollow, as the workstream viewer's knobs.
         if pin.remotes.is_empty() {
@@ -1354,13 +1542,20 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         ui: &mut Ui,
         snarl: &mut Snarl<ViewNode>,
     ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        let view = snarl[pin.id.node].outputs[pin.id.output].clone();
-        self.pin_row(ui, &view, false, !pin.remotes.is_empty());
+        let node = snarl[pin.id.node].clone();
+        let view = node.outputs[pin.id.output].clone();
+        if one_line(&node) {
+            self.one_line_row(ui, &node, &view);
+        } else if node.compact {
+            self.bare_pin(ui, &view);
+        } else {
+            self.pin_row(ui, &view, false, !pin.remotes.is_empty());
+        }
         type_pin(&view.ty)
     }
 
     fn has_body(&mut self, node: &ViewNode) -> bool {
-        matches!(node.kind, Kind::Constant { .. } | Kind::Parameter(_))
+        matches!(node.kind, Kind::Parameter(_))
     }
 
     fn show_body(
@@ -1378,44 +1573,36 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             let (rect, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
             ui.painter().rect(rect, 3.0, color, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
         };
-        match kind {
-            Kind::Constant { value } => {
-                if let Some(color) = swatch(&value) {
+        // Only a parameter has a body: its default, a value or a texture.
+        let Kind::Parameter(info) = kind else { return };
+        if let Some(path) = &info.texture {
+            match self.textures.texture(path) {
+                Some((texture, size)) => {
+                    let fit = (72.0 / size.x.max(size.y)).min(1.0);
+                    ui.image((texture, size * fit));
+                }
+                None => {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
+                    words.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        icons::FILE_MEDIA,
+                        FontId::proportional(20.0),
+                        weak,
+                    );
+                }
+            }
+            words.label(ui, path, FontId::proportional(SUBTITLE_SIZE), weak);
+        } else if let Some(value) = &info.value {
+            ui.horizontal(|ui| {
+                if let Some(color) = swatch(value) {
                     swatch_box(ui, color);
                 }
-            }
-            Kind::Parameter(info) => {
-                if let Some(path) = &info.texture {
-                    match self.textures.texture(path) {
-                        Some((texture, size)) => {
-                            let fit = (72.0 / size.x.max(size.y)).min(1.0);
-                            ui.image((texture, size * fit));
-                        }
-                        None => {
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-                            ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
-                            words.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                icons::FILE_MEDIA,
-                                FontId::proportional(20.0),
-                                weak,
-                            );
-                        }
-                    }
-                    words.label(ui, path, FontId::proportional(SUBTITLE_SIZE), weak);
-                } else if let Some(value) = &info.value {
-                    ui.horizontal(|ui| {
-                        if let Some(color) = swatch(value) {
-                            swatch_box(ui, color);
-                        }
-                        words.label(ui, &value_text(value), FontId::monospace(SUBTITLE_SIZE), weak);
-                    });
-                } else if info.ty == "texture" {
-                    words.label(ui, "white (no texture)", FontId::proportional(SUBTITLE_SIZE), weak);
-                }
-            }
-            _ => {}
+                words.label(ui, &value_text(value), FontId::monospace(SUBTITLE_SIZE), weak);
+            });
+        } else if info.ty == "texture" {
+            words.label(ui, "white (no texture)", FontId::proportional(SUBTITLE_SIZE), weak);
         }
     }
 
@@ -1552,30 +1739,39 @@ mod tests {
         let built = build(&graph(), &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
         let at = |key: &str| at(&built, key);
         let nodes = &built.nodes;
-        // The op on top, the name (and stage) under it.
-        assert_eq!(
-            (nodes[at("node:base")].title.as_str(), nodes[at("node:base")].subtitle.as_str()),
-            ("mul", "base · per pixel")
-        );
-        assert_eq!(nodes[at("node:lit")].title, "glow");
+        // A primitive op: small, its symbol over its name; the rest: the op
+        // on top, the name and stage under it.
+        let base = &nodes[at("node:base")];
+        assert_eq!((base.title.as_str(), base.subtitle.as_str(), base.compact), ("×", "base", true));
+        let lit = &nodes[at("node:lit")];
+        assert_eq!((lit.title.as_str(), lit.subtitle.as_str(), lit.compact), ("glow", "lit · per pixel", false));
         // A function's outputs, each a pin.
         assert_eq!(nodes[at("node:lit")].outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
         // The constant, the parameter and the stage input are nodes.
         let constant = &nodes[at("const:node:base.b")];
-        assert_eq!((constant.title.as_str(), constant.subtitle.as_str()), ("constant", "[1.0, 0.5, 0.0]"));
+        assert_eq!((constant.title.as_str(), constant.compact), ("[1.0, 0.5, 0.0]", true));
+        assert!(one_line(constant), "its colour and its type");
         assert_eq!(constant.outputs[0].ty, "vec3");
         assert!(matches!(nodes[at("param:tint")].kind, Kind::Parameter(ref p) if p.value.is_some()));
-        assert_eq!(nodes[at("input:uv")].title, "stage input");
+        assert!(one_line(&nodes[at("input:uv")]), "its name and its type");
+        assert_eq!(nodes[at("input:uv")].title, "uv");
         assert_eq!(nodes[at("input:uv")].outputs[0].ty, "vec2", "its own type, though it's read as uv.x");
-        // Wires: lit.y → base.a (with its swizzle noted), constant → base.b,
-        // tint → lit.x, base → color, uv → opacity. The default isn't one.
+        // A swizzle is a small node: lit.y → rgb → base.a, uv → x → opacity.
+        let rgb = at("swizzle:node:lit#0.rgb");
+        assert_eq!((nodes[rgb].title.as_str(), nodes[rgb].inputs[0].ty.as_str()), ("rgb", "vec4"));
+        assert_eq!(nodes[rgb].outputs[0].ty, "vec3");
+        let x = at("swizzle:input:uv#0.x");
+        // Wires: those, constant → base.b, tint → lit.x, base → color. The
+        // default isn't one.
         let wires = &built.wires;
-        assert!(wires.contains(&((at("node:lit"), 0), (at("node:base"), 0))));
+        assert!(wires.contains(&((at("node:lit"), 0), (rgb, 0))));
+        assert!(wires.contains(&((rgb, 0), (at("node:base"), 0))));
         assert!(wires.contains(&((at("const:node:base.b"), 0), (at("node:base"), 1))));
         assert!(wires.contains(&((at("param:tint"), 0), (at("node:lit"), 0))));
-        assert!(wires.contains(&((at("input:uv"), 0), (at("outputs"), 1))));
-        assert_eq!(wires.len(), 5);
-        assert_eq!(nodes[at("node:base")].inputs[0].note, ".rgb");
+        assert!(wires.contains(&((at("input:uv"), 0), (x, 0))));
+        assert!(wires.contains(&((x, 0), (at("outputs"), 1))));
+        assert_eq!(wires.len(), 7);
+        assert_eq!(nodes[at("node:base")].inputs[0].note, "");
         assert_eq!(nodes[at("node:lit")].inputs[1].note, "default 2.0");
         // Without the function's graph, it can't expand.
         assert!(matches!(nodes[at("node:lit")].kind, Kind::Op { expandable: false, openable: true, .. }));
@@ -1600,7 +1796,9 @@ mod tests {
         let default = at("default:node:lit.k");
         assert_eq!(built.nodes[default].subtitle, "k = 2.0");
         assert!(built.wires.contains(&((default, 0), (scaled, 1))));
-        assert!(built.wires.contains(&((scaled, 0), (at("node:base"), 0))));
+        let rgb = at("swizzle:node:lit/scaled#0.rgb");
+        assert!(built.wires.contains(&((scaled, 0), (rgb, 0))), "lit.y.rgb: the inside's y, then rgb");
+        assert!(built.wires.contains(&((rgb, 0), (at("node:base"), 0))));
         assert_eq!(built.member_in(0, scaled), Some(Member::Group(0)));
 
         // Laid out as a box: its nodes inside it, between what feeds it and what reads it.
@@ -1646,7 +1844,9 @@ mod tests {
         let place = layout(&built);
         assert!(place[at("param:tint")].x < place[at("node:lit")].x);
         assert!(place[at("node:lit")].x < place[at("node:base")].x);
-        assert_eq!(place[at("const:node:base.b")].x, place[at("node:lit")].x, "just left of base");
+        let rgb = at("swizzle:node:lit#0.rgb");
+        assert!(place[at("node:lit")].x < place[rgb].x && place[rgb].x < place[at("node:base")].x);
+        assert_eq!(place[at("const:node:base.b")].x, place[rgb].x, "just left of base");
         assert!(place[at("outputs")].x > place[at("node:base")].x);
     }
 
