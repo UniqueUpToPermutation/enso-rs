@@ -1487,6 +1487,19 @@ impl MaterialGraphView {
         self.generation += 1;
     }
 
+    /// Forget every place (the file's `[layout]` and moves alike) and lay
+    /// the graph out again, then show it all. Saving that is the app's (it
+    /// clears the file's `[layout]`): nothing is reported moved.
+    pub fn reset_layout(&mut self) {
+        if let Some(source) = &mut self.source {
+            source.graph.layout.clear();
+        }
+        self.snarl = Snarl::new();
+        self.auto.clear();
+        self.rebuild();
+        self.fit();
+    }
+
     /// Expand or collapse function call `key` (a node key).
     fn toggle(&mut self, key: &str) {
         if !self.expanded.remove(key) {
@@ -2592,6 +2605,29 @@ mod tests {
         let comment = at(&built, "comment:why");
         assert!(matches!(built.nodes[comment].kind, Kind::Comment { on: Some(_), .. }));
         assert!(place[comment].y < place[copies[0]].y && (place[comment].x - place[copies[0]].x).abs() < 1.0);
+    }
+
+    #[test]
+    fn resetting_the_layout_forgets_saved_and_moved_places() {
+        let placed = InspectedGraph { layout: vec![("base".into(), [900.0, 900.0])], ..graph() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("m", &placed, &GraphContext::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut view);
+        assert_eq!(view.node("node:base").unwrap().1, pos2(900.0, 900.0));
+        let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:lit").unwrap().0;
+        view.snarl.get_node_info_mut(id).unwrap().pos = pos2(-500.0, -500.0);
+        view.reset_layout();
+        let fresh = layout(&build(&graph(), &GraphContext::default(), &HashSet::new()));
+        let built = build(&graph(), &GraphContext::default(), &HashSet::new());
+        for key in ["node:base", "node:lit"] {
+            assert_eq!(view.node(key).unwrap().1, fresh[at(&built, key)], "{key} laid out again");
+        }
+        frame(&ctx, &mut view);
+        assert_eq!(view.take_events(), [], "not a move to save");
+        // A new inspection of the same graph keeps it so.
+        view.set_graph("m", &graph(), &GraphContext::default());
+        assert_eq!(view.node("node:base").unwrap().1, fresh[at(&built, "node:base")]);
     }
 
     #[test]

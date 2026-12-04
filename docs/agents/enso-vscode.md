@@ -657,7 +657,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     no outputs node, it ends the box. `[layout]` wins. Nodes can be dragged (kept while
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
-    double-click on the background) shows it all again.
+    double-click on the background) shows it all again. *Reset layout*
+    (owner, 2026-12-04) lays the graph shown out afresh
+    (`MaterialGraphView::reset_layout`: its `[layout]` and moves
+    forgotten) and takes its places out of the file
+    (`FileChange::ResetLayout`, `without_layout_under`: only that
+    graph's, so a body's stay; free comments go under the graph; the
+    editor's Undo brings them back).
   - **Comments** (owner, 2026-12-04: "comment nodes … attached to a node
     or … free floating"; the file's `[comments]`, materials.md §2.1): a
     tinted note box (`comment` icon, its text wrapped at 220 px), drawn

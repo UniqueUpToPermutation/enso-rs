@@ -182,6 +182,10 @@ enum FileChange {
         id: String,
         place: String,
     },
+    /// Every place of the graph under `prefix` taken out of `[layout]`.
+    ResetLayout {
+        prefix: String,
+    },
 }
 
 impl FileChange {
@@ -196,6 +200,7 @@ impl FileChange {
                 }
             }
             FileChange::RemoveComment { id, place } => without_layout(&with_comment(text, id, None)?, place),
+            FileChange::ResetLayout { prefix } => without_layout_under(text, prefix),
         }
     }
 }
@@ -413,6 +418,7 @@ impl MaterialInspector {
             inspection.compiled.as_ref().map(|c| c.stages.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default();
         // The mode toggle and the way back.
         let (mut mode, mut crumbs) = (self.mode, self.crumbs.len());
+        let (saved, mut reset) = (self.layout_target().is_some(), false);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut mode, Mode::Authored, "Authored");
             for (k, stage) in stages.iter().enumerate() {
@@ -462,8 +468,18 @@ impl MaterialInspector {
                 {
                     self.view.fit();
                 }
+                let tip = if saved {
+                    "Lay this graph out again, forgetting where its boxes were put \
+                     (its places in the file go; Undo in the file brings them back)"
+                } else {
+                    "Lay this graph out again, forgetting where its boxes were moved"
+                };
+                reset = ui.small_button("Reset layout").on_hover_text(tip).clicked();
             });
         });
+        if reset {
+            self.reset_layout();
+        }
         if mode != self.mode {
             self.mode = mode;
             self.crumbs.clear();
@@ -539,6 +555,15 @@ impl MaterialInspector {
         let Some(LayoutTarget { file, prefix }) = self.layout_target() else { return };
         let layout = layout.iter().map(|(name, at)| (format!("{prefix}{name}"), *at)).collect();
         self.change_file(file, FileChange::Layout(layout));
+    }
+
+    /// *Reset layout*: the graph shown laid out afresh, and its places
+    /// taken out of its file (only its own: a body's stay).
+    fn reset_layout(&mut self) {
+        self.view.reset_layout();
+        if let Some(LayoutTarget { file, prefix }) = self.layout_target() {
+            self.change_file(file, FileChange::ResetLayout { prefix });
+        }
     }
 
     /// Save a comment added, changed or removed in the graph shown, into
@@ -924,6 +949,20 @@ fn without_layout(text: &str, name: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+/// `text` without the `[layout]` entries of the graph under `prefix`
+/// (`light/`, a body's; `""` the file's own), keeping a body's inside; the
+/// table goes when nothing's left.
+fn without_layout_under(text: &str, prefix: &str) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
+    if let Some(table) = doc.get_mut("layout").and_then(|item| item.as_table_mut()) {
+        table.retain(|name, _| name.strip_prefix(prefix).is_none_or(|rest| rest.contains('/')));
+        if table.is_empty() {
+            doc.remove("layout");
+        }
+    }
+    Ok(doc.to_string())
+}
+
 /// The comments of the graph under `prefix` (`light/`, a body's; `""` the
 /// file's own), without it: not those of a body inside.
 fn comments_under(comments: &[InspectedComment], prefix: &str) -> Vec<InspectedComment> {
@@ -1269,6 +1308,25 @@ mod tests {
         app.mode = Mode::Compiled(0);
         app.save_layout(&[("base".into(), [99.0, 99.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn resetting_the_layout_takes_the_graphs_places_out_of_the_file() {
+        let text =
+            "domain = \"mesh\"\n\n[layout]\nbase = [1.0, 2.0]\n\"#why\" = [3.0, 4.0]\n\"light/diffuse\" = [5.0, 6.0]\n";
+        // The file's own graph: its places go, a body's stay.
+        let reset = without_layout_under(text, "").unwrap();
+        assert_eq!(reset, "domain = \"mesh\"\n\n[layout]\n\"light/diffuse\" = [5.0, 6.0]\n");
+        // The body's: the rest stays; nothing left, no table.
+        assert!(!without_layout_under(text, "light/").unwrap().contains("light/diffuse"));
+        assert_eq!(without_layout_under(&reset, "light/").unwrap(), "domain = \"mesh\"\n");
+
+        let mut app = MaterialInspector::new();
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        app.reset_layout();
+        let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
+        assert_eq!((sent["type"].as_str(), sent["after"].as_str()), (Some("edit"), Some(reset.as_str())));
     }
 
     #[test]

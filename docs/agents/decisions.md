@@ -1220,3 +1220,9 @@ make it easier to organize the materials like trees").** Agent's choices:
   keeps its own place; `@` can't be in an id. Files saved before keep
   working: a plain `tint` places the first copy, and the next save
   replaces it. A comment on `tint` goes on the first copy.
+
+**2026-12-04: *Reset layout* (owner: "have a button for resetting
+layout").** Agent's choices: it resets the graph shown, not the whole
+file (a body's or a called function's places stay; each has its own
+button once opened), free comments included, without asking: it's one
+edit to the document, so the editor's Undo restores it.
