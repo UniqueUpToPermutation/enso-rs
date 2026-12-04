@@ -605,9 +605,16 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   is the preview window not square? … get rid of the home button and the
   renderer description, make 'preview' a little smaller"): the window is
   `auto_sized` around one square of `LivePreview::side` points, resized
-  by a grip drawn in its bottom-right corner (the mean of the pull's x
-  and y; egui can't keep a window's aspect, and a plain `Window` is 340
-  wide by default); nothing else in it but a 13 pt title. Starting, stopped (with *Start again*) and errors are drawn
+  by a grip drawn in either bottom corner (owner: "resize from either the
+  left bottom corner or the right bottom corner"; the mean of the pull's
+  two ways out of the corner; egui can't keep a window's aspect, and a
+  plain `Window` is 340 wide by default); nothing else in it but a 13 pt
+  title. The grips are only held in `LivePreview::ui`: `resize` applies
+  the pull before the window is laid out, and from the left moves egui's
+  kept place for it left as much (`AreaState::load` → `set_state`;
+  `Window::current_pos` is undone for a window dragged by its title
+  bar), so its right edge stays. Its shadow is close under it (offset
+  0, 3, blur 10; owner: "make the shadow less offset", egui's is 10, 20). Starting, stopped (with *Start again*) and errors are drawn
   over the frame in a child `Ui` that takes no room (`new_child`,
   clipped), so the square stays square. It decodes the
   newest JPEG into one texture each frame and then acknowledges it

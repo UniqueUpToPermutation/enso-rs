@@ -438,7 +438,8 @@ impl MaterialInspector {
     /// title bar (owner: "you should be able to move the preview window"),
     /// kept inside the area. Square (owner: "why is the preview window not
     /// square?", "it needs to remain square"): sized by the frame, which
-    /// `LivePreview` resizes from its bottom-right grip. Its × stops it
+    /// `LivePreview` resizes from a grip in either bottom corner (owner:
+    /// "resize from either the left bottom corner or the right"). Its × stops it
     /// (the header's *Show preview* starts it again); not drawn (another
     /// tab), nothing is acknowledged, so the process waits.
     fn preview_window(&mut self, ui: &mut Ui) {
@@ -451,7 +452,30 @@ impl MaterialInspector {
         // At first in the top-right corner: its width is the square and
         // the window's frame.
         let width = self.live.side() + ui.style().spacing.window_margin.sum().x + 2.0;
-        egui::Window::new(RichText::new("Preview").size(13.0))
+        // A grip held: resized now. From the left, the window moves left
+        // as much as it grew.
+        let grew_left = self.live.resize(ui.ctx(), max_side);
+        if grew_left != 0.0 {
+            // Where egui keeps it (its top left: the default pivot).
+            // `Window::current_pos` won't do: a window moved by its title
+            // bar puts back the place it kept.
+            let id = preview_window_id();
+            if let Some(mut state) = egui::AreaState::load(ui.ctx(), id)
+                && let Some(pos) = state.pivot_pos.as_mut()
+            {
+                pos.x -= grew_left;
+                // A window's layer: the middle order.
+                let layer = egui::LayerId::new(egui::Order::Middle, id);
+                ui.ctx().memory_mut(|m| m.areas_mut().set_state(layer, state));
+            }
+        }
+        // A shadow close under it (owner: "make the shadow less offset";
+        // egui's is 10 right and 20 down).
+        let mut frame = egui::Frame::window(ui.style());
+        frame.shadow.offset = [0, 3];
+        frame.shadow.blur = 10;
+        let window = egui::Window::new(RichText::new("Preview").size(13.0))
+            .frame(frame)
             .id(preview_window_id())
             .default_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN - width, PREVIEW_MARGIN))
             .constrain_to(area.shrink(PREVIEW_MARGIN))
@@ -463,8 +487,8 @@ impl MaterialInspector {
             // Closed by its ×, the header's *Show preview* brings it back
             // (owner: "no way to get the preview back after closing").
             .collapsible(false)
-            .open(&mut open)
-            .show(ui.ctx(), |ui| again = self.live.ui(ui, max_side));
+            .open(&mut open);
+        window.show(ui.ctx(), |ui| again = self.live.ui(ui, max_side));
         if again {
             self.live.turn_on();
             self.post(&MaterialRequest::PreviewStart);
@@ -1590,6 +1614,14 @@ mod tests {
         assert!((resized.width() - moved.width() - 60.0).abs() < 2.0, "{moved:?} → {resized:?}");
         assert!((resized.height() - resized.width() - title).abs() < 1.0, "square: {resized:?}");
         assert!((resized.min - moved.min).length() < 1.0, "its top left stays");
+        // And by its bottom-left: its top right stays.
+        let corner = resized.left_bottom() + egui::vec2(10.0, -10.0);
+        drag(&ctx, &mut app, corner, corner + egui::vec2(-60.0, 20.0));
+        let left = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
+        assert!((left.width() - resized.width() - 40.0).abs() < 2.0, "{resized:?} → {left:?}");
+        assert!((left.height() - left.width() - title).abs() < 1.0, "square: {left:?}");
+        assert!((left.right_top() - resized.right_top()).length() < 1.0, "{resized:?} → {left:?}");
+        let resized = left;
         app.take_outgoing(); // orbits, if any
 
         // Its × closes it (and stops the process); the header brings it back.

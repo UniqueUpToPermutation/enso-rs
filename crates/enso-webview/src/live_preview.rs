@@ -76,6 +76,17 @@ const MIN_SIDE: f32 = 120.0;
 /// The resize grip's side.
 const GRIP: f32 = 14.0;
 
+/// A bottom corner of the square, with a resize grip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Corner {
+    Left,
+    Right,
+}
+
+fn grip_id(corner: Corner) -> egui::Id {
+    egui::Id::unique(("material-preview-grip", corner))
+}
+
 /// What's wrong, over the bottom of the frame, on a dark band.
 fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -230,7 +241,7 @@ impl LivePreview {
     }
 
     /// The preview window's contents: one square, `side` points (resized
-    /// from its bottom-right corner, up to `max_side`), the frame in it,
+    /// from its bottom corners, up to `max_side`: [`Self::resize`]), the frame in it,
     /// and what's wrong over it. Returns whether "Start again" was
     /// clicked.
     pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
@@ -290,25 +301,47 @@ impl LivePreview {
             }
         }
 
-        // The grip: the bottom-right corner, as a window's, dragged out
-        // or in; the square follows the pointer's mean pull, so it stays
-        // square (an egui window's own resizing can't).
-        let grip = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(GRIP, GRIP), egui::vec2(GRIP, GRIP));
-        let grip = ui.interact(grip, response.id.with("grip"), egui::Sense::drag());
-        if grip.hovered() || grip.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        }
-        let pull = grip.drag_delta();
-        if pull != egui::Vec2::ZERO {
-            self.side = (side + (pull.x + pull.y) / 2.0).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
-        }
+        // The grips, in both bottom corners: held here, resized by
+        // [`Self::resize`] before the window is laid out.
         let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
-        let corner = rect.right_bottom();
-        for k in [4.0, 8.0] {
-            ui.painter()
-                .line_segment([corner + egui::vec2(-2.0 - k, -2.0), corner + egui::vec2(-2.0, -2.0 - k)], stroke);
+        for corner in [Corner::Left, Corner::Right] {
+            let (at, cursor, inward) = match corner {
+                Corner::Left => (rect.left_bottom(), egui::CursorIcon::ResizeNeSw, 1.0),
+                Corner::Right => (rect.right_bottom(), egui::CursorIcon::ResizeNwSe, -1.0),
+            };
+            let area = egui::Rect::from_two_pos(at, at + egui::vec2(inward * GRIP, -GRIP));
+            let grip = ui.interact(area, grip_id(corner), egui::Sense::drag());
+            if grip.hovered() || grip.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            for k in [4.0, 8.0] {
+                let (a, b) = (egui::vec2(inward * (2.0 + k), -2.0), egui::vec2(inward * 2.0, -2.0 - k));
+                ui.painter().line_segment([at + a, at + b], stroke);
+            }
         }
         again
+    }
+
+    /// A grip held: the square resized by the pointer's pull (out of the
+    /// corner: the mean of its two ways, so it stays square), up to
+    /// `max_side`. Before the window is laid out, so it's laid out at the
+    /// new size. Returns how much wider it got from the left grip: the
+    /// window moves left as much (its right edge stays).
+    pub fn resize(&mut self, ctx: &egui::Context, max_side: f32) -> f32 {
+        let Some(corner) = [Corner::Left, Corner::Right].into_iter().find(|c| ctx.is_being_dragged(grip_id(*c))) else {
+            return 0.0;
+        };
+        let pull = ctx.input(|i| i.pointer.delta());
+        let out = match corner {
+            Corner::Left => (pull.y - pull.x) / 2.0,
+            Corner::Right => (pull.y + pull.x) / 2.0,
+        };
+        let before = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+        self.side = (before + out).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+        match corner {
+            Corner::Left => self.side - before,
+            Corner::Right => 0.0,
+        }
     }
 
     /// The last frame received, into the texture; acknowledged (the

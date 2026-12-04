@@ -1338,3 +1338,10 @@ back after closing the window").** Agent's choices:
   own thread, two frames in flight, a fixed frame clock. The webview's
   JPEG decoding (wasm) is now the likely limit; not measured, since
   there's no way to run the webview here.
+
+**2026-12-04: the preview resizes from either bottom corner, its shadow
+close under it (owner: "resize from either the left bottom corner or the
+right bottom corner and make the shallow [shadow] less offset").** From
+the left, the window moves left as it grows (its right edge stays), done
+before it's laid out, so there's no frame of wobble. Shadow offset 0, 3
+(egui's 10, 20), blur 10.
