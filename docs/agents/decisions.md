@@ -1237,3 +1237,15 @@ stack. Checked over every material and function in the repo, bodies
 too (153 overlaps before, none after, by estimated sizes); the unit test
 `nothing_laid_out_overlaps_names_and_comments_included` keeps it so.
 Saved places aren't moved: what the owner put somewhere stays there.
+
+**2026-12-04: rows ordered by the pins wires go to (owner: "avoid
+trivially uncrossable connections", a parameter into `a` crossing a
+`for_each` into `b`).** Agent's choices: a column's order comes from the
+estimated height of the input pins its wires land on, not the middle of
+the reader, so two feeding one node follow its inputs; each node is
+then placed with its output pin level with them. A node feeding several
+readers sits at their average, so neighbours are then swapped while that
+crosses fewer wires (adjacent exchange, not a full crossing minimiser).
+Over every graph in the repo: 209 crossings between the same two columns
+before, 30 after, the rest where any order crosses (a rotation's
+`x·c − y·s`, a node feeding both above and below another).

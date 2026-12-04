@@ -1038,6 +1038,18 @@ fn room_above(built: &Built) -> Vec<(f32, f32)> {
     room
 }
 
+/// Roughly how far below the top of a node's box its pin `row` (of
+/// `count` inputs or outputs) is: a box's rows under its header, a compact
+/// node's spread over it.
+fn pin_offset(node: &ViewNode, row: usize, count: usize) -> f32 {
+    let height = estimated_size(node).y - name_room(node);
+    if node.compact {
+        height * (row as f32 + 0.5) / count.max(1) as f32
+    } else {
+        (HEADER_HEIGHT + (row as f32 + 0.5) * (ROW_HEIGHT + 3.0)).min(height)
+    }
+}
+
 /// Rough size of a node before snarl measures it.
 fn estimated_size(node: &ViewNode) -> Vec2 {
     if is_comment(node) {
@@ -1175,27 +1187,74 @@ fn layout(built: &Built) -> Vec<Pos2> {
             width[column[k]] = width[column[k]].max(sizes[k].x);
         }
         let x: Vec<f32> = width.iter().scan(0.0, |at, w| Some(std::mem::replace(at, *at + w + COLUMN_GAP))).collect();
-        // Rows, from the last column back: each member level with the middle
-        // of what it feeds (in the columns already placed), below the one
-        // above it; members feeding nothing placed go under, in order.
+        // Each wire here, by member, with how far down its band each end's
+        // pin is (an expanded function's: its middle).
+        let pin = |m: Member, node: usize, row: usize, output: bool| match m {
+            Member::Node(i) if i == node => {
+                let view = &built.nodes[i];
+                let count = if output { view.outputs.len() } else { view.inputs.len() };
+                room[i].0 + pin_offset(view, row, count)
+            }
+            _ => sizes[index[&m]].y / 2.0,
+        };
+        let links: Vec<(usize, f32, usize, f32)> = built
+            .wires
+            .iter()
+            .filter_map(|&((a, output), (b, input))| {
+                let (ma, mb) = (built.member_in(s, a)?, built.member_in(s, b)?);
+                (ma != mb).then(|| (index[&ma], pin(ma, a, output, true), index[&mb], pin(mb, b, input, false)))
+            })
+            .collect();
+        // Rows, from the last column back. A column in the order its wires
+        // land (the pins they go to, in the columns already placed), so
+        // two feeding one node don't cross; each member with its output
+        // level with them, below the one above it; members feeding nothing
+        // placed go under, in order.
         let mut y = vec![0.0f32; n];
         for c in (0..columns).rev() {
+            // Where its wires land, and where it'd be for them to run flat.
             let wanted = |k: usize| {
-                let placed: Vec<f32> =
-                    readers[k].iter().filter(|&&r| column[r] > c).map(|&r| y[r] + sizes[r].y / 2.0).collect();
-                (!placed.is_empty()).then(|| placed.iter().sum::<f32>() / placed.len() as f32 - sizes[k].y / 2.0)
+                let placed: Vec<(f32, f32)> = links
+                    .iter()
+                    .filter(|l| l.0 == k && column[l.2] > c)
+                    .map(|&(_, from, to, at)| (y[to] + at, from))
+                    .collect();
+                let mean = |f: fn(&(f32, f32)) -> f32| placed.iter().map(f).sum::<f32>() / placed.len() as f32;
+                (!placed.is_empty()).then(|| (mean(|p| p.0), mean(|p| p.0) - mean(|p| p.1)))
             };
-            let mut here: Vec<(usize, Option<f32>)> =
+            let mut here: Vec<(usize, Option<(f32, f32)>)> =
                 (0..n).filter(|&k| column[k] == c).map(|k| (k, wanted(k))).collect();
             here.sort_by(|a, b| match (a.1, b.1) {
-                (Some(p), Some(q)) => p.total_cmp(&q).then(a.0.cmp(&b.0)),
+                (Some(p), Some(q)) => p.0.total_cmp(&q.0).then(a.0.cmp(&b.0)),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => a.0.cmp(&b.0),
             });
+            // Then neighbours swapped while that crosses fewer wires: an
+            // average puts a node feeding several readers in between them.
+            let lands = |k: usize| -> Vec<f32> {
+                links.iter().filter(|l| l.0 == k && column[l.2] > c).map(|&(_, _, to, at)| y[to] + at).collect()
+            };
+            let crossed = |upper: &[f32], lower: &[f32]| {
+                upper.iter().map(|u| lower.iter().filter(|l| *l < u).count()).sum::<usize>()
+            };
+            let landing: HashMap<usize, Vec<f32>> = here.iter().map(|&(k, _)| (k, lands(k))).collect();
+            for _ in 0..here.len() {
+                let mut swapped = false;
+                for j in 1..here.len() {
+                    let (u, l) = (&landing[&here[j - 1].0], &landing[&here[j].0]);
+                    if crossed(l, u) < crossed(u, l) {
+                        here.swap(j - 1, j);
+                        swapped = true;
+                    }
+                }
+                if !swapped {
+                    break;
+                }
+            }
             let mut below = 0.0f32;
             for (k, want) in here {
-                y[k] = want.unwrap_or(below).max(below);
+                y[k] = want.map_or(below, |w| w.1).max(below);
                 below = y[k] + sizes[k].y + GAP;
             }
         }
@@ -2746,6 +2805,71 @@ mod tests {
         // The two on `rim` stack, the first lowest, both above its name.
         let (one, two, rim) = (at(&built, "comment:one"), at(&built, "comment:two"), at(&built, "node:rim"));
         assert!(place[two].y < place[one].y && place[one].y < place[rim].y - name_room(&built.nodes[rim]));
+    }
+
+    /// Pairs of wires between the same two columns (by x) that swap
+    /// order: crossings that a different order could avoid.
+    fn crossings(built: &Built, place: &[Pos2]) -> Vec<(String, String)> {
+        let pin = |node: usize, row: usize, output: bool| {
+            let view = &built.nodes[node];
+            let count = if output { view.outputs.len() } else { view.inputs.len() };
+            place[node].y + pin_offset(view, row, count)
+        };
+        let wires: Vec<(f32, f32, f32, f32, String)> = built
+            .wires
+            .iter()
+            .filter(|((a, _), (b, _))| built.nodes[*a].scope == 0 && built.nodes[*b].scope == 0)
+            .map(|&((a, o), (b, i))| {
+                let name = format!("{}->{}.{i}", built.nodes[a].key, built.nodes[b].key);
+                (place[a].x, pin(a, o, true), place[b].x, pin(b, i, false), name)
+            })
+            .collect();
+        let mut found = Vec::new();
+        for (k, w) in wires.iter().enumerate() {
+            for v in &wires[k + 1..] {
+                let same = (w.0 - v.0).abs() < 1.0 && (w.2 - v.2).abs() < 1.0;
+                if same && (w.1 - v.1) * (w.3 - v.3) < -1.0 {
+                    found.push((w.4.clone(), v.4.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn two_feeding_one_node_go_in_the_order_of_its_inputs() {
+        // `lambert`'s end: `mul(a = base_color, b = light)`, `light` a tall
+        // box (a `for_each`), `base_color` small; `light` comes first.
+        let from = |node: &str| Some(PortSource::Node { node: node.into(), output: "out".into(), path: vec![] });
+        let stage = |name: &str| Some(PortSource::Stage { name: name.into(), path: vec![], ty: "lights".into() });
+        let init = Some(PortSource::Constant { value: InspectedValue { ty: "vec3".into(), values: vec![0.0; 3] } });
+        let graph = InspectedGraph {
+            nodes: vec![
+                node(
+                    "light",
+                    "for_each",
+                    vec![port("init", "vec3", "[0, 0, 0]", init), port("over", "lights", "lights", stage("lights"))],
+                    vec![out("out", "vec3")],
+                ),
+                node(
+                    "lit",
+                    "mul",
+                    vec![
+                        port("a", "vec3", "base_color", param("base_color")),
+                        port("b", "vec3", "light", from("light")),
+                    ],
+                    vec![out("out", "vec3")],
+                ),
+            ],
+            outputs: vec![port("color", "vec3", "lit", from("lit"))],
+            layout: Vec::new(),
+            comments: Vec::new(),
+        };
+        let built = build(&graph, &GraphContext::default(), &HashSet::new());
+        let place = layout(&built);
+        assert_eq!(crossings(&built, &place), Vec::<(String, String)>::new());
+        assert!(place[at(&built, "param:base_color")].y < place[at(&built, "node:light")].y);
+        assert_eq!(overlaps(&built, &place), Vec::<(String, String)>::new());
     }
 
     #[test]

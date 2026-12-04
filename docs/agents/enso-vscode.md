@@ -651,8 +651,11 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   - Layout: backwards from the end (owner, 2026-12-04): the outputs
     node last, every node one column left of the leftmost node reading
     it (so as far right as it can be: what's late in the graph sits near
-    the end, not with the sources), and in its column level with the
-    middle of what it feeds. A node nothing reads keeps its depth (one
+    the end, not with the sources). A column is ordered by where its
+    wires land (the input pins they go to, `pin_offset`; owner: "avoid
+    trivially uncrossable connections"), then neighbours swapped while
+    that crosses fewer wires; each node's output level with its pins, so
+    the wire runs flat. A node nothing reads keeps its depth (one
     right of the deepest node it reads); in an expanded call, which has
     no outputs node, it ends the box. Nothing laid out overlaps (owner,
     2026-12-04): each node takes a band of its column, its name and the
