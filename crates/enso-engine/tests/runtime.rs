@@ -423,7 +423,14 @@ fn startup_and_shutdown_blocks_run_in_tag_order_and_mail_running_workstreams() {
     assert!(log.lock().unwrap().is_empty(), "nothing steps before startup");
 
     assert!(runtime.startup());
-    assert_eq!(*log.lock().unwrap(), ["answer", "ask: Some(42)"]);
+    {
+        // In tag order. The running workstream (its own thread, paced) may
+        // already have logged the mail by now: that may come after, nothing
+        // else.
+        let log = log.lock().unwrap();
+        assert_eq!(log[..2], ["answer", "ask: Some(42)"]);
+        assert!(log[2..].iter().all(|e| e == "running got 42"), "{log:?}");
+    }
     wait_for(&log, "running got 42");
 
     runtime.shut_down();
