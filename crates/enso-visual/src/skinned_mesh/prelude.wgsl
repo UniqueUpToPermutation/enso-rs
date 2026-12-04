@@ -19,19 +19,20 @@ struct SkinnedVertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) joints: vec4<u32>,   // which joints move this vertex
-    @location(4) weights: vec4<f32>,  // how much each one counts (sum to 1)
+    @location(3) tangent: vec4<f32>,  // xyz: where u grows; w: the bitangent's sign
+    @location(4) joints: vec4<u32>,   // which joints move this vertex
+    @location(5) weights: vec4<f32>,  // how much each one counts (sum to 1)
 };
 
 // Fixed per-instance data from each `SkinnedDraw`.
 struct InstanceIn {
-    @location(5) model_0: vec4<f32>,
-    @location(6) model_1: vec4<f32>,
-    @location(7) model_2: vec4<f32>,
-    @location(8) model_3: vec4<f32>,
-    @location(9) color: vec4<f32>,
-    @location(10) joint_offset: u32,  // where this instance's matrices start in joint_matrices
-    @location(11) param_slot: u32,    // index of this instance's `Instance` block
+    @location(6) model_0: vec4<f32>,
+    @location(7) model_1: vec4<f32>,
+    @location(8) model_2: vec4<f32>,
+    @location(9) model_3: vec4<f32>,
+    @location(10) color: vec4<f32>,
+    @location(11) joint_offset: u32,  // where this instance's matrices start in joint_matrices
+    @location(12) param_slot: u32,    // index of this instance's `Instance` block
 };
 
 fn instance_model(i: InstanceIn) -> mat4x4<f32> {

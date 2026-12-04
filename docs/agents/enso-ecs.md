@@ -118,8 +118,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
   failed, or no `Prefab`: unmark), `data.spawn_into(self)`, roots
   (entities without a `Parent`) parented to the entity, nested markers
   get `depth + 1`; nothing past `MAX_SCENE_DEPTH`.
-- `delta.rs`: `ComponentSet` (tuples of 1–12 `Component + Clone`; `Columns`
-  = a tuple of `Changes<T>`; hidden erased helpers `collect`/`apply`/...,
+- `delta.rs`: `ComponentSet` (tuples of 1–16 `Component + Clone`; `Columns`
+  = a tuple of `Changes<T>` in a `Columns<T>` wrapper, so the macro can
+  implement `Default` and `Clone` past std's twelve; hidden erased helpers `collect`/`apply`/...,
   `Logs` = a watch's entity and asset-key logs),
   `Changes<T>` (ordered set/remove lists: entities, and assets by key;
   `len` counts entity changes, `assets_len` asset ones, `is_empty` both),

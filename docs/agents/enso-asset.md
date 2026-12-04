@@ -106,9 +106,16 @@ depend on this crate and find each other by its tags.
   `ShaderData { source }`.
 - `mesh/`: `mod.rs` (`Mesh { vertices, indices, skinned, min, max }`,
   `MeshGeometry::{Static, Skinned}` with `front()` and `check()`,
-  `Mesh::insert`), `geometry.rs` (`Vertex`, `MeshData::{quad, cube,
-  uv_sphere}`, moved from enso-visual), `skinned.rs` (`SkinnedVertex`,
-  `SkinnedMeshData::tube`, moved).
+  `Mesh::insert`), `geometry.rs` (`Vertex` with a `tangent: [f32; 4]`,
+  `MeshData::{quad, cube, uv_sphere, compute_tangents}`, moved from
+  enso-visual), `skinned.rs` (`SkinnedVertex`, also with a tangent,
+  `SkinnedMeshData::{tube, compute_tangents}`, moved), `tangents.rs`
+  (`tangents(positions, normals, uvs, indices)`: per-vertex tangents
+  from the triangles' UVs, Lengyel's method; glTF's convention, bitangent
+  = `cross(normal, tangent.xyz) * w`). The primitives compute theirs. The
+  `.mesh` format is 2 (tangents), and `MeshImporter::VERSION` 2 with it,
+  so content rebuilds every mesh: bump both together, or old compiled
+  meshes fail to load and draw nothing.
 - `skeleton.rs`: `Skeleton { parents, rest_pose }` (was enso-visual's
   `SkeletonDesc`; `chain`, `joint_count`, `check`, `model_space`,
   `data`, `insert`), `SkeletonData { inverse_bind }`.

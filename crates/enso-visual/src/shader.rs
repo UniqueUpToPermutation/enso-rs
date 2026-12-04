@@ -38,6 +38,29 @@ struct Globals {
     delta_time: f32,             // time since the previous rendered frame
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
+
+// The scene's lights (`Light` components): the first 16, directional first.
+struct EnsoLight {
+    position: vec3<f32>,   // a point light's
+    kind: u32,             // 0: directional, 1: point
+    color: vec3<f32>,      // linear RGB
+    intensity: f32,
+    direction: vec3<f32>,  // where a directional light shines, length 1
+    range: f32,            // a point light's reach
+};
+struct EnsoLights {
+    count: u32,
+    lights: array<EnsoLight, 16>,
+};
+@group(0) @binding(1) var<uniform> enso_lights: EnsoLights;
+
+fn enso_light_count() -> u32 {
+    return min(enso_lights.count, 16u);
+}
+
+fn enso_light(i: u32) -> EnsoLight {
+    return enso_lights.lights[i];
+}
 "#;
 
 /// The material WGSL contract, included in every shader (`@group(1)`).

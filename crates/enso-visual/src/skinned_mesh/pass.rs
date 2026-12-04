@@ -33,19 +33,20 @@ impl InstanceData for InstanceRaw {
     }
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, // position
     1 => Float32x3, // normal
     2 => Float32x2, // uv
-    3 => Uint16x4,  // joints (vec4<u32> in WGSL)
-    4 => Float32x4, // weights
+    3 => Float32x4, // tangent
+    4 => Uint16x4,  // joints (vec4<u32> in WGSL)
+    5 => Float32x4, // weights
 ];
 
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, // model matrix columns
-    9 => Float32x4, // color
-    10 => Uint32,   // joint_offset
-    11 => Uint32,   // param_slot
+    6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, // model matrix columns
+    10 => Float32x4, // color
+    11 => Uint32,    // joint_offset
+    12 => Uint32,    // param_slot
 ];
 
 /// The vertex buffers of `skinned` pipelines.

@@ -11,8 +11,9 @@ use glam::Vec4;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    CameraQuery, GlobalsQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
+    CameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
+    light::LightsUniform,
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
@@ -58,7 +59,8 @@ impl Pass {
 }
 
 /// The frame's shared part, in Parallel before the passes: the globals
-/// (time, camera, target size) uploaded, and every material's `struct
+/// (time, camera, target size) and the lights ([`Light`](crate::Light))
+/// uploaded, and every material's `struct
 /// Material` packed (its defaults, then the scene's
 /// [`MaterialValues`](crate::MaterialValues)) and uploaded if it changed.
 /// Output `frame` (tag [`FRAME`]).
@@ -75,6 +77,8 @@ pub struct Frame {
     #[input]
     pub skies: In<SkyQuery>,
     #[input]
+    pub lights: In<LightQuery>,
+    #[input]
     pub materials: In<Assets<MaterialBackend>>,
     #[output(provides = FRAME)]
     pub frame: Out<Option<FrameInfo>>,
@@ -84,6 +88,7 @@ pub struct Frame {
 
 struct FrameState {
     buffer: wgpu::Buffer,
+    lights: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     last_time: Option<f64>,
     /// What each material's buffer holds, to skip redundant uploads.
@@ -99,12 +104,20 @@ impl FrameState {
             contents: bytemuck::bytes_of(&GlobalsUniform::zeroed()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let lights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("enso lights"),
+            contents: bytemuck::bytes_of(&LightsUniform::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("enso globals"),
             layout: &context.globals_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
+            ],
         });
-        Self { buffer, bind_group, last_time: None, uploaded: HashMap::new(), scratch: Vec::new() }
+        Self { buffer, lights, bind_group, last_time: None, uploaded: HashMap::new(), scratch: Vec::new() }
     }
 }
 
@@ -143,6 +156,12 @@ impl Block for Frame {
         };
         let queue = &context.gpu().queue;
         queue.write_buffer(&state.buffer, 0, bytemuck::bytes_of(&uniform));
+        let lights = io.read(self.lights);
+        let lights = lights.view();
+        let packed = LightsUniform::pack(
+            lights.iter().map(|(_, (light, world))| (light, world.map_or(glam::Mat4::IDENTITY, |w| w.matrix()))),
+        );
+        queue.write_buffer(&state.lights, 0, bytemuck::bytes_of(&packed));
 
         // Materials: defaults, then what the scene set; uploaded if changed.
         let materials = io.read(self.materials);

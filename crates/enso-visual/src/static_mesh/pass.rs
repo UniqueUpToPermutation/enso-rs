@@ -30,13 +30,17 @@ impl InstanceData for InstanceRaw {
     }
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    0 => Float32x3, // position
+    1 => Float32x3, // normal
+    2 => Float32x2, // uv
+    3 => Float32x4, // tangent
+];
 
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, // model matrix columns
-    7 => Float32x4, // color
-    8 => Uint32,    // param_slot
+    4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, // model matrix columns
+    8 => Float32x4, // color
+    9 => Uint32,    // param_slot
 ];
 
 /// The vertex buffers of `mesh` pipelines.

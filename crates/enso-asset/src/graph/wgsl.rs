@@ -66,6 +66,11 @@ fn stage_input(domain: ShaderKind, stage: Stage, name: &str) -> Option<String> {
         (_, Fragment, "view_dir") => s("normalize(globals.camera_position.xyz - in.world_position)"),
         (_, Fragment, "screen_uv") => s("(in.clip.xy / globals.resolution)"),
         (Mesh | Skinned, Fragment, "position") => s("in.position"),
+        // Made perpendicular to the interpolated normal again.
+        (Mesh | Skinned, Fragment, "world_tangent") => s("enso_tangent(in.world_normal, in.world_tangent)"),
+        (Mesh | Skinned, Fragment, "world_bitangent") => s(
+            "(cross(normalize(in.world_normal), enso_tangent(in.world_normal, in.world_tangent)) * enso_sign(in.world_tangent.w))",
+        ),
         (Mesh | Skinned, Fragment, "normal") => s("in.normal"),
         (Text, Fragment, "text_coverage") => s("text_coverage(in.uv)"),
         (Text, Fragment, "text_distance") => s("text_screen_distance(in.uv)"),
@@ -77,6 +82,10 @@ fn stage_input(domain: ShaderKind, stage: Stage, name: &str) -> Option<String> {
         (Mesh | Skinned, Vertex, "world_position") => s("(model * vec4<f32>(v.position, 1.0)).xyz"),
         (Mesh | Skinned, Vertex, "world_normal") => s("normalize((model * vec4<f32>(v.normal, 0.0)).xyz)"),
         (Mesh | Skinned, Vertex, "vertex_color") => s("i.color"),
+        (Mesh | Skinned, Vertex, "world_tangent") => s("normalize((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz)"),
+        (Mesh | Skinned, Vertex, "world_bitangent") => s(
+            "(cross(normalize((model * vec4<f32>(v.normal, 0.0)).xyz), normalize((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz)) * enso_sign(v.tangent.w))",
+        ),
         (Mesh | Skinned, Vertex, "view_dir") => {
             s("normalize(globals.camera_position.xyz - (model * vec4<f32>(v.position, 1.0)).xyz)")
         }
@@ -146,6 +155,9 @@ pub fn generate(compiled: &CompiledMaterial) -> String {
     if uses_lights(compiled) {
         out.push_str(LIGHT_HELPERS);
     }
+    if uses_stage(compiled, &["world_tangent", "world_bitangent"]) {
+        out.push_str(TANGENT_HELPERS);
+    }
     let domain = compiled.domain;
     if has_vertex_stage(domain) {
         out.push_str(&vs_out(compiled));
@@ -173,6 +185,38 @@ fn enso_light_attenuation(light: EnsoLight, position: vec3<f32>) -> f32 {
 }
 ";
 
+const TANGENT_HELPERS: &str = "
+fn enso_sign(w: f32) -> f32 {
+    return select(-1.0, 1.0, w >= 0.0);
+}
+
+fn enso_tangent(normal: vec3<f32>, tangent: vec4<f32>) -> vec3<f32> {
+    let n = normalize(normal);
+    return normalize(tangent.xyz - n * dot(n, tangent.xyz));
+}
+";
+
+/// Whether any stage reads one of the stage inputs `names`.
+fn uses_stage(compiled: &CompiledMaterial, names: &[&str]) -> bool {
+    fn operand(o: &Operand, names: &[&str]) -> bool {
+        matches!(&o.base, Base::Stage(name) if names.contains(&name.as_str()))
+    }
+    fn block(b: &[Instr], names: &[&str]) -> bool {
+        b.iter().any(|i| match &i.kind {
+            InstrKind::Op { args, .. } => args.iter().any(|a| operand(a, names)),
+            InstrKind::ForEach { init, body, next } => {
+                operand(init, names) || operand(next, names) || block(body, names)
+            }
+            InstrKind::Branch { condition, then, then_value, otherwise, else_value } => {
+                [condition, then_value, else_value].into_iter().any(|o| operand(o, names))
+                    || block(then, names)
+                    || block(otherwise, names)
+            }
+        })
+    }
+    compiled.stages().any(|(_, g)| block(&g.block, names) || g.outputs.iter().any(|(_, o)| operand(o, names)))
+}
+
 fn uses_lights(compiled: &CompiledMaterial) -> bool {
     fn block(b: &[Instr]) -> bool {
         b.iter().any(|i| match &i.kind {
@@ -192,8 +236,10 @@ fn vs_out(compiled: &CompiledMaterial) -> String {
     let mut location = 5;
     match compiled.domain {
         ShaderKind::Mesh | ShaderKind::Skinned => {
-            out.push_str("    @location(5) position: vec3<f32>,\n    @location(6) normal: vec3<f32>,\n");
-            location = 7;
+            out.push_str(
+                "    @location(5) position: vec3<f32>,\n    @location(6) normal: vec3<f32>,\n    @location(7) world_tangent: vec4<f32>,\n",
+            );
+            location = 8;
         }
         ShaderKind::Text => {
             out.push_str("    @location(5) @interpolate(flat) glyph: f32,\n");
@@ -223,7 +269,7 @@ fn vertex(compiled: &CompiledMaterial) -> String {
                     "fn vs_main({input}, i: InstanceIn) -> VsOut {{\n    let model = {model};\n{}",
                     if instance { "    let inst = instance_data(i);\n" } else { "" }
                 ),
-                "    let local_normal = NORMAL;\n    let local = v.position + OFFSET;\n    let world = model * vec4<f32>(local, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize((model * vec4<f32>(local_normal, 0.0)).xyz);\n    out.uv = v.uv;\n    out.color = i.color;\n    out.param_slot = i.param_slot;\n    out.position = local;\n    out.normal = local_normal;\n".to_owned(),
+                "    let local_normal = NORMAL;\n    let local = v.position + OFFSET;\n    let world = model * vec4<f32>(local, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize((model * vec4<f32>(local_normal, 0.0)).xyz);\n    out.uv = v.uv;\n    out.color = i.color;\n    out.param_slot = i.param_slot;\n    out.position = local;\n    out.normal = local_normal;\n    out.world_tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);\n".to_owned(),
             )
         }
         ShaderKind::Sprite => (

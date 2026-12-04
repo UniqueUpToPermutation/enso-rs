@@ -11,11 +11,22 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// The direction `u` grows in, and the bitangent's handedness in `w`
+    /// (see [`tangents`](super::tangents)).
+    pub tangent: [f32; 4],
 }
 
 impl Vertex {
+    /// A vertex with a placeholder tangent (perpendicular to `normal`):
+    /// [`MeshData::compute_tangents`] gives the real ones.
     pub fn new(position: Vec3, normal: Vec3, uv: Vec2) -> Self {
-        Self { position: position.to_array(), normal: normal.to_array(), uv: uv.to_array() }
+        let t = normal.normalize_or(Vec3::Y).any_orthonormal_vector();
+        Self {
+            position: position.to_array(),
+            normal: normal.to_array(),
+            uv: uv.to_array(),
+            tangent: [t.x, t.y, t.z, 1.0],
+        }
     }
 }
 
@@ -28,10 +39,21 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// Every vertex's tangent, from the triangles' UVs
+    /// ([`tangents`](super::tangents)). The primitives do it; call it on
+    /// geometry of your own once its UVs are set.
+    pub fn compute_tangents(&mut self) {
+        let (positions, normals, uvs) = split(self.vertices.iter().map(|v| (v.position, v.normal, v.uv)));
+        for (v, t) in self.vertices.iter_mut().zip(super::tangents(&positions, &normals, &uvs, &self.indices)) {
+            v.tangent = t;
+        }
+    }
+
     /// A unit quad in the XY plane, facing +Z.
     pub fn quad(size: f32) -> Self {
         let mut m = Self::default();
         m.push_face(Vec3::Z, Vec3::Y, size * 0.5, Vec3::ZERO);
+        m.compute_tangents();
         m
     }
 
@@ -51,6 +73,7 @@ impl MeshData {
         ] {
             m.push_face(n, up, h, n * h);
         }
+        m.compute_tangents();
         m
     }
 
@@ -79,6 +102,7 @@ impl MeshData {
                 m.indices.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
             }
         }
+        m.compute_tangents();
         m
     }
 
@@ -100,6 +124,19 @@ impl MeshData {
         }
         self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+}
+
+/// Positions, normals and UVs, apart (what [`tangents`](super::tangents) takes).
+pub(super) fn split(
+    vertices: impl Iterator<Item = ([f32; 3], [f32; 3], [f32; 2])>,
+) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>) {
+    let mut out = (Vec::new(), Vec::new(), Vec::new());
+    for (p, n, uv) in vertices {
+        out.0.push(Vec3::from(p));
+        out.1.push(Vec3::from(n));
+        out.2.push(Vec2::from(uv));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -132,6 +169,27 @@ mod tests {
     #[test]
     fn sphere_faces_point_outward() {
         assert_outward_winding(&MeshData::uv_sphere(1.0, 16, 8));
+    }
+
+    /// Every primitive's tangents: length 1, perpendicular to the normal,
+    /// and along the direction u grows in (checked per triangle).
+    #[test]
+    fn primitives_have_tangents_along_u() {
+        for mesh in [MeshData::quad(1.0), MeshData::cube(2.0), MeshData::uv_sphere(1.0, 16, 8)] {
+            for v in &mesh.vertices {
+                let (t, n) = (Vec3::from_slice(&v.tangent[..3]), Vec3::from(v.normal));
+                assert!((t.length() - 1.0).abs() < 1e-4 && t.dot(n).abs() < 1e-4, "{v:?}");
+                assert!(v.tangent[3].abs() == 1.0);
+            }
+            for tri in mesh.indices.chunks(3) {
+                let [a, b] = [tri[0], tri[1]].map(|i| mesh.vertices[i as usize]);
+                let (dp, du) = (Vec3::from(b.position) - Vec3::from(a.position), b.uv[0] - a.uv[0]);
+                if du.abs() > 1e-4 && dp.length() > 1e-4 {
+                    let t = Vec3::from_slice(&a.tangent[..3]);
+                    assert!(t.dot(dp) * du > 0.0, "{tri:?}: u grows along the tangent");
+                }
+            }
+        }
     }
 
     #[test]

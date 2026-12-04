@@ -135,7 +135,10 @@ impl RenderContext {
 
         let globals_layout = layout(
             "enso globals layout",
-            &[uniform(0, both, wgpu::BufferSize::new(size_of::<GlobalsUniform>() as u64))],
+            &[
+                uniform(0, both, wgpu::BufferSize::new(size_of::<GlobalsUniform>() as u64)),
+                uniform(1, both, wgpu::BufferSize::new(size_of::<crate::light::LightsUniform>() as u64)),
+            ],
         );
         let material_layout = layout(
             "material layout",

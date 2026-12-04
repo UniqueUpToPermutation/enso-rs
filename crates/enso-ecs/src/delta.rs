@@ -88,7 +88,7 @@ impl<T> Changes<T> {
 }
 
 /// A set of component types to watch and send as [`DatabaseDelta`]s: a tuple,
-/// `(A,)` to twelve types, each a [`Component`] that is `Clone` (a delta
+/// `(A,)` to sixteen types, each a [`Component`] that is `Clone` (a delta
 /// carries copies of the values).
 ///
 /// ```ignore
@@ -180,6 +180,12 @@ fn apply_column<T: Component>(changes: &mut Changes<T>, world: &mut World) {
     }
 }
 
+/// A set's columns, one [`Changes<T>`] per type: a tuple in a type of our
+/// own, so `Default` and `Clone` can be implemented for any length (the
+/// standard library's stop at twelve).
+#[doc(hidden)]
+pub struct Columns<T>(T);
+
 fn downcast<T: 'static, C: 'static>(column: &C) -> Option<&T> {
     (column as &dyn Any).downcast_ref()
 }
@@ -190,35 +196,47 @@ fn downcast_mut<T: 'static, C: 'static>(column: &mut C) -> Option<&mut T> {
 
 macro_rules! component_set {
     ($($t:ident $i:tt),+) => {
+        impl<$($t: Component + Clone),+> Default for Columns<($(Changes<$t>,)+)> {
+            fn default() -> Self {
+                Self(($(Changes::<$t>::default(),)+))
+            }
+        }
+
+        impl<$($t: Component + Clone),+> Clone for Columns<($(Changes<$t>,)+)> {
+            fn clone(&self) -> Self {
+                Self(($(self.0.$i.clone(),)+))
+            }
+        }
+
         impl<$($t: Component + Clone),+> ComponentSet for ($($t,)+) {
-            type Columns = ($(Changes<$t>,)+);
+            type Columns = Columns<($(Changes<$t>,)+)>;
 
             fn types() -> Vec<TypeId> {
                 vec![$(TypeId::of::<$t>()),+]
             }
             fn clear(columns: &mut Self::Columns) {
-                $(columns.$i.clear();)+
+                $(columns.0.$i.clear();)+
             }
             fn is_empty(columns: &Self::Columns) -> bool {
-                true $(&& columns.$i.is_empty())+
+                true $(&& columns.0.$i.is_empty())+
             }
             fn append(columns: &mut Self::Columns, other: &mut Self::Columns) {
-                $(columns.$i.append(&mut other.$i);)+
+                $(columns.0.$i.append(&mut other.0.$i);)+
             }
             fn column<T: Component>(columns: &Self::Columns) -> Option<&Changes<T>> {
-                None $(.or_else(|| downcast(&columns.$i)))+
+                None $(.or_else(|| downcast(&columns.0.$i)))+
             }
             fn column_mut<T: Component>(columns: &mut Self::Columns) -> Option<&mut Changes<T>> {
                 $(if TypeId::of::<$t>() == TypeId::of::<T>() {
-                    return downcast_mut(&mut columns.$i);
+                    return downcast_mut(&mut columns.0.$i);
                 })+
                 None
             }
             fn collect(columns: &mut Self::Columns, world: &World, logs: Option<Logs<'_>>) {
-                $(collect_column(&mut columns.$i, world, logs, $i);)+
+                $(collect_column(&mut columns.0.$i, world, logs, $i);)+
             }
             fn apply(columns: &mut Self::Columns, world: &mut World) {
-                $(apply_column(&mut columns.$i, world);)+
+                $(apply_column(&mut columns.0.$i, world);)+
             }
         }
     };
@@ -235,6 +253,10 @@ component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8);
 component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
 component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
 component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14);
+component_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11, M 12, N 13, O 14, P 15);
 
 /// What changed in one world's components of the set `S`, to bring
 /// another world up to date: per type, the values set and removed, and

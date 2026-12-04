@@ -3,9 +3,8 @@
 //! material per domain that uses every built-in op, every kind of slot, a
 //! `for_each` over the lights, a `branch`, `interpolate`, and the domain's
 //! own stage inputs.
-//!
-//! The renderer declares the lights in step 4; until then the contract
-//! (`EnsoLight`, `enso_light_count`, `enso_light`) is stubbed here.
+//! The lights' contract (`EnsoLight`, `enso_light_count`, `enso_light`)
+//! is the renderer's own, in `GLOBALS_WGSL`.
 
 use enso_visual::{
     compose_shader,
@@ -15,12 +14,6 @@ use enso_visual::{
     },
     wgpu::naga,
 };
-
-const LIGHTS_STUB: &str = "
-struct EnsoLight { position: vec3<f32>, kind: u32, color: vec3<f32>, intensity: f32, direction: vec3<f32>, range: f32 };
-fn enso_light_count() -> u32 { return 0u; }
-fn enso_light(i: u32) -> EnsoLight { var light: EnsoLight; return light; }
-";
 
 const UNARY: &[&str] = &[
     "neg", "abs", "sign", "floor", "ceil", "round", "fract", "sqrt", "exp", "exp2", "log", "log2", "sin", "cos", "tan",
@@ -85,9 +78,20 @@ fn everything(domain: ShaderKind) -> String {
 
     // The domain's own stage inputs.
     let (where_uv, position, extra): (&str, &str, &[&str]) = match domain {
-        ShaderKind::Mesh | ShaderKind::Skinned => {
-            ("uv", "world_position", &["position", "normal", "world_normal", "view_dir", "vertex_color", "screen_uv"])
-        }
+        ShaderKind::Mesh | ShaderKind::Skinned => (
+            "uv",
+            "world_position",
+            &[
+                "position",
+                "normal",
+                "world_normal",
+                "world_tangent",
+                "world_bitangent",
+                "view_dir",
+                "vertex_color",
+                "screen_uv",
+            ],
+        ),
         ShaderKind::Sprite => ("uv", "world_position", &["world_normal", "view_dir", "vertex_color", "screen_uv"]),
         ShaderKind::Text => (
             "uv",
@@ -167,8 +171,7 @@ fn validate(domain: ShaderKind, label: &str, text: &str) -> String {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
         panic!("{label}: {}\n{text}", list.join("\n"))
     });
-    let source = format!("{LIGHTS_STUB}{}", compiled.wgsl);
-    let composed = compose_shader(domain, &source);
+    let composed = compose_shader(domain, &compiled.wgsl);
     let module = naga::front::wgsl::parse_str(&composed)
         .unwrap_or_else(|e| panic!("{label}: {}\n{}", e.emit_to_string(&composed), compiled.wgsl));
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

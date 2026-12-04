@@ -7,6 +7,7 @@
 
 mod geometry;
 mod skinned;
+mod tangents;
 
 use enso_block::Tag;
 use glam::Vec3;
@@ -15,6 +16,7 @@ use crate::{Asset, ContentPort, LoadRequest, Loaded, Registry, Release, Resource
 
 pub use geometry::{MeshData, Vertex};
 pub use skinned::{SkinnedMeshData, SkinnedVertex};
+pub use tangents::tangents;
 
 /// A mesh as everyone sees it: how big it is and whether it bends with a
 /// skeleton; no vertices.

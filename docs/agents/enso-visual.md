@@ -65,10 +65,10 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta` |
-| `src/frame.rs` | `Frame` block (Parallel): globals uniform, material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
+| `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
 | `src/compose.rs` | `Compose` block (Parallel, last): one render pass, bundles in draw order, depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
-| `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
+| `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
 | `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
@@ -80,6 +80,8 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the passes' query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
 | `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes, validated by naga (no GPU); the light contract stubbed until materials step 4 |
+| `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
+| `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`shaders/lights.wgsl`, hand-written until materials step 7) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
@@ -248,7 +250,7 @@ Bind groups:
 
 | Group | Static mesh | Skinned mesh | Sky | Text | Sprite |
 |---|---|---|---|---|---|
-| 0 | globals | globals | globals | globals | globals |
+| 0 | globals (0), lights (1) | globals, lights | globals, lights | globals, lights | globals, lights |
 | 1 | material (uniform `Material` + sampler + 4 textures) | material | material | material | material |
 | 2 | `instances: array<Instance>` (storage) | joint matrices (storage) | | font atlas + sampler + `FontInfo { px_range }` | `instances` |
 | 3 | | `instances: array<Instance>` (storage) | | `instances` | |
@@ -256,8 +258,21 @@ Bind groups:
 Globals: `view_proj`, `inv_view_proj`, `view` (rows = camera right/up/back
 in world space), `camera_position`, `resolution`, `time`, `delta_time`.
 
+Lights (`@group(0) @binding(1)`, a uniform of fixed size: `LightsUniform`
+↔ `EnsoLights`): the first `MAX_LIGHTS` (16) `Light` components,
+directional first, as `EnsoLight { position, kind, color, intensity,
+direction, range }`. Shaders read them with `enso_light_count()` and
+`enso_light(i)` (in `GLOBALS_WGSL`, so every shader can). A light's
+position and direction come from its `WorldTransform` (directional: its
+`-Z`). `light.rs` has a test that naga lays the WGSL out as the Rust.
+
+Vertex inputs: `VertexIn` is position (0), normal (1), uv (2), tangent
+(3: `xyz` along u, `w` the bitangent's sign; see enso-asset
+`mesh::tangents`); `InstanceIn` starts at 4. `SkinnedVertexIn` adds
+joints (4), weights (5); its `InstanceIn` starts at 6.
+
 (Default `max_bind_groups` is 4: a new group needs care.)
-Rust ↔ WGSL layouts must match byte for byte: `GlobalsUniform` ↔ `Globals`,
+Rust ↔ WGSL layouts must match byte for byte: `GlobalsUniform` ↔ `Globals`, `LightsUniform`/`GpuLight` ↔ `EnsoLights`/`EnsoLight`,
 each pass's `InstanceRaw`/`SpriteRaw`/`GlyphRaw` ↔ its `*In`, `Vertex`/`SkinnedVertex` ↔ vertex inputs.
 
 Pipelines (`shader::pipeline`): triangle list, CCW front faces, depth

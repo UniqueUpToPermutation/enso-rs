@@ -60,3 +60,8 @@ test = true
 [[example]]
 name = "text_pass"
 test = true
+
+# Lights and tangents (materials.md step 4), with a hand-written shader.
+[[example]]
+name = "lights"
+test = true

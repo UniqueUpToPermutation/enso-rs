@@ -19,16 +19,17 @@ struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,  // xyz: where u grows; w: the bitangent's sign
 };
 
 // Fixed per-instance data from each `MeshDraw`.
 struct InstanceIn {
-    @location(3) model_0: vec4<f32>,
-    @location(4) model_1: vec4<f32>,
-    @location(5) model_2: vec4<f32>,
-    @location(6) model_3: vec4<f32>,
-    @location(7) color: vec4<f32>,
-    @location(8) param_slot: u32,  // index of this instance's `Instance` block
+    @location(4) model_0: vec4<f32>,
+    @location(5) model_1: vec4<f32>,
+    @location(6) model_2: vec4<f32>,
+    @location(7) model_3: vec4<f32>,
+    @location(8) color: vec4<f32>,
+    @location(9) param_slot: u32,  // index of this instance's `Instance` block
 };
 
 fn instance_model(i: InstanceIn) -> mat4x4<f32> {

@@ -7,7 +7,7 @@
 //! [`MeshDraw`], [`SkinnedDraw`] + [`Pose`], [`SpriteDraw`], [`TextDraw`] +
 //! [`TextString`], [`InstanceValues`]; and, on one entity, what belongs to
 //! the whole scene: [`RenderSceneGlobals`] (time, camera, clear colour, sky) and
-//! [`MaterialValues`]. Nothing in them is a GPU handle.
+//! [`MaterialValues`]. [`Light`]s are on entities of their own. Nothing in them is a GPU handle.
 //!
 //! **The sim keeps the scene in its ECS** and sends what changed in it, an
 //! [`DatabaseDelta`] of [`RenderSet`] ([`RenderDelta`]), made by its database store.
@@ -24,7 +24,7 @@ use enso_ecs::{Component, ComponentError, ComponentRegistry, DatabaseDelta, Quer
 use glam::Vec4;
 
 use crate::{
-    Camera, Param, ParamType, Transform,
+    Camera, Light, Param, ParamType, Transform,
     params::{ParamName, ParamValue},
     skinned_mesh::SkinnedDraw,
     sprite::SpriteDraw,
@@ -125,6 +125,7 @@ pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), Compo
     registry.add::<Pose>("Pose")?;
     registry.add::<Camera>("Camera")?;
     registry.add::<Sky>("Sky")?;
+    registry.add::<Light>("Light")?;
     Ok(())
 }
 
@@ -280,6 +281,7 @@ pub type RenderSet = (
     MaterialValues,
     Camera,
     Sky,
+    Light,
 );
 
 /// What changed in the scene since the previous frame: the message from
@@ -295,6 +297,8 @@ pub type GlobalsQuery = Query<(RenderSceneGlobals, Option<MaterialValues>)>;
 pub type CameraQuery = Query<(Camera,)>;
 /// Skies (the first is drawn).
 pub type SkyQuery = Query<(Sky,)>;
+/// Lights, where their entities are.
+pub type LightQuery = Query<(Light, Option<WorldTransform>)>;
 /// Static meshes.
 pub type MeshQuery = Query<(MeshDraw, Option<WorldTransform>, Option<InstanceValues>)>;
 /// Skinned meshes.

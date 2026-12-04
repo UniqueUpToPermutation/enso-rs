@@ -52,6 +52,7 @@ mod error;
 mod frame;
 mod gpu;
 mod instancing;
+mod light;
 mod params;
 pub mod runtime;
 mod scene;
@@ -76,10 +77,11 @@ pub use enso_asset::{BlendMode, Transform};
 pub use error::RenderError;
 pub use frame::{FRAME, Frame, FrameInfo, MESH_PASS, Pass, SKINNED_PASS, SKY_PASS, SPRITE_PASS, TEXT_PASS};
 pub use gpu::{Gpu, GpuError};
+pub use light::{Light, LightKind, MAX_LIGHTS};
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
-    CameraQuery, GlobalsQuery, InstanceValues, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
+    CameraQuery, GlobalsQuery, InstanceValues, LightQuery, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::{GLOBALS_WGSL, compose_shader};

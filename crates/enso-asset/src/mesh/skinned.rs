@@ -17,6 +17,8 @@ pub struct SkinnedVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// As [`Vertex::tangent`](super::Vertex::tangent).
+    pub tangent: [f32; 4],
     /// Indices into the skeleton's joints.
     pub joints: [u16; 4],
     pub weights: [f32; 4],
@@ -66,6 +68,7 @@ impl SkinnedMeshData {
                     position: (normal * radius + Vec3::Y * y).to_array(),
                     normal: normal.to_array(),
                     uv: Vec2::new(u, v).to_array(),
+                    tangent: [0.0, 0.0, 0.0, 1.0], // below
                     joints: [lower as u16, upper as u16, 0, 0],
                     weights: [1.0 - blend, blend, 0.0, 0.0],
                 });
@@ -82,7 +85,17 @@ impl SkinnedMeshData {
                 mesh.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
+        mesh.compute_tangents();
         mesh
+    }
+
+    /// As [`MeshData::compute_tangents`](super::MeshData::compute_tangents).
+    pub fn compute_tangents(&mut self) {
+        let (positions, normals, uvs) =
+            super::geometry::split(self.vertices.iter().map(|v| (v.position, v.normal, v.uv)));
+        for (v, t) in self.vertices.iter_mut().zip(super::tangents(&positions, &normals, &uvs, &self.indices)) {
+            v.tangent = t;
+        }
     }
 }
 

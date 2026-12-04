@@ -114,6 +114,26 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
     step 4.
   - Function inputs may default to a stage input (§2.2); `lambert`'s
     `normal` and `position` now do.
+- **Step 4 (2026-12-03): tangents and lights in the renderer.**
+  - **Tangents:** `Vertex` and `SkinnedVertex` have `tangent: [f32; 4]`
+    (location 3; the instance attributes moved up one). enso-asset
+    `mesh::tangents` computes them per vertex from the triangles' UVs
+    (Lengyel; MikkTSpace waits for an importer of baked normal maps,
+    since there's no glTF yet), and every primitive has them. The
+    compiler's `world_tangent` and `world_bitangent` now exist in the
+    mesh and skinned domains (the fragment stage gets the world tangent
+    and its sign through `VsOut`, and makes it perpendicular to the
+    interpolated normal again).
+  - **Lights:** a `Light` component (enso-visual; directional or point,
+    colour, intensity, range; `[entity.Light]` in scene files), placed by
+    its entity's `WorldTransform` (directional: along its `-Z`). In
+    `RenderSet` (which made it 13 types: enso-ecs's `ComponentSet` now
+    goes to 16). `Frame` packs the first 16, directional first, into the
+    group 0 uniform; `GLOBALS_WGSL` declares the contract above, so the
+    naga test needs no stub, and every hand-written shader may use it.
+  - **Shown:** enso-visual's `lights` example (a sun, three circling
+    point lights, ridged meshes lit along their tangents), a new golden
+    image for the owner to review.
 
 ## Today
 
@@ -391,8 +411,10 @@ the content builder, the runtime and the inspector all share it:
 - **`Light` components** in the scene: directional and point, with
   colour and intensity (a point light also a range), from scene files
   and stores, sent to the renderer like other `RenderSet` components.
-- **The first 16** (directional first) go into a `lights` storage buffer
-  in group 0, with their count, beside the globals.
+- **The first 16** (directional first) go into a `lights` buffer in
+  group 0, with their count, beside the globals (built: a uniform of
+  fixed size, binding 1, rather than a storage buffer: 16 fit, and
+  every backend has uniforms in every stage).
 - **Graphs read them** as the `lights` list, through `for_each`.
 - **The contract** the generated WGSL uses (step 3), which the renderer
   declares: `struct EnsoLight { position: vec3<f32>, kind: u32, color:

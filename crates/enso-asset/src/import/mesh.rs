@@ -22,7 +22,7 @@
 //! | Bytes | |
 //! |---|---|
 //! | 8 | `ENSOMESH` |
-//! | 4 | format version (1) |
+//! | 4 | format version (2: vertices with tangents) |
 //! | 4 | 0: static ([`Vertex`]), 1: skinned ([`SkinnedVertex`]) |
 //! | 4, 4 | vertex count, index count |
 //! | ... | the vertices, then the indices (`u32`) |
@@ -107,7 +107,8 @@ impl MeshSource {
 }
 
 const MAGIC: &[u8; 8] = b"ENSOMESH";
-const FORMAT: u32 = 1;
+/// 2: vertices have tangents.
+const FORMAT: u32 = 2;
 const HEADER: usize = 8 + 4 * 4;
 
 /// `geometry` as a `.mesh` file.
@@ -174,7 +175,7 @@ impl Importer for MeshImporter {
     const CONFIG: &'static str = "meshes.toml";
     const EXTENSIONS: &'static [&'static str] = &["mesh.toml"];
     const OUTPUT: &'static str = "mesh";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2; // 2: vertices with tangents (the `.mesh` FORMAT)
 
     fn compile(source: &[u8], _params: &MeshParams) -> Result<Vec<u8>, ContentError> {
         let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
