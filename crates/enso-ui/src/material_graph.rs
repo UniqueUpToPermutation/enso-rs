@@ -328,6 +328,37 @@ fn compact_title(op: &str) -> Option<String> {
     Some(symbol.to_owned())
 }
 
+/// The Codicon of a stage input, by what it is (`watch` for `time`,
+/// `device-camera` for `camera_position`), by name in the font's table.
+fn stage_icon_name(name: &str) -> &'static str {
+    match name {
+        "uv" => "symbol-ruler",
+        "screen_uv" => "screen-full",
+        "position" | "world_position" => "location",
+        "normal" | "world_normal" => "arrow-up",
+        "world_tangent" => "arrow-right",
+        "world_bitangent" => "move",
+        "view_dir" => "eye",
+        "camera_position" => "device-camera",
+        "vertex_color" => "symbol-color",
+        "time" => "watch",
+        "delta_time" => "history",
+        "lights" => "lightbulb",
+        "sky_dir" => "telescope",
+        "front_facing" => "mirror",
+        n if n.starts_with("text_") || n.starts_with("glyph_") => "text-size",
+        "item" | "acc" => "symbol-variable",
+        // A varying, or what else a stage gives.
+        _ => "symbol-field",
+    }
+}
+
+/// A stage input's icon ([`stage_icon_name`]; `sign-in` if the font
+/// lacks it).
+fn stage_icon(name: &str) -> char {
+    icons::by_name(stage_icon_name(name)).unwrap_or(icons::SIGN_IN)
+}
+
 /// Where a node runs, as its subtitle says it.
 fn stage_name(stages: &[String]) -> Option<&'static str> {
     let vertex = stages.iter().any(|s| s == "vertex");
@@ -799,7 +830,8 @@ impl<'a> Builder<'a, '_> {
                 };
                 let at = self.source(format!("input:{name}"), |key| ViewNode {
                     key,
-                    icon: icons::SIGN_IN,
+                    // Around a body: an input of it, as a function's.
+                    icon: if outer { icons::SIGN_IN } else { stage_icon(name) },
                     name: String::new(),
                     title: name.clone(),
                     subtitle: String::new(),
@@ -864,10 +896,8 @@ fn estimated_size(node: &ViewNode) -> Vec2 {
         let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
         let header = match &node.kind {
             Kind::Constant { value } if swatch(value).is_some() => vec2(36.0 + ICON + 4.0, 20.0),
-            Kind::Parameter(_) => vec2(text_width(&node.title, PIN_LABEL_SIZE) + 2.0 * ICON + 17.0, 20.0),
-            Kind::Constant { .. } | Kind::Input | Kind::Swizzle => {
-                vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0)
-            }
+            Kind::Parameter(_) | Kind::Input => vec2(text_width(&node.title, PIN_LABEL_SIZE) + 2.0 * ICON + 17.0, 20.0),
+            Kind::Constant { .. } | Kind::Swizzle => vec2(text_width(&node.title, PIN_LABEL_SIZE) + ICON + 12.0, 20.0),
             // A symbol: a circle.
             _ if is_symbol(&node.title) => {
                 let d = circle_diameter(node);
@@ -1499,9 +1529,10 @@ impl Viewer<'_> {
     fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
         let words = self.words(ui);
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        // A stage input: its name and type icon (owner, 2026-12-04); a
-        // constant and a function's input also say what they are, first.
-        let kind_icon = matches!(view.kind, Kind::Constant { .. } | Kind::Parameter(_)).then_some(view.icon);
+        // What it is first (a stage input's own icon, `watch` for `time`),
+        // then its colour, value or name, then its type's icon.
+        let kind_icon =
+            matches!(view.kind, Kind::Constant { .. } | Kind::Parameter(_) | Kind::Input).then_some(view.icon);
         let row = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             // Laid out from the pin leftwards: type icon, content, what it is.
@@ -2121,6 +2152,40 @@ mod tests {
 
         view.set_graph("other", &graph(), &cx);
         assert_ne!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
+    }
+
+    #[test]
+    fn every_stage_input_has_an_icon_of_its_own() {
+        let inputs = [
+            "uv",
+            "screen_uv",
+            "position",
+            "world_position",
+            "normal",
+            "world_normal",
+            "world_tangent",
+            "world_bitangent",
+            "view_dir",
+            "camera_position",
+            "vertex_color",
+            "time",
+            "delta_time",
+            "lights",
+            "sky_dir",
+            "front_facing",
+            "text_coverage",
+            "glyph_index",
+            "item",
+            "var0",
+        ];
+        for name in inputs {
+            let icon = stage_icon_name(name);
+            assert!(icons::by_name(icon).is_some(), "{name}: no icon named {icon:?}");
+        }
+        let params = params();
+        let built = build(&graph(), &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
+        assert_eq!(built.nodes[at(&built, "input:uv")].icon, stage_icon("uv"));
+        assert_ne!(stage_icon("uv"), icons::SIGN_IN);
     }
 
     #[test]

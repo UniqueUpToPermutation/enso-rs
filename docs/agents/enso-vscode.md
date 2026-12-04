@@ -615,8 +615,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
     value, with the `symbol-constant` icon before it and its type's icon
     after (owner: "put icons back on constants and inputs"). A
-    **stage input** is one line: its name and its type's icon (owner,
-    2026-12-04). A **function's input** (`bumps` in `ridged`; a parameter
+    **stage input** is one line: an icon of its own (owner, 2026-12-04:
+    "an icon for things like world_tangent, vertex_color";
+    `stage_icon_name`: `watch` for `time`, `device-camera` for
+    `camera_position`, `symbol-color` for `vertex_color`, arrows for the
+    normal and tangents, `symbol-field` for the rest), its name, its
+    type's icon. A node read around a body has `sign-in`. A **function's input** (`bumps` in `ridged`; a parameter
     of kind `input`) is one line too: `sign-in`, its name, its type's
     icon, its default in the tooltip; a material's parameter stays a box
     (its default or texture shown).
