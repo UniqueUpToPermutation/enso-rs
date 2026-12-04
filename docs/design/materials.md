@@ -8,25 +8,44 @@ questions for the owner. Builds on [render-blocks.md](render-blocks.md)
 
 **Owner's brief (2026-12-03):** a material system like Unreal Engine's.
 Material definitions are stored in TOML, but a material is effectively a
-**set of shader graphs, one per shader stage**; the **material compiler**
-generates all the shader code. Common things (**shading models** such as
-Cook-Torrance and Blinn-Phong, and other useful primitives) live in
-**material function** files. Compiling a material produces the shader
-graphs it needs and its **set of bindings**; the graphs are then compared
-against a **registry of every shader graph in the project**, and a match
-reuses that shader instead of compiling one per material. A **material
-inspector** shows the graphs of each material.
+set of shader graphs; the **material compiler** generates all the shader
+code. Common things (**shading models** such as Cook-Torrance and
+Blinn-Phong, and other useful primitives) live in **material function**
+files. Compiling a material produces the shader graphs it needs and its
+**set of bindings**; the graphs are then compared against a **registry
+of every shader graph in the project**, and a match reuses that shader
+instead of compiling one per material. A **material inspector** shows
+the graphs of each material.
 
 ## Decisions (owner)
 
 M1. **Materials are graphs, written in TOML** (brief).
-M2. **One graph per shader stage** (brief).
-M3. **The material compiler generates the shader code** (brief).
-M4. **Material functions** in their own files hold shared pieces,
+M2. **The material compiler generates the shader code** (brief).
+M3. **Material functions** in their own files hold shared pieces,
     shading models included (brief).
-M5. **Shaders are shared** by comparing compiled graphs against a
+M4. **Shaders are shared** by comparing compiled graphs against a
     project-wide registry (brief).
-M6. **A material inspector** shows each material's graphs (brief).
+M5. **A material inspector** shows each material's graphs (brief).
+M6. **One graph per material, as in Unreal** (2026-12-03; it replaces
+    the brief's "a graph per stage"). The compiler decides which stage
+    each node runs in; an `interpolate` node moves work to the vertex
+    stage. Compiled, it is still one graph per stage, which is what the
+    registry compares.
+M7. **No hand-written WGSL**: not as materials, not in functions, not as
+    a node. The only WGSL is what the compiler generates (and the
+    renderer's own preludes). The examples' shaders become graphs.
+M8. **Parameter names don't count:** two materials that compute the same
+    thing share a shader, whatever their parameters are called.
+M9. **Constants become slots:** a constant written in a material is a
+    parameter with no name, so `metallic = 0.0` and `metallic = 0.5` share
+    one shader.
+M10. **The built-in functions are embedded in the engine** (`engine:`
+    paths).
+M11. **Lights: the minimum of §6**, built as part of materials.
+M12. **Meshes get tangents**, for normal maps.
+M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
+    once for each item of a list (the owner's idea; the shape is the
+    agent's, §2.3). Shading models loop over the lights with it.
 
 ## Today
 
@@ -43,30 +62,30 @@ M6. **A material inspector** shows each material's graphs (brief).
 - Pipelines are already shared per (shader, blend, double-sided): two
   materials on one shader cost one pipeline. Writing shaders by hand is
   what keeps that from happening more.
-- **There are no lights.** `lit.wgsl` hardcodes a direction. A shading
-  model needs lights to shade with (§6).
+- **There are no lights.** `lit.wgsl` hardcodes a direction.
 
 ## 1. Words
 
 - **Material:** a `.material.toml` file. Its domain (which pass), blend,
-  parameters (with defaults), and a graph per stage.
-- **Stage graph:** nodes, and the stage's outputs wired to them. A mesh
-  material has `vertex` and `fragment` graphs; a sky has only
-  `fragment`.
+  parameters (with defaults), and **one graph** ending in the domain's
+  outputs.
 - **Material function:** a `.function.toml` file. Typed inputs and
-  outputs, and a graph (or WGSL) between them. Used in a graph as a node.
-- **Compiled graph:** a stage graph after compiling: functions
-  expanded, types inferred, constants folded, dead nodes dropped,
-  parameters replaced by binding **slots**, put in a canonical order.
-  Its canonical text is its identity.
+  outputs, and a graph between them. Used in a material as a node.
+- **Stage:** where a node's code runs: vertex or fragment. Decided by
+  the compiler (§4), not written in the file.
+- **Compiled graph:** one per stage. Functions expanded, types inferred,
+  dead nodes dropped, parameters and constants replaced by **slots**,
+  put in a canonical order. Its canonical text is its identity.
 - **Shader:** the WGSL generated from a domain's compiled graphs. One
-  per distinct graph set in the project, however many materials use it.
-- **Bindings:** what a material puts into a shared shader: which
-  parameter goes in which slot, its default value, its textures.
+  per distinct set of compiled graphs in the project, however many
+  materials use it.
+- **Bindings:** what a material puts into a shared shader: each slot's
+  value (from a parameter's default or a constant), which parameter name
+  goes to which slot, and its textures.
 
 ## 2. The files (Proposal)
 
-A material, in full:
+### 2.1 A material
 
 ```toml
 # content/materials/brick.material.toml
@@ -79,21 +98,17 @@ roughness = { type = "f32",  default = 0.6, range = [0.0, 1.0] }
 albedo    = { type = "texture", default = "textures/brick.png" }
 sway      = { type = "f32", default = 0.0, per = "instance" }   # an `Instance` field
 
-[vertex.nodes]
-up     = { op = "vec3", x = 0.0, y = "sway", z = 0.0 }
-
-[vertex.output]
-offset = "up"            # added to the object-space position
-
-[fragment.nodes]
+[nodes]
 uv     = { op = "uv" }
 texel  = { op = "sample", texture = "albedo", uv = "uv" }
 base   = { op = "mul", a = "texel.rgb", b = "tint" }
-lit    = { op = "functions/cook_torrance", base_color = "base",
+up     = { op = "vec3", x = 0.0, y = "sway", z = 0.0 }
+lit    = { op = "engine:functions/cook_torrance", base_color = "base",
            roughness = "roughness", metallic = 0.0, normal = "world_normal" }
 
-[fragment.output]
-color  = "lit"
+[output]
+color  = "lit"           # fragment: what the pixel is
+offset = "up"            # vertex: added to the object-space position
 ```
 
 - **A node** is a table named by its id: `op` (a built-in op, or a
@@ -106,70 +121,124 @@ color  = "lit"
   
   A swizzle may follow (`"texel.rgb"`). Node ids and parameter names
   must not clash (an error naming both).
-- **The outputs** depend on the domain (§3). Each one is optional and
-  has a default: no `offset` means no offset. A vertex graph may also
-  pass values on, as `[vertex.varyings] name = "node"`, which the
-  fragment graph reads as `"vertex.name"`.
+- **The outputs** depend on the domain (§3). Each has a default: no
+  `offset` means no offset.
 - **Parameters** are `f32`, `vec2`, `vec3`, `vec4` or `texture`, with a
   default. `per = "instance"` makes one a `struct Instance` field (set per
   draw, as `InstanceValues` is now); the default is per material.
+- **Constants** (`metallic = 0.0`, `x = 0.0`) become slots too (M9): each
+  is a parameter without a name, whose value is the constant. Only a
+  material's own constants: a function's constants (π, the 0.04 in
+  Fresnel) are the same everywhere it's used, so they stay in the code
+  and cost no sharing.
+- **`interpolate`** (`{ op = "interpolate", value = "..." }`): its input
+  is computed per vertex and interpolated across the triangle, as
+  Unreal's *Vertex Interpolator*. The only way to choose a stage, and
+  only an optimisation: without it, everything that reaches `color` runs
+  per pixel.
+- **An optional `[layout]` table** keeps node positions for the
+  inspector (`base = [320, 80]`); the compiler ignores it.
 
-A material function:
+### 2.2 A material function
 
 ```toml
-# content/functions/lambert.function.toml
+# engine:functions/lambert.function.toml (embedded in the engine)
 [inputs]
 base_color = "vec3"
 normal     = "vec3"
+position   = "vec3"
 
 [outputs]
 color = "vec3"
 
-[nodes]
-n_dot_l = { op = "dot", a = "normal", b = "light_dir" }
-diffuse = { op = "max", a = "n_dot_l", b = 0.0 }
-color   = { op = "mul", a = "base_color", b = "diffuse" }
+[nodes.light]                # see 2.3
+op   = "for_each"
+over = "lights"
+init = [0.0, 0.0, 0.0]
+
+[nodes.light.body]
+l       = { op = "light_direction", light = "item", position = "position" }
+n_dot_l = { op = "saturate", x = { op = "dot", a = "normal", b = "l" } }
+next    = { op = "add", a = "acc", b = { op = "mul", a = "item.color", b = "n_dot_l" } }
+
+[nodes.light.output]
+acc = "next"
 
 [output]
-color = "color"
+color = { op = "mul", a = "base_color", b = "light" }
 ```
 
-- **A function** is a graph, or **WGSL**: `wgsl = """..."""`, with the
-  same `[inputs]` and `[outputs]`. Shading models want loops over
-  lights, which graphs don't have, so the Cook-Torrance one is WGSL.
+- **A function** is a graph with named, typed inputs and outputs. In a
+  material, it's a node whose inputs and outputs are those.
 - A function calls other functions; a cycle is an error that names it.
-- **A `wgsl` node** in a material is Unreal's *Custom* node: an
-  expression over named inputs, for what no op covers.
-- **Built-in ops:**
-  - arithmetic: `add`, `sub`, `mul`, `div`;
-  - functions: `dot`, `cross`, `normalize`, `mix`, `clamp`, `pow`,
-    `sin`, `cos`, `fract`, …;
+- **Built-in ops** (the compiler's own, each a small piece of WGSL):
+  - arithmetic: `add`, `sub`, `mul`, `div`, `neg`;
+  - functions: `dot`, `cross`, `normalize`, `length`, `mix`, `clamp`,
+    `saturate`, `pow`, `exp`, `sin`, `cos`, `fract`, `floor`, `min`,
+    `max`, `step`, `smoothstep`, `reflect`, …;
   - building and splitting vectors: `vec2..4`, `split`;
+  - comparisons and choice: `select` (no branches in graphs);
   - textures: `sample`;
-  - stage inputs: `uv`, `world_position`, `world_normal`, `view_dir`,
-    `time`, `vertex_color`, …
+  - stage inputs: `uv`, `position` (object), `world_position`,
+    `world_normal`, `world_tangent`, `view_dir`, `time`, `vertex_color`,
+    `screen_uv`, `lights`, …;
+  - `for_each` (§2.3) and `interpolate`.
   
   Types are inferred. A scalar widens to a vector (as WGSL's `vec3(x)`);
-  anything else that mismatches is an error, naming the node and input.
-- **Hand-written materials stay** (see Open): `shader =
-  "shaders/lit.wgsl"` instead of graphs, compiled as now. Nothing in the
-  examples has to move at once.
+  anything else that mismatches is an error naming the node and input.
 
-## 3. Domains, stages and outputs (Proposal)
+### 2.3 `for_each` (M13)
 
-| Domain | Stages | Outputs |
-|---|---|---|
-| `mesh`, `skinned` | vertex, fragment | vertex: `offset`, `normal`; fragment: `color` (vec4, or vec3 with `opacity`) |
-| `sprite`, `text` | fragment (the quad is the pass's) | `color`, `opacity` |
-| `sky` | fragment | `color` |
+A node that runs its **body**, a graph of its own, once per item of a
+list, and **folds** the results: the body gets the item and the value
+so far (`acc`), and its output is the next value. The node's output is
+the last one. A sum over lights is a fold whose body adds.
 
-The prelude of each domain stays the contract: it fixes the vertex inputs
-and the stage inputs. The generated code takes the place of today's
-`vs_main` and `fs_main`.
+```toml
+[nodes.direct]
+op   = "for_each"
+over = "lights"              # a list: today only `lights`
+init = [0.0, 0.0, 0.0]       # acc before the first item (its type is acc's)
+
+[nodes.direct.body]          # run per light; reads `item`, `acc`, and the outer graph
+l       = { op = "light_direction", light = "item", position = "world_position" }
+n_dot_l = { op = "saturate", x = { op = "dot", a = "world_normal", b = "l" } }
+added   = { op = "mul", a = "item.color", b = "n_dot_l" }
+next    = { op = "add", a = "acc", b = "added" }
+
+[nodes.direct.output]
+acc = "next"                 # the value the next item gets
+```
+
+- The body reads the outer graph's nodes, parameters and stage inputs
+  by name, as any node does. Outer nodes are computed once, before the
+  loop, not per item.
+- `item` has the list's element type: a light has `kind`, `color`,
+  `intensity`, `position`, `direction`, `range`. `light_direction` and
+  `light_attenuation` are built-in ops over a light.
+- An accumulator of several values (diffuse and specular, say) is a
+  `vec4`, or two `for_each` nodes over the same list. Records can come
+  later if functions need them.
+- Generated as a WGSL `for` loop over the list's count (the lights
+  uniform carries it), with `acc` a `var`.
+- **Nested inline nodes** (`x = { op = "dot", ... }` above) are allowed
+  anywhere an input is: shorthand for a node with a generated id.
+
+## 3. Domains and outputs (Proposal)
+
+| Domain | Outputs (stage) |
+|---|---|
+| `mesh`, `skinned` | `offset`, `normal` (vertex); `color` (vec4, or vec3 with `opacity`) (fragment) |
+| `sprite`, `text` | `color`, `opacity` (fragment) |
+| `sky` | `color` (fragment) |
+
+The prelude of each domain stays the contract: it fixes the vertex
+inputs and the stage inputs. The generated `vs_main` and `fs_main`
+replace today's hand-written ones.
 
 The shading model is not a property of the material, as it is in Unreal.
-It's a function node the fragment graph ends in, as the brief asks. A
-material without one is unlit.
+It's a function node that `color` is wired to. A material without one is
+unlit.
 
 ## 4. The compiler (Proposal)
 
@@ -178,34 +247,44 @@ the content builder, the runtime and the inspector all share it:
 
 1. **Read:** the material, and the functions it names (recorded as
    dependencies, the way scenes name assets: changing a function rebuilds
-   the materials that use it).
+   the materials that use it). `engine:` functions come from the
+   engine's embedded files.
 2. **Check:** types inferred along the graph. Errors are values, each
    naming its file, node and input; a broken material fails alone.
-3. **Expand:** function nodes are inlined, graph functions as their
-   nodes and WGSL functions as calls (each emitted once).
-4. **Simplify:** constants folded, common subexpressions merged, nodes
-   no output reaches dropped (and the parameters only they used).
-5. **Canonicalise:**
-   - parameters become slots, numbered by type in order of first use
-     (`f0`, `v3_0`, `t0`, …), so names don't matter;
-   - node ids become their position in a topological order, with ties
-     broken by content.
+3. **Expand:** function nodes are inlined; `for_each` bodies stay
+   bodies.
+4. **Place in stages:** walking back from each output:
+   - a vertex output's nodes run in the vertex stage;
+   - a fragment output's nodes run in the fragment stage, except what's
+     upstream of an `interpolate`, which runs in the vertex stage;
+   - a node that both stages need is computed in both;
+   - a node that only exists in one stage, used in the other, is an
+     error (`screen_uv` feeding `offset`, say).
    
-   The result is the **compiled graph**, a value with a canonical text
-   form. Two materials that compute the same thing from different
-   parameter names and values have equal compiled graphs.
-6. **Generate:** WGSL from the domain's prelude, a `struct Material` of
-   the slots, `texture0..n` for the texture slots, and `vs_main` and
-   `fs_main` from the graphs. Today's reflection (`ParamLayout`) works on
-   it unchanged.
-7. **Bindings:** per material, parameter name → slot, each default, and
-   its textures in slot order. `MaterialValues` and `Param::new("tint")`
-   keep working by name: the material backend maps names to the shared
-   shader's fields.
-
-**Constants stay constants** (see Open): `metallic = 0.0` is in the
-graph, so a material with `0.5` there has another shader. Make it a
-parameter to share one.
+   The result is **one graph per stage**, with each `interpolate`
+   becoming a varying.
+5. **Simplify:** common subexpressions merged; nodes no output reaches
+   dropped, with the parameters only they used. Constant folding only
+   inside functions: a material's constants are slots.
+6. **Canonicalise:**
+   - parameters and constants become slots, numbered by type in order
+     of first use (`f0`, `v3_0`, `t0`, …), so names and values don't
+     matter (M8, M9);
+   - node ids become their position in a topological order, ties broken
+     by content.
+   
+   The result is the **compiled graph** of each stage, a value with a
+   canonical text form.
+7. **Generate:** WGSL from the domain's prelude, a `struct Material` of
+   the uniform slots, `struct Instance` of the per-instance ones,
+   `texture0..n` for the texture slots, and `vs_main` and `fs_main` from
+   the stage graphs. Today's reflection (`ParamLayout`) works on it
+   unchanged.
+8. **Bindings:** per material, each slot's value (a parameter's default
+   or a constant), parameter name → slot, and its textures in slot
+   order. `MaterialValues` and `Param::new("tint")` keep working by
+   name: the material backend maps names to the shared shader's slots.
+   Constants have no name, so code can't set them.
 
 ## 5. The shader registry (Proposal)
 
@@ -214,59 +293,71 @@ parameter to share one.
   the full text kept so a hash collision can't merge two shaders. A
   material's compiled file names its shader by that key.
   - The shader is written once, to
-    `target/content/@shaders/<key>.wgsl.shader`.
+    `target/content/@shaders/<key>.shader`.
   - The manifest records which materials use each shader. A shader no
     material uses is deleted.
 - **At run time** a material's shader is an ordinary
   `Resource<Shader>` at that generated path: loaded once, counted, and
   released when its last material goes. Content waits for it before
   sending the material, as it does for the assets a scene names.
-- **Editing a material** that only changes values, textures or blend
-  rebuilds its bindings, and nothing is recompiled. A change to the graph
-  finds or makes another shader.
+- **Editing a material** that only changes values, textures, constants
+  or blend rebuilds its bindings, and nothing is recompiled. A change to
+  the graph finds or makes another shader.
 - **Pipelines** are shared per (shader, blend, double-sided), as now.
   With fewer shaders there are fewer pipelines, and passes batch more.
+- **`.wgsl` content files go** (M7). `Shader` stays an asset kind, but
+  only the compiler makes them; `ShaderImporter` and `ShaderKind` from
+  TOML are retired, and the domain moves to the material.
 
-## 6. Lights (Proposal, needed by §2's shading models)
+## 6. Lights (M11)
 
-Shading models need lights, and the engine has none. Proposed minimum:
+- **`Light` components** in the scene: directional and point, with
+  colour and intensity (a point light also a range), from scene files
+  and stores, sent to the renderer like other `RenderSet` components.
+- **The first 16** (directional first) go into a `lights` storage buffer
+  in group 0, with their count, beside the globals.
+- **Graphs read them** as the `lights` list, through `for_each`.
+- **Shadows** and image-based lighting come later.
 
-- `Light` components in the scene: directional and point, with colour
-  and intensity, from scene files and stores, sent to the renderer
-  like other `RenderSet` components.
-- The first N of them go into a `lights` uniform in group 0, beside the
-  globals.
-- The built-in shading functions loop over `lights`; `light_dir` is the
-  first directional light, for simple ones such as Lambert.
-- Shadows and image-based lighting are later.
+## 7. Built-in functions (M10)
 
-## 7. Built-in functions (Proposal)
-
-They ship with the engine, under an `engine:` path namespace
-(`engine:functions/cook_torrance`), embedded in the binary. A project's
-own functions are ordinary content files.
+Embedded in the engine and addressed as `engine:functions/<name>`. They
+are ordinary `.function.toml` files in enso-visual's source (shown by the
+inspector like any other). A project's own functions are content files.
 
 - **Shading models:** `unlit`, `lambert`, `blinn_phong`, `cook_torrance`
-  (GGX, Smith, Schlick).
+  (GGX, Smith, Schlick); each loops over `lights` with `for_each`.
 - **Primitives:**
-  - `fresnel_schlick`, `normal_from_map` (tangent space; needs tangents
-    in meshes, see Open);
-  - `rim`, `triplanar`, `remap`, `noise` (value and gradient), `rotate_uv`;
+  - `fresnel_schlick`;
+  - `normal_from_map` (tangent space, M12);
+  - `rim`, `triplanar`, `remap`, `rotate_uv`;
+  - `noise` (value and gradient);
   - `srgb_to_linear` and back.
 
-## 8. The material inspector (Proposal)
+## 8. Tangents (M12)
+
+`Vertex` gains a `tangent: vec4` (xyz, and the bitangent's sign in w).
+Primitives generate them. Imported meshes read them, or compute them
+(MikkTSpace) when the file has none. The mesh and skinned preludes pass
+them on as the `world_tangent` stage input.
+
+## 9. The material inspector (Proposal)
 
 A VS Code webview, like the content browser: the same wasm module
 (`enso-webview`), a new app `material`. It opens from a material in the
 content browser or the Projects tree (*Inspect Material*).
 
-- **Graphs:** each stage drawn as a node graph (egui-snarl, already in
-  enso-ui), laid out in columns by depth. Read-only to begin with.
-  - Clicking a function node opens its graph.
+- **The graph:** drawn as nodes and wires (egui-snarl, already in
+  enso-ui), laid out in columns by depth, unless the file's `[layout]`
+  says otherwise. Read-only to begin with.
+  - Clicking a function node opens its graph; a `for_each` opens its
+    body.
   - A toggle switches between the **authored** graph and the
-    **compiled** one (functions expanded, slots, canonical order),
+    **compiled** ones, a graph per stage with slots and canonical order,
     which shows why two materials share a shader.
-- **Bindings:** parameter, slot, type, default, value.
+  - Each node is coloured by the stage the compiler placed it in.
+- **Bindings:** each slot with its parameter (or constant), type and
+  value.
 - **Shader:** its key, the generated WGSL, and the other materials that
   share it, each one a link.
 - **Errors** in place: the node and input a message names are marked.
@@ -278,55 +369,40 @@ content browser or the Projects tree (*Inspect Material*).
     uses, changes.
 
 Editing graphs in the inspector (moving nodes, wiring, writing the TOML
-back) is a later step: the format is made to allow it, since every node
-has an id and positions can go in an optional `[layout]` table.
+back) is a later step. The format allows it: every node has an id, and
+positions go in `[layout]`.
 
-## 9. Open
+## 10. Open
 
-- **One graph per stage, or one graph split by the compiler?** Unreal
-  authors one graph; the compiler decides what runs per vertex and what
-  per pixel. The brief says a graph per stage, so this proposal has
-  `[vertex]` and `[fragment]`, with varyings between them. Still per
-  stage?
-- **Hand-written WGSL materials:** keep them, as an escape and so the
-  examples needn't move at once (proposed), or graphs only?
-- **Sharing across parameter names** (§4.5): shaders shared whatever the
-  parameters are called (proposed), or names as part of a shader's
-  identity?
-- **Constants:** baked into the graph (proposed: simple, and the generated
-  code stays readable), or every constant made a slot so more materials
-  share?
 - **Static switches** (Unreal's compile-time parameters, one shader per
   value): later, or now?
-- **Where the built-in functions live:** `engine:` paths embedded in
-  the binary (proposed), or copied into each new project's `content/`
-  by the template, where they can be edited?
-- **Lights (§6):** this minimum now, as part of materials, or a design
-  of their own first?
-- **Tangents:** normal maps need them; meshes don't have them yet. Add
-  them (generated for primitives, read from files)?
 - **The inspector** in VS Code (proposed, beside the content browser),
   or in the engine's window too?
+- **`for_each` over other lists:** only `lights` now. Later perhaps
+  instance arrays or a material's own list parameters?
 
-## 10. Build order (Proposal)
+## 11. Build order (Proposal)
 
 1. **The graph model** (enso-asset): the TOML format, built-in ops,
-   types and checking, errors naming node and input. Tests.
-2. **Functions:** `.function.toml` (graph or WGSL), expansion,
-   cycles, dependencies.
-3. **The compiler:** simplify, canonicalise, generate WGSL per domain,
-   bindings. Tests: equal graphs from different names and values give
-   one compiled graph; the generated WGSL validates with naga for every
-   domain.
-4. **The registry** in content: shaders by key, written once, the
-   manifest's users, unused ones deleted, value-only edits recompiling
+   inline nodes, `for_each` bodies, types and checking, errors naming
+   node and input. Tests.
+2. **Functions:** `.function.toml`, `engine:` paths, expansion, cycles,
+   dependencies.
+3. **The compiler:** stage placement and `interpolate`, simplification,
+   canonicalisation (slots for parameters and constants), WGSL per
+   domain, bindings. Tests: equal graphs with different names and
+   constants give one compiled graph; the generated WGSL validates with
+   naga for every domain.
+4. **Tangents** (§8) and **lights** (§6) in the renderer.
+5. **The built-in functions** (§7).
+6. **The registry** in content: shaders by key, written once, the
+   manifest's users, unused ones deleted, value-only edits compiling
    nothing.
-5. **The renderer:** a material's bindings over a shared shader (name →
-   slot). The examples' materials as graphs where it reads well. Golden
-   images unchanged.
-6. **Lights** (§6) and the **built-in functions** (§7), with an example
-   lit by Cook-Torrance (a new golden image).
-7. **The inspector** (§8): protocol types, `--inspect`, the webview app
-   (graphs, bindings, shader, sharing).
-8. Docs: enso-asset.md, enso-content.md, enso-visual.md, enso-vscode.md,
+7. **The renderer and the examples:** a material's bindings over a
+   shared shader (name → slot). Every example's shader becomes a graph;
+   `.wgsl` content and `ShaderImporter` go. Golden images: the same
+   where the graph computes the same thing; new ones (for the owner)
+   where they're now lit by lights.
+8. **The inspector** (§9): protocol types, `--inspect`, the webview app.
+9. Docs: enso-asset.md, enso-content.md, enso-visual.md, enso-vscode.md,
    AGENTS.md, decisions.

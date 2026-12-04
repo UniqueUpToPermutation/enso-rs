@@ -999,3 +999,14 @@ fields follow the labels.
 checked against the code; render-blocks.md and assets.md marked built
 (their proposals kept as written, *Built so far* recording where the
 build differs: the GPU from `Target`'s `CONTEXT`, not a `GPU` tag).
+
+**2026-12-03: materials (owner), design in docs/design/materials.md.**
+One graph per material, as in Unreal (the compiler places nodes in
+stages; `interpolate` moves work to the vertex stage), replacing "a
+graph per stage". No hand-written WGSL anywhere (materials, functions,
+nodes): the examples' shaders become graphs and `.wgsl` content goes.
+Shaders are shared whatever the parameters are called, and a material's
+constants are slots too. Built-in functions are embedded (`engine:`
+paths). Lights: directional and point components, the first 16 in a
+storage buffer. Meshes get tangents. Loops are graphs: a `for_each` node
+folds its body over a list (the owner's idea; the fold is the agent's).
