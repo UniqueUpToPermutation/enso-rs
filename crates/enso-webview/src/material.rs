@@ -424,6 +424,7 @@ impl MaterialInspector {
                 errors: &errors,
                 marked: shown.1.as_deref(),
                 functions: &functions,
+                numbered: matches!(self.mode, Mode::Compiled(_)),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
@@ -482,19 +483,23 @@ impl MaterialInspector {
         let Some(inspection) = &self.inspection else { return Vec::new() };
         let Mode::Authored = self.mode else {
             let Some(compiled) = &inspection.compiled else { return Vec::new() };
+            // As parameters, by their parameter's name (owner: `s0` "not
+            // useful"); the field only in the tooltip.
             let values = compiled.slots.iter().map(|slot| ParamInfo {
                 name: slot.field.clone(),
+                label: slot_name(slot),
                 ty: slot.ty.clone(),
                 kind: if slot.field.starts_with('i') { "instance slot" } else { "slot" }.to_owned(),
-                note: format!("← {}", slot_name(slot)),
+                note: String::new(),
                 value: parse_value(&slot.ty, &slot.value),
                 texture: None,
             });
             let textures = compiled.textures.iter().map(|t| ParamInfo {
                 name: t.field.clone(),
+                label: t.parameter.clone(),
                 ty: "texture".to_owned(),
                 kind: "slot".to_owned(),
-                note: format!("← {}", t.parameter),
+                note: String::new(),
                 value: None,
                 texture: t.default.clone(),
             });
@@ -570,23 +575,26 @@ impl MaterialInspector {
             ui.weak("Not compiled (see Errors).");
             return;
         };
-        ui.weak("The shader's `struct Material` (s…) and `struct Instance` (i…) fields, and its textures.");
+        ui.weak("What the shared shader reads from this material: by parameter (hover for its field).");
         egui::Grid::new("slots").striped(true).show(ui, |ui| {
             for slot in &compiled.slots {
-                ui.monospace(&slot.field);
-                typed(ui, &slot.ty);
-                match &slot.parameter {
+                let per = if slot.field.starts_with('i') { "per instance" } else { "" };
+                let name = match &slot.parameter {
                     Some(name) => ui.label(RichText::new(name).strong()),
                     None => ui.weak(slot_name(slot)),
                 };
+                name.on_hover_text(format!("the shader's {}", slot.field));
+                typed(ui, &slot.ty);
                 ui.monospace(&slot.value);
+                ui.weak(per);
                 ui.end_row();
             }
             for texture in &compiled.textures {
-                ui.monospace(&texture.field);
-                ui.monospace("texture");
-                ui.label(RichText::new(&texture.parameter).strong());
+                ui.label(RichText::new(&texture.parameter).strong())
+                    .on_hover_text(format!("the shader's {}", texture.field));
+                typed(ui, "texture");
                 ui.monospace(texture.default.as_deref().unwrap_or("(white)"));
+                ui.weak("");
                 ui.end_row();
             }
         });
@@ -790,6 +798,7 @@ fn param_info(p: &InspectedParameter) -> ParamInfo {
         }
         .to_owned(),
         note: String::new(),
+        label: String::new(),
         value: p.value.clone(),
         texture: (p.ty == "texture" && !p.default.is_empty()).then(|| p.default.clone()),
     }
@@ -1031,7 +1040,8 @@ mod tests {
         app.mode = Mode::Compiled(0);
         let slots = app.parameters();
         assert_eq!(slots.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["s0", "texture0"]);
-        assert_eq!(slots[0].note, "← tint");
+        // Shown by their parameter's name, as parameters are.
+        assert_eq!((slots[0].label.as_str(), slots[1].label.as_str()), ("tint", "albedo"));
         assert_eq!(slots[0].value.as_ref().unwrap().values, [1.0, 0.5, 0.0]);
         assert_eq!(parse_value("bool", "true").unwrap().values, [1.0]);
         assert_eq!(parse_value("f32", "x"), None);

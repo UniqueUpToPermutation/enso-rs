@@ -693,8 +693,16 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     compiled `branch`, of the graph shown; and on an expanded call's
     frame) opens its graph or body on its own (`GraphEvent::Open`);
     breadcrumbs lead back. A toggle switches to the
-    compiled stages, whose parameter nodes are slots (`slot` over `s0 ← tint`, values
-    parsed from the slot's text) and textures (`texture0 ← albedo`).
+    compiled stages, whose parameter nodes are slots, drawn as parameters:
+    their parameter's name on top (`tint`; `lit.power (default)`;
+    `ParamInfo::label`), `slot` or `instance slot` as the title, values
+    parsed from the slot's text; textures the same (`albedo`). Owner,
+    2026-12-04: `v0`, `s0` "are not useful": the fields (`s0`,
+    `texture0`) and the compiled values' numbers (`v3`,
+    `GraphContext::numbered`) are only in tooltips; the Bindings tab's
+    slots are listed by name too (field on hover). Only the Shader tab's
+    WGSL keeps them, annotated with the names. `neg` is drawn by name,
+    as `dot` and `max`.
   - **Textures** are read through the extension, as the Properties view
     reads previews: `read { path }` → `bytes`, decoded by
     `preview::Previews` (one per frame), once per path; *Refresh* reads

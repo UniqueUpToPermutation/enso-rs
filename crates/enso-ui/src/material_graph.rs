@@ -60,6 +60,9 @@ pub struct ParamInfo {
     pub kind: String,
     /// After the name, under the title (`← tint`).
     pub note: String,
+    /// The name shown over its node, when not `name`: a slot's parameter
+    /// (`tint` for `s0`, which the tooltip still says).
+    pub label: String,
     /// Its default (or this material's value), when it's a value.
     pub value: Option<InspectedValue>,
     /// Its texture, a path in the content folder, when it's a texture.
@@ -78,6 +81,9 @@ pub struct GraphContext<'a> {
     /// The functions the graph calls, with their graphs: a call to one
     /// can be expanded.
     pub functions: &'a [InspectedFunction],
+    /// The nodes' ids are the compiler's numbers (`v3`, a compiled stage's),
+    /// not names: shown only in tooltips.
+    pub numbered: bool,
 }
 
 /// Where textures come from: the app reads them (a webview through its
@@ -313,16 +319,15 @@ fn compact_title(op: &str) -> Option<String> {
         "sub" => "−",
         "mul" => "×",
         "div" => "÷",
-        "neg" => "−x",
         "lt" => "<",
         "le" => "≤",
         "gt" => ">",
         "ge" => "≥",
         "eq" => "=",
         "ne" => "≠",
-        "and" | "or" | "not" | "min" | "max" | "pow" | "abs" | "sign" | "floor" | "ceil" | "round" | "fract"
-        | "sqrt" | "exp" | "exp2" | "log" | "log2" | "sin" | "cos" | "tan" | "saturate" | "normalize" | "dot"
-        | "distance" | "length" | "cross" => op,
+        "neg" | "and" | "or" | "not" | "min" | "max" | "pow" | "abs" | "sign" | "floor" | "ceil" | "round"
+        | "fract" | "sqrt" | "exp" | "exp2" | "log" | "log2" | "sin" | "cos" | "tan" | "saturate" | "normalize"
+        | "dot" | "distance" | "length" | "cross" => op,
         _ => return None,
     };
     Some(symbol.to_owned())
@@ -548,7 +553,7 @@ impl<'a> Builder<'a, '_> {
             // shown (the tooltip says where it is, for errors naming it).
             let inline = node.id.contains('.');
             let compact = if function || node.body.is_some() { None } else { compact_title(&node.op) };
-            let name = (!inline).then_some(node.id.as_str());
+            let name = (!inline && !self.cx.numbered).then_some(node.id.as_str());
             let stage = stage_name(&node.stages);
             // The name goes above the box; inside, under the op, only the
             // stage (a small op shows neither: its tooltip says the stage).
@@ -573,6 +578,8 @@ impl<'a> Builder<'a, '_> {
             }
             if inline {
                 tip.push_str(&format!("\n(written inline: {})", node.id));
+            } else if self.cx.numbered {
+                tip.push_str(&format!("\n(value {})", node.id));
             }
             let node = ViewNode {
                 key,
@@ -783,7 +790,11 @@ impl<'a> Builder<'a, '_> {
                 // input (owner, 2026-12-04): icon, name, type icon; its
                 // default in the tooltip. A material's parameter is a box.
                 let input = info.kind == "input";
-                let mut tip = format!("{}: {}", info.name, info.ty);
+                let shown = if info.label.is_empty() { info.name.clone() } else { info.label.clone() };
+                let mut tip = format!("{shown}: {}", info.ty);
+                if !info.label.is_empty() {
+                    tip.push_str(&format!("\n(the shader's {})", info.name));
+                }
                 if input {
                     tip = format!("input {tip}");
                     if let Some(value) = &info.value {
@@ -793,7 +804,7 @@ impl<'a> Builder<'a, '_> {
                 let at = self.source(format!("param:{name}"), |key| ViewNode {
                     key,
                     icon: if input { icons::SIGN_IN } else { icons::SYMBOL_PARAMETER },
-                    name: if input { String::new() } else { info.name.clone() },
+                    name: if input { String::new() } else { shown.clone() },
                     title: match (input, info.kind.is_empty()) {
                         (true, _) => info.name.clone(),
                         (false, true) => "parameter".to_owned(),
@@ -801,7 +812,7 @@ impl<'a> Builder<'a, '_> {
                     },
                     subtitle: if input { String::new() } else { info.note.clone() },
                     tip,
-                    outputs: source_pin(&info.ty, format!("{}: {}", info.name, info.ty)),
+                    outputs: source_pin(&info.ty, format!("{shown}: {}", info.ty)),
                     kind: Kind::Parameter(info),
                     inputs: Vec::new(),
                     errors: Vec::new(),
@@ -1138,6 +1149,7 @@ struct Source {
     errors: Vec<InspectionError>,
     marked: Option<String>,
     functions: Vec<InspectedFunction>,
+    numbered: bool,
 }
 
 /// The material graph: see the [module docs](self).
@@ -1225,6 +1237,7 @@ impl MaterialGraphView {
             errors: cx.errors.to_vec(),
             marked: cx.marked.map(str::to_owned),
             functions: cx.functions.to_vec(),
+            numbered: cx.numbered,
         });
         self.rebuild();
     }
@@ -1237,6 +1250,7 @@ impl MaterialGraphView {
             errors: &source.errors,
             marked: source.marked.as_deref(),
             functions: &source.functions,
+            numbered: source.numbered,
         };
         let built = build(&source.graph, &cx, &self.expanded);
         let auto = layout(&built);
@@ -2195,6 +2209,29 @@ mod tests {
         let built = build(&graph(), &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
         assert_eq!(built.nodes[at(&built, "input:uv")].icon, stage_icon("uv"));
         assert_ne!(stage_icon("uv"), icons::SIGN_IN);
+    }
+
+    #[test]
+    fn compiled_numbers_and_slot_fields_stay_in_tooltips() {
+        let slots = vec![ParamInfo {
+            name: "tint".into(),
+            label: "base_color".into(),
+            kind: "slot".into(),
+            ..params().remove(0)
+        }];
+        let built = build(
+            &graph(),
+            &GraphContext { parameters: &slots, numbered: true, ..Default::default() },
+            &HashSet::new(),
+        );
+        let slot = &built.nodes[at(&built, "param:tint")];
+        assert_eq!((slot.name.as_str(), slot.title.as_str()), ("base_color", "slot"));
+        assert!(slot.tip.contains("(the shader's tint)"), "{}", slot.tip);
+        let lit = &built.nodes[at(&built, "node:lit")];
+        assert_eq!(lit.name, "", "a compiled value's number isn't a name");
+        assert!(lit.tip.contains("(value lit)"), "{}", lit.tip);
+        assert_eq!(compact_title("neg").as_deref(), Some("neg"), "by name, as dot and max");
+        assert!(!is_symbol("neg"));
     }
 
     #[test]
