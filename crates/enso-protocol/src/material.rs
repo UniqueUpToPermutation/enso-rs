@@ -51,6 +51,8 @@ pub struct InspectedParameter {
     /// Its default: a value (`[1.0, 0.5, 0.2]`) or a texture's path
     /// (empty: white).
     pub default: String,
+    /// The default as numbers, when it's a value.
+    pub value: Option<InspectedValue>,
     /// `"material"` or `"instance"`.
     pub per: String,
 }
@@ -71,7 +73,7 @@ impl InspectedGraph {
     }
 }
 
-/// A node: its op, its inputs and where it runs.
+/// A node: its op, its inputs and outputs, and where it runs.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectedNode {
@@ -80,9 +82,13 @@ pub struct InspectedNode {
     pub id: String,
     /// A built-in op (`"mul"`) or a function's path (`"functions/rim"`).
     pub op: String,
-    /// What it computes, when the compiler knows (`"vec3"`).
-    pub ty: String,
+    /// What the op does (a built-in op's), for a tooltip.
+    pub doc: String,
+    /// Every input it has, wired or not: a function call's inputs left to
+    /// their defaults too (`from` is `None`, `source` says the default).
     pub inputs: Vec<InspectedPort>,
+    /// Its outputs: a built-in op's one (`out`), a function's each.
+    pub outputs: Vec<InspectedOutput>,
     /// The stages it runs in (`"vertex"`, `"fragment"`, or both), as far as
     /// the material's graph says; empty inside a function, whose stages
     /// are its caller's.
@@ -93,17 +99,82 @@ pub struct InspectedNode {
     pub position: Option<[f32; 2]>,
 }
 
-/// An input or output and where its value comes from.
+/// One of a node's outputs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectedOutput {
+    pub name: String,
+    /// `"vec3"`; empty when unknown (a graph that doesn't check).
+    pub ty: String,
+}
+
+/// An input (or a graph's output) and where its value comes from.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectedPort {
     pub name: String,
-    /// As the file writes it: a reference (`texel.rgb`, `tint`, `uv`) or a
-    /// constant (`0.5`).
+    /// The type of the value it gets (`"vec3"`); empty when unknown.
+    pub ty: String,
+    /// As the file writes it: a reference (`texel.rgb`, `tint`, `uv`), a
+    /// constant (`0.5`), or for an input left out, its default
+    /// (`default 0.5`).
     pub source: String,
-    /// The node of the same graph (or, in a body, the graph around it) it
-    /// comes from, if any: a wire.
-    pub link: Option<String>,
+    /// Where the value comes from; `None` for an input left out.
+    pub from: Option<PortSource>,
+}
+
+impl InspectedPort {
+    /// The node of the same graph it's wired to, if any.
+    pub fn node(&self) -> Option<&str> {
+        match &self.from {
+            Some(PortSource::Node { node, .. }) => Some(node),
+            _ => None,
+        }
+    }
+}
+
+/// Where an input's value comes from. `path` is what follows: a light's
+/// field, a swizzle (`["rgb"]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PortSource {
+    /// An output of a node of the same graph.
+    Node {
+        node: String,
+        output: String,
+        #[serde(default)]
+        path: Vec<String>,
+    },
+    /// A constant written in place.
+    Constant { value: InspectedValue },
+    /// A material's parameter, a function's input, or in a compiled stage a
+    /// slot (`s0`, `i0`, `texture0`).
+    Parameter {
+        name: String,
+        #[serde(default)]
+        path: Vec<String>,
+    },
+    /// What the stage gives (`uv`, `time`, `world_normal`), a body's `item`
+    /// or `acc`, or in a compiled stage a varying (`var0`).
+    Stage {
+        name: String,
+        #[serde(default)]
+        path: Vec<String>,
+    },
+    /// In a body: a node of the graph around it.
+    Outer {
+        node: String,
+        #[serde(default)]
+        path: Vec<String>,
+    },
+}
+
+/// A value: its type and its numbers (a `bool` is 0 or 1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectedValue {
+    pub ty: String,
+    pub values: Vec<f32>,
 }
 
 /// A function a material calls.
@@ -189,16 +260,39 @@ mod tests {
                 nodes: vec![InspectedNode {
                     id: "base".into(),
                     op: "mul".into(),
-                    inputs: vec![InspectedPort { name: "a".into(), source: "tint".into(), link: None }],
+                    inputs: vec![
+                        InspectedPort {
+                            name: "a".into(),
+                            ty: "vec3".into(),
+                            source: "tint".into(),
+                            from: Some(PortSource::Parameter { name: "tint".into(), path: Vec::new() }),
+                        },
+                        InspectedPort {
+                            name: "b".into(),
+                            ty: "f32".into(),
+                            source: "0.5".into(),
+                            from: Some(PortSource::Constant {
+                                value: InspectedValue { ty: "f32".into(), values: vec![0.5] },
+                            }),
+                        },
+                    ],
+                    outputs: vec![InspectedOutput { name: "out".into(), ty: "vec3".into() }],
                     stages: vec!["fragment".into()],
                     ..Default::default()
                 }],
-                outputs: vec![InspectedPort { name: "color".into(), source: "base".into(), link: Some("base".into()) }],
+                outputs: vec![InspectedPort {
+                    name: "color".into(),
+                    ty: "vec3".into(),
+                    source: "base".into(),
+                    from: Some(PortSource::Node { node: "base".into(), output: "out".into(), path: Vec::new() }),
+                }],
             }),
             errors: vec![InspectionError { node: Some("base".into()), input: None, message: "bad".into() }],
             ..Default::default()
         };
         let json = serde_json::to_string(&inspection).unwrap();
+        assert!(json.contains(r#""kind":"parameter""#), "{json}");
+        assert_eq!(inspection.graph.as_ref().unwrap().outputs[0].node(), Some("base"));
         assert_eq!(serde_json::from_str::<MaterialInspection>(&json).unwrap(), inspection);
         let sparse: MaterialInspection = serde_json::from_str(r#"{"path":"x","future":1}"#).unwrap();
         assert_eq!(sparse.path, "x");

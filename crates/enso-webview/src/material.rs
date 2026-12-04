@@ -16,18 +16,29 @@
 //!                    (`open` takes a `.function.toml` too: "Inspect" on a
 //!                    function's graph)
 //!                    refresh                       (inspect it again now)
+//!                    read { path }                 (a texture's bytes, for a parameter's
+//!                                                   picture; answered by `bytes`)
+//! extension → view   bytes { path, mtime, data?, error? }
 //! ```
 //!
-//! **The graph tab** draws a graph's nodes in columns by depth (inputs on
-//! the left, the outputs last), or where the file's `[layout]` puts them,
-//! each coloured by the stage it runs in. Clicking a function's node opens
-//! its graph, a `for_each` its body; the path back is above the graph. A
-//! toggle shows the compiled stages instead: canonical values, which is
-//! why two materials share a shader.
+//! **The graph tab** is enso-ui's [`MaterialGraphView`] (egui-snarl): every
+//! pin with its type's icon and colour; every value's source a node of its
+//! own (a constant with its colour swatch, a parameter with its default or
+//! its texture, a stage input); a function's node with each of its
+//! outputs. Nodes go in columns by depth, or where the file's `[layout]`
+//! puts them, and can be dragged. A node's open button opens its
+//! function's graph, a `for_each` its body; the path back is above the
+//! graph. A toggle shows the compiled stages instead: canonical values,
+//! which is why two materials share a shader.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use enso_protocol::material::{InspectedGraph, InspectedNode, InspectionError, MaterialInspection};
+use egui::{RichText, Sense, Ui, vec2};
+use enso_protocol::material::{
+    InspectedGraph, InspectedNode, InspectedParameter, InspectedValue, InspectionError, MaterialInspection,
+};
+use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures, material_graph::stage_color};
 use serde::{Deserialize, Serialize};
+
+use crate::preview::{Preview, Previews};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -39,6 +50,15 @@ pub enum MaterialMessage {
     Error {
         message: String,
     },
+    /// A texture's bytes (answers `read`).
+    Bytes {
+        path: String,
+        mtime: f64,
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -49,6 +69,7 @@ pub enum MaterialRequest {
     Open { path: String },
     OpenFile { path: String },
     Refresh,
+    Read { path: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,11 +104,15 @@ pub struct MaterialInspector {
     tab: Tab,
     mode: Mode,
     crumbs: Vec<Crumb>,
-    /// The graph view's pan and zoom (the scene's visible rect); zero:
-    /// fit the graph.
-    scene_rect: Rect,
     /// A node to mark (an error's), in the material's own graph.
     marked: Option<String>,
+    view: MaterialGraphView,
+    /// What `view` was last given: the graph's name and the marked node.
+    /// Another (or a new inspection, `stale`) gives it the graph again.
+    shown: Option<(String, Option<String>)>,
+    stale: bool,
+    /// Parameters' textures.
+    previews: Previews,
     outgoing: Vec<String>,
 }
 
@@ -100,8 +125,11 @@ impl Default for MaterialInspector {
             tab: Tab::Graph,
             mode: Mode::Authored,
             crumbs: Vec::new(),
-            scene_rect: Rect::ZERO,
             marked: None,
+            view: MaterialGraphView::new(),
+            shown: None,
+            stale: true,
+            previews: Previews::default(),
             outgoing: Vec::new(),
         }
     }
@@ -122,10 +150,10 @@ impl MaterialInspector {
                     // Another material: start at its top, fitted.
                     self.mode = Mode::Authored;
                     self.crumbs.clear();
-                    self.scene_rect = Rect::ZERO;
                     self.marked = None;
                 }
                 self.inspection = Some(*inspection);
+                self.stale = true;
                 // Where we were may be gone (a node renamed): back out of
                 // what no longer resolves.
                 while !self.crumbs.is_empty() && self.graph().is_none() {
@@ -142,6 +170,7 @@ impl MaterialInspector {
                 self.busy = false;
                 self.error = Some(message);
             }
+            Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
         }
@@ -187,9 +216,7 @@ impl MaterialInspector {
         if self.graph().is_none() {
             // A function that didn't load: nothing to show.
             self.crumbs.pop();
-            return;
         }
-        self.scene_rect = Rect::ZERO;
     }
 
     /// The errors about the graph shown (only the material's own graph's
@@ -255,6 +282,8 @@ impl MaterialInspector {
             ui.weak(facts.join(" · "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
+                    // Textures too: they're read once otherwise.
+                    self.previews.retain(|_| false);
                     self.post(&MaterialRequest::Refresh);
                 }
                 if ui.button("Open file").clicked() {
@@ -331,18 +360,20 @@ impl MaterialInspector {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Fit").clicked() {
-                    self.scene_rect = Rect::ZERO;
+                if ui
+                    .small_button("Fit")
+                    .on_hover_text("Show the whole graph (or double-click the background)")
+                    .clicked()
+                {
+                    self.view.fit();
                 }
             });
         });
         if mode != self.mode {
             self.mode = mode;
             self.crumbs.clear();
-            self.scene_rect = Rect::ZERO;
         } else if crumbs < self.crumbs.len() {
             self.crumbs.truncate(crumbs);
-            self.scene_rect = Rect::ZERO;
         }
         legend(ui);
         ui.separator();
@@ -351,22 +382,89 @@ impl MaterialInspector {
             ui.weak("Nothing to draw: the file didn't parse (see Errors).");
             return;
         };
-        let errors = self.errors_here().to_vec();
         let marked = if self.mode == Mode::Authored && self.crumbs.is_empty() { self.marked.clone() } else { None };
-        let mut scene_rect = self.scene_rect;
-        let mut entered = None;
-        egui::Frame::canvas(ui.style()).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            egui::Scene::new().zoom_range(0.1..=2.0).show(ui, &mut scene_rect, |ui| {
-                entered = draw_graph(ui, &graph, &errors, marked.as_deref());
-            });
-        });
-        self.scene_rect = scene_rect;
-        if let Some(id) = entered
-            && let Some(node) = graph.node(&id)
-        {
-            self.enter(&node.clone());
+        // The view keeps its own nodes (where they were dragged): give it
+        // the graph only when it changed.
+        let shown = (self.identity(), marked);
+        if self.stale || self.shown.as_ref() != Some(&shown) {
+            let parameters = self.parameters();
+            let errors = self.errors_here().to_vec();
+            let cx = GraphContext { parameters: &parameters, errors: &errors, marked: shown.1.as_deref() };
+            self.view.set_graph(&shown.0, &graph, &cx);
+            self.shown = Some(shown);
+            self.stale = false;
         }
+        self.previews.decode_one(ui.ctx());
+        if self.previews.busy() {
+            ui.ctx().request_repaint();
+        }
+        let mut textures = PreviewTextures { previews: &mut self.previews, outgoing: &mut self.outgoing };
+        let view = &mut self.view;
+        egui::Frame::canvas(ui.style()).inner_margin(0).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            view.show(ui, &mut textures);
+        });
+        for event in self.view.take_events() {
+            let GraphEvent::Open { node } = event;
+            if let Some(node) = graph.node(&node) {
+                self.enter(&node.clone());
+            }
+        }
+    }
+
+    /// The name of the graph shown, for the view (the same name: the same
+    /// graph, its nodes where they were left).
+    fn identity(&self) -> String {
+        let path = self.inspection.as_ref().map_or("", |i| i.path.as_str());
+        format!("{path} {:?} {:?}", self.mode, self.crumbs)
+    }
+
+    /// What the graph shown names as parameters: the material's (or the
+    /// function's inputs), a called function's inputs inside it, or a
+    /// compiled stage's slots.
+    fn parameters(&self) -> Vec<ParamInfo> {
+        let Some(inspection) = &self.inspection else { return Vec::new() };
+        let Mode::Authored = self.mode else {
+            let Some(compiled) = &inspection.compiled else { return Vec::new() };
+            let values = compiled.slots.iter().map(|slot| ParamInfo {
+                name: slot.field.clone(),
+                ty: slot.ty.clone(),
+                note: match (&slot.parameter, slot.field.starts_with('i')) {
+                    (Some(p), false) => format!("← {p}"),
+                    (Some(p), true) => format!("per instance ← {p}"),
+                    (None, _) => "constant".to_owned(),
+                },
+                value: parse_value(&slot.ty, &slot.value),
+                texture: None,
+            });
+            let textures = compiled.textures.iter().map(|t| ParamInfo {
+                name: t.field.clone(),
+                ty: "texture".to_owned(),
+                note: format!("← {}", t.parameter),
+                value: None,
+                texture: t.default.clone(),
+            });
+            return values.chain(textures).collect();
+        };
+        let mut parameters: Vec<ParamInfo> = inspection.parameters.iter().map(param_info).collect();
+        // A body sees its graph's parameters; a function's graph its inputs.
+        for crumb in &self.crumbs {
+            if let Crumb::Function(path) = crumb
+                && let Some(function) = inspection.functions.iter().find(|f| f.path == *path)
+            {
+                parameters = function
+                    .inputs
+                    .iter()
+                    .map(|(name, ty)| ParamInfo {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        note: "input".to_owned(),
+                        ..ParamInfo::default()
+                    })
+                    .collect();
+            }
+        }
+        parameters
     }
 
     fn bindings_tab(&mut self, ui: &mut Ui) {
@@ -516,24 +614,55 @@ fn is_function(op: &str) -> bool {
     op.contains('/') || op.contains(':')
 }
 
-// ---- drawing the graph -----------------------------------------------------------------
+// ---- the graph's parameters and textures ----------------------------------------------
 
-const NODE_WIDTH: f32 = 190.0;
-const TITLE: f32 = 22.0;
-const ROW: f32 = 18.0;
-const COLUMN: f32 = 250.0;
-const GAP: f32 = 18.0;
-/// The id the graph's outputs are drawn under (errors call them that too).
-const OUTPUT: &str = "output";
+/// A material's parameter (or a function's input) for the graph view.
+fn param_info(p: &InspectedParameter) -> ParamInfo {
+    ParamInfo {
+        name: p.name.clone(),
+        ty: p.ty.clone(),
+        note: match p.per.as_str() {
+            "instance" => "per instance",
+            "input" => "input",
+            _ => "parameter",
+        }
+        .to_owned(),
+        value: p.value.clone(),
+        texture: (p.ty == "texture" && !p.default.is_empty()).then(|| p.default.clone()),
+    }
+}
 
-fn stage_color(stages: &[String]) -> Color32 {
-    let vertex = stages.iter().any(|s| s == "vertex");
-    let fragment = stages.iter().any(|s| s == "fragment");
-    match (vertex, fragment) {
-        (true, true) => Color32::from_rgb(120, 85, 150),
-        (true, false) => Color32::from_rgb(60, 100, 160),
-        (false, true) => Color32::from_rgb(160, 100, 50),
-        (false, false) => Color32::from_gray(80),
+/// A value as a slot writes it (`[1.0, 0.5, 0.0]`, `0.5`, `true`).
+fn parse_value(ty: &str, text: &str) -> Option<InspectedValue> {
+    let text = text.trim().trim_start_matches('[').trim_end_matches(']');
+    let values = text
+        .split(',')
+        .map(|v| match v.trim() {
+            "true" => Some(1.0),
+            "false" => Some(0.0),
+            v => v.parse().ok(),
+        })
+        .collect::<Option<Vec<f32>>>()?;
+    Some(InspectedValue { ty: ty.to_owned(), values })
+}
+
+/// Textures for the graph view: the content folder's files, read by the
+/// extension (`read` → `bytes`) and decoded by the preview cache, once each.
+struct PreviewTextures<'a> {
+    previews: &'a mut Previews,
+    outgoing: &'a mut Vec<String>,
+}
+
+impl Textures for PreviewTextures<'_> {
+    fn texture(&mut self, path: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        // Read once (the time isn't known here; Refresh reads them again).
+        if self.previews.get(path).is_none() && self.previews.request(path, 0.0) {
+            self.outgoing.push(request(&MaterialRequest::Read { path: path.to_owned() }));
+        }
+        match self.previews.get(path)? {
+            Preview::Image { texture, .. } => Some((texture.id(), texture.size_vec2())),
+            _ => None,
+        }
     }
 }
 
@@ -544,181 +673,13 @@ fn legend(ui: &mut Ui) {
         {
             let stages: Vec<String> = stages.iter().map(|s| (*s).to_owned()).collect();
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().rect_filled(rect, 2.0, stage_color(&stages));
+            if let Some(color) = stage_color(&stages) {
+                ui.painter().rect_filled(rect, 2.0, color);
+            }
             ui.weak(name);
         }
-        ui.weak("· click a function or for_each to open it · drag to pan, scroll to zoom");
+        ui.weak("· › opens a function or for_each · hover a pin's icon for its type · drag to pan, scroll to zoom");
     });
-}
-
-/// Where each node goes (its top left), and the outputs' box: columns by
-/// depth (a node one right of everything it reads), unless `[layout]`
-/// says. The outputs come last, under [`OUTPUT`].
-fn layout(graph: &InspectedGraph) -> Vec<(String, Pos2)> {
-    fn level(graph: &InspectedGraph, id: &str, levels: &mut Vec<(String, Option<usize>)>) -> usize {
-        match levels.iter().find(|(n, _)| n == id) {
-            Some((_, Some(l))) => return *l,
-            Some((_, None)) => return 0, // a cycle (a broken graph): stop
-            None => {}
-        }
-        levels.push((id.to_owned(), None));
-        let node = graph.node(id);
-        let inputs = node.map(|n| n.inputs.as_slice()).unwrap_or_default();
-        let l = inputs
-            .iter()
-            .filter_map(|p| p.link.as_deref())
-            .filter(|link| graph.node(link).is_some())
-            .map(|link| level(graph, link, levels) + 1)
-            .max()
-            .unwrap_or(0);
-        if let Some(entry) = levels.iter_mut().find(|(n, _)| n == id) {
-            entry.1 = Some(l);
-        }
-        l
-    }
-    let mut levels = Vec::new();
-    for node in &graph.nodes {
-        level(graph, &node.id, &mut levels);
-    }
-    let level_of = |id: &str| levels.iter().find(|(n, _)| n == id).and_then(|(_, l)| *l).unwrap_or(0);
-    let last = graph.nodes.iter().map(|n| level_of(&n.id) + 1).max().unwrap_or(0);
-    let mut heights = vec![0.0f32; last + 1];
-    let mut placed = Vec::new();
-    for node in &graph.nodes {
-        let column = level_of(&node.id);
-        let at =
-            node.position.map(|[x, y]| pos2(x, y)).unwrap_or_else(|| pos2(column as f32 * COLUMN, heights[column]));
-        heights[column] += node_height(node.inputs.len()) + GAP;
-        placed.push((node.id.clone(), at));
-    }
-    placed.push((OUTPUT.to_owned(), pos2(last as f32 * COLUMN, 0.0)));
-    placed
-}
-
-fn node_height(rows: usize) -> f32 {
-    TITLE + ROW * rows.max(1) as f32 + 4.0
-}
-
-/// Cut `text` to `max` characters.
-fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_owned()
-    } else {
-        let cut: String = text.chars().take(max - 1).collect();
-        format!("{cut}…")
-    }
-}
-
-/// Draw `graph` into the scene; the node clicked to open, if any.
-fn draw_graph(ui: &mut Ui, graph: &InspectedGraph, errors: &[InspectionError], marked: Option<&str>) -> Option<String> {
-    let placed = layout(graph);
-    let at = |id: &str| placed.iter().find(|(n, _)| n == id).map(|(_, p)| *p);
-    let rect_of = |id: &str, rows: usize| at(id).map(|p| Rect::from_min_size(p, vec2(NODE_WIDTH, node_height(rows))));
-    let text = ui.visuals().text_color();
-    let weak = ui.visuals().weak_text_color();
-    let error_color = ui.visuals().error_fg_color;
-    let painter = ui.painter().clone();
-    let font = FontId::proportional(12.0);
-    let mono = FontId::monospace(11.0);
-    let mut entered = None;
-
-    // Each box: a title and one row per input (the outputs' box: one per output).
-    let boxes: Vec<(&str, String, Vec<String>, &[enso_protocol::material::InspectedPort])> = graph
-        .nodes
-        .iter()
-        .map(|n| {
-            let title = if n.ty.is_empty() { n.op.clone() } else { format!("{}: {}", n.op, n.ty) };
-            (n.id.as_str(), title, n.stages.clone(), n.inputs.as_slice())
-        })
-        .chain([(OUTPUT, "outputs".to_owned(), Vec::new(), graph.outputs.as_slice())])
-        .collect();
-
-    // Wires first, under the boxes.
-    for (id, _, _, ports) in &boxes {
-        let Some(rect) = rect_of(id, ports.len()) else { continue };
-        for (row, port) in ports.iter().enumerate() {
-            let Some(from_id) = port.link.as_deref() else { continue };
-            let Some(from_node) = graph.node(from_id) else { continue };
-            let Some(from) = rect_of(from_id, from_node.inputs.len()) else { continue };
-            let start = pos2(from.right(), from.top() + TITLE / 2.0);
-            let end = pos2(rect.left(), rect.top() + TITLE + ROW * (row as f32 + 0.5));
-            let bend = ((end.x - start.x).abs() / 2.0).max(40.0);
-            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [start, start + vec2(bend, 0.0), end - vec2(bend, 0.0), end],
-                false,
-                Color32::TRANSPARENT,
-                Stroke::new(1.5, weak),
-            ));
-        }
-    }
-
-    for (id, title, stages, ports) in &boxes {
-        let Some(rect) = rect_of(id, ports.len()) else { continue };
-        let node_errors: Vec<&InspectionError> = errors.iter().filter(|e| e.node.as_deref() == Some(*id)).collect();
-        let response = ui.interact(rect, ui.scope_id().with(("node", *id)), Sense::click());
-        let node = graph.node(id);
-        let openable = node.is_some_and(|n| n.body.is_some() || is_function(&n.op));
-        painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
-        let title_rect = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE));
-        let fill = if *id == OUTPUT { Color32::from_gray(60) } else { stage_color(stages) };
-        painter.rect_filled(title_rect, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, fill);
-        let name = if *id == OUTPUT || id == title { title.clone() } else { format!("{id} = {title}") };
-        painter.text(
-            title_rect.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            clip(&name, 28),
-            font.clone(),
-            Color32::WHITE,
-        );
-        if openable {
-            painter.text(
-                title_rect.right_center() - vec2(6.0, 0.0),
-                Align2::RIGHT_CENTER,
-                "›",
-                font.clone(),
-                Color32::WHITE,
-            );
-        }
-        for (row, port) in ports.iter().enumerate() {
-            let y = rect.top() + TITLE + ROW * (row as f32 + 0.5);
-            let bad = node_errors.iter().any(|e| e.input.as_deref() == Some(&port.name));
-            let color = if bad { error_color } else { text };
-            painter.text(pos2(rect.left() + 6.0, y), Align2::LEFT_CENTER, &port.name, font.clone(), color);
-            if port.link.is_none() {
-                painter.text(
-                    pos2(rect.right() - 6.0, y),
-                    Align2::RIGHT_CENTER,
-                    clip(&port.source, 16),
-                    mono.clone(),
-                    weak,
-                );
-            }
-        }
-        let outline = if !node_errors.is_empty() || marked == Some(*id) {
-            Stroke::new(2.0, error_color)
-        } else if response.hovered() {
-            Stroke::new(1.5, text)
-        } else {
-            Stroke::new(1.0, Color32::from_gray(70))
-        };
-        painter.rect_stroke(rect, 4.0, outline, egui::StrokeKind::Outside);
-        let response = response.on_hover_ui(|ui| {
-            ui.label(RichText::new(name.clone()).strong());
-            for port in ports.iter() {
-                ui.monospace(format!("{} ← {}", port.name, port.source));
-            }
-            for error in &node_errors {
-                ui.colored_label(error_color, &error.message);
-            }
-            if openable {
-                ui.weak("Click to open.");
-            }
-        });
-        if openable && response.clicked() {
-            entered = Some((*id).to_owned());
-        }
-    }
-    entered
 }
 
 #[cfg(test)]
@@ -727,20 +688,33 @@ mod tests {
 
     const INSPECTION: &str = r#"{"type":"inspection","inspection":{
         "path":"materials/lit.material.toml","domain":"mesh","blend":"opaque",
-        "parameters":[{"name":"tint","ty":"vec3","default":"[1.0, 0.5, 0.0]","per":"material"}],
+        "parameters":[{"name":"tint","ty":"vec3","default":"[1.0, 0.5, 0.0]","value":{"ty":"vec3","values":[1.0,0.5,0.0]},"per":"material"},
+                      {"name":"albedo","ty":"texture","default":"textures/brick.png","per":"material"}],
         "graph":{"nodes":[
-            {"id":"pre","op":"functions/glow","inputs":[{"name":"x","source":"tint"}],"stages":["vertex"]},
-            {"id":"lifted","op":"interpolate","ty":"vec3","inputs":[{"name":"value","source":"pre.y","link":"pre"}],"stages":["fragment"]},
-            {"id":"base","op":"mul","ty":"vec3","inputs":[{"name":"a","source":"lifted","link":"lifted"},{"name":"b","source":"tint"}],"stages":["fragment"],"position":[500.0,40.0]}],
-          "outputs":[{"name":"color","source":"base","link":"base"}]},
-        "functions":[{"path":"functions/glow","inputs":[["x","vec3"]],"outputs":[["y","vec3"]],
-          "graph":{"nodes":[{"id":"output.y","op":"mul","inputs":[{"name":"a","source":"x"},{"name":"b","source":"2.0"}]}],
-                   "outputs":[{"name":"y","source":"output.y","link":"output.y"}]}}],
+            {"id":"pre","op":"functions/glow","inputs":[{"name":"x","ty":"vec3","source":"tint","from":{"kind":"parameter","name":"tint"}}],
+             "outputs":[{"name":"y","ty":"vec3"},{"name":"z","ty":"f32"}],"stages":["vertex"]},
+            {"id":"lifted","op":"interpolate","inputs":[{"name":"value","ty":"vec3","source":"pre.y","from":{"kind":"node","node":"pre","output":"y"}}],
+             "outputs":[{"name":"out","ty":"vec3"}],"stages":["fragment"]},
+            {"id":"texel","op":"sample","inputs":[{"name":"texture","ty":"texture","source":"albedo","from":{"kind":"parameter","name":"albedo"}},
+                                                  {"name":"uv","ty":"vec2","source":"uv","from":{"kind":"stage","name":"uv"}}],
+             "outputs":[{"name":"out","ty":"vec4"}],"stages":["fragment"]},
+            {"id":"base","op":"mul","inputs":[{"name":"a","ty":"vec3","source":"lifted","from":{"kind":"node","node":"lifted","output":"out"}},
+                                              {"name":"b","ty":"vec3","source":"texel.rgb","from":{"kind":"node","node":"texel","output":"out","path":["rgb"]}}],
+             "outputs":[{"name":"out","ty":"vec3"}],"stages":["fragment"],"position":[500.0,40.0]}],
+          "outputs":[{"name":"color","ty":"vec3","source":"base","from":{"kind":"node","node":"base","output":"out"}},
+                     {"name":"opacity","ty":"f32","source":"0.5","from":{"kind":"constant","value":{"ty":"f32","values":[0.5]}}}]},
+        "functions":[{"path":"functions/glow","inputs":[["x","vec3"]],"outputs":[["y","vec3"],["z","f32"]],
+          "graph":{"nodes":[{"id":"output.y","op":"mul","inputs":[{"name":"a","source":"x","from":{"kind":"parameter","name":"x"}},
+                                                                 {"name":"b","source":"2.0","from":{"kind":"constant","value":{"ty":"f32","values":[2.0]}}}],
+                             "outputs":[{"name":"out","ty":"vec3"}]}],
+                   "outputs":[{"name":"y","source":"output.y","from":{"kind":"node","node":"output.y","output":"out"}},
+                              {"name":"z","source":"1.0","from":{"kind":"constant","value":{"ty":"f32","values":[1.0]}}}]}}],
         "compiled":{"key":"0123456789abcdef","text":"domain mesh\n","wgsl":"fn fs_main() {}",
-          "stages":[["fragment",{"nodes":[{"id":"v0","op":"mul","ty":"vec3","inputs":[{"name":"a0","source":"s0"}]}],
-                                 "outputs":[{"name":"color","source":"v0","link":"v0"}]}]],
+          "stages":[["fragment",{"nodes":[{"id":"v0","op":"mul","inputs":[{"name":"a","ty":"vec3","source":"s0","from":{"kind":"parameter","name":"s0"}}],
+                                           "outputs":[{"name":"out","ty":"vec3"}]}],
+                                 "outputs":[{"name":"color","source":"v0","from":{"kind":"node","node":"v0","output":"out"}}]}]],
           "slots":[{"field":"s0","ty":"vec3","parameter":"tint","value":"[1.0, 0.5, 0.0]"}],
-          "textures":[],"shared_with":["materials/twin.material.toml"]},
+          "textures":[{"field":"texture0","parameter":"albedo","default":"textures/brick.png"}],"shared_with":["materials/twin.material.toml"]},
         "errors":[]}}"#;
 
     fn frame(ctx: &egui::Context, app: &mut MaterialInspector) {
@@ -828,16 +802,45 @@ mod tests {
     }
 
     #[test]
-    fn nodes_go_in_columns_by_depth_unless_laid_out() {
+    fn parameters_come_from_the_graph_shown() {
         let mut app = MaterialInspector::new();
         app.receive(INSPECTION);
-        let graph = app.graph().unwrap();
-        let placed = layout(graph);
-        let at = |id: &str| placed.iter().find(|(n, _)| n == id).unwrap().1;
-        assert_eq!(at("pre").x, 0.0);
-        assert_eq!(at("lifted").x, COLUMN);
-        assert_eq!(at("base"), pos2(500.0, 40.0), "[layout] wins");
-        assert_eq!(at(OUTPUT).x, 3.0 * COLUMN, "the outputs after the deepest node");
+        let names = |app: &MaterialInspector| app.parameters().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&app), ["tint", "albedo"]);
+        let albedo = &app.parameters()[1];
+        assert_eq!(albedo.texture.as_deref(), Some("textures/brick.png"));
+        assert_eq!(app.parameters()[0].value.as_ref().unwrap().values, [1.0, 0.5, 0.0]);
+        // Inside a function: its inputs.
+        let pre = app.graph().unwrap().node("pre").unwrap().clone();
+        app.enter(&pre);
+        assert_eq!(names(&app), ["x"]);
+        // A compiled stage: its slots (values parsed) and textures.
+        app.crumbs.clear();
+        app.mode = Mode::Compiled(0);
+        let slots = app.parameters();
+        assert_eq!(slots.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["s0", "texture0"]);
+        assert_eq!(slots[0].note, "← tint");
+        assert_eq!(slots[0].value.as_ref().unwrap().values, [1.0, 0.5, 0.0]);
+        assert_eq!(parse_value("bool", "true").unwrap().values, [1.0]);
+        assert_eq!(parse_value("f32", "x"), None);
+    }
+
+    #[test]
+    fn textures_are_read_once_through_the_extension() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        app.receive(INSPECTION);
+        frame(&ctx, &mut app);
+        frame(&ctx, &mut app);
+        let reads: Vec<String> = app.take_outgoing().into_iter().filter(|m| m.contains(r#""type":"read""#)).collect();
+        assert_eq!(reads, [r#"{"type":"read","path":"textures/brick.png"}"#]);
+        // The answer (a 1×1 png) is decoded, then shown.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+        app.receive(&format!(r#"{{"type":"bytes","path":"textures/brick.png","mtime":1,"data":"{png}"}}"#));
+        frame(&ctx, &mut app);
+        frame(&ctx, &mut app);
+        assert!(matches!(app.previews.get("textures/brick.png"), Some(Preview::Image { .. })));
+        assert!(app.take_outgoing().iter().all(|m| !m.contains(r#""type":"read""#)));
     }
 
     #[test]

@@ -10,19 +10,22 @@
 //! the inspection, next to whatever could be. The inspector is most useful
 //! exactly when a material is broken.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use enso_asset::{
     graph::{
-        self, CompiledMaterial, FunctionGraph, FunctionGraphs, FunctionSource, Graph, GraphError, Input, InputDefault,
-        InstrKind, Library, MaterialGraph, Operand, ParamDefault, Per, Stage, StageGraph, Typed, check_function,
-        check_material, operand_text, output_stage,
+        self, Base, CompiledMaterial, Constant, FunctionGraph, FunctionGraphs, FunctionSource, Graph, GraphError,
+        Input, InputDefault, Instr, InstrKind, Library, MaterialGraph, Node, OUT, Operand, ParamDefault, Per, Ref,
+        Stage, StageGraph, Type, Typed, check_function_partly, check_material_partly, operand_text, ops, output_stage,
     },
     import::material::SHADERS,
 };
 use enso_protocol::material::{
-    CompiledInspection, InspectedFunction, InspectedGraph, InspectedNode, InspectedParameter, InspectedPort,
-    InspectedSlot, InspectedTexture, InspectionError, MaterialInspection,
+    CompiledInspection, InspectedFunction, InspectedGraph, InspectedNode, InspectedOutput, InspectedParameter,
+    InspectedPort, InspectedSlot, InspectedTexture, InspectedValue, InspectionError, MaterialInspection, PortSource,
 };
 
 use crate::manifest::Manifest;
@@ -71,22 +74,22 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
             name: i.name.clone(),
             ty: i.ty.name().to_owned(),
             default: match &i.default {
-                Some(InputDefault::Value(value)) => value.to_string(),
+                Some(InputDefault::Value(constant)) => constant.to_string(),
                 Some(InputDefault::Stage(name)) => name.clone(),
                 None => String::new(),
+            },
+            value: match &i.default {
+                Some(InputDefault::Value(constant)) => Some(value(constant)),
+                _ => None,
             },
             per: "input".to_owned(),
         })
         .collect();
     let library = Library::new(graph::Folder(content.to_path_buf()));
-    let typed = match check_function(&function, &library) {
-        Ok(typed) => typed,
-        Err(errors) => {
-            inspection.errors.extend(errors.iter().map(inspection_error));
-            Typed::default()
-        }
-    };
-    inspection.graph = Some(described(&function.graph, &typed, ""));
+    let (typed, errors) = check_function_partly(&function, &library);
+    inspection.errors.extend(errors.iter().map(inspection_error));
+    let names = function.inputs.iter().map(|i| i.name.clone()).collect();
+    inspection.graph = Some(described(&function.graph, &Describe { typed: &typed, names, functions: &library }, ""));
     inspection.functions = functions(&function.graph, &library);
     inspection.function = Some(signature);
     inspection
@@ -118,9 +121,10 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
     inspection.parameters = material.parameters.iter().map(parameter).collect();
 
     let library = Library::new(graph::Folder(content.to_path_buf()));
-    // Types, when it checks (the authored graph is drawn either way).
-    let typed = check_material(&material, &library).ok().unwrap_or_default();
-    let mut authored = described(&material.graph, &typed, "");
+    // Types, as far as it checks (the errors come from compiling, below).
+    let (typed, _) = check_material_partly(&material, &library);
+    let names = material.parameters.iter().map(|p| p.name.clone()).collect();
+    let mut authored = described(&material.graph, &Describe { typed: &typed, names, functions: &library }, "");
     let placed = placement(&material);
     for node in &mut authored.nodes {
         node.stages = placed.iter().filter(|(id, _)| *id == node.id).map(|(_, s)| s.name().to_owned()).collect();
@@ -161,6 +165,10 @@ fn parameter(p: &graph::Parameter) -> InspectedParameter {
             ParamDefault::Value(value) => value.to_string(),
             ParamDefault::Texture(path) => path.clone().unwrap_or_default(),
         },
+        value: match &p.default {
+            ParamDefault::Value(constant) => Some(value(constant)),
+            ParamDefault::Texture(_) => None,
+        },
         per: match p.per {
             Per::Material => "material",
             Per::Instance => "instance",
@@ -169,33 +177,138 @@ fn parameter(p: &graph::Parameter) -> InspectedParameter {
     }
 }
 
-/// An authored graph, described. `prefix` scopes body nodes for their
-/// types (`direct/`).
-fn described(graph: &Graph, typed: &Typed, prefix: &str) -> InspectedGraph {
-    described_in(graph, typed, prefix, &[])
+/// What describing an authored graph needs: its types (as far as it
+/// checks), the names that aren't nodes (a material's parameters, a
+/// function's inputs), and the functions it calls (their signatures).
+struct Describe<'a> {
+    typed: &'a Typed,
+    names: Vec<String>,
+    functions: &'a dyn FunctionGraphs,
 }
 
-/// `outer`: the ids of the graphs around a body, which its references may
-/// name.
-fn described_in(graph: &Graph, typed: &Typed, prefix: &str, outer: &[&Graph]) -> InspectedGraph {
+/// A constant as numbers (a `bool` is 0 or 1).
+fn value(constant: &Constant) -> InspectedValue {
+    let values = match constant {
+        Constant::Bool(b) => vec![if *b { 1.0 } else { 0.0 }],
+        other => other.floats(),
+    };
+    InspectedValue { ty: constant.ty().name().to_owned(), values }
+}
+
+/// An authored graph, described. `prefix` scopes body nodes for their
+/// types (`direct/`).
+fn described(graph: &Graph, cx: &Describe<'_>, prefix: &str) -> InspectedGraph {
+    described_in(graph, cx, prefix, &[])
+}
+
+/// A node's outputs, typed where known: a built-in op's one (`out`), a
+/// function's each (from its signature if the graph didn't check).
+fn node_outputs(node: &Node, key: &str, cx: &Describe<'_>) -> Vec<InspectedOutput> {
+    if let Some(outputs) = cx.typed.outputs(key) {
+        return outputs.iter().map(|(n, t)| InspectedOutput { name: n.clone(), ty: t.name().to_owned() }).collect();
+    }
+    if node.calls_function()
+        && let Ok(function) = cx.functions.function(&node.op)
+    {
+        return function
+            .outputs
+            .iter()
+            .map(|(n, t)| InspectedOutput { name: n.clone(), ty: t.name().to_owned() })
+            .collect();
+    }
+    vec![InspectedOutput { name: OUT.to_owned(), ty: String::new() }]
+}
+
+/// `outer`: the graphs around a body, which its references may name.
+fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]) -> InspectedGraph {
     let mut scopes: Vec<&Graph> = vec![graph];
     scopes.extend_from_slice(outer);
-    let port = |name: &str, input: &Input| {
-        let (source, link) = match input {
-            Input::Constant(value) => (value.to_string(), None),
-            Input::Ref(r) => (r.to_string(), scopes.iter().any(|g| g.node(&r.base).is_some()).then(|| r.base.clone())),
+    let in_body = !prefix.is_empty();
+    // Where a reference leads: a node of this graph (and which output), a
+    // node around the body, a parameter or input, or the stage.
+    let source = |r: &Ref| -> PortSource {
+        if let Some(node) = graph.node(&r.base) {
+            let outputs = node_outputs(node, &format!("{prefix}{}", node.id), cx);
+            let mut path = r.path.clone();
+            let output = match path.first().and_then(|p| outputs.iter().find(|o| o.name == *p)) {
+                Some(named) => {
+                    path.remove(0);
+                    named.name.clone()
+                }
+                None => outputs.first().map(|o| o.name.clone()).unwrap_or_else(|| OUT.to_owned()),
+            };
+            return PortSource::Node { node: node.id.clone(), output, path };
+        }
+        if outer.iter().any(|g| g.node(&r.base).is_some()) {
+            return PortSource::Outer { node: r.base.clone(), path: r.path.clone() };
+        }
+        if in_body && (r.base == "item" || r.base == "acc") {
+            return PortSource::Stage { name: r.base.clone(), path: r.path.clone() };
+        }
+        if cx.names.contains(&r.base) {
+            return PortSource::Parameter { name: r.base.clone(), path: r.path.clone() };
+        }
+        PortSource::Stage { name: r.base.clone(), path: r.path.clone() }
+    };
+    let port = |key: &str, name: &str, input: &Input| {
+        let ty = cx.typed.input(key, name).map(|t| t.name().to_owned()).unwrap_or_default();
+        let (text, from) = match input {
+            Input::Constant(c) => (c.to_string(), PortSource::Constant { value: value(c) }),
+            Input::Ref(r) => (r.to_string(), source(r)),
         };
-        InspectedPort { name: name.to_owned(), source, link }
+        InspectedPort { name: name.to_owned(), ty, source: text, from: Some(from) }
     };
     let nodes = graph
         .nodes
         .iter()
         .map(|node| {
-            let id = format!("{prefix}{}", node.id);
+            let key = format!("{prefix}{}", node.id);
+            let mut inputs: Vec<InspectedPort> = Vec::new();
+            // In the op's (or the function's) order, then any it doesn't
+            // know (an error says so).
+            let declared: Vec<(String, Option<String>, String)> = if node.calls_function() {
+                cx.functions
+                    .function(&node.op)
+                    .map(|f| {
+                        f.inputs
+                            .iter()
+                            .map(|i| {
+                                let default = match &i.default {
+                                    Some(InputDefault::Value(c)) => format!("default {c}"),
+                                    Some(InputDefault::Stage(s)) => format!("default {s}"),
+                                    None => "missing".to_owned(),
+                                };
+                                (i.name.clone(), Some(default), i.ty.name().to_owned())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                ops::builtin(&node.op)
+                    .map(|op| op.inputs.iter().map(|n| ((*n).to_owned(), None, String::new())).collect())
+                    .unwrap_or_default()
+            };
+            for (name, default, ty) in &declared {
+                match node.input(name) {
+                    Some(input) => inputs.push(port(&key, name, input)),
+                    None => inputs.push(InspectedPort {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        source: default.clone().unwrap_or_else(|| "missing".to_owned()),
+                        from: None,
+                    }),
+                }
+            }
+            for (name, input) in &node.inputs {
+                if !declared.iter().any(|(n, _, _)| n == name) {
+                    inputs.push(port(&key, name, input));
+                }
+            }
             InspectedNode {
-                ty: typed.ty(&id).map(|t| t.name().to_owned()).unwrap_or_default(),
-                inputs: node.inputs.iter().map(|(name, input)| port(name, input)).collect(),
-                body: node.body.as_ref().map(|body| Box::new(described_in(body, typed, &format!("{id}/"), &scopes))),
+                doc: ops::builtin(&node.op).map(|op| op.doc.to_owned()).unwrap_or_default(),
+                outputs: node_outputs(node, &key, cx),
+                inputs,
+                body: node.body.as_ref().map(|body| Box::new(described_in(body, cx, &format!("{key}/"), &scopes))),
                 id: node.id.clone(),
                 op: node.op.clone(),
                 stages: Vec::new(),
@@ -203,7 +316,22 @@ fn described_in(graph: &Graph, typed: &Typed, prefix: &str, outer: &[&Graph]) ->
             }
         })
         .collect();
-    InspectedGraph { nodes, outputs: graph.output.iter().map(|(name, input)| port(name, input)).collect() }
+    // A graph's outputs are node `output`'s inputs; a body's `acc` is its
+    // `for_each`'s.
+    let outputs = graph
+        .output
+        .iter()
+        .map(|(name, input)| {
+            let key = format!("{prefix}output");
+            let mut described = port(&key, name, input);
+            if described.ty.is_empty() && in_body {
+                described.ty =
+                    cx.typed.input(prefix.trim_end_matches('/'), name).map(|t| t.name().to_owned()).unwrap_or_default();
+            }
+            described
+        })
+        .collect();
+    InspectedGraph { nodes, outputs }
 }
 
 /// The stages each top-level node of the material runs in, as written: a
@@ -267,8 +395,10 @@ fn functions<S: FunctionSource>(graph: &Graph, library: &Library<S>) -> Vec<Insp
             Ok(graph_) => {
                 function.inputs = graph_.inputs.iter().map(|i| (i.name.clone(), i.ty.name().to_owned())).collect();
                 function.outputs = graph_.outputs.iter().map(|(n, t)| (n.clone(), t.name().to_owned())).collect();
-                let typed = check_function(&graph_, library).ok().unwrap_or_default();
-                function.graph = Some(described(&graph_.graph, &typed, ""));
+                let (typed, _) = check_function_partly(&graph_, library);
+                let names = graph_.inputs.iter().map(|i| i.name.clone()).collect();
+                let cx = Describe { typed: &typed, names, functions: library };
+                function.graph = Some(described(&graph_.graph, &cx, ""));
                 calls(&graph_.graph, &mut paths);
             }
             Err(err) => function.error = Some(err),
@@ -287,6 +417,7 @@ fn compiled_inspection(compiled: &CompiledMaterial, out: &Path, path: &str) -> C
         .filter(|(source, shared)| *source != path && shared.contains(&shader))
         .map(|(source, _)| source.clone())
         .collect();
+    let types = CompiledTypes::new(compiled);
     let slot = |s: &graph::Slot| InspectedSlot {
         field: s.field.clone(),
         ty: s.ty.name().to_owned(),
@@ -297,7 +428,7 @@ fn compiled_inspection(compiled: &CompiledMaterial, out: &Path, path: &str) -> C
         key: compiled.key.clone(),
         text: compiled.text.clone(),
         wgsl: compiled.wgsl.clone(),
-        stages: compiled.stages().map(|(stage, g)| (stage.name().to_owned(), stage_graph(g))).collect(),
+        stages: compiled.stages().map(|(stage, g)| (stage.name().to_owned(), stage_graph(g, &types))).collect(),
         slots: compiled.uniforms.iter().chain(&compiled.instance).map(slot).collect(),
         textures: compiled
             .textures
@@ -314,49 +445,125 @@ fn compiled_inspection(compiled: &CompiledMaterial, out: &Path, path: &str) -> C
 }
 
 /// A compiled stage as a graph: an instruction is a node (`v3`), its
-/// arguments its inputs (`a0`, ..).
-fn stage_graph(stage: &StageGraph) -> InspectedGraph {
-    let mut graph = block(&stage.block);
-    graph.outputs = stage.outputs.iter().map(|(name, operand)| port(name, operand)).collect();
+/// arguments its inputs (named as the op names them).
+fn stage_graph(stage: &StageGraph, types: &CompiledTypes) -> InspectedGraph {
+    let mut graph = block(&stage.block, types);
+    graph.outputs = stage.outputs.iter().map(|(name, operand)| port(name, operand, types)).collect();
     graph
 }
 
-fn port(name: &str, operand: &Operand) -> InspectedPort {
-    let link = match operand.base {
-        graph::Base::Value(n) => Some(format!("v{n}")),
-        _ => None,
-    };
-    InspectedPort { name: name.to_owned(), source: operand_text(operand), link }
+/// The types a compiled stage's values have, for its ports.
+#[derive(Default)]
+struct CompiledTypes {
+    values: BTreeMap<u32, Type>,
+    uniforms: Vec<Type>,
+    instance: Vec<Type>,
+    varyings: Vec<Type>,
 }
 
-fn block(instrs: &[graph::Instr]) -> InspectedGraph {
+impl CompiledTypes {
+    fn new(compiled: &CompiledMaterial) -> Self {
+        fn walk(block: &[Instr], values: &mut BTreeMap<u32, Type>) {
+            for instr in block {
+                values.insert(instr.id, instr.ty);
+                match &instr.kind {
+                    InstrKind::Op { .. } => {}
+                    InstrKind::ForEach { body, .. } => walk(body, values),
+                    InstrKind::Branch { then, otherwise, .. } => {
+                        walk(then, values);
+                        walk(otherwise, values);
+                    }
+                }
+            }
+        }
+        let mut types = Self {
+            uniforms: compiled.uniforms.iter().map(|s| s.ty).collect(),
+            instance: compiled.instance.iter().map(|s| s.ty).collect(),
+            varyings: compiled.varyings.clone(),
+            ..Self::default()
+        };
+        for (_, stage) in compiled.stages() {
+            walk(&stage.block, &mut types.values);
+        }
+        types
+    }
+
+    fn of(&self, operand: &Operand) -> Option<Type> {
+        let base = match &operand.base {
+            Base::Value(n) | Base::Acc(n) => self.values.get(n).copied(),
+            Base::Uniform(n) => self.uniforms.get(*n as usize).copied(),
+            Base::Instance(n) => self.instance.get(*n as usize).copied(),
+            Base::Texture(_) => Some(Type::Texture),
+            Base::Stage(name) if name == "lights" => Some(Type::Lights),
+            Base::Stage(name) => ops::stage_input(name),
+            Base::Varying(k) => self.varyings.get(*k as usize).copied(),
+            Base::Item(_) => Some(Type::Light),
+            Base::Literal(c) => Some(c.ty()),
+        }?;
+        operand.path.iter().try_fold(base, |ty, part| match ty {
+            Type::Light => ops::light_field(part),
+            _ if ty.width().is_some() => Type::float(part.len()),
+            _ => None,
+        })
+    }
+}
+
+fn port(name: &str, operand: &Operand, types: &CompiledTypes) -> InspectedPort {
+    let path = operand.path.clone();
+    let from = match &operand.base {
+        Base::Value(n) => PortSource::Node { node: format!("v{n}"), output: OUT.to_owned(), path },
+        Base::Uniform(n) => PortSource::Parameter { name: format!("s{n}"), path },
+        Base::Instance(n) => PortSource::Parameter { name: format!("i{n}"), path },
+        Base::Texture(n) => PortSource::Parameter { name: format!("texture{n}"), path },
+        Base::Stage(stage) => PortSource::Stage { name: stage.clone(), path },
+        Base::Varying(k) => PortSource::Stage { name: format!("var{k}"), path },
+        Base::Item(_) => PortSource::Stage { name: "item".to_owned(), path },
+        Base::Acc(_) => PortSource::Stage { name: "acc".to_owned(), path },
+        Base::Literal(c) => PortSource::Constant { value: value(c) },
+    };
+    InspectedPort {
+        name: name.to_owned(),
+        ty: types.of(operand).map(|t| t.name().to_owned()).unwrap_or_default(),
+        source: operand_text(operand),
+        from: Some(from),
+    }
+}
+
+fn block(instrs: &[Instr], types: &CompiledTypes) -> InspectedGraph {
     let nodes = instrs
         .iter()
         .map(|instr| {
             let (op, inputs, body) = match &instr.kind {
                 InstrKind::Op { op, args } => {
-                    (op.clone(), args.iter().enumerate().map(|(k, a)| port(&format!("a{k}"), a)).collect(), None)
+                    let names = ops::builtin(op).map(|o| o.inputs).unwrap_or_default();
+                    let inputs = args
+                        .iter()
+                        .enumerate()
+                        .map(|(k, a)| {
+                            let name = names.get(k).map(|n| (*n).to_owned()).unwrap_or_else(|| format!("a{k}"));
+                            port(&name, a, types)
+                        })
+                        .collect();
+                    (op.clone(), inputs, None)
                 }
                 InstrKind::ForEach { init, body, next } => {
-                    let mut inner = block(body);
-                    inner.outputs = vec![port("acc", next)];
-                    (
-                        "for_each".to_owned(),
-                        vec![port("lights", &stage_operand("lights")), port("init", init)],
-                        Some(inner),
-                    )
+                    let mut inner = block(body, types);
+                    inner.outputs = vec![port("acc", next, types)];
+                    let lights = Operand { base: Base::Stage("lights".to_owned()), path: Vec::new() };
+                    ("for_each".to_owned(), vec![port("over", &lights, types), port("init", init, types)], Some(inner))
                 }
                 InstrKind::Branch { condition, then, then_value, otherwise, else_value } => {
-                    let mut inner = block(then);
-                    inner.nodes.extend(block(otherwise).nodes);
-                    inner.outputs = vec![port("then", then_value), port("else", else_value)];
-                    ("branch".to_owned(), vec![port("condition", condition)], Some(inner))
+                    let mut inner = block(then, types);
+                    inner.nodes.extend(block(otherwise, types).nodes);
+                    inner.outputs = vec![port("then", then_value, types), port("else", else_value, types)];
+                    ("branch".to_owned(), vec![port("condition", condition, types)], Some(inner))
                 }
             };
             InspectedNode {
                 id: format!("v{}", instr.id),
+                doc: ops::builtin(&op).map(|o| o.doc.to_owned()).unwrap_or_default(),
                 op,
-                ty: instr.ty.name().to_owned(),
+                outputs: vec![InspectedOutput { name: OUT.to_owned(), ty: instr.ty.name().to_owned() }],
                 inputs,
                 stages: Vec::new(),
                 body: body.map(Box::new),
@@ -365,8 +572,4 @@ fn block(instrs: &[graph::Instr]) -> InspectedGraph {
         })
         .collect();
     InspectedGraph { nodes, outputs: Vec::new() }
-}
-
-fn stage_operand(name: &str) -> Operand {
-    Operand { base: graph::Base::Stage(name.to_owned()), path: Vec::new() }
 }

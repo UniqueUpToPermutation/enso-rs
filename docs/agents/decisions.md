@@ -1090,3 +1090,22 @@ that includes `source.toml`); the inspector's Errors tab is their check.
 Agent's choice: a project inside the enso source folder (the example
 projects) uses that enso without a `.enso` link (`ensoSourceOf` looks up
 the tree), so inspecting and building their content works.
+
+**2026-12-04: the material graph on egui-snarl, close to the workstream
+viewer (owner: "we should be very close to the workstream viewer.
+Eventually, I will want to make edits, so it would be good to use snarl
+and separate out shared functionality"; plus icons per type and for
+structs, constants as constant nodes, colours shown, textures shown "like
+unreal does", several outputs per block).** Supersedes step 8's
+hand-drawn graph. enso-ui's `MaterialGraphView` draws it; egui-snarl is
+no longer optional in enso-ui (it builds for WebAssembly; only enso-audio
+stays behind `patch-editor`). Agent's choices: the workstream viewer
+stays hand-drawn in an `egui::Scene` (it is a different kind of graph:
+lanes, live state), sharing `enso_ui::canvas` (sizes, frames, sharp
+text, curves) rather than moving onto snarl; parameters and stage inputs
+are nodes too (one per name), not only constants (one per use, so a wire
+never fans out from a literal), so every input is a wire; scalar and
+vector types get drawn dot icons (count = width), the rest Codicons;
+the inspection gained what that needs (ports' types and `PortSource`,
+nodes' typed outputs, parameter values), with the checker recording
+input types.

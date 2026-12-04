@@ -27,8 +27,8 @@ Adding a node kind: see [enso-audio.md](enso-audio.md#adding-a-node-kind),
 then add it to `MENU`.
 
 The patch editor is behind the default feature **`patch-editor`** (it pulls
-in egui-snarl and enso-audio). Without it, enso-ui is just egui +
-enso-protocol and builds for WebAssembly.
+in enso-audio). Without it, enso-ui is egui + egui-snarl + enso-protocol
+and builds for WebAssembly.
 
 - `winit.rs` (feature **`winit`**, default; `enso_ui::register` adds
   the kind): the engine module that opens the window. `configure` makes
@@ -58,6 +58,26 @@ enso-protocol and builds for WebAssembly.
   compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
   extension's webview (`enso-webview`); usable in the app too. See
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
+- `canvas.rs`: what the graph views share, so they look alike: sizes
+  (`TITLE_SIZE`, `SUBTITLE_SIZE`, `PIN_LABEL_SIZE`, `PIN_RADIUS`,
+  `NODE_ROUNDING`, `PAD`), `node_stroke`, `CanvasText` (sharp text on a
+  zoomed canvas: `new` for an `egui::Scene`, `with_transform` for snarl,
+  which hands its viewer the transform in `current_transform`; `label`
+  allocates the zoom-1 size and draws it sharp), `draw_curve`, `line`,
+  `type_color` (the workstream viewer's hash colour per Rust type).
+- `material_graph.rs`: `MaterialGraphView`, a material's or function's
+  graph from an `enso_protocol::material::InspectedGraph`, on egui-snarl,
+  read-only for now (nodes drag; wiring is a no-op). `set_graph(identity,
+  graph, &GraphContext { parameters: &[ParamInfo], errors, marked })`
+  rebuilds the snarl (keeping dragged positions by node key while
+  `identity` is the same; another identity is a new view, fitted),
+  `fit()`, `show(ui, &mut dyn Textures)` (the app's texture source),
+  `take_events()` (`GraphEvent::Open { node }`). Pure parts, tested
+  without egui: `build` (every source a node: `const:<node>.<input>` per
+  use, `param:<name>` and `input:<name>` shared; wires by pin index) and
+  `layout`. Type colours and icons (`type_color`, `draw_type_icon`) and
+  `stage_color` are here. See
+  [enso-vscode.md](enso-vscode.md#the-material-inspector-enso-webviewsrcmaterialrs-materialpaneljs).
 - `property_inspector.rs`: `PropertyInspector`, a schema-driven editor
   for *layered* settings. Rows are `Property { schema: &PropertySchema
   (enso_protocol::content), inherited, inherited_from, own }`; `show`

@@ -556,8 +556,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   takes the last stdout line as JSON, cargo's noise before it) and gets an
   `enso_protocol::material::MaterialInspection`
   (`enso_content::inspect_material`): the authored graph (each node's
-  type, the stages it runs in, its `[layout]` position; ports with their
-  source text and, for a wire, the node it comes from), every function it
+  outputs with their types, the stages it runs in, its `[layout]`
+  position, a built-in op's doc; each input's type, source text, and
+  `from`, a `PortSource`: a node's output (+ swizzle or field path), a
+  constant (`InspectedValue`: type and numbers), a parameter, a stage
+  input, or in a body a node around it; a function call's inputs left to
+  their defaults too, `from: None`), every function it
   calls (transitively) with its graph, the compiled stages as graphs
   (`v3` nodes), slots, textures, key, canonical text, WGSL, the materials
   sharing the shader (from the output folder's manifest: **as of the last
@@ -570,13 +574,44 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   one queues one more. `busy` shows a spinner; a failed run
   (`error { message }`, cargo's last lines) keeps the last inspection.
 - **The app** (`MaterialInspector`): tabs Graph / Bindings / Shader /
-  Errors. The graph is drawn by hand in an `egui::Scene` (pan, zoom,
-  *Fit*): columns by depth (a node one right of the deepest node it
-  reads; `[layout]` wins), the outputs box last, wires as béziers, the
-  title bar coloured by stage (per vertex / per pixel / both / unknown:
-  inside a function, whose stages are its caller's). Clicking a function
-  call opens its graph, a `for_each` (or a compiled `branch`) its body;
-  breadcrumbs lead back. A toggle switches to the compiled stages.
+  Errors. The graph is enso-ui's `MaterialGraphView`
+  (`enso-ui/src/material_graph.rs`, egui-snarl; owner, 2026-12-04: "very
+  close to the workstream viewer", snarl so it can become the editor):
+  - **Every pin shows its type**: an icon (one to four dots for
+    `f32`..`vec4`, a toggle for `bool`, Codicons `file-media` for
+    `texture`, `symbol-structure` for a light, `symbol-array` for
+    `lights`) and the type's colour on the pin and its wires; textures
+    and lights have square pins. Hover: the type and what it is.
+  - **Every source is a node**, so every input is a wire: a constant gets
+    a node of its own per use (its value as the title; a `vec3`/`vec4`
+    shows its colour, the numbers taken as linear and clamped), a
+    parameter one node however many read it (its default: a swatch and
+    value, or **the texture itself**, a 72 px thumbnail), a stage input
+    (`uv`, `time`), a body's `item`/`acc`, a node around a body: one
+    node each. A swizzle is written dimmed after the input it feeds; an
+    input left to a function's default has no wire and says its default.
+  - **A node has every output it has** (a function's each, named).
+  - Layout: columns by depth (a node one right of the deepest node it
+    reads), a source one column left of the first node reading it, the
+    outputs node last; `[layout]` wins. Nodes can be dragged (kept while
+    the same graph is shown, by node key, across re-inspections); wiring
+    does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
+    double-click on the background) shows it all again.
+  - The title bar is coloured by stage (per vertex / per pixel / both /
+    none inside a function, whose stages are its caller's); a built-in
+    op's title has its doc as tooltip. A function call or `for_each` (or
+    compiled `branch`) has a **›** button: it opens its graph or body
+    (`GraphEvent::Open`); breadcrumbs lead back. A toggle switches to the
+    compiled stages, whose parameter nodes are slots (`s0 ← tint`, values
+    parsed from the slot's text) and textures (`texture0 ← albedo`).
+  - **Textures** are read through the extension, as the Properties view
+    reads previews: `read { path }` → `bytes`, decoded by
+    `preview::Previews` (one per frame), once per path; *Refresh* reads
+    them again. A path outside the content folder (`engine:`), or not a
+    png/jpg, shows a placeholder.
+  - Text is drawn with enso-ui's `canvas::CanvasText` (sharp at any zoom,
+    as in the graph view): snarl's `SnarlViewer::current_transform`
+    hands the viewer the zoom before nodes are drawn.
   Errors outline their node (and colour the input) in the material's own
   graph; clicking one in the Errors tab shows it there. The Shader tab's
   *Shared with* links post `open { path }` (another inspector);
@@ -585,9 +620,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   vertex output (`offset`, `normal`) runs per vertex, what feeds anything
   else per pixel, possibly both.
 - Tests: `cargo test -p enso-content --test inspect` (the inspection),
-  `-p enso-webview material` (messages, places, layout, headless frames),
-  `npm test` (`inspectArgs`, `runBuilder` with a fake cargo). Not
-  automated: how it looks.
+  `-p enso-webview material` (messages, places, parameters per graph,
+  textures read once and decoded, headless frames), `-p enso-ui
+  material_graph` (sources become nodes and wires, multiple outputs,
+  layout, errors, colours, dragged nodes kept), `npm test` (`inspectArgs`,
+  `runBuilder` with a fake cargo). Not automated: how it looks (nothing
+  renders egui to an image here).
 
 ## The WebAssembly build
 

@@ -76,11 +76,16 @@ M18. **An input a material leaves to a function's default is a slot**,
     `enso-content-builder --inspect <material> [<content> <out>]`. It
     never fails: what didn't parse or compile is an error next to what
     did.
-  - The graph is drawn by hand in an `egui::Scene` rather than with
-    egui-snarl (an editor, optional in enso-ui; a read-only view needs
-    boxes and wires only). Columns by depth or `[layout]`; colour by
+  - The graph is enso-ui's `MaterialGraphView`, on egui-snarl (owner,
+    redesign the same day: snarl, so it becomes the editor; shared look
+    with the workstream viewer, `enso_ui::canvas`). Every pin shows its
+    type (icon and colour); constants, parameters and stage inputs are
+    nodes (a colour swatch for a vec3/vec4, a texture's picture); a
+    node has all its outputs. Columns by depth or `[layout]`; colour by
     stage as written (feeding `interpolate` or a vertex output: per
     vertex); functions and bodies open; a toggle to the compiled stages.
+    The inspection carries what that needs: each port's type and its
+    `PortSource`, each node's typed outputs, parameters' values.
   - *Shared with* comes from the output folder's manifest, so it is as of
     the last build. The extension inspects again when the material or
     any function file of its content folder changes.
@@ -559,9 +564,10 @@ them on as the `world_tangent` stage input.
 
 ## 9. The material inspector (built: step 8)
 
-What was built differs from this proposal in one point: the graph is
-drawn by hand (an `egui::Scene`), not with egui-snarl. See Built so far
-and docs/agents/enso-vscode.md.
+Built as proposed, with egui-snarl (enso-ui's `MaterialGraphView`), and
+more about values: typed pins with icons, constant / parameter / stage
+input nodes, colour swatches, texture thumbnails, a node's every output.
+See Built so far and docs/agents/enso-vscode.md.
 
 A VS Code webview, like the content browser: the same wasm module
 (`enso-webview`), a new app `material`. It opens from a material in the

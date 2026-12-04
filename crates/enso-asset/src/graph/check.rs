@@ -53,6 +53,10 @@ impl<F: Fn(&str) -> Result<Signature, String>> Functions for F {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Typed {
     nodes: BTreeMap<String, Vec<(String, Type)>>,
+    /// The type each input got from its source, by (scoped node id, input
+    /// name); the graph's outputs are node `output`'s, a body's `acc` is
+    /// its `for_each`'s. For the inspector.
+    inputs: BTreeMap<(String, String), Type>,
 }
 
 impl Typed {
@@ -67,6 +71,11 @@ impl Typed {
             [(_, ty)] => Some(*ty),
             _ => None,
         }
+    }
+
+    /// The type input `name` of node `id` (scoped) got, if it resolved.
+    pub fn input(&self, id: &str, name: &str) -> Option<Type> {
+        self.inputs.get(&(id.to_owned(), name.to_owned())).copied()
     }
 
     /// Every typed node, by scoped id.
@@ -96,6 +105,13 @@ pub fn domain_outputs(domain: ShaderKind) -> &'static [(&'static str, &'static [
 /// Check a material's graph against its domain and parameters, with
 /// `functions` for the functions it calls.
 pub fn check_material(material: &MaterialGraph, functions: &dyn Functions) -> Result<Typed, Vec<GraphError>> {
+    let (typed, errors) = check_material_partly(material, functions);
+    if errors.is_empty() { Ok(typed) } else { Err(errors) }
+}
+
+/// As [`check_material`], but the types found are kept even when there
+/// are errors (the inspector draws a broken graph with what's known).
+pub fn check_material_partly(material: &MaterialGraph, functions: &dyn Functions) -> (Typed, Vec<GraphError>) {
     let names = material.parameters.iter().map(|p| (p.name.clone(), p.ty)).collect();
     let mut checker = Checker::new(functions, names, "parameter");
     let scope = Scope::root(&material.graph);
@@ -135,11 +151,17 @@ pub fn check_material(material: &MaterialGraph, functions: &dyn Functions) -> Re
         }
         _ => {}
     }
-    checker.finish()
+    (checker.typed, checker.errors)
 }
 
 /// Check a function's graph against its inputs and outputs.
 pub fn check_function(function: &FunctionGraph, functions: &dyn Functions) -> Result<Typed, Vec<GraphError>> {
+    let (typed, errors) = check_function_partly(function, functions);
+    if errors.is_empty() { Ok(typed) } else { Err(errors) }
+}
+
+/// As [`check_function`], keeping the types found when there are errors.
+pub fn check_function_partly(function: &FunctionGraph, functions: &dyn Functions) -> (Typed, Vec<GraphError>) {
     let names = function.inputs.iter().map(|i| (i.name.clone(), i.ty)).collect();
     let mut checker = Checker::new(functions, names, "input");
     let scope = Scope::root(&function.graph);
@@ -152,7 +174,7 @@ pub fn check_function(function: &FunctionGraph, functions: &dyn Functions) -> Re
             checker.errors.push(GraphError::at("output", name, format!("a {want}, not {ty}")));
         }
     }
-    checker.finish()
+    (checker.typed, checker.errors)
 }
 
 // ---- the checker ---------------------------------------------------------------------
@@ -202,10 +224,6 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn new(functions: &'a dyn Functions, names: Vec<(String, Type)>, names_are: &'static str) -> Self {
         Self { functions, names, names_are, signatures: HashMap::new(), typed: Typed::default(), errors: Vec::new() }
-    }
-
-    fn finish(self) -> Result<Typed, Vec<GraphError>> {
-        if self.errors.is_empty() { Ok(self.typed) } else { Err(self.errors) }
     }
 
     /// Every node of `scope`'s graph (bodies included), whether or not an
@@ -426,10 +444,16 @@ impl<'a> Checker<'a> {
 
     /// The type of an input's value, or `None` (reported) if it has none.
     fn input_type(&mut self, scope: &Scope<'_>, input: &Input, node: &str, name: &str) -> Option<Type> {
-        match input {
+        let ty = match input {
             Input::Constant(c) => Some(c.ty()),
             Input::Ref(r) => self.resolve(scope, r, node, name),
+        };
+        if let Some(ty) = ty {
+            // Graph outputs are named `output` in every scope: scope them.
+            let node = if node == "output" { format!("{}output", scope.prefix) } else { node.to_owned() };
+            self.typed.inputs.insert((node, name.to_owned()), ty);
         }
+        ty
     }
 
     fn resolve(&mut self, scope: &Scope<'_>, r: &Ref, node: &str, input: &str) -> Option<Type> {

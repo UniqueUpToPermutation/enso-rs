@@ -122,6 +122,10 @@ pub const CIRCLE_FILLED: char = '\u{EA71}';
 pub const CHEVRON_DOWN: char = '\u{EAB4}';
 /// Closed: click to open (`chevron-right`).
 pub const CHEVRON_RIGHT: char = '\u{EAB6}';
+/// A struct, such as a light (`symbol-structure`).
+pub const SYMBOL_STRUCTURE: char = '\u{EA91}';
+/// A list, such as the scene's lights (`symbol-array`).
+pub const SYMBOL_ARRAY: char = '\u{EA8A}';
 
 #[cfg(test)]
 mod tests {
@@ -166,6 +170,8 @@ mod tests {
             CIRCLE_FILLED,
             CHEVRON_DOWN,
             CHEVRON_RIGHT,
+            SYMBOL_STRUCTURE,
+            SYMBOL_ARRAY,
         ] {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);

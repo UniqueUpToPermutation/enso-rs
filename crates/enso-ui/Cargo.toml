@@ -1,6 +1,6 @@
 [package]
 name = "enso-ui"
-description = "enso's user interface: the window (winit engine module), the patch editor and the compute-graph view."
+description = "enso's user interface: the window (winit engine module), the patch editor, the compute-graph view and the material graph."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -11,12 +11,13 @@ license.workspace = true
 # default features off so it builds without audio, MIDI or windows.
 [features]
 default = ["patch-editor", "winit"]
-patch-editor = ["dep:egui-snarl", "dep:enso-audio", "dep:enso-core"]
+patch-editor = ["dep:enso-audio", "dep:enso-core"]
 winit = ["dep:winit", "dep:enso-engine", "dep:enso-block", "dep:enso-core", "dep:serde"]
 
 [dependencies]
 egui.workspace = true
-egui-snarl = { workspace = true, optional = true }
+# Node graphs: the patch editor and the material graph.
+egui-snarl.workspace = true
 enso-audio = { workspace = true, optional = true }
 enso-core = { workspace = true, optional = true }
 enso-block = { workspace = true, optional = true }

@@ -26,15 +26,18 @@ use std::{
 
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
-    epaint::{CubicBezierShape, Hsva},
     pos2, vec2,
 };
 use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema, WorkstreamGraph};
 
+use crate::canvas::{
+    CanvasText, NODE_ROUNDING, PAD, PIN_LABEL_SIZE, PIN_RADIUS as PIN, SUBTITLE_SIZE, TITLE_SIZE, draw_curve, line,
+    node_stroke, type_color,
+};
+
 // Layout metrics, in scene units (pixels at zoom 1).
 const HEADER: f32 = 38.0;
 const ROW: f32 = 18.0;
-const PAD: f32 = 8.0;
 const CHAR: f32 = 7.2;
 const MIN_WIDTH: f32 = 150.0;
 const COLUMN_GAP: f32 = 90.0;
@@ -43,7 +46,6 @@ const LANE_TITLE: f32 = 30.0;
 const LANE_GAP: f32 = 50.0;
 const BAND_TITLE: f32 = 22.0;
 const COLLAPSED_WIDTH: f32 = 420.0;
-const PIN: f32 = 4.5;
 
 /// A read-only view of an engine's compute graph, with pan (drag), zoom
 /// (scroll or pinch) and selection (click a block).
@@ -257,26 +259,20 @@ impl GraphView {
                     clicked = Some(node.block.clone());
                 }
                 let is_selected = selected == Some(node.block.as_str());
-                let stroke = if is_selected {
-                    Stroke::new(2.5, visuals.selection.stroke.color)
-                } else if response.hovered() {
-                    visuals.widgets.hovered.bg_stroke
-                } else {
-                    visuals.widgets.noninteractive.bg_stroke
-                };
-                painter.rect(node.rect, 5.0, visuals.window_fill, stroke, egui::StrokeKind::Inside);
+                let stroke = node_stroke(&visuals, is_selected, response.hovered());
+                painter.rect(node.rect, NODE_ROUNDING, visuals.window_fill, stroke, egui::StrokeKind::Inside);
                 words.text(
                     node.rect.left_top() + vec2(PAD, 5.0),
                     Align2::LEFT_TOP,
                     format!("{} {}", block_icon(block, None), title(block)),
-                    FontId::proportional(14.0),
+                    FontId::proportional(TITLE_SIZE),
                     text,
                 );
                 words.text(
                     node.rect.left_top() + vec2(PAD, 22.0),
                     Align2::LEFT_TOP,
                     format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order),
-                    FontId::proportional(11.0),
+                    FontId::proportional(SUBTITLE_SIZE),
                     weak,
                 );
                 for pin in &node.pins {
@@ -689,15 +685,6 @@ fn link_rows(
     }
 }
 
-/// A polyline, solid or dashed.
-fn line(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
-    if dashed {
-        painter.extend(Shape::dashed_line(points, stroke, 4.0, 3.0));
-    } else {
-        painter.add(Shape::line(points.to_vec(), stroke));
-    }
-}
-
 /// Whether a type has anything to open: fields, variants, list items.
 fn has_parts(schema: &TypeSchema) -> bool {
     match schema.kind.as_str() {
@@ -868,72 +855,9 @@ fn draw_pin(
         pin.pos + offset,
         align,
         fold_params(&interface.label).0,
-        FontId::proportional(12.0),
+        FontId::proportional(PIN_LABEL_SIZE),
         if interface.knob { weak } else { text },
     );
-}
-
-/// Text on the zoomable canvas, kept sharp at any zoom.
-///
-/// `egui::Scene` zooms by scaling the finished shapes of its layer, text
-/// included: glyphs rasterised for zoom 1 get stretched (blurry zoomed in,
-/// smeared zoomed out). So the canvas's text isn't drawn there. Each piece
-/// is laid out at its *zoomed* size and placed through the scene's
-/// transform on a layer of its own, with no transform, drawn right above
-/// the scene's: the glyphs are rasterised for the pixels they cover.
-///
-/// Tiny text (zoomed far out) is still drawn, the old way: laid out at
-/// zoom 1 on the scene's own layer and shrunk with it. Sharpness doesn't
-/// matter at that size, and its proportions stay exact (rounding a
-/// one-pixel font size would make it much wider or narrower).
-struct CanvasText {
-    painter: egui::Painter,
-    /// The scene's own painter (transformed with it), for tiny text.
-    scene: egui::Painter,
-    /// Scene → screen (this frame's: the scene sets it before drawing).
-    to_global: egui::emath::TSTransform,
-}
-
-impl CanvasText {
-    /// For the scene whose content `scene` draws; `outer` is the layer the
-    /// scene was shown in (the scene's layer is its sublayer; this one
-    /// becomes the next, so it's drawn after it).
-    fn new(scene: &Ui, outer: egui::LayerId) -> Self {
-        let ctx = scene.ctx();
-        let to_global = ctx.layer_transform_to_global(scene.layer_id()).unwrap_or_default();
-        let layer = egui::LayerId::new(outer.order, scene.layer_id().id.with("enso-graph-text"));
-        ctx.set_sublayer(outer, layer);
-        let painter = egui::Painter::new(ctx.clone(), layer, to_global * scene.clip_rect());
-        Self { painter, scene: scene.painter().clone(), to_global }
-    }
-
-    /// Like `Painter::text`, in scene coordinates.
-    fn text(&self, pos: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) {
-        let size = font.size * self.to_global.scaling;
-        if size < 6.0 {
-            self.scene.text(pos, align, text, font, color);
-            return;
-        }
-        // Whole points (halves when small), so zooming doesn't fill the
-        // font atlas with a size per frame.
-        let size = if size < 8.0 { (size * 2.0).round() / 2.0 } else { size.round() };
-        self.painter.text(self.to_global * pos, align, text, FontId::new(size, font.family), color);
-    }
-}
-
-fn draw_curve(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) {
-    let dx = ((to.x - from.x).abs() * 0.5).max(40.0);
-    let curve = CubicBezierShape::from_points_stroke(
-        [from, from + vec2(dx, 0.0), to - vec2(dx, 0.0), to],
-        false,
-        Color32::TRANSPARENT,
-        stroke,
-    );
-    if dashed {
-        painter.extend(Shape::dashed_line(&curve.flatten(Some(0.5)), stroke, 6.0, 4.0));
-    } else {
-        painter.add(curve);
-    }
 }
 
 fn interface_tooltip(i: &InterfaceNode) -> String {
@@ -1079,13 +1003,6 @@ fn split_top_level(text: &str) -> Vec<String> {
     items.push(item.trim().to_owned());
     items.retain(|i| !i.is_empty());
     items
-}
-
-/// A stable colour per type, so links carrying the same type look alike.
-fn type_color(type_name: &str) -> Color32 {
-    // FNV-1a: stable across runs and platforms.
-    let hash = type_name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    Hsva::new((hash % 360) as f32 / 360.0, 0.55, 0.9, 1.0).into()
 }
 
 // ---- layout (pure: no egui context needed, so it's unit-tested) ---------------------

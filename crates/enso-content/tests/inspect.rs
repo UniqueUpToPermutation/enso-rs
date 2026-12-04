@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use enso_content::{BuildOptions, Importers, build, inspect_material};
+use enso_protocol::material::{InspectedOutput, InspectedValue, PortSource};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("enso-content-inspect-{name}-{}", std::process::id()));
@@ -57,12 +58,31 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(stages("base"), ["fragment"]);
     let base = graph.node("base").unwrap();
     assert_eq!(base.position, Some([300.0, 40.0]));
-    assert_eq!(base.ty, "vec3");
+    assert_eq!(base.outputs, [InspectedOutput { name: "out".into(), ty: "vec3".into() }]);
     let a = base.inputs.iter().find(|p| p.name == "a").unwrap();
-    assert_eq!((a.source.as_str(), a.link.as_deref()), ("lifted", Some("lifted")));
+    assert_eq!((a.source.as_str(), a.node(), a.ty.as_str()), ("lifted", Some("lifted"), "vec3"));
     let b = base.inputs.iter().find(|p| p.name == "b").unwrap();
-    assert_eq!((b.source.as_str(), b.link.as_deref()), ("tint", None), "a parameter isn't a wire");
-    assert_eq!(graph.outputs[0].link.as_deref(), Some("base"));
+    assert_eq!(b.from, Some(PortSource::Parameter { name: "tint".into(), path: vec![] }), "a parameter, not a node");
+    assert_eq!(graph.outputs[0].node(), Some("base"));
+    assert_eq!(graph.outputs[0].ty, "vec3");
+    // A function call: each output, and the output a reference picks.
+    let pre = graph.node("pre").unwrap();
+    assert_eq!(pre.outputs, [InspectedOutput { name: "y".into(), ty: "vec3".into() }]);
+    let value = &graph.node("lifted").unwrap().inputs[0];
+    assert_eq!(value.from, Some(PortSource::Node { node: "pre".into(), output: "y".into(), path: vec![] }));
+    // A constant, with its value.
+    write(
+        &content.join("materials/swatch.material.toml"),
+        "domain = \"mesh\"\n[output]\ncolor = { op = \"mul\", a = [1.0, 0.5, 0.0], b = \"uv.x\" }\n",
+    );
+    let swatch = inspect_material(&content, &out, "materials/swatch.material.toml");
+    let mul = &swatch.graph.as_ref().unwrap().nodes[0];
+    assert_eq!(
+        mul.inputs[0].from,
+        Some(PortSource::Constant { value: InspectedValue { ty: "vec3".into(), values: vec![1.0, 0.5, 0.0] } })
+    );
+    assert_eq!(mul.inputs[1].from, Some(PortSource::Stage { name: "uv".into(), path: vec!["x".into()] }));
+    assert_eq!(mul.inputs[1].ty, "f32", "a swizzle's type");
 
     assert_eq!(inspection.functions.len(), 1);
     let glow = &inspection.functions[0];
@@ -79,8 +99,12 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     // A compiled stage's wires: each output names the value it reads.
     let (_, fragment) = &compiled.stages[1];
     let color = &fragment.outputs[0];
-    let linked = color.link.as_deref().expect("color is computed");
+    let linked = color.node().expect("color is computed");
     assert!(fragment.node(linked).is_some(), "{fragment:?}");
+    // Compiled inputs are named as the op names them, and typed.
+    let mul = fragment.nodes.iter().find(|n| n.op == "mul").expect("a mul");
+    assert_eq!(mul.inputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(mul.inputs.iter().all(|p| !p.ty.is_empty()), "{mul:?}");
 }
 
 #[test]
@@ -129,6 +153,7 @@ fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
     assert!(inspection.compiled.is_none() && inspection.domain.is_empty());
     let graph = inspection.graph.as_ref().unwrap();
     assert!(graph.node("g").is_some());
+    assert_eq!(graph.node("g").unwrap().inputs[0].from, Some(PortSource::Parameter { name: "x".into(), path: vec![] }));
     assert_eq!(inspection.functions.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["functions/glow"]);
 
     // Broken: still described, the error named.

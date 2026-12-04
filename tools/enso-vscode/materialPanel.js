@@ -164,6 +164,10 @@ function attach(context, panel, dir, rel, file, log) {
         // calls: its own inspector.
         if (typeof message.path === "string") inspect(context, dir, rel, message.path, log);
         return;
+      case "read":
+        // A parameter's texture, for its node's picture.
+        if (typeof message.path === "string") post(content.readPreview(root, message.path));
+        return;
       case "open_file": {
         const target = content.resolveInside(root, message.path);
         // As text: "default" is the text editor, not this inspector.

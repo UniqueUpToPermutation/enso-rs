@@ -12,7 +12,7 @@ enso/
 │   ├── enso-visual/  wgpu renderer                                  ← exists
 │   ├── enso-engine/  modules (audio, ...), projects, runtime threads; hosts the block Engine  ← exists
 │   │                 (the ECS, our own per design/blocks.md §8, comes later)
-│   ├── enso-ui/      egui panels: PatchEditor (egui-snarl), GraphView  ← exists
+│   ├── enso-ui/      egui panels: PatchEditor, MaterialGraphView (egui-snarl), GraphView  ← exists
 │   ├── enso-protocol/ inspection wire types (serde only, builds for wasm)  ← exists
 │   ├── enso-vscode/  client: sends Engine snapshots to the VS Code extension over TCP  ← exists
 │   ├── enso-webview/ GraphView as a WebAssembly app for the extension's webview  ← exists

@@ -52,7 +52,10 @@ mod wgsl;
 
 use std::fmt;
 
-pub use check::{Functions, NoFunctions, OUT, Signature, Typed, check_function, check_material, domain_outputs};
+pub use check::{
+    Functions, NoFunctions, OUT, Signature, Typed, check_function, check_function_partly, check_material,
+    check_material_partly, domain_outputs,
+};
 pub use compile::{
     Base, CompiledMaterial, Instr, InstrKind, Operand, Slot, Stage, StageGraph, TextureSlot, canonical_text,
     compile_material, operand_text,

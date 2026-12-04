@@ -11,11 +11,17 @@
 //! * [`GraphView`]: the block engine's compute graph, read-only, from an
 //!   [`EngineGraph`](enso_protocol::EngineGraph) snapshot. Needs no engine,
 //!   so it also runs in WebAssembly (the VS Code extension's webview).
+//! * [`MaterialGraphView`]: a material's (or a function's) graph, from an
+//!   `enso_protocol::material` inspection, drawn with egui-snarl like the
+//!   [`GraphView`]'s blocks ([`canvas`] is what they share). Read-only for
+//!   now; snarl so it can become the material editor. WebAssembly-friendly.
 //! * [`PropertyInspector`]: edits layered settings (inherited or set
 //!   here) described by `enso_protocol::content::PropertySchema`s; the
 //!   content browser's parameter editor. Also WebAssembly-friendly.
 
+pub mod canvas;
 mod graph_view;
+pub mod material_graph;
 pub mod icons;
 #[cfg(feature = "patch-editor")]
 mod patch_editor;
@@ -24,6 +30,7 @@ mod property_inspector;
 pub mod winit;
 
 pub use graph_view::{GraphView, short_type};
+pub use material_graph::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
 pub use property_inspector::{Property, PropertyChange, PropertyInspector, humanize, modify};
 #[cfg(feature = "patch-editor")]
 pub use patch_editor::{MidiPort, PatchEditor, PatchNode};
