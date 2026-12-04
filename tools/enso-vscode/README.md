@@ -106,7 +106,8 @@ Then load the extension, either:
      extensions come along), and use it for this window.
   2. Run the task **enso: install extension (enso profile)** (it builds,
      packages and runs `code --profile enso --install-extension
-     enso-vscode.vsix`), then *Developer: Reload Window*.
+     enso-vscode.vsix`), then *Developer: Reload Window*; or **enso:
+     install extension (enso profile) and reload window**, both in one.
   3. If you installed it everywhere before: `code --uninstall-extension
      enso.enso-vscode` removes it from the Default profile.
 

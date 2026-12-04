@@ -64,6 +64,19 @@
       "problemMatcher": []
     },
     {
+      // The same, then "Developer: Reload Window" so this window loads the
+      // new build. The reload is a `${command:…}` variable, which VS Code
+      // resolves only when this task's own command starts: after the
+      // install (its dependency) succeeded. A failed install stops here,
+      // without reloading. The window must be using the enso profile.
+      "label": "enso: install extension (enso profile) and reload window",
+      "dependsOn": "enso: install extension (enso profile)",
+      "type": "shell",
+      "command": "echo",
+      "args": ["${command:workbench.action.reloadWindow}"],
+      "problemMatcher": []
+    },
+    {
       // Everywhere (the Default profile), if you'd rather have it in every window.
       "label": "enso: install extension (all windows)",
       "dependsOn": "enso: package extension (.vsix)",

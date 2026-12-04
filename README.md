@@ -67,7 +67,9 @@ Open the `enso-rs` folder in VS Code (`code .`), then:
 In the `enso-rs` window: Command Palette → **Tasks: Run Task** → **enso:
 install extension (enso profile)**. It builds the graph view, packages
 the extension and installs it into the `enso` profile. Then run
-**Developer: Reload Window**.
+**Developer: Reload Window** (or run **enso: install extension (enso
+profile) and reload window**, which reloads for you once the install
+succeeds).
 
 The same from a terminal, in `enso-rs` (works in any shell):
 
@@ -104,8 +106,8 @@ through `.enso`, a git-ignored link the extension makes on each machine.
 git pull
 ```
 
-Then run the task **enso: install extension (enso profile)** again and
-reload the window.
+Then run the task **enso: install extension (enso profile) and reload
+window**.
 
 ### Uninstalling
 
