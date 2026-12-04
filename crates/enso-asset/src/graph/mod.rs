@@ -63,7 +63,7 @@ pub use compile::{
 pub use eval::{Point, PointLight, Value, evaluate};
 pub use expand::{expand_function, expand_material};
 pub use file::{
-    FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
+    Comment, FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};

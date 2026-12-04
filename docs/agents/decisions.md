@@ -1178,3 +1178,21 @@ a circle; named ops such as `cos` with the op icon; the `x` swizzle as
 - **Circles for symbols** (arithmetic and comparisons), the op icon for
   names; the swizzle's `xyzw` is titled `rgba` (its saved name keeps
   what the file wrote).
+
+**2026-12-04: comments in material and function graphs (owner: "comment
+nodes … can either be attached to a node or can be free floating"; then
+"add comments to your materials and functions").** Agent's choices:
+- **In the file, a `[comments]` table** (`id = { text, node? }`), so a
+  comment travels with the graph and reads well as TOML; the compiler
+  ignores it, like `[layout]`. A free comment's place is a `[layout]`
+  entry `"#<id>"` (the `#` can't clash with a box's name); one on a node
+  has none (it goes above its node). In a body, ids and nodes start with
+  the body's node's (`light/why`), as its places do.
+- **`node` names any box `[layout]` names** (a node, a parameter,
+  `output`, a constant), not just nodes; a name that isn't shown leaves
+  the comment free rather than failing.
+- **Editing in the inspector** through right-click menus and a small
+  window, saved like moves (to the function's own file inside a
+  function). Ids are made from the first words of the text, so the TOML
+  stays readable. Moving an attached comment does nothing (it stays on
+  its box); *Detach* frees it where it is.

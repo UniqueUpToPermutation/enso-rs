@@ -354,6 +354,13 @@ offset = "up"            # vertex: added to the object-space position
   inside a `for_each`'s body the same, after the node's id
   (`"light/diffuse"`). A function's graph, opened from a material, saves
   into the function's own file.
+- **An optional `[comments]` table** holds notes for people (owner,
+  2026-12-04), in a material or a function: `why = { text = "…", node =
+  "slope" }` sits on that box (any name `[layout]` uses: a node,
+  `output`, a parameter, a constant's `"<node>.<input>"`); without `node`
+  it floats, placed by `[layout]`'s `"#why"`. In a `for_each`'s body the
+  id (and `node`) start with the node's: `"light/why"`. The compiler
+  ignores them; the inspector draws, adds, edits and removes them.
 
 ### 2.2 A material function
 

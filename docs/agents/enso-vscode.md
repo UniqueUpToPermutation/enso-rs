@@ -652,6 +652,25 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     the same graph is shown, by node key, across re-inspections); wiring
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again.
+  - **Comments** (owner, 2026-12-04: "comment nodes … attached to a node
+    or … free floating"; the file's `[comments]`, materials.md §2.1): a
+    tinted note box (`comment` icon, its text wrapped at 220 px), drawn
+    above the box it's on (`Kind::Comment { on }`, kept there each frame
+    by `keep_comments_on_their_boxes`, so it moves with it) or free (its
+    layout name `#<id>`, saved when moved; unplaced ones go under the
+    graph, `place_comments`). Where the graph is saved somewhere
+    (`GraphContext::editable`: the file's own graph, a body, a function
+    file's), right-click the background → *Add comment* (free, there), a
+    box → *Add comment* (on it), a comment → *Edit…*, *Detach from its
+    box*, *Delete*. Writing happens in a small window (`comment_window`);
+    a new comment's id comes from its first words (`how_many_ridges`,
+    `new_comment_id`). The view changes at once and reports
+    `GraphEvent::SetComment { id, text, node, at }` /
+    `RemoveComment { id }`; the app saves them as moves are saved
+    (`FileChange`, `change_file`: the same file and prefix,
+    `with_comment` an inline table in `[comments]`, multi-line text as a
+    `"""` string; the table goes with its last comment). A body shows
+    only its own comments (`comments_under`).
   - **Selecting:** dragging the background draws a selection rectangle
     (owner, 2026-12-04; `SnarlStyle::drag_select`, our change to the
     vendored snarl, third_party/README.md); shift adds to the selection,

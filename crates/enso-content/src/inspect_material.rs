@@ -24,8 +24,9 @@ use enso_asset::{
     import::material::SHADERS,
 };
 use enso_protocol::material::{
-    CompiledInspection, InspectedFunction, InspectedGraph, InspectedNode, InspectedOutput, InspectedParameter,
-    InspectedPort, InspectedSlot, InspectedTexture, InspectedValue, InspectionError, MaterialInspection, PortSource,
+    CompiledInspection, InspectedComment, InspectedFunction, InspectedGraph, InspectedNode, InspectedOutput,
+    InspectedParameter, InspectedPort, InspectedSlot, InspectedTexture, InspectedValue, InspectionError,
+    MaterialInspection, PortSource,
 };
 
 use crate::manifest::Manifest;
@@ -91,6 +92,7 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
     let names = function.inputs.iter().map(|i| i.name.clone()).collect();
     let mut graph = described(&function.graph, &Describe { typed: &typed, names, functions: &library }, "");
     graph.layout = function.layout.clone();
+    graph.comments = function.comments.iter().map(comment).collect();
     inspection.graph = Some(graph);
     inspection.functions = functions(&function.graph, &library);
     inspection.function = Some(signature);
@@ -133,6 +135,7 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
         node.position = material.layout.iter().find(|(id, _)| *id == node.id).map(|(_, at)| *at);
     }
     authored.layout = material.layout.clone();
+    authored.comments = material.comments.iter().map(comment).collect();
     inspection.graph = Some(authored);
     inspection.functions = functions(&material.graph, &library);
 
@@ -141,6 +144,10 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
         Err(errors) => inspection.errors.extend(errors.iter().map(inspection_error)),
     }
     inspection
+}
+
+fn comment(c: &graph::Comment) -> InspectedComment {
+    InspectedComment { id: c.id.clone(), text: c.text.clone(), node: c.node.clone() }
 }
 
 fn error(message: String) -> InspectionError {
@@ -343,7 +350,7 @@ fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]
             described
         })
         .collect();
-    InspectedGraph { nodes, outputs, layout: Vec::new() }
+    InspectedGraph { nodes, outputs, layout: Vec::new(), comments: Vec::new() }
 }
 
 /// The stages each top-level node of the material runs in, as written: a
@@ -413,6 +420,7 @@ fn functions<S: FunctionSource>(graph: &Graph, library: &Library<S>) -> Vec<Insp
                 let mut described = described(&graph_.graph, &cx, "");
                 // Its file's `[layout]`, so it's drawn as saved there.
                 described.layout = graph_.layout.clone();
+                described.comments = graph_.comments.iter().map(comment).collect();
                 function.graph = Some(described);
                 calls(&graph_.graph, &mut paths);
             }
@@ -594,5 +602,5 @@ fn block(instrs: &[Instr], types: &CompiledTypes) -> InspectedGraph {
             }
         })
         .collect();
-    InspectedGraph { nodes, outputs: Vec::new(), layout: Vec::new() }
+    InspectedGraph { nodes, outputs: Vec::new(), layout: Vec::new(), comments: Vec::new() }
 }

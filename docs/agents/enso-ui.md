@@ -84,7 +84,9 @@ and builds for WebAssembly.
   dyn Textures)` (the app's texture source), `take_events()`
   (`GraphEvent::Open { node }`; `GraphEvent::Moved { layout }` when moved
   nodes are let go: every box's place by its `[layout]` name,
-  `ViewNode::save`, read back through `InspectedGraph::layout`). Pure
+  `ViewNode::save`, read back through `InspectedGraph::layout`;
+  `GraphEvent::SetComment` / `RemoveComment` for comments, added and
+  edited through right-click menus where `GraphContext::editable`). Pure
   parts, tested without egui:
   `build` (scopes: the graph given and each expanded call's function
   graph, keys prefixed `<call>/`; every source a node:

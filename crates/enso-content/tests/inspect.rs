@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use enso_content::{BuildOptions, Importers, build, inspect_material};
-use enso_protocol::material::{InspectedOutput, InspectedValue, PortSource};
+use enso_protocol::material::{InspectedComment, InspectedOutput, InspectedValue, PortSource};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("enso-content-inspect-{name}-{}", std::process::id()));
@@ -33,7 +33,9 @@ const LIT: &str = "domain = \"mesh\"\n\
     color = \"base\"\n\
     [layout]\n\
     base = [300.0, 40.0]\n\
-    \"base.b\" = [100.0, 90.0]\n";
+    \"base.b\" = [100.0, 90.0]\n\
+    [comments]\n\
+    tinted = { text = \"Tinted twice\", node = \"base\" }\n";
 
 #[test]
 fn a_material_is_described_with_its_functions_stages_and_bindings() {
@@ -61,6 +63,10 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(base.position, Some([300.0, 40.0]));
     // Every entry, for the boxes that aren't nodes (a parameter's, a constant's).
     assert_eq!(graph.layout, [("base".to_owned(), [300.0, 40.0]), ("base.b".to_owned(), [100.0, 90.0])]);
+    assert_eq!(
+        graph.comments,
+        [InspectedComment { id: "tinted".into(), text: "Tinted twice".into(), node: Some("base".into()) }]
+    );
     assert_eq!(base.outputs, [InspectedOutput { name: "out".into(), ty: "vec3".into() }]);
     let a = base.inputs.iter().find(|p| p.name == "a").unwrap();
     assert_eq!((a.source.as_str(), a.node(), a.ty.as_str()), ("lifted", Some("lifted"), "vec3"));

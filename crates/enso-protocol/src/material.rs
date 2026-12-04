@@ -70,6 +70,20 @@ pub struct InspectedGraph {
     /// parameter's or stage input's name, a constant's `<node>.<input>`).
     /// Empty but in the file's own graph.
     pub layout: Vec<(String, [f32; 2])>,
+    /// The file's `[comments]`, every one (a body's ids start `<node>/`).
+    /// Empty but in the file's own graph.
+    pub comments: Vec<InspectedComment>,
+}
+
+/// A note in a graph: on a node (drawn above it), or free (placed by the
+/// layout's `"#<id>"`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectedComment {
+    pub id: String,
+    pub text: String,
+    /// The node it's on, by id.
+    pub node: Option<String>,
 }
 
 impl InspectedGraph {
@@ -299,6 +313,7 @@ mod tests {
                     from: Some(PortSource::Node { node: "base".into(), output: "out".into(), path: Vec::new() }),
                 }],
                 layout: vec![("base".into(), [10.0, -20.0])],
+                comments: vec![InspectedComment { id: "why".into(), text: "Half".into(), node: Some("base".into()) }],
             }),
             errors: vec![InspectionError { node: Some("base".into()), input: None, message: "bad".into() }],
             ..Default::default()

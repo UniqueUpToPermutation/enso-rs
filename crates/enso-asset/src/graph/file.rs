@@ -21,6 +21,20 @@ pub struct MaterialGraph {
     /// Where the inspector draws each node (`[layout]`, optional): not
     /// read by the compiler.
     pub layout: Vec<(String, [f32; 2])>,
+    /// Notes for people (`[comments]`, optional): not read by the
+    /// compiler.
+    pub comments: Vec<Comment>,
+}
+
+/// A note in a graph (`[comments]`): on a node (drawn above it), or free
+/// (where `[layout]`'s `"#<id>"` puts it). In a `for_each`'s body, its id
+/// starts with the node's (`light/why`), as the body's places do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub id: String,
+    pub text: String,
+    /// The node it's about, by id (`slope`; `light/diffuse` in a body).
+    pub node: Option<String>,
 }
 
 /// A material's knob: set by name, from the file (its default) and from
@@ -62,6 +76,8 @@ pub struct FunctionGraph {
     /// Where the inspector draws each node (`[layout]`, optional), as a
     /// material's.
     pub layout: Vec<(String, [f32; 2])>,
+    /// Notes for people (`[comments]`, optional), as a material's.
+    pub comments: Vec<Comment>,
 }
 
 /// One of a function's inputs.
@@ -206,6 +222,7 @@ impl MaterialGraph {
         let mut parameters = Vec::new();
         let mut graph = Graph::default();
         let mut layout = Vec::new();
+        let mut comments = Vec::new();
         for (key, value) in &table {
             match key.as_str() {
                 "domain" => match value.as_str().map(str::parse::<ShaderKind>) {
@@ -239,8 +256,12 @@ impl MaterialGraph {
                     Some(t) => layout = read_layout(t, &mut errors),
                     None => errors.push(GraphError::file("`[layout]` is a table")),
                 },
+                "comments" => match value.as_table() {
+                    Some(t) => comments = read_comments(t, &mut errors),
+                    None => errors.push(GraphError::file("`[comments]` is a table")),
+                },
                 other => errors.push(GraphError::file(format!(
-                    "unknown key `{other}` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout])"
+                    "unknown key `{other}` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout], [comments])"
                 ))),
             }
         }
@@ -252,7 +273,7 @@ impl MaterialGraph {
         }
         match domain {
             Some(domain) if errors.is_empty() => {
-                Ok(MaterialGraph { domain, blend, double_sided, parameters, graph, layout })
+                Ok(MaterialGraph { domain, blend, double_sided, parameters, graph, layout, comments })
             }
             _ => Err(errors),
         }
@@ -267,10 +288,12 @@ impl FunctionGraph {
         let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
         let mut graph = Graph::default();
         let mut layout = Vec::new();
+        let mut comments = Vec::new();
         for (key, value) in &table {
             match (key.as_str(), value.as_table()) {
                 ("inputs", Some(t)) => inputs = read_function_inputs(t, &mut errors),
                 ("layout", Some(t)) => layout = read_layout(t, &mut errors),
+                ("comments", Some(t)) => comments = read_comments(t, &mut errors),
                 ("outputs", Some(t)) => {
                     for (name, ty) in t {
                         match read_type(ty, name, &mut errors) {
@@ -281,11 +304,11 @@ impl FunctionGraph {
                 }
                 ("nodes", Some(t)) => graph.nodes = read_nodes(t, &mut errors),
                 ("output", Some(t)) => read_output(t, &mut graph, &mut errors),
-                ("inputs" | "outputs" | "nodes" | "output" | "layout", None) => {
+                ("inputs" | "outputs" | "nodes" | "output" | "layout" | "comments", None) => {
                     errors.push(GraphError::file(format!("`[{key}]` is a table")))
                 }
                 (other, _) => errors.push(GraphError::file(format!(
-                    "unknown key `{other}` (a function has [inputs], [outputs], [nodes], [output], [layout])"
+                    "unknown key `{other}` (a function has [inputs], [outputs], [nodes], [output], [layout], [comments])"
                 ))),
             }
         }
@@ -302,7 +325,7 @@ impl FunctionGraph {
                 errors.push(GraphError::at("output", name, format!("`{name}` isn't one of the `[outputs]`")));
             }
         }
-        if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph, layout }) } else { Err(errors) }
+        if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph, layout, comments }) } else { Err(errors) }
     }
 }
 
@@ -558,6 +581,36 @@ fn read_output(table: &toml::Table, graph: &mut Graph, errors: &mut Vec<GraphErr
             graph.output.push((name.clone(), input));
         }
     }
+}
+
+fn read_comments(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Comment> {
+    let mut out = Vec::new();
+    for (id, value) in table {
+        let fail = |message: &str| GraphError::file(format!("comment `{id}`: {message}"));
+        let Some(fields) = value.as_table() else {
+            errors.push(fail("a table: `{ text = \"…\" }`, with `node = \"<id>\"` to put it on a node"));
+            continue;
+        };
+        let mut comment = Comment { id: id.clone(), text: String::new(), node: None };
+        let mut has_text = false;
+        for (key, value) in fields {
+            match (key.as_str(), value.as_str()) {
+                ("text", Some(text)) => {
+                    comment.text = text.to_owned();
+                    has_text = true;
+                }
+                ("node", Some(node)) => comment.node = Some(node.to_owned()),
+                ("text" | "node", None) => errors.push(fail(&format!("`{key}` is a string"))),
+                (other, _) => errors.push(fail(&format!("unknown key `{other}` (a comment has text, node)"))),
+            }
+        }
+        if has_text {
+            out.push(comment);
+        } else {
+            errors.push(fail("no `text`"));
+        }
+    }
+    out
 }
 
 fn read_layout(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<(String, [f32; 2])> {

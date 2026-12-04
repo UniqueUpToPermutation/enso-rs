@@ -339,7 +339,7 @@ y = { op = "add", a = "1st", b = ["one", "two"] }
     assert_eq!(
         errors,
         [
-            "unknown key `colour` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout])",
+            "unknown key `colour` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout], [comments])",
             "`domain` is one of \"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\"",
             // In the file's key order: TOML tables are sorted.
             "node `x`: no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)",
@@ -389,4 +389,32 @@ skip = { op = "branch", if = "up", then = "pick", else = [0.0, 0.0, 0.0] }
     assert_eq!(typed.ty("both"), Some(Type::Bool));
     assert_eq!(typed.ty("pick"), Some(Type::Vec3), "an f32 else widens");
     assert_eq!(typed.ty("skip"), Some(Type::Vec3));
+}
+
+#[test]
+fn comments_are_on_a_node_or_free_and_the_compiler_ignores_them() {
+    let text = format!(
+        "{}\n[comments]\nwhy = {{ text = \"Half as bright\", node = \"base\" }}\nlonely = {{ text = \"Free\" }}\n",
+        mesh("base = { op = \"mul\", a = [1.0, 1.0, 1.0], b = 0.5 }", "\"base\"")
+    );
+    let m = material(&text);
+    assert_eq!(m.comments.len(), 2);
+    let why = m.comments.iter().find(|c| c.id == "why").unwrap();
+    assert_eq!((why.text.as_str(), why.node.as_deref()), ("Half as bright", Some("base")));
+    assert_eq!(m.comments.iter().find(|c| c.id == "lonely").unwrap().node, None);
+    assert!(errors_of(&text).is_empty());
+
+    let bad = format!(
+        "{}\n[comments]\na = {{ node = \"base\" }}\nb = \"text\"\nc = {{ text = \"x\", at = 1 }}\n",
+        mesh("", "[1.0, 1.0, 1.0]")
+    );
+    let errors = errors_of(&bad);
+    assert!(errors.iter().any(|e| e.contains("comment `a`: no `text`")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("comment `b`: a table")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("comment `c`: unknown key `at`")), "{errors:?}");
+    let function = FunctionGraph::parse(
+        "[inputs]\nx = \"f32\"\n[outputs]\ny = \"f32\"\n[output]\ny = \"x\"\n[comments]\nc = { text = \"Passes x\" }\n",
+    )
+    .unwrap_or_else(|e| panic!("{}", show(&e)));
+    assert_eq!(function.comments[0].text, "Passes x");
 }

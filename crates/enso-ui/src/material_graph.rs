@@ -37,7 +37,8 @@ use egui_snarl::{
     ui::{BackgroundPattern, NodeLayout, PinInfo, PinPlacement, PinShape, SnarlStyle, SnarlViewer, SnarlWidget},
 };
 use enso_protocol::material::{
-    InspectedFunction, InspectedGraph, InspectedNode, InspectedPort, InspectedValue, InspectionError, PortSource,
+    InspectedComment, InspectedFunction, InspectedGraph, InspectedNode, InspectedPort, InspectedValue, InspectionError,
+    PortSource,
 };
 
 use crate::{
@@ -84,6 +85,10 @@ pub struct GraphContext<'a> {
     /// The nodes' ids are the compiler's numbers (`v3`, a compiled stage's),
     /// not names: shown only in tooltips.
     pub numbered: bool,
+    /// The graph is saved somewhere (the file's own, a body's, a
+    /// function's): comments can be added, edited and removed (right-click),
+    /// as [`GraphEvent::SetComment`] / [`GraphEvent::RemoveComment`].
+    pub editable: bool,
 }
 
 /// Where textures come from: the app reads them (a webview through its
@@ -114,6 +119,11 @@ pub enum GraphEvent {
     /// [`InspectedGraph::layout`]), rounded to whole units. Only for the
     /// graph given (not inside an expanded function).
     Moved { layout: Vec<(String, [f32; 2])> },
+    /// Add or change comment `id`: on the box the layout names `node`
+    /// (`base`, `tint`), or free at `at` (where it was put).
+    SetComment { id: String, text: String, node: Option<String>, at: Option<[f32; 2]> },
+    /// Remove comment `id`.
+    RemoveComment { id: String },
 }
 
 // ---- the nodes the view draws (pure: built and laid out without egui) -------------
@@ -158,6 +168,12 @@ enum Kind {
     Swizzle,
     /// The graph's outputs.
     Outputs,
+    /// A note (`[comments]`): on the box the file names `on` (drawn above
+    /// it, moving with it), or free.
+    Comment {
+        id: String,
+        on: Option<String>,
+    },
 }
 
 /// A node of the view.
@@ -464,6 +480,7 @@ fn build<'a>(graph: &'a InspectedGraph, cx: &GraphContext<'a>, expanded: &HashSe
     for s in 0..b.scopes.len() {
         b.add_wires(s);
     }
+    b.add_comments();
     b.out
 }
 
@@ -631,6 +648,39 @@ impl<'a> Builder<'a, '_> {
                 scope: 0,
                 compact: false,
                 save: Some("output".to_owned()),
+            };
+            self.push(node);
+        }
+    }
+
+    /// The graph's comments: on a box the file names (when shown; else
+    /// free), or free.
+    fn add_comments(&mut self) {
+        for comment in &self.scopes[0].graph.comments {
+            let on = comment
+                .node
+                .clone()
+                .filter(|name| self.out.nodes.iter().any(|n| n.save.as_deref() == Some(name.as_str())));
+            let tip = match &on {
+                Some(name) => format!("A comment on {name}. Right-click to edit, detach or delete."),
+                None => "A comment. Right-click to edit or delete; drag to move.".to_owned(),
+            };
+            let node = ViewNode {
+                key: format!("comment:{}", comment.id),
+                icon: icons::COMMENT,
+                name: String::new(),
+                title: comment.text.clone(),
+                subtitle: String::new(),
+                tip,
+                save: on.is_none().then(|| format!("#{}", comment.id)),
+                kind: Kind::Comment { id: comment.id.clone(), on },
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                errors: Vec::new(),
+                marked: false,
+                position: None,
+                scope: 0,
+                compact: false,
             };
             self.push(node);
         }
@@ -901,8 +951,55 @@ fn name_room(node: &ViewNode) -> f32 {
     if node.name.is_empty() { 0.0 } else { NAME_SIZE + 6.0 }
 }
 
+fn is_comment(node: &ViewNode) -> bool {
+    matches!(node.kind, Kind::Comment { .. })
+}
+
+/// How wide a comment's text wraps.
+const COMMENT_WIDTH: f32 = 220.0;
+/// Between a comment and the box it's on (above its name).
+const COMMENT_GAP: f32 = 6.0;
+
+/// Where a comment on a box whose top left is `target` (and that has a
+/// name over it or not) goes: just above, its size `size`.
+fn above(target: Pos2, size: Vec2, named: bool) -> Pos2 {
+    target - vec2(0.0, size.y + COMMENT_GAP + if named { NAME_SIZE + 6.0 } else { 0.0 })
+}
+
+/// Comments, after the rest is laid out: on a box, above it; free, where
+/// `[layout]` puts it, else under everything, one after another.
+fn place_comments(built: &Built, positions: &mut [Pos2]) {
+    let bottom = (0..built.nodes.len())
+        .filter(|&k| !is_comment(&built.nodes[k]))
+        .map(|k| positions[k].y + estimated_size(&built.nodes[k]).y)
+        .fold(0.0f32, f32::max);
+    let mut next = pos2(0.0, bottom + 2.0 * GAP);
+    for (k, node) in built.nodes.iter().enumerate() {
+        let Kind::Comment { on, .. } = &node.kind else { continue };
+        let size = estimated_size(node);
+        positions[k] = match (on, node.position) {
+            (Some(name), _) => match built.nodes.iter().position(|n| n.save.as_deref() == Some(name.as_str())) {
+                Some(t) => above(positions[t], size, !built.nodes[t].name.is_empty()),
+                None => next,
+            },
+            (None, Some(at)) => at,
+            (None, None) => {
+                let at = next;
+                next.y += size.y + GAP;
+                at
+            }
+        };
+    }
+}
+
 /// Rough size of a node before snarl measures it.
 fn estimated_size(node: &ViewNode) -> Vec2 {
+    if is_comment(node) {
+        let width = text_width(&node.title, PIN_LABEL_SIZE).min(COMMENT_WIDTH);
+        let lines = (text_width(&node.title, PIN_LABEL_SIZE) / COMMENT_WIDTH).ceil().max(1.0)
+            + node.title.matches('\n').count() as f32;
+        return vec2(width + ICON + 6.0 + 2.0 * NODE_INSET, lines * (PIN_LABEL_SIZE + 4.0) + 12.0);
+    }
     if node.compact {
         let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
         let header = match &node.kind {
@@ -961,7 +1058,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
     // An expanded function's scope comes after the scope it's in.
     for s in (0..scopes).rev() {
         let members: Vec<Member> = (0..built.nodes.len())
-            .filter(|&k| built.nodes[k].scope == s)
+            .filter(|&k| built.nodes[k].scope == s && !is_comment(&built.nodes[k]))
             .map(Member::Node)
             .chain((0..built.groups.len()).filter(|&g| built.groups[g].parent == s).map(Member::Group))
             .collect();
@@ -1041,6 +1138,7 @@ fn layout(built: &Built) -> Vec<Pos2> {
             }
         }
     }
+    place_comments(built, &mut positions);
     positions
 }
 
@@ -1150,6 +1248,7 @@ struct Source {
     marked: Option<String>,
     functions: Vec<InspectedFunction>,
     numbered: bool,
+    editable: bool,
 }
 
 /// The material graph: see the [module docs](self).
@@ -1169,6 +1268,10 @@ pub struct MaterialGraphView {
     /// or reported moved (by key): one elsewhere, with the pointer let go,
     /// is a move to report ([`GraphEvent::Moved`]).
     settled: HashMap<String, Pos2>,
+    /// Each comment on a box and that box, which it's kept above.
+    attached: Vec<(NodeId, NodeId)>,
+    /// The comment being written or edited, in a window.
+    editing: Option<CommentEditor>,
     groups: Vec<Group>,
     /// Per group, the snarl nodes inside it (nested ones too).
     group_nodes: Vec<Vec<NodeId>>,
@@ -1205,6 +1308,8 @@ impl Default for MaterialGraphView {
             expanded: HashSet::new(),
             auto: HashMap::new(),
             settled: HashMap::new(),
+            attached: Vec::new(),
+            editing: None,
             groups: Vec::new(),
             group_nodes: Vec::new(),
             rects: HashMap::new(),
@@ -1238,6 +1343,7 @@ impl MaterialGraphView {
             marked: cx.marked.map(str::to_owned),
             functions: cx.functions.to_vec(),
             numbered: cx.numbered,
+            editable: cx.editable,
         });
         self.rebuild();
     }
@@ -1251,6 +1357,7 @@ impl MaterialGraphView {
             marked: source.marked.as_deref(),
             functions: &source.functions,
             numbered: source.numbered,
+            editable: source.editable,
         };
         let built = build(&source.graph, &cx, &self.expanded);
         let auto = layout(&built);
@@ -1271,6 +1378,16 @@ impl MaterialGraphView {
         for &((from, output), (to, input)) in &built.wires {
             snarl.connect(OutPinId { node: ids[from], output }, InPinId { node: ids[to], input });
         }
+        self.attached = built
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(k, node)| {
+                let Kind::Comment { on: Some(name), .. } = &node.kind else { return None };
+                let target = built.nodes.iter().position(|n| n.save.as_deref() == Some(name.as_str()))?;
+                Some((ids[k], ids[target]))
+            })
+            .collect();
         self.group_nodes = (0..built.groups.len())
             .map(|g| {
                 (0..built.nodes.len())
@@ -1349,8 +1466,12 @@ impl MaterialGraphView {
     pub fn show(&mut self, ui: &mut Ui, textures: &mut dyn Textures) {
         icons::install(ui.ctx());
         let canvas = ui.available_rect_before_wrap();
+        self.keep_comments_on_their_boxes();
         let group_rects = self.group_rects();
+        let editable = self.source.as_ref().is_some_and(|s| s.editable);
         let mut viewer = Viewer {
+            editable,
+            requests: Vec::new(),
             outer: ui.layer_id(),
             to_global: TSTransform::IDENTITY,
             visuals: ui.visuals().clone(),
@@ -1367,6 +1488,11 @@ impl MaterialGraphView {
         );
         let to_global = viewer.to_global;
         let mut toggles = std::mem::take(&mut viewer.toggles);
+        let requests = std::mem::take(&mut viewer.requests);
+        for request in requests {
+            self.comment_request(request);
+        }
+        self.comment_window(ui);
         self.report_moves(ui);
 
         // The frames' titles, over the graph (in screen space: egui can
@@ -1424,6 +1550,134 @@ impl MaterialGraphView {
         }
     }
 
+    /// Each comment on a box just above it (and its name), from where
+    /// both were last drawn: it moves with the box.
+    fn keep_comments_on_their_boxes(&mut self) {
+        for &(comment, target) in &self.attached {
+            let (Some(c), Some(t)) = (self.rects.get(&comment), self.rects.get(&target)) else { continue };
+            let named = self.snarl.get_node(target).is_some_and(|n| !n.name.is_empty());
+            let at = above(t.min, c.size(), named);
+            if let Some(info) = self.snarl.get_node_info_mut(comment) {
+                info.pos = at;
+            }
+        }
+    }
+
+    fn comment_request(&mut self, request: CommentRequest) {
+        let comment = |view: &Self, id: &str| view.source.as_ref()?.graph.comments.iter().find(|c| c.id == id).cloned();
+        match request {
+            CommentRequest::New { node, at } => {
+                self.editing = Some(CommentEditor { id: None, text: String::new(), node, at: Some(at) });
+            }
+            CommentRequest::Edit { id } => {
+                if let Some(c) = comment(self, &id) {
+                    let at = self.comment_place(&id);
+                    self.editing = Some(CommentEditor { id: Some(id), text: c.text, node: c.node, at });
+                }
+            }
+            CommentRequest::Detach { id } => {
+                if let Some(c) = comment(self, &id) {
+                    let at = self.comment_place(&id);
+                    self.set_comment(id, c.text, None, at);
+                }
+            }
+            CommentRequest::Delete { id } => {
+                if let Some(source) = &mut self.source {
+                    source.graph.comments.retain(|c| c.id != id);
+                    source.graph.layout.retain(|(name, _)| *name != format!("#{id}"));
+                }
+                self.rebuild();
+                self.events.push(GraphEvent::RemoveComment { id });
+            }
+        }
+    }
+
+    /// Where comment `id` is now (top left).
+    fn comment_place(&self, id: &str) -> Option<Pos2> {
+        let key = format!("comment:{id}");
+        self.snarl.nodes_info().find(|n| n.value.key == key).map(|n| n.pos)
+    }
+
+    /// Change (or add) a comment here at once, and report it to be saved.
+    fn set_comment(&mut self, id: String, text: String, node: Option<String>, at: Option<Pos2>) {
+        let at = if node.is_some() { None } else { at.map(|p| [p.x.round(), p.y.round()]) };
+        if let Some(source) = &mut self.source {
+            let comment = InspectedComment { id: id.clone(), text: text.clone(), node: node.clone() };
+            match source.graph.comments.iter_mut().find(|c| c.id == id) {
+                Some(old) => *old = comment,
+                None => source.graph.comments.push(comment),
+            }
+            let name = format!("#{id}");
+            source.graph.layout.retain(|(n, _)| *n != name);
+            if let Some(at) = at {
+                source.graph.layout.push((name, at));
+            }
+        }
+        self.rebuild();
+        self.events.push(GraphEvent::SetComment { id, text, node, at });
+    }
+
+    /// The comment being written, in a window over the graph.
+    fn comment_window(&mut self, ui: &Ui) {
+        let Some(editing) = &mut self.editing else { return };
+        let (mut save, mut cancel) = (false, false);
+        let title = match (&editing.id, &editing.node) {
+            (None, Some(node)) => format!("A comment on {node}"),
+            (None, None) => "A comment".to_owned(),
+            (Some(id), _) => format!("Comment {id}"),
+        };
+        egui::Window::new(title)
+            .id(egui::Id::unique("enso-material-comment"))
+            .collapsible(false)
+            .resizable(true)
+            .default_width(320.0)
+            .show(ui.ctx(), |ui| {
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut editing.text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("What should someone reading this graph know?"),
+                );
+                if editing.text.is_empty() {
+                    edit.request_focus();
+                }
+                ui.horizontal(|ui| {
+                    save = ui.add_enabled(!editing.text.trim().is_empty(), egui::Button::new("Save")).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if cancel {
+            self.editing = None;
+        } else if save {
+            let editing = self.editing.take().expect("editing");
+            let id = editing.id.unwrap_or_else(|| self.new_comment_id(&editing.text));
+            self.set_comment(id, editing.text.trim().to_owned(), editing.node, editing.at);
+        }
+    }
+
+    /// A readable id for a new comment, from its first words (`how_many_ridges`),
+    /// unused in this graph.
+    fn new_comment_id(&self, text: &str) -> String {
+        let words: Vec<String> = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .take(3)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut base = words.join("_");
+        if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) {
+            base = format!("note_{base}").trim_end_matches('_').to_owned();
+        }
+        let taken = |id: &str| self.source.as_ref().is_some_and(|s| s.graph.comments.iter().any(|c| c.id == id));
+        let mut id = base.clone();
+        let mut n = 2;
+        while taken(&id) {
+            id = format!("{base}_{n}");
+            n += 1;
+        }
+        id
+    }
+
     /// What the user asked for since the last call.
     pub fn take_events(&mut self) -> Vec<GraphEvent> {
         std::mem::take(&mut self.events)
@@ -1435,8 +1689,39 @@ impl MaterialGraphView {
     }
 }
 
+/// A comment being written (`id` `None`: a new one), in its window.
+struct CommentEditor {
+    id: Option<String>,
+    text: String,
+    /// The box it's on (its layout name), or free at `at`.
+    node: Option<String>,
+    at: Option<Pos2>,
+}
+
+/// What a context menu asked for.
+enum CommentRequest {
+    /// Write a new comment, on `node` or free at `at`.
+    New {
+        node: Option<String>,
+        at: Pos2,
+    },
+    Edit {
+        id: String,
+    },
+    Detach {
+        id: String,
+    },
+    Delete {
+        id: String,
+    },
+}
+
 /// Draws the nodes, each frame.
 struct Viewer<'a> {
+    /// Comments can be added and changed ([`GraphContext::editable`]).
+    editable: bool,
+    /// What the context menus asked for, done once the frame's drawn.
+    requests: Vec<CommentRequest>,
     /// The layer the widget is shown in (sharp text goes just above it).
     outer: egui::LayerId,
     /// Scene → screen, from snarl, this frame.
@@ -1639,6 +1924,14 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             node_stroke(&self.visuals, false, false)
         };
         let frame = node_frame(&self.visuals, stroke);
+        if is_comment(node) {
+            // A note: tinted, a thin outline.
+            let fill = self.visuals.window_fill.lerp_to_gamma(Color32::from_rgb(232, 196, 92), 0.16);
+            return frame
+                .fill(fill)
+                .stroke(Stroke::new(1.0, self.visuals.weak_text_color().gamma_multiply(0.5)))
+                .inner_margin(egui::Margin::symmetric(NODE_INSET as i8, 6));
+        }
         if node.compact && !one_line(node) && is_symbol(&node.title) {
             // A circle: as tall as wide, its pins' rows in the middle.
             let d = circle_diameter(node);
@@ -1679,6 +1972,24 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         snarl: &mut Snarl<ViewNode>,
     ) {
         let view = &snarl[node];
+        if is_comment(view) {
+            // Its icon, and its text wrapped.
+            let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+            let words = self.words(ui);
+            let tip = view.tip.clone();
+            let body = view.title.clone();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(ICON, PIN_LABEL_SIZE + 4.0), Sense::hover());
+                words.text(rect.center(), Align2::CENTER_CENTER, icons::COMMENT, FontId::proportional(ICON), weak);
+                ui.allocate_ui(vec2(COMMENT_WIDTH, f32::INFINITY), |ui| {
+                    let label =
+                        egui::Label::new(egui::RichText::new(body).size(PIN_LABEL_SIZE + 1.0).color(text)).wrap();
+                    ui.add(label).on_hover_text(tip);
+                });
+            });
+            return;
+        }
         if one_line(view) {
             // All on its output's row.
             return;
@@ -1866,6 +2177,53 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         ui.interact(rect, id, Sense::hover()).on_hover_text(with_errors(&view.tip, &view.errors));
     }
 
+    fn has_graph_menu(&mut self, _pos: Pos2, _snarl: &mut Snarl<ViewNode>) -> bool {
+        self.editable
+    }
+
+    fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _snarl: &mut Snarl<ViewNode>) {
+        if ui.button(format!("{} Add comment", icons::COMMENT)).clicked() {
+            self.requests.push(CommentRequest::New { node: None, at: pos });
+            ui.close();
+        }
+    }
+
+    fn has_node_menu(&mut self, node: &ViewNode) -> bool {
+        self.editable && (is_comment(node) || node.save.is_some())
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut Snarl<ViewNode>,
+    ) {
+        let Some(info) = snarl.get_node_info(node) else { return };
+        let (view, pos) = (&info.value, info.pos);
+        let mut request = None;
+        if let Kind::Comment { id, on } = &view.kind {
+            if ui.button("Edit…").clicked() {
+                request = Some(CommentRequest::Edit { id: id.clone() });
+            }
+            if on.is_some() && ui.button("Detach from its box").clicked() {
+                request = Some(CommentRequest::Detach { id: id.clone() });
+            }
+            if ui.button("Delete").clicked() {
+                request = Some(CommentRequest::Delete { id: id.clone() });
+            }
+        } else if let Some(name) = &view.save
+            && ui.button(format!("{} Add comment", icons::COMMENT)).clicked()
+        {
+            request = Some(CommentRequest::New { node: Some(name.clone()), at: pos });
+        }
+        if let Some(request) = request {
+            self.requests.push(request);
+            ui.close();
+        }
+    }
+
     // Read-only for now: wiring changes nothing.
     fn connect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
     fn disconnect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
@@ -1950,6 +2308,7 @@ mod tests {
                 ),
             ],
             layout: Vec::new(),
+            comments: Vec::new(),
         }
     }
 
@@ -1973,6 +2332,7 @@ mod tests {
                     output("z", param("k")),
                 ],
                 layout: Vec::new(),
+                comments: Vec::new(),
             }),
             error: None,
         }]
@@ -2082,6 +2442,7 @@ mod tests {
             )],
             outputs: vec![port("acc", "vec3", "diffuse", None)],
             layout: Vec::new(),
+            comments: Vec::new(),
         };
         let graph = InspectedGraph {
             nodes: vec![
@@ -2093,6 +2454,7 @@ mod tests {
             ],
             outputs: vec![],
             layout: Vec::new(),
+            comments: Vec::new(),
         };
         let built = build(&graph, &GraphContext::default(), &HashSet::new());
         let light = at(&built, "node:light");
@@ -2248,6 +2610,84 @@ mod tests {
         let tint = &built.nodes[at(&built, "param:tint")];
         assert!(!one_line(tint));
         assert_eq!(tint.name, "tint");
+    }
+
+    #[test]
+    fn comments_sit_on_their_box_or_float() {
+        let comment = |id: &str, node: Option<&str>| InspectedComment {
+            id: id.into(),
+            text: format!("about {id}"),
+            node: node.map(Into::into),
+        };
+        let graph = InspectedGraph {
+            comments: vec![
+                comment("why", Some("base")),
+                comment("free", None),
+                comment("placed", None),
+                comment("lost", Some("gone")),
+            ],
+            layout: vec![("#placed".into(), [-50.0, -60.0])],
+            ..graph()
+        };
+        let params = params();
+        let built = build(&graph, &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
+        let why = &built.nodes[at(&built, "comment:why")];
+        assert_eq!(why.kind, Kind::Comment { id: "why".into(), on: Some("base".into()) });
+        assert_eq!(why.save, None, "it goes where its box goes");
+        assert_eq!(built.nodes[at(&built, "comment:free")].save.as_deref(), Some("#free"));
+        assert!(
+            matches!(&built.nodes[at(&built, "comment:lost")].kind, Kind::Comment { on: None, .. }),
+            "on a box not shown: free"
+        );
+        let placed = layout(&built);
+        let (base, why_at) = (placed[at(&built, "node:base")], placed[at(&built, "comment:why")]);
+        assert!(why_at.y < base.y && why_at.x == base.x, "above its box: {why_at:?} {base:?}");
+        assert_eq!(placed[at(&built, "comment:placed")], pos2(-50.0, -60.0));
+        let lowest =
+            (0..built.nodes.len()).filter(|&k| !is_comment(&built.nodes[k])).map(|k| placed[k].y).fold(0.0, f32::max);
+        assert!(placed[at(&built, "comment:free")].y > lowest, "unplaced: under the graph");
+    }
+
+    #[test]
+    fn comments_are_added_changed_and_removed_here_and_reported() {
+        let params = params();
+        let cx = GraphContext { parameters: &params, editable: true, ..Default::default() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("m", &graph(), &cx);
+        assert_eq!(view.new_comment_id("How many ridges, across u?"), "how_many_ridges");
+        assert_eq!(view.new_comment_id("3 lights"), "note_3_lights");
+        view.set_comment("how_many".into(), "Count".into(), Some("base".into()), Some(pos2(1.0, 2.0)));
+        assert!(view.node("comment:how_many").is_some(), "shown at once");
+        assert_eq!(view.new_comment_id("How many"), "how_many_2");
+        view.comment_request(CommentRequest::Detach { id: "how_many".into() });
+        view.comment_request(CommentRequest::Delete { id: "how_many".into() });
+        assert!(view.node("comment:how_many").is_none());
+        let events = view.take_events();
+        assert_eq!(
+            events[0],
+            GraphEvent::SetComment { id: "how_many".into(), text: "Count".into(), node: Some("base".into()), at: None }
+        );
+        assert!(
+            matches!(&events[1], GraphEvent::SetComment { node: None, at: Some(_), .. }),
+            "detached: free where it was"
+        );
+        assert_eq!(events[2], GraphEvent::RemoveComment { id: "how_many".into() });
+
+        // Drawn with the window open, and with a comment on a box.
+        view.set_comment(
+            "why".into(),
+            "A long note that wraps over more than one line, as notes do".into(),
+            Some("base".into()),
+            None,
+        );
+        view.editing = Some(CommentEditor { id: None, text: String::new(), node: None, at: Some(pos2(0.0, 0.0)) });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut view);
+        frame(&ctx, &mut view);
+        assert!(view.editing.is_some(), "open until saved or cancelled");
+        let (_, at) = view.node("comment:why").unwrap();
+        let base = view.node("node:base").unwrap().1;
+        assert!(at.y < base.y, "kept above its box: {at:?} {base:?}");
     }
 
     #[test]

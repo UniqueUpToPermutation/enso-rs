@@ -45,8 +45,8 @@ use egui::{RichText, Ui};
 use std::collections::HashMap;
 
 use enso_protocol::material::{
-    InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture, InspectedValue,
-    InspectionError, MaterialInspection,
+    InspectedComment, InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture,
+    InspectedValue, InspectionError, MaterialInspection,
 };
 use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,7 @@ pub struct MaterialInspector {
     /// one of them changing).
     files: HashMap<String, String>,
     /// Moves to save into a function's file once its text has been read.
-    pending: Vec<(String, Layout)>,
+    pending: Vec<(String, FileChange)>,
 }
 
 /// Where the graph shown saves its places: a file (`None` the one
@@ -164,8 +164,41 @@ struct LayoutTarget {
     prefix: String,
 }
 
-/// `[layout]` entries: a name and a place.
-type Layout = Vec<(String, [f32; 2])>;
+/// A change the graph view makes to a file.
+#[derive(Debug, Clone, PartialEq)]
+enum FileChange {
+    /// `[layout]` entries, names in full.
+    Layout(Vec<(String, [f32; 2])>),
+    /// Comment `id` in `[comments]`; free, its place (`place` in `[layout]`)
+    /// `at`, on a node none.
+    SetComment {
+        id: String,
+        place: String,
+        text: String,
+        node: Option<String>,
+        at: Option<[f32; 2]>,
+    },
+    RemoveComment {
+        id: String,
+        place: String,
+    },
+}
+
+impl FileChange {
+    fn apply(&self, text: &str) -> Result<String, String> {
+        match self {
+            FileChange::Layout(layout) => with_layout(text, layout),
+            FileChange::SetComment { id, place, text: body, node, at } => {
+                let text = with_comment(text, id, Some((body, node.as_deref())))?;
+                match at {
+                    Some(at) => with_layout(&text, &[(place.clone(), *at)]),
+                    None => without_layout(&text, place),
+                }
+            }
+            FileChange::RemoveComment { id, place } => without_layout(&with_comment(text, id, None)?, place),
+        }
+    }
+}
 
 /// A function file's ending, after its path (`functions/glow`).
 const FUNCTION_FILE: &str = ".function.toml";
@@ -446,10 +479,15 @@ impl MaterialInspector {
         };
         // A body's places are in its file's `[layout]` too, under its
         // node's id (`light/diffuse`).
-        if let Some(target) = self.layout_target().filter(|t| !t.prefix.is_empty())
+        let target = self.layout_target();
+        if let Some(target) = &target
             && let Some(root) = self.file_graph(target.file.as_deref())
         {
-            graph.layout = layout_under(&root.layout, &target.prefix);
+            if !target.prefix.is_empty() {
+                graph.layout = layout_under(&root.layout, &target.prefix);
+            }
+            // Its own comments (a body's are in the file's, by prefix).
+            graph.comments = comments_under(&root.comments, &target.prefix);
         }
         let marked = if self.mode == Mode::Authored && self.crumbs.is_empty() { self.marked.clone() } else { None };
         // The view keeps its own nodes (where they were dragged): give it
@@ -465,6 +503,7 @@ impl MaterialInspector {
                 marked: shown.1.as_deref(),
                 functions: &functions,
                 numbered: matches!(self.mode, Mode::Compiled(_)),
+                editable: target.is_some(),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
@@ -488,6 +527,7 @@ impl MaterialInspector {
                     }
                 }
                 GraphEvent::Moved { layout } => self.save_layout(&layout),
+                event @ (GraphEvent::SetComment { .. } | GraphEvent::RemoveComment { .. }) => self.save_comment(event),
             }
         }
     }
@@ -497,50 +537,76 @@ impl MaterialInspector {
     /// (read first, through the extension); not a compiled stage's.
     fn save_layout(&mut self, layout: &[(String, [f32; 2])]) {
         let Some(LayoutTarget { file, prefix }) = self.layout_target() else { return };
-        let layout: Vec<(String, [f32; 2])> =
-            layout.iter().map(|(name, at)| (format!("{prefix}{name}"), *at)).collect();
+        let layout = layout.iter().map(|(name, at)| (format!("{prefix}{name}"), *at)).collect();
+        self.change_file(file, FileChange::Layout(layout));
+    }
+
+    /// Save a comment added, changed or removed in the graph shown, into
+    /// its file's `[comments]` (and its place into `[layout]`), as moves
+    /// are saved; in a body, its id (and the node it's on) after the body's
+    /// node's (`light/why`).
+    fn save_comment(&mut self, event: GraphEvent) {
+        let Some(LayoutTarget { file, prefix }) = self.layout_target() else { return };
+        let change = match event {
+            GraphEvent::SetComment { id, text, node, at } => FileChange::SetComment {
+                place: format!("{prefix}#{id}"),
+                id: format!("{prefix}{id}"),
+                text,
+                node: node.map(|n| format!("{prefix}{n}")),
+                at,
+            },
+            GraphEvent::RemoveComment { id } => {
+                FileChange::RemoveComment { place: format!("{prefix}#{id}"), id: format!("{prefix}{id}") }
+            }
+            _ => return,
+        };
+        self.change_file(file, change);
+    }
+
+    /// Make `change` to `file` (`None`: the inspected one; else a function
+    /// file, read first through the extension if it hasn't been).
+    fn change_file(&mut self, file: Option<String>, change: FileChange) {
         let Some(path) = file else {
             let Some(before) = self.text.clone() else { return };
-            if let Some(after) = self.with_layout_or_error(&before, &layout) {
+            if let Some(after) = self.changed_or_error(&before, &change) {
                 self.text = Some(after.clone());
                 self.post(&MaterialRequest::Edit { path: None, before, after });
             }
             return;
         };
         if self.files.contains_key(&path) {
-            self.save_to(&path, &layout);
+            self.change_read(&path, &change);
             return;
         }
-        // Read it, then save (`function_text`).
+        // Read it, then change it (`function_text`).
         if !self.pending.iter().any(|(p, _)| *p == path) {
             self.post(&MaterialRequest::Read { path: path.clone() });
         }
-        self.pending.push((path, layout));
+        self.pending.push((path, change));
     }
 
-    /// `before` with `layout` in its `[layout]`, if that changes it; an
-    /// error is shown.
-    fn with_layout_or_error(&mut self, before: &str, layout: &[(String, [f32; 2])]) -> Option<String> {
-        match with_layout(before, layout) {
+    /// `before` with `change`, if that changes it; an error is shown.
+    fn changed_or_error(&mut self, before: &str, change: &FileChange) -> Option<String> {
+        match change.apply(before) {
             Ok(after) => (after != before).then_some(after),
             Err(err) => {
-                self.error = Some(format!("couldn't save where the nodes are: {err}"));
+                self.error = Some(format!("couldn't save the change: {err}"));
                 None
             }
         }
     }
 
-    /// Save `layout` (names in full) into function file `path`, read.
-    fn save_to(&mut self, path: &str, layout: &[(String, [f32; 2])]) {
+    /// Make `change` to function file `path`, read.
+    fn change_read(&mut self, path: &str, change: &FileChange) {
         let Some(before) = self.files.get(path).cloned() else { return };
-        if let Some(after) = self.with_layout_or_error(&before, layout) {
+        if let Some(after) = self.changed_or_error(&before, change) {
             self.files.insert(path.to_owned(), after.clone());
             self.post(&MaterialRequest::Edit { path: Some(path.to_owned()), before, after });
         }
     }
 
-    /// A function file's text, read for [`Self::save_layout`]: the moves
-    /// waiting for it are saved now.
+    /// A function file's text, read for [`Self::change_file`]: the
+    /// changes waiting for it are made now.
     fn function_text(&mut self, path: String, data: Option<String>, error: Option<String>) {
         use base64::Engine as _;
         let text = data
@@ -553,11 +619,11 @@ impl MaterialInspector {
         match text {
             Ok(text) => {
                 self.files.insert(path.clone(), text);
-                for (_, layout) in waiting {
-                    self.save_to(&path, &layout);
+                for (_, change) in waiting {
+                    self.change_read(&path, &change);
                 }
             }
-            Err(err) => self.error = Some(format!("couldn't read {path} to save where the nodes are: {err}")),
+            Err(err) => self.error = Some(format!("couldn't read {path} to save the change: {err}")),
         }
     }
 
@@ -814,6 +880,59 @@ fn with_layout(text: &str, layout: &[(String, [f32; 2])]) -> Result<String, Stri
         }
     }
     Ok(doc.to_string())
+}
+
+/// `text` with comment `id` in its `[comments]` set to `(text, node)` (an
+/// inline table; the table made at the end if there's none), or removed.
+fn with_comment(text: &str, id: &str, comment: Option<(&String, Option<&str>)>) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
+    let table = doc
+        .entry("comments")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("`comments` isn't a table")?;
+    match comment {
+        Some((body, node)) => {
+            let mut fields = toml_edit::InlineTable::new();
+            fields.insert("text", body.as_str().into());
+            if let Some(node) = node {
+                fields.insert("node", node.into());
+            }
+            table.insert(id, toml_edit::value(fields));
+        }
+        None => {
+            table.remove(id);
+        }
+    }
+    if table.is_empty() {
+        doc.remove("comments");
+    }
+    Ok(doc.to_string())
+}
+
+/// `text` without `[layout]` entry `name` (if it has it).
+fn without_layout(text: &str, name: &str) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
+    if let Some(table) = doc.get_mut("layout").and_then(|item| item.as_table_mut()) {
+        table.remove(name);
+    }
+    Ok(doc.to_string())
+}
+
+/// The comments of the graph under `prefix` (`light/`, a body's; `""` the
+/// file's own), without it: not those of a body inside.
+fn comments_under(comments: &[InspectedComment], prefix: &str) -> Vec<InspectedComment> {
+    comments
+        .iter()
+        .filter_map(|c| {
+            let id = c.id.strip_prefix(prefix)?;
+            (!id.contains('/')).then(|| InspectedComment {
+                id: id.to_owned(),
+                text: c.text.clone(),
+                node: c.node.as_ref().map(|n| n.strip_prefix(prefix).unwrap_or(n).to_owned()),
+            })
+        })
+        .collect()
 }
 
 /// A type in a table: its icon (as on the graph's pins), then its name.
@@ -1142,6 +1261,51 @@ mod tests {
         app.mode = Mode::Compiled(0);
         app.save_layout(&[("base".into(), [99.0, 99.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn comments_are_saved_into_the_file() {
+        let text = "domain = \"mesh\"\n\n[layout]\nbase = [0.0, 0.0]\n";
+        let set = |id: &str, node: Option<&str>, at| FileChange::SetComment {
+            id: id.into(),
+            place: format!("#{id}"),
+            text: "Half as \"bright\"\nhere".into(),
+            node: node.map(Into::into),
+            at,
+        };
+        let free = set("why", None, Some([1.0, 2.0])).apply(text).unwrap();
+        let read: toml_edit::DocumentMut = free.parse().unwrap();
+        assert_eq!(read["comments"]["why"]["text"].as_str(), Some("Half as \"bright\"\nhere"), "{free}");
+        assert!(free.contains("\"#why\" = [1.0, 2.0]"), "{free}");
+        // Put on a node: no place of its own any more.
+        let on = set("why", Some("base"), None).apply(&free).unwrap();
+        assert!(on.contains("node = \"base\""), "{on}");
+        assert!(!on.contains("#why"), "{on}");
+        // Removed: the table goes with its last comment.
+        let gone = FileChange::RemoveComment { id: "why".into(), place: "#why".into() }.apply(&free).unwrap();
+        assert_eq!(gone, text);
+
+        // In a body: ids and nodes after the body's node's, read back without.
+        let mut app = MaterialInspector::new();
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        app.crumbs = vec![Crumb::Body("light".into())];
+        app.save_comment(GraphEvent::SetComment {
+            id: "n".into(),
+            text: "x".into(),
+            node: Some("diffuse".into()),
+            at: None,
+        });
+        let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
+        assert!(
+            sent["after"].as_str().unwrap().contains("\"light/n\" = { text = \"x\", node = \"light/diffuse\" }"),
+            "{sent}"
+        );
+        let comment =
+            |id: &str, node: &str| InspectedComment { id: id.into(), text: "t".into(), node: Some(node.into()) };
+        let all = [comment("light/n", "light/diffuse"), comment("top", "base"), comment("light/inner/deep", "x")];
+        assert_eq!(comments_under(&all, "light/"), [comment("n", "diffuse")]);
+        assert_eq!(comments_under(&all, ""), [comment("top", "base")]);
     }
 
     #[test]
