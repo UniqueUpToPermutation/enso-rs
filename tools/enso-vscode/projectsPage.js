@@ -633,6 +633,16 @@ class ProjectTree {
         // `folder` is where it is: drops on a file go next to it.
         const arg = { project: parent.project, content: parent.content, folder: parent.folder, file };
         item.command = { command: "enso.openContent", title: "Show in Content Browser", arguments: [arg] };
+        // Materials and functions: their own icons, and a click opens
+        // the inspector (as in the Explorer, where it's their editor).
+        const graph = /\.(material|function)\.toml$/i.exec(name);
+        if (graph) {
+          const kind = graph[1].toLowerCase();
+          item.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "icons", `${kind}.svg`);
+          item.tooltip = `${parent.content}/${file}\nClick to inspect it.`;
+          const command = kind === "material" ? "enso.inspectMaterial" : "enso.inspectFunction";
+          item.command = { command, title: "Inspect", arguments: [arg] };
+        }
         return Object.assign(item, arg);
       });
       return [...folders, ...files];

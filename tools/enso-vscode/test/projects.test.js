@@ -108,6 +108,35 @@ test("the enso source folder is its own enso: its content builds with its own Ca
   assert.strictEqual(projects.outputFolder(enso, "content"), path.join(enso, "target", "content"));
 });
 
+test("a file is located in its project's innermost content folder", () => {
+  const enso = scratch();
+  fs.mkdirSync(path.join(enso, "crates", "enso-engine"), { recursive: true });
+  fs.writeFileSync(path.join(enso, "crates", "enso-engine", "Cargo.toml"), "");
+  const asset = path.join(enso, "crates", "enso-asset");
+  fs.mkdirSync(path.join(asset, "content", "functions"), { recursive: true });
+  fs.writeFileSync(path.join(asset, "Cargo.toml"), "");
+  const example = path.join(enso, "crates", "enso-examples", "projects", "lights");
+  fs.mkdirSync(path.join(example, "content", "materials"), { recursive: true });
+  fs.writeFileSync(path.join(enso, "crates", "enso-examples", "Cargo.toml"), "");
+  fakeProject(example, "lights", []);
+
+  assert.deepStrictEqual(projects.locateContent(path.join(asset, "content", "functions", "rim.function.toml")), {
+    dir: enso,
+    rel: "crates/enso-asset/content",
+    file: "functions/rim.function.toml",
+  });
+  // The example project is the nearer project, with its own content/.
+  assert.deepStrictEqual(projects.locateContent(path.join(example, "content", "materials", "floor.material.toml")), {
+    dir: example,
+    rel: "content",
+    file: "materials/floor.material.toml",
+  });
+  assert.strictEqual(projects.locateContent(path.join(asset, "src", "lib.rs")), null);
+  // It uses the enso around it, without a link.
+  assert.strictEqual(projects.ensoSourceOf(example), enso);
+  assert.strictEqual(projects.cargoManifest(example), "../../../../Cargo.toml");
+});
+
 test("finds the project's content folder and those inside crates", () => {
   const dir = scratch();
   for (const d of [

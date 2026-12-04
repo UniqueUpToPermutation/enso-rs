@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Two nodes and a wire: a material function (a graph of nodes). -->
+  <path d="M5.5 5 C 9 5, 7 11, 10.5 11" fill="none" stroke="#5b9bd5" stroke-width="1.4"/>
+  <rect x="1" y="2.5" width="5" height="5" rx="1.2" fill="#5b9bd5"/>
+  <rect x="10" y="8.5" width="5" height="5" rx="1.2" fill="#5b9bd5"/>
+</svg>

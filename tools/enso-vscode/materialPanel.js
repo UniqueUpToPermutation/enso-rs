@@ -1,6 +1,8 @@
 // @ts-check
-// The material inspector (docs/design/materials.md §9): a tab per material
-// or function, running enso-webview's MaterialInspector
+// The material inspector (docs/design/materials.md §9): the default editor
+// of `*.material.toml` and `*.function.toml` (a custom editor, `enso.inspector`:
+// clicking one in the Explorer opens it; *Reopen Editor With… → Text Editor*
+// shows the TOML), running enso-webview's MaterialInspector
 // (crates/enso-webview/src/material.rs). This side asks the project's enso
 // to describe the file (`enso-content-builder --inspect`, content.js) and
 // sends the result over, and asks again whenever it or a function file of
@@ -13,8 +15,8 @@ const content = require("./content");
 const projects = require("./projects");
 const { webviewHtml } = require("./webviewHtml");
 
-/** Open inspectors, by the material's absolute path. @type {Map<string, vscode.WebviewPanel>} */
-const panels = new Map();
+/** The custom editor's view type (package.json `customEditors`). */
+const VIEW_TYPE = "enso.inspector";
 /** Wait this long after a change before inspecting again (saves come in bursts). */
 const SETTLE_MS = 300;
 
@@ -35,34 +37,60 @@ function register(context, log) {
   context.subscriptions.push(
     vscode.commands.registerCommand("enso.inspectMaterial", run),
     vscode.commands.registerCommand("enso.inspectFunction", run),
+    vscode.window.registerCustomEditorProvider(
+      VIEW_TYPE,
+      {
+        // The inspector reads the file from disk (the builder does), so the
+        // document is only what names it.
+        resolveCustomTextEditor(document, panel) {
+          const at = projects.locateContent(document.uri.fsPath);
+          if (!at) {
+            panel.webview.html = notInContent(document.uri.fsPath);
+            return;
+          }
+          attach(context, panel, at.dir, at.rel, at.file, log);
+        },
+      },
+      // One inspector per file; keep its state while the tab is hidden.
+      { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false },
+    ),
   );
 }
 
 /**
- * Show the inspector of `file` (a path in project `dir`'s content folder
- * `rel`), opening it if needed.
- * @param {vscode.ExtensionContext} context @param {string} dir @param {string} rel @param {string} file
- * @param {vscode.OutputChannel} log
+ * The page shown for a material or function outside every content folder.
+ * @param {string} file
  */
-function inspect(context, dir, rel, file, log) {
+function notInContent(file) {
+  const escape = (/** @type {string} */ s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<!doctype html><html><body style="font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 1em">
+<p>${escape(path.basename(file))} isn't in a content folder of an enso project, so it can't be inspected.</p>
+<p>To see its TOML: <b>Reopen Editor With… → Text Editor</b> (the editor's <b>⋯</b> menu).</p></body></html>`;
+}
+
+/**
+ * Show the inspector of `file` (a path in project `dir`'s content folder
+ * `rel`): its custom editor, which VS Code reveals if it's open.
+ * @param {vscode.ExtensionContext} _context @param {string} dir @param {string} rel @param {string} file
+ * @param {vscode.OutputChannel} _log
+ */
+async function inspect(_context, dir, rel, file, _log) {
+  const full = content.resolveInside(path.join(dir, ...rel.split("/")), file);
+  if (full) await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), VIEW_TYPE);
+}
+
+/**
+ * Run the inspector in `panel` (a custom editor's) for `file` (a path in
+ * project `dir`'s content folder `rel`).
+ * @param {vscode.ExtensionContext} context @param {vscode.WebviewPanel} panel
+ * @param {string} dir @param {string} rel @param {string} file @param {vscode.OutputChannel} log
+ */
+function attach(context, panel, dir, rel, file, log) {
   const root = path.join(dir, ...rel.split("/"));
-  const full = content.resolveInside(root, file);
-  if (!full) return;
+  const full = path.join(root, ...file.split("/"));
   const key = projects.pathKey(full);
-  const existing = panels.get(key);
-  if (existing) {
-    existing.reveal();
-    return;
-  }
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
-  const panel = vscode.window.createWebviewPanel(
-    "enso.material",
-    `${path.basename(file)} · ${file.toLowerCase().endsWith(".function.toml") ? "function" : "material"}`,
-    vscode.ViewColumn.Active,
-    { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
-  );
-  panel.iconPath = vscode.Uri.joinPath(media, "icon.svg");
-  panels.set(key, panel);
+  panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
   /** @param {any} message */
   const post = (message) => panel.webview.postMessage(message);
   // Where Build puts this content folder (which other materials share
@@ -118,7 +146,6 @@ function inspect(context, dir, rel, file, log) {
     disposed = true;
     clearTimeout(timer);
     watcher.dispose();
-    panels.delete(key);
   });
   panel.webview.onDidReceiveMessage(async (message) => {
     switch (message && message.type) {
@@ -139,7 +166,8 @@ function inspect(context, dir, rel, file, log) {
         return;
       case "open_file": {
         const target = content.resolveInside(root, message.path);
-        if (target) await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(target), vscode.ViewColumn.Beside);
+        // As text: "default" is the text editor, not this inspector.
+        if (target) await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(target), "default", vscode.ViewColumn.Beside);
         return;
       }
     }

@@ -516,7 +516,25 @@ in a project. Builds go to `target/<rel>` of the enso folder
 ## The material inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
 
 One editor tab per material or function (docs/design/materials.md §9),
-read-only. **Functions** (owner, 2026-12-04): *Inspect Function* on a
+read-only. **It is their default editor** (owner, 2026-12-04): a custom
+editor, `customEditors` view type `enso.inspector`, `priority: "default"`
+for `*.material.toml` and `*.function.toml`, so clicking one in VS Code's
+Explorer (or `vscode.open`, a content browser double-click) opens the
+inspector; *Reopen Editor With… → Text Editor* (or the inspector's *Open
+file*, `vscode.openWith(uri, "default")`) shows the TOML. Every way in goes
+through it (`inspect()` = `vscode.openWith(uri, "enso.inspector")`, so VS
+Code keeps one per file and reveals it). `resolveCustomTextEditor` finds
+the file's project and content folder with `projects.locateContent` (the
+nearest folder up that is a project or the enso source, then its
+innermost content folder holding the file); outside any → a page saying
+so. **Icons:** two languages, `enso-material` and `enso-function`
+(`filenamePatterns`), each with an `icon` (`media/icons/*.svg`), which
+file icon themes show for a language they don't know. Their grammars
+(`syntaxes/`) just include `source.toml`, so a TOML extension's colours
+still apply, but TOML extensions' checking and formatting no longer do
+(they work on language `toml`): the owner chose real icons over badges
+knowing this. The Projects view uses the same icons, and a click there
+inspects too. **Functions** (owner, 2026-12-04): *Inspect Function* on a
 `.function.toml` (same menus; command `enso.inspectFunction`, the same
 handler), or *Inspect* above a function's graph opened from a material
 (`open { path: "<fn>.function.toml" }`). `--inspect` on a function fills

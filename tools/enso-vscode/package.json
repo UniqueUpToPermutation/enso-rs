@@ -387,6 +387,65 @@
         "key": "ctrl+y",
         "when": "focusedView == enso.projects"
       }
+    ],
+    "languages": [
+      {
+        "id": "enso-material",
+        "aliases": [
+          "enso Material",
+          "enso-material"
+        ],
+        "filenamePatterns": [
+          "*.material.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/material.svg",
+          "dark": "./media/icons/material.svg"
+        }
+      },
+      {
+        "id": "enso-function",
+        "aliases": [
+          "enso Material Function",
+          "enso-function"
+        ],
+        "filenamePatterns": [
+          "*.function.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/function.svg",
+          "dark": "./media/icons/function.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "enso-material",
+        "scopeName": "source.enso-material",
+        "path": "./syntaxes/enso-material.tmLanguage.json"
+      },
+      {
+        "language": "enso-function",
+        "scopeName": "source.enso-function",
+        "path": "./syntaxes/enso-function.tmLanguage.json"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "enso.inspector",
+        "displayName": "enso Inspector",
+        "selector": [
+          {
+            "filenamePattern": "*.material.toml"
+          },
+          {
+            "filenamePattern": "*.function.toml"
+          }
+        ],
+        "priority": "default"
+      }
     ]
   }
 }

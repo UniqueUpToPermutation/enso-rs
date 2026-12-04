@@ -1078,3 +1078,15 @@ for a function), since a function's graph, its calls and its errors are
 shown exactly as a material's; a function isn't compiled on its own (its
 stages and slots depend on the material calling it), so it has no shader
 tab and no stage colours.
+
+**2026-12-04: materials and functions open in the inspector, with icons
+of their own (owner asked; chose "real icons" over letter badges).** The
+inspector is the default editor of `*.material.toml` and
+`*.function.toml` (a custom editor; the text editor is one *Reopen With*
+away). Icons in VS Code's Explorer need a language per kind
+(`enso-material`, `enso-function`), so Even Better TOML's validation and
+formatting no longer apply to those files (colours do, through a grammar
+that includes `source.toml`); the inspector's Errors tab is their check.
+Agent's choice: a project inside the enso source folder (the example
+projects) uses that enso without a `.enso` link (`ensoSourceOf` looks up
+the tree), so inspecting and building their content works.

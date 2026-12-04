@@ -167,17 +167,52 @@ const ENSO_LINK = ".enso";
  * resolved), or null if the link is missing or leads elsewhere. Projects
  * never name enso's location in their files; the link is per machine.
  * The enso source folder itself (the Projects view's *enso* entry) is its
- * own.
+ * own, and a project inside it (the example projects) uses it without a
+ * link.
  * @param {string} dir
  */
 function ensoSourceOf(dir) {
   if (isEnsoSource(dir)) return dir;
   try {
     const source = fs.realpathSync(path.join(dir, ENSO_LINK));
-    return isEnsoSource(source) ? source : null;
-  } catch {
-    return null;
+    if (isEnsoSource(source)) return source;
+  } catch {}
+  return enclosingEnso(dir);
+}
+
+/**
+ * The enso source folder `dir` is inside, if any.
+ * @param {string} dir
+ */
+function enclosingEnso(dir) {
+  for (let up = path.dirname(path.resolve(dir)); up !== path.dirname(up); up = path.dirname(up)) {
+    if (isEnsoSource(up)) return up;
   }
+  return null;
+}
+
+/**
+ * Where a file of some content folder belongs: the project around it (the
+ * nearest folder up that is a project, or the enso source folder), the
+ * content folder holding it (`rel`, as `contentFolders` lists it: the
+ * innermost) and its path in there (`file`, `/` separated). Null if it
+ * isn't in a content folder. For a file opened from VS Code's Explorer.
+ * @param {string} full an absolute path
+ * @returns {{ dir: string, rel: string, file: string } | null}
+ */
+function locateContent(full) {
+  const target = path.resolve(full);
+  for (let dir = path.dirname(target); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (!isProject(dir) && !isEnsoSource(dir)) continue;
+    const inside = contentFolders(dir)
+      .filter((rel) => target.startsWith(path.join(dir, ...rel.split("/")) + path.sep))
+      .sort((a, b) => b.length - a.length);
+    if (!inside.length) return null;
+    const rel = inside[0];
+    const file = path.relative(path.join(dir, ...rel.split("/")), target).split(path.sep).join("/");
+    return { dir, rel, file };
+  }
+  return null;
 }
 
 /**
@@ -223,11 +258,17 @@ function buildContentCommand(rel = CONTENT_DIR, dir = "") {
 
 /**
  * The Cargo.toml (relative to `dir`) that builds the enso `dir` uses: its
- * `.enso` link's, or, in the enso source folder itself, its own.
+ * `.enso` link's, or, in the enso source folder itself, its own (from a
+ * project inside it without a link: `../../…/Cargo.toml`).
  * @param {string} [dir]
  */
 function cargoManifest(dir) {
-  return dir && isEnsoSource(dir) ? "Cargo.toml" : `${ENSO_LINK}/Cargo.toml`;
+  if (!dir) return `${ENSO_LINK}/Cargo.toml`;
+  if (isEnsoSource(dir)) return "Cargo.toml";
+  if (fs.existsSync(path.join(dir, ENSO_LINK))) return `${ENSO_LINK}/Cargo.toml`;
+  // A project inside the enso source folder: its Cargo.toml, relative.
+  const around = enclosingEnso(dir);
+  return around ? path.relative(dir, path.join(around, "Cargo.toml")).split(path.sep).join("/") : `${ENSO_LINK}/Cargo.toml`;
 }
 
 /**
@@ -306,6 +347,7 @@ module.exports = {
   CONTENT_DIR,
   ENSO_LINK,
   ensoSourceOf,
+  locateContent,
   linkEnso,
   MANIFEST,
   defaultProjectsFolder,

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- A shaded sphere: a material. -->
+  <defs>
+    <radialGradient id="shade" cx="0.35" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#ffe0b8"/>
+      <stop offset="0.45" stop-color="#e8954a"/>
+      <stop offset="1" stop-color="#8a4512"/>
+    </radialGradient>
+  </defs>
+  <circle cx="8" cy="8" r="6.5" fill="url(#shade)"/>
+</svg>
