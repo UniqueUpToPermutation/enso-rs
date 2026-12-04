@@ -1432,6 +1432,7 @@ dependencies = [
  "enso-block",
  "enso-ecs",
  "enso-visual",
+ "enso-vscode",
  "glam 0.34.2",
  "image",
  "log",

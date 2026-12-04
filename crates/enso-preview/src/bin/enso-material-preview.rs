@@ -1,7 +1,9 @@
 //! `enso-material-preview <content folder> <material>`: the material
 //! preview for the VS Code material inspector (see the crate's docs).
 //! JSON lines: commands on stdin, events on stdout (frames, errors). Runs
-//! until stdin closes.
+//! until stdin closes. Its engine shows under VS Code's Workstreams (at
+//! `ENSO_VSCODE`, else the default address; `ENSO_VSCODE=off` doesn't
+//! connect).
 
 use std::{
     io::{BufRead, Write},
@@ -53,6 +55,15 @@ fn main() {
     };
     send(&Event::Loaded { domain: domain_name(preview.domain()) });
 
+    // Its engine under VS Code's Workstreams, as a running engine's: at
+    // `ENSO_VSCODE` (the extension sets it to where it listens), named by
+    // the material, so a restarted preview replaces its predecessor there.
+    let remote = enso_vscode::address_from_env().map(|address| {
+        let app = format!("material preview · {material}");
+        enso_vscode::RemoteClient::with_options(address, enso_vscode::ClientOptions { app, ..Default::default() })
+    });
+    let mut published = None;
+
     let start = Instant::now();
     // When the next frame is due: on a fixed clock (a frame late doesn't
     // push the rest later; sleeping overshoots a little each time).
@@ -93,6 +104,13 @@ fn main() {
         let due = now >= next_frame;
         if in_flight.load(Ordering::Relaxed) >= IN_FLIGHT || !due {
             continue;
+        }
+        // Only when the engine changed (it's built once; cheap to ask).
+        if let Some(remote) = &remote
+            && published != Some(preview.engine().revision())
+        {
+            remote.publish(&preview.engine().snapshot());
+            published = Some(preview.engine().revision());
         }
         // A frame behind (waiting to be shown): from now, not a burst.
         next_frame = (next_frame + period).max(now);

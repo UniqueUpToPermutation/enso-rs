@@ -176,6 +176,12 @@ impl Preview {
         Ok(preview)
     }
 
+    /// The block engine drawing it (its render workstream), to show in
+    /// VS Code's Workstreams.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     /// The domain it's drawn as.
     pub fn domain(&self) -> ShaderKind {
         self.stage.kind

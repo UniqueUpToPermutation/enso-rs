@@ -48,11 +48,12 @@ class Lines {
  * prints goes to `onEvent`; when it ends, `onEvent({ type: "stopped",
  * message })` (`message`: the last of stderr, if it failed). Returns how to
  * send it a command and how to stop it.
- * @param {{ command: string, args: string[], cwd: string, onEvent: (event: any) => void, log?: (line: string) => void }} options
+ * `env`: more environment variables for it.
+ * @param {{ command: string, args: string[], cwd: string, env?: Record<string, string>, onEvent: (event: any) => void, log?: (line: string) => void }} options
  * @returns {{ send: (command: any) => void, stop: () => void }}
  */
-function startPreview({ command, args, cwd, onEvent, log = () => {} }) {
-  const child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {} }) {
+  const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
   let stopped = false;
   let ended = false;
   /** @type {string[]} */

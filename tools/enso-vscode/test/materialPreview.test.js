@@ -67,6 +67,24 @@ test("events come from stdout, commands go to stdin, and it stops", async () => 
   ]);
 });
 
+test("it gets the environment it's given", async () => {
+  /** @type {any[]} */
+  const events = [];
+  await new Promise((resolve) => {
+    preview.startPreview({
+      command: process.execPath,
+      args: ["-e", 'console.log(JSON.stringify({ type: "loaded", domain: process.env.ENSO_VSCODE }))'],
+      cwd: process.cwd(),
+      env: { ENSO_VSCODE: "127.0.0.1:7999" },
+      onEvent: (event) => {
+        events.push(event);
+        if (event.type === "stopped") resolve(undefined);
+      },
+    });
+  });
+  assert.deepStrictEqual(events[0], { type: "loaded", domain: "127.0.0.1:7999" });
+});
+
 test("a failed start says why, from stderr", async () => {
   const { events, finished } = run('console.error("error: could not compile"); process.exit(101)', (e) =>
     e.some((x) => x.type === "stopped"),

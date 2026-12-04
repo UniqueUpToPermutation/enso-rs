@@ -581,7 +581,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   (on by default; the header's *Hide preview* or the window's × posts `preview_stop`, *Show preview* `preview_start` again,
   and a function never has one). The panel runs `cargo run --quiet
   --manifest-path <.enso's> -p enso-preview --bin enso-material-preview
-  -- <content folder> <file>` in the project (`startPreview`: JSON lines
+  -- <content folder> <file>` in the project, with `ENSO_VSCODE` set to
+  this window's `enso.host`:`enso.port` so its engine shows under
+  Workstreams as `material preview · <file>` (`startPreview`: JSON lines
   each way, `Lines` splitting chunks) while the view wants it **and the
   tab is visible** (`onDidChangeViewState`: hidden, it's stopped; shown,
   started again), and kills it with the panel. Its events go to the view

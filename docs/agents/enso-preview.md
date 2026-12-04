@@ -46,6 +46,18 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   log); `log::error!`s (the renderer's: a shader that doesn't build) are
   sent as `error` events by the binary's logger.
 
+## Under Workstreams
+
+Like a running engine (and `enso-content-builder`), the binary connects
+to the VS Code extension with enso-vscode's `RemoteClient` and publishes
+its block engine (the render workstream) when it changes (owner,
+2026-12-04: "have the engine of this helper process displayed under
+workstreams"). The extension starts it with `ENSO_VSCODE` set to where
+its window listens (`enso.host`, `enso.port`); run by hand, the default
+address; `ENSO_VSCODE=off` doesn't connect. Its app name is `material
+preview · <material>`, so a preview restarted (its tab hidden and shown)
+replaces its disconnected predecessor in the list.
+
 ## Files
 
 - `src/lib.rs`: `Preview` (`new(content, path, size)`, `command`,

@@ -19,6 +19,8 @@ enso-block.workspace = true
 enso-ecs.workspace = true
 glam.workspace = true
 log.workspace = true
+# Its engine shown under Workstreams in VS Code, as a running engine's.
+enso-vscode.workspace = true
 # The protocol (JSON lines) and frames (JPEG, base64).
 serde.workspace = true
 serde_json.workspace = true

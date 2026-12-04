@@ -1345,3 +1345,11 @@ right bottom corner and make the shallow [shadow] less offset").** From
 the left, the window moves left as it grows (its right edge stays), done
 before it's laid out, so there's no frame of wobble. Shadow offset 0, 3
 (egui's 10, 20), blur 10.
+
+**2026-12-04: the preview's engine under Workstreams (owner: "have the
+engine of this helper process displayed under workstreams").** The
+binary connects like any engine (enso-vscode's `RemoteClient`), named
+`material preview · <material>` so a restarted one replaces the last in
+the list; the extension passes its own listening address in
+`ENSO_VSCODE`, so the preview finds the window that started it even on
+another port.
