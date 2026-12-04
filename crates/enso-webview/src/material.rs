@@ -870,6 +870,11 @@ fn with_layout(text: &str, layout: &[(String, [f32; 2])]) -> Result<String, Stri
         .as_table_mut()
         .ok_or("`layout` isn't a table")?;
     for (name, [x, y]) in layout {
+        // A parameter's copy (`tint@base.a`) replaces where the parameter
+        // was saved when it was drawn once (`tint`).
+        if let Some((copied, _)) = name.split_once('@') {
+            table.remove(copied);
+        }
         let same = table.get(name).and_then(|item| item.as_array()).is_some_and(|old| {
             let at: Vec<f64> = old.iter().filter_map(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).collect();
             at == [f64::from(*x), f64::from(*y)]
@@ -1214,6 +1219,9 @@ mod tests {
         let read: toml_edit::DocumentMut = made.parse().unwrap();
         assert!(read["layout"]["uv.x"].is_array());
         assert!(with_layout("layout = 3\n", &[("a".into(), [0.0, 0.0])]).is_err());
+        // A parameter's copies take over its old single place.
+        let copied = with_layout("[layout]\ntint = [1.0, 2.0]\n", &[("tint@base.a".into(), [3.0, 4.0])]).unwrap();
+        assert_eq!(copied, "[layout]\n\"tint@base.a\" = [3.0, 4.0]\n");
 
         // The view's move: an edit, from the text it was given.
         let mut app = MaterialInspector::new();

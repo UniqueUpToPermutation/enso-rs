@@ -349,15 +349,19 @@ offset = "up"            # vertex: added to the object-space position
 - **An optional `[layout]` table** keeps node positions for the
   inspector (`base = [320, 80]`; also a function file's); the compiler
   ignores it. The inspector writes it when nodes are moved, naming every
-  box it draws: nodes by id, `output`, parameters and stage inputs by
-  name, a constant `"<node>.<input>"`, a swizzle `"<source>.<part>"`;
+  box it draws: nodes by id, `output`, a constant `"<node>.<input>"`, a
+  parameter or stage input, drawn once per input reading it, as
+  `"<name>@<node>.<input>"` (`"tint@base.a"`; a plain `tint`, saved
+  before, places the first and goes at the next save), a swizzle
+  `"<source>.<part>"`;
   inside a `for_each`'s body the same, after the node's id
   (`"light/diffuse"`). A function's graph, opened from a material, saves
   into the function's own file.
 - **An optional `[comments]` table** holds notes for people (owner,
   2026-12-04), in a material or a function: `why = { text = "…", node =
   "slope" }` sits on that box (any name `[layout]` uses: a node,
-  `output`, a parameter, a constant's `"<node>.<input>"`); without `node`
+  `output`, a constant's `"<node>.<input>"`; a parameter's name puts it
+  on the parameter's first copy); without `node`
   it floats, placed by `[layout]`'s `"#why"`. In a `for_each`'s body the
   id (and `node`) start with the node's: `"light/why"`. The compiler
   ignores them; the inspector draws, adds, edits and removes them.

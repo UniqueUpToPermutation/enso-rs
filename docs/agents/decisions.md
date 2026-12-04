@@ -1209,3 +1209,14 @@ in the graph, it should be further right").** Agent's choices:
   nodes it feeds, pushed down when that spot is taken, so wires run
   mostly flat. Not a crossing-minimiser; cheap and good enough until a
   graph shows otherwise.
+
+**2026-12-04: a parameter or input drawn once per reader (owner: "have
+inputs appear multiple times instead of having one visual node this will
+make it easier to organize the materials like trees").** Agent's choices:
+- **Every parameter, function input and stage input** (and a body's
+  `item`/`acc`), as constants already were: one copy per input reading
+  it, beside that reader. A swizzle follows its source's copy.
+- **Saved as `<name>@<node>.<input>`** (`tint@base.a`), so each copy
+  keeps its own place; `@` can't be in an id. Files saved before keep
+  working: a plain `tint` places the first copy, and the next save
+  replaces it. A comment on `tint` goes on the first copy.

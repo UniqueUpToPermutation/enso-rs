@@ -259,6 +259,18 @@ impl Built {
     }
 }
 
+/// Whether `name` (a comment's `node`) names this box: its saved name, or,
+/// for a parameter or input (drawn once per reader, saved as
+/// `tint@base.a`), the name it copies: the first copy then has it.
+fn names(node: &ViewNode, name: &str) -> bool {
+    node.save.as_deref().is_some_and(|save| save == name || save.strip_prefix(name).is_some_and(|r| r.starts_with('@')))
+}
+
+/// The reader's input in layout names: `base.b`, `output.color`.
+fn reader_name(consumer: &str, port: &InspectedPort) -> String {
+    format!("{}.{}", consumer.strip_prefix("node:").unwrap_or("output"), port.name)
+}
+
 /// The swizzle or field path after a source, as written (`.rgb`).
 fn path_note(path: &[String]) -> String {
     path.iter().map(|p| format!(".{p}")).collect()
@@ -518,7 +530,14 @@ impl<'a> Builder<'a, '_> {
             && let Some(name) = &node.save
         {
             let layout = &self.scopes[0].graph.layout;
-            node.position = layout.iter().find(|(id, _)| id == name).map(|(_, [x, y])| pos2(*x, *y));
+            let place = |name: &str| layout.iter().find(|(id, _)| id == name).map(|(_, [x, y])| pos2(*x, *y));
+            node.position = place(name).or_else(|| {
+                // Saved before parameters were drawn once per reader
+                // (`tint`, not `tint@base.a`): the first copy's place.
+                let (copied, _) = name.split_once('@')?;
+                let first = !self.out.nodes.iter().any(|n| names(n, copied));
+                first.then(|| place(copied)).flatten()
+            });
         }
         self.by_key.insert(node.key.clone(), self.out.nodes.len());
         self.out.nodes.push(node);
@@ -657,10 +676,7 @@ impl<'a> Builder<'a, '_> {
     /// free), or free.
     fn add_comments(&mut self) {
         for comment in &self.scopes[0].graph.comments {
-            let on = comment
-                .node
-                .clone()
-                .filter(|name| self.out.nodes.iter().any(|n| n.save.as_deref() == Some(name.as_str())));
+            let on = comment.node.clone().filter(|name| self.out.nodes.iter().any(|n| names(n, name)));
             let tip = match &on {
                 Some(name) => format!("A comment on {name}. Right-click to edit, detach or delete."),
                 None => "A comment. Right-click to edit or delete; drag to move.".to_owned(),
@@ -778,10 +794,7 @@ impl<'a> Builder<'a, '_> {
             }
             PortSource::Constant { value } => {
                 // `base.b`, `output.color`.
-                let save = (s == 0).then(|| {
-                    let reader = consumer.strip_prefix("node:").unwrap_or("output");
-                    format!("{reader}.{}", port.name)
-                });
+                let save = (s == 0).then(|| reader_name(consumer, port));
                 let at = self.source(format!("const:{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     icon: icons::SYMBOL_CONSTANT,
@@ -851,7 +864,10 @@ impl<'a> Builder<'a, '_> {
                         tip.push_str(&format!("\ndefault {}", value_text(value)));
                     }
                 }
-                let at = self.source(format!("param:{name}"), |key| ViewNode {
+                // One per reader (owner, 2026-12-04: "inputs appear multiple
+                // times … like trees"), saved as `tint@base.a`.
+                let reader = reader_name(consumer, port);
+                let at = self.source(format!("param:{name}@{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     icon: if input { icons::SIGN_IN } else { icons::SYMBOL_PARAMETER },
                     name: if input { String::new() } else { shown.clone() },
@@ -870,7 +886,7 @@ impl<'a> Builder<'a, '_> {
                     position: None,
                     scope: 0,
                     compact: input,
-                    save: Some(name.clone()),
+                    save: Some(format!("{name}@{reader}")),
                 });
                 Some((at, 0))
             }
@@ -889,7 +905,8 @@ impl<'a> Builder<'a, '_> {
                     PortSource::Stage { ty, .. } if !ty.is_empty() => ty.clone(),
                     _ => base_ty(path),
                 };
-                let at = self.source(format!("input:{name}"), |key| ViewNode {
+                let reader = reader_name(consumer, port);
+                let at = self.source(format!("input:{name}@{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     // Around a body: an input of it, as a function's.
                     icon: if outer { icons::SIGN_IN } else { stage_icon(name) },
@@ -905,7 +922,7 @@ impl<'a> Builder<'a, '_> {
                     position: None,
                     scope: 0,
                     compact: true,
-                    save: Some(name.clone()),
+                    save: Some(format!("{name}@{reader}")),
                 });
                 // Learn the type from a reference without a path.
                 let pin = &mut self.out.nodes[at].outputs[0];
@@ -978,7 +995,7 @@ fn place_comments(built: &Built, positions: &mut [Pos2]) {
         let Kind::Comment { on, .. } = &node.kind else { continue };
         let size = estimated_size(node);
         positions[k] = match (on, node.position) {
-            (Some(name), _) => match built.nodes.iter().position(|n| n.save.as_deref() == Some(name.as_str())) {
+            (Some(name), _) => match built.nodes.iter().position(|n| names(n, name)) {
                 Some(t) => above(positions[t], size, !built.nodes[t].name.is_empty()),
                 None => next,
             },
@@ -1419,7 +1436,7 @@ impl MaterialGraphView {
             .enumerate()
             .filter_map(|(k, node)| {
                 let Kind::Comment { on: Some(name), .. } = &node.kind else { return None };
-                let target = built.nodes.iter().position(|n| n.save.as_deref() == Some(name.as_str()))?;
+                let target = built.nodes.iter().position(|n| names(n, name))?;
                 Some((ids[k], ids[target]))
             })
             .collect();
@@ -2382,8 +2399,11 @@ mod tests {
         }]
     }
 
+    /// The node with `key`; for a parameter or input (one per reader,
+    /// `param:tint@node:lit.x`), its first copy.
     fn at(built: &Built, key: &str) -> usize {
-        built.nodes.iter().position(|n| n.key == key).unwrap_or_else(|| panic!("no {key}"))
+        let copy = |k: &str| k.strip_prefix(key).is_some_and(|r| r.starts_with('@'));
+        built.nodes.iter().position(|n| n.key == key || copy(&n.key)).unwrap_or_else(|| panic!("no {key}"))
     }
 
     #[test]
@@ -2418,7 +2438,7 @@ mod tests {
         let rgb = at("swizzle:node:lit#0.rgb");
         assert_eq!((nodes[rgb].title.as_str(), nodes[rgb].inputs[0].ty.as_str()), ("rgb", "vec4"));
         assert_eq!(nodes[rgb].outputs[0].ty, "vec3");
-        let x = at("swizzle:input:uv#0.x");
+        let x = at("swizzle:input:uv@outputs.opacity#0.x");
         // Wires: those, constant → base.b, tint → lit.x, base → color. The
         // default isn't one.
         let wires = &built.wires;
@@ -2538,6 +2558,40 @@ mod tests {
         assert!(place[at("param:tint")].x < place[at("node:early")].x);
         // Alone in its column, `early` is level with what it feeds.
         assert_eq!(center("node:early"), center("node:mid"));
+    }
+
+    #[test]
+    fn a_parameter_is_drawn_once_per_reader() {
+        let graph = InspectedGraph {
+            nodes: vec![
+                node("a", "normalize", vec![port("x", "vec3", "tint", param("tint"))], vec![out("out", "vec3")]),
+                node("b", "abs", vec![port("x", "vec3", "tint", param("tint"))], vec![out("out", "vec3")]),
+            ],
+            outputs: vec![port("color", "vec3", "tint", param("tint"))],
+            layout: vec![("tint@b.x".into(), [7.0, 8.0])],
+            comments: vec![InspectedComment { id: "why".into(), text: "why".into(), node: Some("tint".into()) }],
+        };
+        let built = build(&graph, &GraphContext::default(), &HashSet::new());
+        let copies: Vec<usize> =
+            (0..built.nodes.len()).filter(|&k| matches!(built.nodes[k].kind, Kind::Parameter(_))).collect();
+        assert_eq!(copies.len(), 3, "a tree: one copy per input reading it");
+        for (copy, reader) in copies.iter().zip(["node:a", "node:b", "outputs"]) {
+            assert!(built.wires.iter().any(|&(f, (t, _))| f.0 == *copy && built.nodes[t].key == reader));
+            assert_eq!(built.wires.iter().filter(|w| w.0.0 == *copy).count(), 1, "and only it");
+        }
+        let saves: Vec<_> = copies.iter().map(|&k| built.nodes[k].save.clone().unwrap()).collect();
+        assert_eq!(saves, ["tint@a.x", "tint@b.x", "tint@output.color"]);
+        assert_eq!(built.nodes[copies[1]].position, Some(pos2(7.0, 8.0)), "each copy keeps its own place");
+        // Saved as one `tint` (before copies): the first copy goes there.
+        let old = InspectedGraph { layout: vec![("tint".into(), [1.0, 2.0])], ..graph.clone() };
+        let built_old = build(&old, &GraphContext::default(), &HashSet::new());
+        let placed: Vec<_> = built_old.nodes.iter().filter_map(|n| n.position).collect();
+        assert_eq!(placed, [pos2(1.0, 2.0)], "only the first");
+        // A comment on `tint` goes on its first copy.
+        let place = layout(&built);
+        let comment = at(&built, "comment:why");
+        assert!(matches!(built.nodes[comment].kind, Kind::Comment { on: Some(_), .. }));
+        assert!(place[comment].y < place[copies[0]].y && (place[comment].x - place[copies[0]].x).abs() < 1.0);
     }
 
     #[test]
@@ -2756,24 +2810,26 @@ mod tests {
     #[test]
     fn the_layout_names_and_places_what_the_file_can_name() {
         let params = params();
-        let placed_graph =
-            InspectedGraph { layout: vec![("base.b".into(), [-200.0, 300.0]), ("uv.x".into(), [5.0, 6.0])], ..graph() };
+        let placed_graph = InspectedGraph {
+            layout: vec![("base.b".into(), [-200.0, 300.0]), ("uv@output.opacity.x".into(), [5.0, 6.0])],
+            ..graph()
+        };
         let built = build(&placed_graph, &GraphContext { parameters: &params, ..Default::default() }, &HashSet::new());
         let save = |key: &str| built.nodes[at(&built, key)].save.clone();
         assert_eq!(save("node:base").as_deref(), Some("base"));
         assert_eq!(save("outputs").as_deref(), Some("output"));
         assert_eq!(save("const:node:base.b").as_deref(), Some("base.b"));
-        assert_eq!(save("param:tint").as_deref(), Some("tint"));
-        assert_eq!(save("input:uv").as_deref(), Some("uv"));
+        assert_eq!(save("param:tint").as_deref(), Some("tint@lit.x"), "one per reader");
+        assert_eq!(save("input:uv").as_deref(), Some("uv@output.opacity"));
         // A swizzle by its source and part; of a node with more outputs, by
         // the output too. Titled by colour channel (`x` is `r`).
-        assert_eq!(save("swizzle:input:uv#0.x").as_deref(), Some("uv.x"));
-        assert_eq!(built.nodes[at(&built, "swizzle:input:uv#0.x")].title, "r");
+        assert_eq!(save("swizzle:input:uv@outputs.opacity#0.x").as_deref(), Some("uv@output.opacity.x"));
+        assert_eq!(built.nodes[at(&built, "swizzle:input:uv@outputs.opacity#0.x")].title, "r");
         assert_eq!(save("swizzle:node:lit#0.rgb").as_deref(), Some("lit.y.rgb"));
         // `[layout]` places them.
         let placed = layout(&built);
         assert_eq!(placed[at(&built, "const:node:base.b")], pos2(-200.0, 300.0));
-        assert_eq!(placed[at(&built, "swizzle:input:uv#0.x")], pos2(5.0, 6.0));
+        assert_eq!(placed[at(&built, "swizzle:input:uv@outputs.opacity#0.x")], pos2(5.0, 6.0));
 
         // Inside an expanded function, and its defaults: not the file's.
         let functions = functions();
@@ -2799,7 +2855,10 @@ mod tests {
         let [GraphEvent::Moved { layout }] = events.as_slice() else { panic!("{events:?}") };
         assert!(layout.contains(&("base".to_owned(), [100.0, -21.0])));
         let names: Vec<&str> = layout.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["base", "base.b", "lit", "lit.y.rgb", "output", "tint", "uv", "uv.x"]);
+        assert_eq!(
+            names,
+            ["base", "base.b", "lit", "lit.y.rgb", "output", "tint@lit.x", "uv@output.opacity", "uv@output.opacity.x"]
+        );
         frame(&ctx, &mut view);
         assert_eq!(view.take_events(), [], "once");
     }

@@ -631,12 +631,14 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   - **A swizzle or field is a small node** (owner: "`a.rgb` … done with
     an rgb block"): `texel.rgb`, `uv.x`, `item.intensity` go source →
     `rgb` / `r` / `intensity` → reader, one such node per source and
-    path, however many read it. Components are titled as colour channels
+    path (as a source is per reader, one per reader too). Components are titled as colour channels
     (`xyzw` → `rgba`, `swizzle_title`; owner: `x` read as a
     multiplication); a field as written.
   - **Every source is a node**, so every input is a wire: a constant gets
-    a node of its own per use, a parameter one node however many read it
-    (its default: a swatch and value, or **the texture itself**, a 72 px
+    a node of its own per use, and so does a parameter or input
+    (owner, 2026-12-04: "inputs appear multiple times … easier to
+    organize the materials like trees"; key `param:tint@node:base.a`), so
+    the graph is a tree: each copy sits by its reader (its default: a swatch and value, or **the texture itself**, a 72 px
     thumbnail), a stage input (`uv`, `time`), a body's `item`/`acc`, a
     node around a body: one node each. An input left to a function's
     default has no wire and says its default.
@@ -685,9 +687,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   - **Positions are saved** into the file's `[layout]` (owner,
     2026-12-04: "so that next time I load it, all of the nodes are in the
     same place"). Every box the file can name has a layout name
-    (`ViewNode::save`): a node its id, the outputs `output`, a parameter or
-    stage input its name, a constant `<node>.<input>` (`output.<name>` for
-    an output's), a swizzle `<source>.<part>` as written (`uv.x`;
+    (`ViewNode::save`): a node its id, the outputs `output`, a constant
+    `<node>.<input>` (`output.<name>` for an output's), a parameter or
+    stage input `<name>@<node>.<input>` (`tint@base.a`; its plain name,
+    saved before copies, places the first copy, and `with_layout` drops
+    it when a copy is saved; a comment on it goes on the first copy,
+    `names`), a swizzle `<source>.<part>` as written (`uv.x`;
     `<node>.<output>.<part>` of a node with more outputs); not what's
     inside an expanded call, nor its `default` nodes. Letting go of a
     move (no button down, a named box not where it was built or last
