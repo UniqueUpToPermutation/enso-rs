@@ -19,6 +19,18 @@ use super::{FunctionGraph, Functions, Signature, check_function};
 pub static ENGINE_FUNCTIONS: &[(&str, &str)] = &[
     ("functions/unlit", include_str!("../../functions/unlit.function.toml")),
     ("functions/lambert", include_str!("../../functions/lambert.function.toml")),
+    ("functions/blinn_phong", include_str!("../../functions/blinn_phong.function.toml")),
+    ("functions/cook_torrance", include_str!("../../functions/cook_torrance.function.toml")),
+    ("functions/fresnel_schlick", include_str!("../../functions/fresnel_schlick.function.toml")),
+    ("functions/normal_from_map", include_str!("../../functions/normal_from_map.function.toml")),
+    ("functions/rim", include_str!("../../functions/rim.function.toml")),
+    ("functions/triplanar", include_str!("../../functions/triplanar.function.toml")),
+    ("functions/remap", include_str!("../../functions/remap.function.toml")),
+    ("functions/rotate_uv", include_str!("../../functions/rotate_uv.function.toml")),
+    ("functions/hash", include_str!("../../functions/hash.function.toml")),
+    ("functions/noise", include_str!("../../functions/noise.function.toml")),
+    ("functions/srgb_to_linear", include_str!("../../functions/srgb_to_linear.function.toml")),
+    ("functions/linear_to_srgb", include_str!("../../functions/linear_to_srgb.function.toml")),
 ];
 
 /// The prefix of the engine's functions' paths.

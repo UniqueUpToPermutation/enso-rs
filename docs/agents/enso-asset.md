@@ -41,11 +41,13 @@ depend on this crate and find each other by its tags.
     a `BTreeMap` of texts, `EngineOnly`): `function(path)` (read, parsed,
     checked with the library itself, cached; a cycle's chain named),
     `dependencies()` (project files read; `engine:` ones aren't files);
-    implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS`:
+    implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS` (14:
+    shading models, primitives, noise, colour; materials.md §7):
     `include_str!` of `crates/enso-asset/functions/*.function.toml`
     (add a new one to the list).
   - `expand.rs`: `expand_material`/`expand_function`: calls inlined,
-    see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`).
+    see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`,
+    `lit/position.default`; a body's nodes prefixed too: `lit/next`).
     Check first: expansion doesn't type. Marks each node it inlines
     `from_function` (its constants become literals, not slots).
   - `compile.rs` (step 3): `compile_material(material, functions)` →
@@ -53,6 +55,12 @@ depend on this crate and find each other by its tags.
     `varyings`, `uniforms`/`instance` `Slot`s, `textures`, canonical
     `text`, `key`, `wgsl`) or every error. The module docs explain the
     canonical walk and placement; `canonical_text` prints it.
+  - `eval.rs` (step 5): `evaluate(compiled, &Point)` → each output's
+    `Value`: the compiled stages run on the CPU (vertex first, its
+    varyings handed on as they are), following the WGSL (widening, the
+    light helpers). `Point { inputs, lights: Vec<PointLight>, textures }`.
+    For tests and previews; it panics on an op it doesn't know, so add
+    each new op there too.
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
     `MAX_TEXTURES`) and `generate`. Its names are the preludes'
@@ -60,7 +68,8 @@ depend on this crate and find each other by its tags.
     together, and run enso-visual's `tests/material_wgsl.rs`.
   - `mod.rs`: `GraphError { node, input, message }` (`node` is
     `"output"` for the graph's outputs).
-  - Tests: `tests/graph.rs`, `tests/functions.rs`, `tests/compile.rs`;
+  - Tests: `tests/graph.rs`, `tests/functions.rs`, `tests/compile.rs`,
+    `tests/builtins.rs` (each engine function's values, through `evaluate`);
     the WGSL is validated in enso-visual's `tests/material_wgsl.rs`.
 - `key.rs`: `AssetKey { id, generation }` (`Copy`, not counted): `id`
   names the path for the life of the process, `generation` counts its

@@ -200,3 +200,50 @@ fn the_smallest_materials_validate() {
         );
     }
 }
+
+/// Each of the engine's functions in a mesh material, validated: their
+/// values are tested in enso-asset (`tests/builtins.rs`), their WGSL here.
+#[test]
+fn every_built_in_function_validates() {
+    let calls = [
+        ("lambert", "f.color", "base_color = \"tint\""),
+        ("blinn_phong", "f.color", "base_color = \"tint\", shininess = \"rough\""),
+        ("cook_torrance", "f.color", "base_color = \"tint\", metallic = 0.5, roughness = \"rough\""),
+        ("unlit", "f.color", "color = \"tint\""),
+        ("fresnel_schlick", "f.fresnel", "f0 = \"tint\", cos_theta = \"rough\""),
+        ("normal_from_map", "f.normal", "texel = { op = \"sample\", texture = \"map\", uv = \"uv\" }.rgb"),
+        ("rim", "f.rim", ""),
+        ("triplanar", "f.color.rgb", "texture = \"map\", scale = 2.0"),
+        ("remap", "f.x", "x = \"rough\", to_low = -1.0"),
+        ("rotate_uv", "f.uv.x", "angle = \"time\""),
+        ("hash", "f.hash", "p = \"uv\""),
+        ("noise", "f.gradient", "p = { op = \"mul\", a = \"uv\", b = 8.0 }"),
+        ("srgb_to_linear", "f.color", "color = \"tint\""),
+        ("linear_to_srgb", "f.color", "color = \"tint\""),
+    ];
+    for (name, output, inputs) in calls {
+        // A sampled input can't be written inline with a swizzle: name it.
+        let (nodes, inputs) = match inputs.strip_suffix(".rgb") {
+            Some(sample) => {
+                let (key, node) = sample.split_once(" = ").unwrap();
+                (format!("texel = {node}\n"), format!("{key} = \"texel.rgb\""))
+            }
+            None => (String::new(), inputs.to_owned()),
+        };
+        let text = format!(
+            r#"
+domain = "mesh"
+[parameters]
+tint  = {{ type = "vec3", default = [0.8, 0.5, 0.2] }}
+rough = {{ type = "f32", default = 0.5 }}
+map   = {{ type = "texture" }}
+[nodes]
+{nodes}f = {{ op = "engine:functions/{name}", {inputs} }}
+[output]
+color = "{output}"
+"#
+        );
+        let text = text.replace("{ op = \"engine:functions/rim\",  }", "{ op = \"engine:functions/rim\" }");
+        validate(ShaderKind::Mesh, name, &text);
+    }
+}

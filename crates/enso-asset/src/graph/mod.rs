@@ -31,12 +31,18 @@
 //!   [`FunctionSource`], and the engine's, `engine:`), checks each once,
 //!   and refuses cycles; [`expand_material`] then inlines every call, so
 //!   what's left is built-in ops.
+//! - [`compile_material`] lowers the expanded graph to one block of
+//!   instructions per stage (canonical: two materials that compute the
+//!   same thing get the same text and [`CompiledMaterial::key`]), numbers
+//!   its slots, and writes its WGSL. [`evaluate`] runs it on the CPU at
+//!   one [`Point`]: for tests, and the inspector's previews.
 //!
 //! Errors are values ([`GraphError`]), each naming the node and input it's
 //! about, so the inspector can mark them and a broken material fails alone.
 
 mod check;
 mod compile;
+mod eval;
 mod expand;
 mod file;
 mod library;
@@ -51,6 +57,7 @@ pub use compile::{
     Base, CompiledMaterial, Instr, InstrKind, Operand, Slot, Stage, StageGraph, TextureSlot, canonical_text,
     compile_material,
 };
+pub use eval::{Point, PointLight, Value, evaluate};
 pub use expand::{expand_function, expand_material};
 pub use file::{
     FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,

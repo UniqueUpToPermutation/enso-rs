@@ -67,14 +67,14 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
   once, refuses cycles (naming the chain), and lists the project files it
   read (`dependencies`, for content's rebuilds). Expansion inlines every
   call: a `value` node per input (`lit/base_color`, the call's value or
-  the default), the function's nodes prefixed (`lit/light`; a body keeps
-  its ids), a node per stage input it reads (`lit/lights`, so the
+  the default), the function's nodes prefixed (`lit/light`; a body's
+  too, since step 5: `lit/next`), a node per stage input it reads (`lit/lights`, so the
   caller's nodes can't capture the name), and a `value` node per output
   (`lit.color`), which references to the call are renamed to. A new
   built-in op `value` (identity) makes that possible. The embedded
   functions are in **enso-asset** (`crates/enso-asset/functions/`), not
   enso-visual (§7): the compiler is there, and can't depend on the
-  renderer. `unlit` and `lambert` so far.
+  renderer. `unlit` and `lambert` then; the rest in step 5.
 - **Step 3 (2026-12-03): the compiler** (`graph::compile_material` →
   `CompiledMaterial`): check, expand, check again, then lower each stage
   to instructions (`Instr`: an op, a `ForEach` with its body, or a
@@ -114,6 +114,35 @@ M13. **Loops are graphs too:** a `for_each` node runs its body, a graph,
     step 4.
   - Function inputs may default to a stage input (§2.2); `lambert`'s
     `normal` and `position` now do.
+- **Step 5 (2026-12-04): the built-in functions** (§7), each a file in
+  `crates/enso-asset/functions/`: `blinn_phong`, `cook_torrance`,
+  `fresnel_schlick`, `normal_from_map`, `rim`, `triplanar`, `remap`,
+  `rotate_uv`, `noise`, `srgb_to_linear`, `linear_to_srgb`, and `hash`
+  (what noise is made of, useful alone). Choices:
+  - **Brightness:** `cook_torrance` is scaled by pi (as `blinn_phong`'s
+    diffuse is lambert's), so a rough non-metal under a light is about
+    as bright as `lambert`: switching models keeps the exposure. Light
+    intensities are in those units.
+  - **Normal maps are "green up"** (OpenGL, glTF, Blender): green toward
+    the image's top, where v gets smaller, so `normal_from_map` uses
+    `-bitangent` for it. `strength` 0 is flat.
+  - **`noise`** has two outputs, `value` (0..1) and `gradient` (Perlin's,
+    about -1..1); only what's used is computed. `remap` is for f32s only
+    (functions have one signature).
+  - **Inputs default to stage inputs** where it reads naturally:
+    `rotate_uv`'s `uv` is `uv`, the shading models' `normal`, `position`
+    and `view` are the pixel's.
+  - **Tested by value:** a CPU evaluator for compiled materials
+    (`graph::evaluate`, at one `Point`: stage inputs, lights, textures)
+    runs each function where the answer is known (`tests/builtins.rs`);
+    naga validates them all (enso-visual `tests/material_wgsl.rs`). The
+    evaluator is new; the inspector can use it for previews.
+  - **Two expansion fixes** it found: a stage input default gets a node
+    of its own (`lit/position.default`), so an input may default to the
+    stage input of its own name (`uv`); and a function's body nodes get
+    the call's prefix too, so a call inside a body (`f`, making `f/f0`)
+    can't capture the function's own node of that name once prefixed
+    (`f/` + `f0`).
 - **Step 4 (2026-12-03): tangents and lights in the renderer.**
   - **Tangents:** `Vertex` and `SkinnedVertex` have `tangent: [f32; 4]`
     (location 3; the instance attributes moved up one). enso-asset

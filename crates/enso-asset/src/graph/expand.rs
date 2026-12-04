@@ -4,10 +4,11 @@
 //! A call `lit = { op = "functions/lambert", base_color = "base" }` becomes:
 //!
 //! - a `value` node per input of the function, `lit/base_color`, holding
-//!   what the call gives it (or the input's default; a stage input default
-//!   reads the call's own node for it, below);
-//! - the function's nodes, their ids prefixed: `lit/light`, `lit/output.color`
-//!   (a `for_each`'s body keeps its own ids: it's a scope of its own);
+//!   what the call gives it (or the input's default; a stage input
+//!   default reads a node of its own, `lit/position.default`);
+//! - the function's nodes, their ids prefixed: `lit/light`, `lit/output.color`,
+//!   and its bodies' nodes too (`lit/next` in `lit/light`'s body; see
+//!   [`Prefix`] for why);
 //! - a node per stage input the function reads (`lit/world_normal` =
 //!   `{ op = "world_normal" }`), so a node of the caller's that happens to
 //!   share the name can't capture it;
@@ -155,8 +156,18 @@ fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(
             (Some(given), _) => out.push(value(id, rename(given), call.from_function)),
             (None, Some(InputDefault::Value(default))) => out.push(value(id, Input::Constant(*default), true)),
             (None, Some(InputDefault::Stage(stage))) => {
-                prefix.stage.insert(stage.clone());
-                out.push(value(id, Input::Ref(Ref::to(format!("{}{stage}", prefix.prefix))), true));
+                // Its own node (`lit/position.default`), so an input named
+                // as the stage input it defaults to (`uv = "uv"`) works.
+                let stage_id = format!("{id}.default");
+                out.push(Node {
+                    id: stage_id.clone(),
+                    op: stage.clone(),
+                    inputs: Vec::new(),
+                    body: None,
+                    inline: true,
+                    from_function: true,
+                });
+                out.push(value(id, Input::Ref(Ref::to(stage_id)), true));
             }
             (None, None) => {} // checking refuses it
         }
@@ -190,7 +201,14 @@ fn mark_from_function(node: &mut Node) {
 
 /// Renaming an inlined function's references: its nodes and inputs get
 /// the call's prefix, as do the stage inputs it reads (each gets a node,
-/// see [`inline`]); a body's own names (`item`, `acc`, its nodes) stay.
+/// see [`inline`]) and its bodies' nodes (`lit/light`'s `lit/next`); only
+/// `item` and `acc` stay.
+///
+/// A body's nodes are prefixed too, though a body is a scope of its own,
+/// so that a name the call's prefix makes (`f/f0`, the function's `f0`)
+/// can't be one a body already has (`f/f0`, the input node of a call `f`
+/// inside it, from expanding the function first). Every name of the
+/// function gets the same prefix, so what shadows what is unchanged.
 struct Prefix {
     prefix: String,
     /// The function's nodes and inputs.
@@ -210,6 +228,7 @@ impl Prefix {
             body.nodes.iter().map(|n| n.id.clone()).chain(["item".into(), "acc".into()]).collect();
         let locals: Vec<BTreeSet<String>> = locals.iter().cloned().chain([own]).collect();
         for inner in &mut body.nodes {
+            inner.id = format!("{}{}", self.prefix, inner.id);
             self.node(inner, &locals);
         }
         for (_, input) in &mut body.output {
@@ -219,8 +238,12 @@ impl Prefix {
 
     fn input(&mut self, input: &Input, locals: &[BTreeSet<String>]) -> Input {
         let Input::Ref(r) = input else { return input.clone() };
-        if locals.iter().any(|l| l.contains(&r.base)) {
-            return input.clone();
+        if r.base == "item" || r.base == "acc" {
+            if locals.iter().any(|l| l.contains(&r.base)) {
+                return input.clone();
+            }
+        } else if locals.iter().any(|l| l.contains(&r.base)) {
+            return Input::Ref(Ref { base: format!("{}{}", self.prefix, r.base), path: r.path.clone() });
         }
         if !self.names.contains(&r.base) {
             if ops::stage_input(&r.base).is_none() {

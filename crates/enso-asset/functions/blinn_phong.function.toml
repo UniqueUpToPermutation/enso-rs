@@ -1,0 +1,36 @@
+# Diffuse plus a shiny highlight (Blinn-Phong): every light, by the angle it
+# meets the surface at, and how near the half vector is to the normal.
+# `engine:functions/blinn_phong`. As bright as lambert for the diffuse part.
+
+[inputs]
+base_color = "vec3"
+specular   = { type = "vec3", default = [0.5, 0.5, 0.5] }  # the highlight's colour
+shininess  = { type = "f32", default = 32.0 }               # higher: a smaller, sharper highlight
+normal     = { type = "vec3", default = "world_normal" }
+position   = { type = "vec3", default = "world_position" }
+view       = { type = "vec3", default = "view_dir" }
+
+[outputs]
+color = "vec3"
+
+[nodes.light]
+op   = "for_each"
+over = "lights"
+init = [0.0, 0.0, 0.0]
+
+[nodes.light.body]
+l        = { op = "light_direction", light = "item", position = "position" }
+h        = { op = "normalize", x = { op = "add", a = "l", b = "view" } }
+n_dot_l  = { op = "saturate", x = { op = "dot", a = "normal", b = "l" } }
+n_dot_h  = { op = "saturate", x = { op = "dot", a = "normal", b = "h" } }
+# The highlight fades with n_dot_l too, so it can't shine past the terminator.
+shine    = { op = "mul", a = { op = "pow", a = "n_dot_h", b = "shininess" }, b = "n_dot_l" }
+radiance = { op = "mul", a = "item.color", b = { op = "mul", a = "item.intensity", b = { op = "light_attenuation", light = "item", position = "position" } } }
+lit      = { op = "add", a = { op = "mul", a = "base_color", b = "n_dot_l" }, b = { op = "mul", a = "specular", b = "shine" } }
+next     = { op = "add", a = "acc", b = { op = "mul", a = "lit", b = "radiance" } }
+
+[nodes.light.output]
+acc = "next"
+
+[output]
+color = "light"

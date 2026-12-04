@@ -401,9 +401,7 @@ fn read_function_inputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> Ve
                     },
                 });
                 match (ty, default) {
-                    (Some(ty), Some((Some(of), Some(d)))) if of == ty && d != InputDefault::Stage(name.clone()) => {
-                        (Some(ty), Some(d))
-                    }
+                    (Some(ty), Some((Some(of), Some(d)))) if of == ty => (Some(ty), Some(d)),
                     (Some(ty), Some(_)) => {
                         errors.push(GraphError::file(format!(
                             "input `{name}`: `default` isn't a {ty} (a value, or a stage input such as `\"world_position\"`)"

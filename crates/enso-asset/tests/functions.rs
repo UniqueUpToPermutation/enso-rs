@@ -65,29 +65,62 @@ color = "lit.color.rgb"
         [
             "lit/base_color",
             "lit/normal",
+            "lit/position.default",
             "lit/position",
             "lit/light",
             "lit/output.color",
             "lit/lights",
-            "lit/world_position",
             "lit.color"
         ],
         "inputs (position: its default), the function's nodes, the stage inputs it reads, its output"
     );
     let input = |id: &str| expanded.graph.node(id).unwrap().input("x").cloned();
     assert_eq!(input("lit/base_color"), Some(Input::Ref(Ref::to("tint"))), "what the call gave");
-    assert_eq!(input("lit/position"), Some(Input::Ref(Ref::to("lit/world_position"))), "a stage input default");
-    assert_eq!(expanded.graph.node("lit/world_position").unwrap().op, "world_position");
+    assert_eq!(input("lit/position"), Some(Input::Ref(Ref::to("lit/position.default"))), "a stage input default");
+    assert_eq!(expanded.graph.node("lit/position.default").unwrap().op, "world_position");
     assert_eq!(
         expanded.graph.output,
         [("color".to_owned(), Input::Ref(Ref { base: "lit.color".into(), path: vec!["rgb".into()] }))],
         "`lit.color.rgb`: the output node, then the swizzle"
     );
     let body = expanded.graph.node("lit/light").unwrap().body.as_ref().unwrap();
-    assert!(body.node("next").is_some(), "a body keeps its own ids");
+    assert!(body.node("lit/next").is_some(), "a body's nodes get the prefix too");
     let typed = check_material(&expanded, &NoFunctions).unwrap();
     assert_eq!(typed.ty("lit.color"), Some(Type::Vec3));
-    assert_eq!(typed.ty("lit/light/n_dot_l"), Some(Type::F32));
+    assert_eq!(typed.ty("lit/light/lit/n_dot_l"), Some(Type::F32));
+}
+
+/// A call inside a function's body makes nodes named after it (`f/f0`);
+/// the function's own nodes, prefixed by the call into it (`f/` + `f0`),
+/// mustn't be captured by them.
+#[test]
+fn a_calls_prefix_cant_collide_with_a_bodys_names() {
+    let library = library(&[(
+        "functions/outer",
+        r#"
+[outputs]
+v = "vec3"
+[nodes]
+f0 = { op = "value", x = [0.25, 0.25, 0.25] }
+[nodes.loop]
+op   = "for_each"
+over = "lights"
+init = [0.0, 0.0, 0.0]
+[nodes.loop.body]
+f    = { op = "engine:functions/fresnel_schlick", f0 = "f0", cos_theta = 1.0 }
+next = { op = "add", a = "acc", b = "f" }
+[nodes.loop.output]
+acc = "next"
+[output]
+v = "loop"
+"#,
+    )]);
+    // The material's call is named `f`, as the body's is.
+    let material =
+        expanded("domain = \"mesh\"\n[nodes]\nf = { op = \"functions/outer\" }\n[output]\ncolor = \"f\"\n", &library);
+    let body = material.graph.node("f/loop").unwrap().body.as_ref().unwrap();
+    let input = body.node("f/f/f0").expect("the body's call's input, prefixed").input("x");
+    assert_eq!(input, Some(&Input::Ref(Ref::to("f/f0"))), "the function's own `f0`, outside the body");
 }
 
 #[test]
