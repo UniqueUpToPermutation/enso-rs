@@ -433,30 +433,45 @@ impl MaterialInspector {
     }
 
     /// The preview (owner, 2026-12-04: "a resizable window at the top
-    /// right corner on the graph screen"): over the graph's top-right
-    /// corner, and Bindings' (where its values are changed). Pinned there
-    /// (its right and top edges stay). Square (owner: "why is the preview
-    /// window not square?"): sized by the frame, which `LivePreview`
-    /// resizes from its bottom-left grip. Collapsed, it isn't drawn, so
-    /// the process waits.
+    /// right corner on the graph screen"): first over the graph's top-right
+    /// corner, and Bindings' (where its values are changed); moved by its
+    /// title bar (owner: "you should be able to move the preview window"),
+    /// kept inside the area. Square (owner: "why is the preview window not
+    /// square?", "it needs to remain square"): sized by the frame, which
+    /// `LivePreview` resizes from its bottom-right grip. Its × stops it
+    /// (the header's *Show preview* starts it again); not drawn (another
+    /// tab), nothing is acknowledged, so the process waits.
     fn preview_window(&mut self, ui: &mut Ui) {
+        self.live.begin_update();
         let shown_here = matches!(self.tab, Tab::Graph | Tab::Bindings) && self.inspection.is_some();
         let Some(area) = self.preview_area.filter(|_| self.live.is_on() && shown_here) else { return };
-        let mut again = false;
+        let (mut again, mut open) = (false, true);
         // As big as fits under the title bar, inside the area.
         let max_side = area.width().min(area.height() - PREVIEW_TITLE) - 2.0 * PREVIEW_MARGIN;
+        // At first in the top-right corner: its width is the square and
+        // the window's frame.
+        let width = self.live.side() + ui.style().spacing.window_margin.sum().x + 2.0;
         egui::Window::new(RichText::new("Preview").size(13.0))
             .id(preview_window_id())
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN, PREVIEW_MARGIN))
+            .default_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN - width, PREVIEW_MARGIN))
             .constrain_to(area.shrink(PREVIEW_MARGIN))
+            // Its size before it's measured (else egui guesses 600 wide,
+            // and keeping that inside the area moves it left for good).
+            .default_size([width, width + PREVIEW_TITLE])
             // Sized by its square (resized by its own grip).
             .auto_sized()
-            .collapsible(true)
+            // Closed by its ×, the header's *Show preview* brings it back
+            // (owner: "no way to get the preview back after closing").
+            .collapsible(false)
+            .open(&mut open)
             .show(ui.ctx(), |ui| again = self.live.ui(ui, max_side));
         if again {
             self.live.turn_on();
             self.post(&MaterialRequest::PreviewStart);
+        }
+        if !open {
+            self.want_preview = false;
+            self.preview_follows();
         }
     }
 
@@ -486,7 +501,7 @@ impl MaterialInspector {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !function {
                     let shown = self.live.is_on();
-                    let toggle = ui.selectable_label(shown, "Preview").on_hover_text(
+                    let toggle = ui.button(if shown { "Hide preview" } else { "Show preview" }).on_hover_text(
                         "The material drawn by the engine, live (a process of its own; Bindings' values change it)",
                     );
                     if toggle.clicked() {
@@ -1321,6 +1336,29 @@ mod tests {
         out.textures_delta.clear();
     }
 
+    fn frame_with(ctx: &egui::Context, app: &mut MaterialInspector, events: Vec<egui::Event>) {
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+        out.textures_delta.clear();
+    }
+
+    /// A mouse drag from `from` to `to`, a frame per step.
+    fn drag(ctx: &egui::Context, app: &mut MaterialInspector, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(ctx, app, vec![egui::Event::PointerMoved(from)]);
+        frame_with(ctx, app, vec![button(from, true)]);
+        for k in 1..=10 {
+            frame_with(ctx, app, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))]);
+        }
+        frame_with(ctx, app, vec![button(to, false)]);
+        frame(ctx, app);
+    }
+
     #[test]
     fn shows_every_tab_and_opens_functions() {
         let ctx = egui::Context::default();
@@ -1532,11 +1570,36 @@ mod tests {
         let canvas = app.preview_area.unwrap();
         let window = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
         assert!(canvas.min.y > 30.0, "below the header and toolbar: {canvas:?}");
-        assert!((window.right() - (canvas.right() - PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
-        assert!((window.top() - (canvas.top() + PREVIEW_MARGIN)).abs() < 1.0, "{window:?} in {canvas:?}");
+        assert!((window.right() - (canvas.right() - PREVIEW_MARGIN)).abs() < 2.0, "{window:?} in {canvas:?}");
+        // (Where the first frame's toolbar ended: it's remembered.)
+        assert!((window.top() - (canvas.top() + PREVIEW_MARGIN)).abs() < 3.0, "{window:?} in {canvas:?}");
         // Square but for the title bar.
         let title = window.height() - window.width();
         assert!((10.0..40.0).contains(&title), "{window:?}");
+
+        // Moved by its title bar.
+        let bar = window.center_top() + egui::vec2(0.0, 10.0);
+        drag(&ctx, &mut app, bar, bar + egui::vec2(-300.0, 200.0));
+        let moved = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
+        assert_eq!(moved.size(), window.size());
+        assert!((moved.min - window.min - egui::vec2(-300.0, 200.0)).length() < 2.0, "{window:?} → {moved:?}");
+        // Resized by its bottom-right corner, staying square.
+        let corner = moved.right_bottom() - egui::vec2(10.0, 10.0);
+        drag(&ctx, &mut app, corner, corner + egui::vec2(80.0, 40.0));
+        let resized = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
+        assert!((resized.width() - moved.width() - 60.0).abs() < 2.0, "{moved:?} → {resized:?}");
+        assert!((resized.height() - resized.width() - title).abs() < 1.0, "square: {resized:?}");
+        assert!((resized.min - moved.min).length() < 1.0, "its top left stays");
+        app.take_outgoing(); // orbits, if any
+
+        // Its × closes it (and stops the process); the header brings it back.
+        let close = resized.right_top() + egui::vec2(-12.0, 12.0);
+        drag(&ctx, &mut app, close, close);
+        assert!(!app.live.is_on());
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_stop"}"#]);
+        app.want_preview = true;
+        app.preview_follows();
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
         app.tab = Tab::Bindings;
         frame(&ctx, &mut app);
         app.take_outgoing(); // the graph's texture, read

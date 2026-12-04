@@ -29,10 +29,19 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdout, events** (`Event`): `loaded { domain }` (at the start and
   after each reload), `frame { width, height, jpeg }` (base64), `error {
   message }`.
-- **Backpressure:** after sending a frame the process waits for `frame`
-  before drawing again (at most 30 a second, 512², JPEG quality 85,
-  about 20 KB each). A hidden or slow view isn't flooded, and a view
-  that stops acknowledging stops the drawing.
+- **Backpressure:** at most two frames are in flight (sent, or being
+  encoded, and not yet acknowledged with `frame`): with one, each frame
+  would wait out the round trip to the view. At most 60 a second, on a
+  fixed clock (a late frame doesn't push the next ones later), 512²,
+  JPEG quality 85, about 20 KB each. A hidden or slow view isn't
+  flooded, and a view that stops acknowledging stops the drawing.
+- **Speed** (2026-12-04, owner: "can we increase the framerate?"): the
+  frame is drawn in under 1 ms; encoding it took 21 ms, in the dev
+  build the extension runs, because the RGBA → RGB pass and the image
+  crate's (generic, so compiled here) JPEG encoder ran unoptimised. So
+  `[profile.dev.package.enso-preview] opt-level = 3` (uncapped it then
+  makes ~580 frames a second), and encoding runs on a thread of its own
+  (`encode_frames`), overlapping the next frame's drawing.
 - It runs until stdin closes. Warnings go to stderr (the extension's
   log); `log::error!`s (the renderer's: a shader that doesn't build) are
   sent as `error` events by the binary's logger.
@@ -64,7 +73,9 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   Every other scene has the studio sky (`content/materials/studio`), a
   key and a fill light. `Orbit::home(kind)` is each domain's start.
 - `src/bin/enso-material-preview.rs`: the loop (commands on a reader
-  thread through a channel; `recv_timeout` paces it), the logger.
+  thread through a channel; `recv_timeout` paces it), the encoder
+  thread (frames in flight counted in an `AtomicU32` the two threads
+  share), the logger.
 - `tests/preview.rs`: each example project's material per domain draws
   something; a `set` changes the frame and `reset` restores it; a file
   changed to another structure (a parameter: another shader), broken

@@ -1323,3 +1323,18 @@ can't keep an aspect). Agent's choices: "renderer description" read as
 the domain label (`mesh`); *Reset values* left the window too (Bindings
 has it); a double-click still brings the camera home; status and errors
 are drawn over the frame.
+
+**2026-12-04: the preview window moves, resizes square, closes and comes
+back, at 60 fps (owner: "You should be able to move the preview window
+and it should be resizeable … it needs to remain square", "can we
+increase the framerate?", "there seems to be no way to get the preview
+back after closing the window").** Agent's choices:
+- Movable by its title bar, starting in the graph's top-right corner;
+  the square resized from its bottom-right corner (egui's place for it).
+- A × instead of collapsing; the header button says *Show preview* /
+  *Hide preview* instead of being a toggle that didn't look like one.
+- 60 fps (was 30): `enso-preview` optimised in dev builds (its JPEG
+  encoding took 21 ms unoptimised, now well under 2), encoding on its
+  own thread, two frames in flight, a fixed frame clock. The webview's
+  JPEG decoding (wasm) is now the likely limit; not measured, since
+  there's no way to run the webview here.

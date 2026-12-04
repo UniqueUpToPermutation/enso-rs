@@ -6,17 +6,25 @@
 use std::{
     io::{BufRead, Write},
     path::PathBuf,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
 use base64::Engine as _;
-use enso_preview::{Command, Event, Preview, domain_name};
+use enso_preview::{Command, Event, Image, Preview, domain_name};
 
 /// Pixels on a side (the inspector scales the frame to fit).
 const SIZE: u32 = 512;
-/// At most this many frames a second (and only once the last was shown).
-const FPS: f64 = 30.0;
+/// At most this many frames a second (and only while fewer than
+/// [`IN_FLIGHT`] are waiting to be shown).
+const FPS: f64 = 60.0;
+/// Frames sent and not yet shown, at most: two, so the next is drawn while
+/// the last is on its way (one would wait out the round trip each frame).
+const IN_FLIGHT: u32 = 2;
 const JPEG_QUALITY: u8 = 85;
 /// How often to look for changed files.
 const WATCH: Duration = Duration::from_millis(250);
@@ -46,16 +54,18 @@ fn main() {
     send(&Event::Loaded { domain: domain_name(preview.domain()) });
 
     let start = Instant::now();
-    let mut last_frame: Option<Instant> = None;
+    // When the next frame is due: on a fixed clock (a frame late doesn't
+    // push the rest later; sleeping overshoots a little each time).
+    let period = Duration::from_secs_f64(1.0 / FPS);
+    let mut next_frame = Instant::now();
     let mut last_watch = Instant::now();
-    // A frame sent and not yet shown: wait (the inspector says `frame`).
-    let mut waiting = false;
+    // Frames drawn and not yet shown (the inspector says `frame` for each),
+    // the encoder's included.
+    let in_flight = Arc::new(AtomicU32::new(0));
+    let encoder = encode_frames(in_flight.clone());
     loop {
-        let wait = match (waiting, last_frame) {
-            (false, Some(at)) => Duration::from_secs_f64(1.0 / FPS).saturating_sub(at.elapsed()),
-            (false, None) => Duration::ZERO,
-            (true, _) => WATCH,
-        };
+        let waiting = in_flight.load(Ordering::Relaxed) >= IN_FLIGHT;
+        let wait = if waiting { WATCH } else { next_frame.saturating_duration_since(Instant::now()) };
         let mut next = match commands.recv_timeout(wait) {
             Ok(command) => Some(command),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -63,7 +73,11 @@ fn main() {
         };
         while let Some(command) = next.take().or_else(|| commands.try_recv().ok()) {
             match command {
-                Command::Frame => waiting = false,
+                Command::Frame => {
+                    // At most down to 0 (a stray `frame`): `try_update`
+                    // retries if the encoder changed it meanwhile.
+                    let _ = in_flight.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                }
                 other => preview.command(other),
             }
         }
@@ -75,24 +89,45 @@ fn main() {
                 None => {}
             }
         }
-        let due = last_frame.is_none_or(|at| at.elapsed().as_secs_f64() >= 1.0 / FPS);
-        if waiting || !due {
+        let now = Instant::now();
+        let due = now >= next_frame;
+        if in_flight.load(Ordering::Relaxed) >= IN_FLIGHT || !due {
             continue;
         }
-        last_frame = Some(Instant::now());
-        let frame = preview.render(start.elapsed().as_secs_f64()).and_then(|image| {
-            let jpeg = image.jpeg(JPEG_QUALITY)?;
-            let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
-            Ok(Event::Frame { width: image.width, height: image.height, jpeg })
-        });
-        match frame {
-            Ok(frame) => {
-                send(&frame);
-                waiting = true;
+        // A frame behind (waiting to be shown): from now, not a burst.
+        next_frame = (next_frame + period).max(now);
+        match preview.render(start.elapsed().as_secs_f64()) {
+            Ok(image) => {
+                in_flight.fetch_add(1, Ordering::Relaxed);
+                // The encoder gone (it can't be, but): nothing to send.
+                let _ = encoder.send(image);
             }
             Err(message) => send(&Event::Error { message }),
         }
     }
+}
+
+/// Frames sent to the returned channel are encoded (JPEG, base64) and sent
+/// as [`Event::Frame`]s, on a thread of their own: encoding takes longer
+/// than drawing, and so overlaps the next frame's. One that fails is an
+/// [`Event::Error`], and no longer in flight.
+fn encode_frames(in_flight: Arc<AtomicU32>) -> mpsc::Sender<Image> {
+    let (sender, receiver) = mpsc::channel::<Image>();
+    std::thread::spawn(move || {
+        for image in receiver {
+            match image.jpeg(JPEG_QUALITY) {
+                Ok(jpeg) => {
+                    let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                    send(&Event::Frame { width: image.width, height: image.height, jpeg });
+                }
+                Err(message) => {
+                    in_flight.fetch_sub(1, Ordering::Relaxed);
+                    send(&Event::Error { message: format!("encoding a frame: {message}") });
+                }
+            }
+        }
+    });
+    sender
 }
 
 /// Commands from stdin, read on a thread of their own; the channel closes

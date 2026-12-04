@@ -106,6 +106,12 @@ walkdir = "2"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The material preview runs in dev builds (the extension's `cargo run`), and
+# its per-pixel work (RGBA to RGB for each frame's JPEG) takes 8 ms a frame
+# unoptimised, 40 times longer than optimised.
+[profile.dev.package.enso-preview]
+opt-level = 3
+
 [profile.release]
 debug = true # keep symbols so release builds can be profiled
 

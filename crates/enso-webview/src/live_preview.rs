@@ -91,6 +91,8 @@ pub struct LivePreview {
     status: Status,
     /// The square's side (points), as resized.
     side: f32,
+    /// Whether the window was drawn in the last update.
+    drawn: bool,
     /// The last frame's bytes, not yet decoded (decoding needs the UI's
     /// context).
     jpeg: Option<Vec<u8>>,
@@ -106,6 +108,7 @@ impl Default for LivePreview {
         Self {
             status: Status::Off,
             side: SIDE,
+            drawn: false,
             jpeg: None,
             texture: None,
             error: None,
@@ -116,6 +119,16 @@ impl Default for LivePreview {
 }
 
 impl LivePreview {
+    /// An update begins: the window isn't drawn until [`Self::ui`] is.
+    pub fn begin_update(&mut self) {
+        self.drawn = false;
+    }
+
+    /// The square's side (points), as last resized.
+    pub fn side(&self) -> f32 {
+        self.side
+    }
+
     /// Whether the preview is shown (asked for, running or not).
     pub fn is_on(&self) -> bool {
         self.status != Status::Off
@@ -148,7 +161,15 @@ impl LivePreview {
                 self.error = None;
             }
             PreviewEvent::Frame { jpeg, .. } => match base64::engine::general_purpose::STANDARD.decode(jpeg) {
-                Ok(bytes) => self.jpeg = Some(bytes),
+                Ok(bytes) => {
+                    // Two frames between two updates: the first is never
+                    // shown, but it was sent, so it's acknowledged too (the
+                    // process keeps two in flight), if the window is drawn
+                    // at all (else the process waits, as it should).
+                    if self.jpeg.replace(bytes).is_some() && self.drawn {
+                        self.commands.push(PreviewCommand::Frame);
+                    }
+                }
                 Err(err) => {
                     self.error = Some(format!("a frame that isn't base64: {err}"));
                     self.commands.push(PreviewCommand::Frame);
@@ -209,10 +230,11 @@ impl LivePreview {
     }
 
     /// The preview window's contents: one square, `side` points (resized
-    /// from its bottom-left corner, up to `max_side`), the frame in it,
+    /// from its bottom-right corner, up to `max_side`), the frame in it,
     /// and what's wrong over it. Returns whether "Start again" was
     /// clicked.
     pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
+        self.drawn = true;
         self.decode(ui.ctx());
         let side = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
         let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
@@ -268,21 +290,23 @@ impl LivePreview {
             }
         }
 
-        // The grip: the bottom-left corner (the window is pinned by its
-        // top right), dragged out or in.
-        let grip = egui::Rect::from_min_size(rect.left_bottom() - egui::vec2(0.0, GRIP), egui::vec2(GRIP, GRIP));
+        // The grip: the bottom-right corner, as a window's, dragged out
+        // or in; the square follows the pointer's mean pull, so it stays
+        // square (an egui window's own resizing can't).
+        let grip = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(GRIP, GRIP), egui::vec2(GRIP, GRIP));
         let grip = ui.interact(grip, response.id.with("grip"), egui::Sense::drag());
         if grip.hovered() || grip.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNeSw);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
         }
         let pull = grip.drag_delta();
         if pull != egui::Vec2::ZERO {
-            self.side = (side + (pull.y - pull.x) / 2.0).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+            self.side = (side + (pull.x + pull.y) / 2.0).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
         }
         let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
-        let corner = rect.left_bottom();
+        let corner = rect.right_bottom();
         for k in [4.0, 8.0] {
-            ui.painter().line_segment([corner + egui::vec2(2.0, -2.0 - k), corner + egui::vec2(2.0 + k, -2.0)], stroke);
+            ui.painter()
+                .line_segment([corner + egui::vec2(-2.0 - k, -2.0), corner + egui::vec2(-2.0, -2.0 - k)], stroke);
         }
         again
     }
@@ -390,6 +414,35 @@ mod tests {
         out.textures_delta.clear();
         assert!(live.error.is_some());
         assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+    }
+
+    #[test]
+    fn a_frame_replaced_unseen_is_acknowledged_only_while_drawn() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        let update = |live: &mut LivePreview, draw: bool| {
+            live.begin_update();
+            if draw {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    live.ui(ui, 300.0);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        update(&mut live, true);
+        // Two between updates: the first acknowledged on arrival, the
+        // second once shown.
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+        update(&mut live, true);
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+        // Not drawn (another tab): nothing, so the process waits.
+        update(&mut live, false);
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        assert!(live.take_commands().is_empty());
     }
 
     #[test]
