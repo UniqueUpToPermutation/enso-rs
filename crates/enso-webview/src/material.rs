@@ -32,8 +32,11 @@
 //! which is why two materials share a shader.
 
 use egui::{RichText, Ui};
+use std::collections::HashMap;
+
 use enso_protocol::material::{
-    InspectedGraph, InspectedNode, InspectedParameter, InspectedValue, InspectionError, MaterialInspection,
+    InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture, InspectedValue,
+    InspectionError, MaterialInspection,
 };
 use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
@@ -436,7 +439,7 @@ impl MaterialInspector {
                 name: slot.field.clone(),
                 ty: slot.ty.clone(),
                 kind: if slot.field.starts_with('i') { "instance slot" } else { "slot" }.to_owned(),
-                note: slot.parameter.as_ref().map_or_else(|| "(a constant)".to_owned(), |p| format!("← {p}")),
+                note: format!("← {}", slot_name(slot)),
                 value: parse_value(&slot.ty, &slot.value),
                 texture: None,
             });
@@ -527,7 +530,7 @@ impl MaterialInspector {
                 ui.monospace(&slot.ty);
                 match &slot.parameter {
                     Some(name) => ui.label(RichText::new(name).strong()),
-                    None => ui.weak("constant"),
+                    None => ui.weak(slot_name(slot)),
                 };
                 ui.monospace(&slot.value);
                 ui.end_row();
@@ -568,7 +571,12 @@ impl MaterialInspector {
             egui::CollapsingHeader::new("Canonical graph (the key is its hash)").show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(&compiled.text).monospace()).selectable(true));
             });
-            ui.add(egui::Label::new(RichText::new(&compiled.wgsl).monospace()).selectable(true));
+            ui.weak(
+                "The shader is shared by every material that computes the same thing, so its slots are \
+                 numbered, not named. The comments are this material's names.",
+            );
+            let text = annotate_wgsl(&compiled.wgsl, &compiled.slots, &compiled.textures);
+            ui.add(egui::Label::new(RichText::new(text).monospace()).selectable(true));
         });
     }
 
@@ -616,6 +624,77 @@ fn request(request: &MaterialRequest) -> String {
 /// Whether an op names a function (a path) rather than a built-in op.
 fn is_function(op: &str) -> bool {
     op.contains('/') || op.contains(':')
+}
+
+// ---- the shader, with this material's names ---------------------------------------------
+
+/// What a slot holds, by this material's names: `base_color`, or for an
+/// input a call left to its default `lit.power (default)`.
+fn slot_name(slot: &InspectedSlot) -> String {
+    match (&slot.parameter, &slot.default_of) {
+        (Some(name), _) => name.clone(),
+        (None, Some(input)) => format!("{input} (default)"),
+        (None, None) => "?".to_owned(),
+    }
+}
+
+/// `wgsl` with this material's names in comments: each slot's field in
+/// `struct Material`/`struct Instance` (`s0: vec3<f32>,  // base_color =
+/// [0.12, 0.12, 0.16]`), and each read of a slot or a texture
+/// (`material.s0/* base_color */`, `texture0/* albedo */`). The shared
+/// shader's own text is numbered.
+fn annotate_wgsl(wgsl: &str, slots: &[InspectedSlot], textures: &[InspectedTexture]) -> String {
+    let mut names: HashMap<String, String> = slots.iter().map(|s| (s.field.clone(), slot_name(s))).collect();
+    names.extend(textures.iter().map(|t| (t.field.clone(), t.parameter.clone())));
+    let mut out = String::with_capacity(wgsl.len() * 2);
+    for line in wgsl.lines() {
+        // A field: `    s0: vec3<f32>,`.
+        let trimmed = line.trim_start();
+        let field = trimmed.split_once(':').map(|(f, _)| f);
+        if let Some(slot) = field.and_then(|f| slots.iter().find(|s| s.field == f))
+            && trimmed.ends_with(',')
+        {
+            out.push_str(&format!("{line}  // {} = {}\n", slot_name(slot), slot.value));
+            continue;
+        }
+        out.push_str(&annotate_reads(line, &names));
+        out.push('\n');
+    }
+    out
+}
+
+/// Each read of a slot (`material.s0`, `inst.i1`) or a texture
+/// (`texture0`) followed by its name in a comment. Whole identifiers only
+/// (`s1` isn't `s10`).
+fn annotate_reads(line: &str, names: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.char_indices().peekable();
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    while let Some((at, c)) = chars.next() {
+        if !ident(c) {
+            out.push(c);
+            continue;
+        }
+        let mut end = at + c.len_utf8();
+        while let Some(&(k, c)) = chars.peek() {
+            if !ident(c) {
+                break;
+            }
+            end = k + c.len_utf8();
+            chars.next();
+        }
+        let word = &line[at..end];
+        out.push_str(word);
+        let before = &line[..at];
+        let slot = before.ends_with("material.") || before.ends_with("inst.");
+        let texture = word.starts_with("texture") && word[7..].chars().all(|c| c.is_ascii_digit()) && word.len() > 7;
+        if (slot || texture)
+            && let Some(name) = names.get(word)
+        {
+            out.push_str(&format!("/* {name} */"));
+        }
+    }
+    out
 }
 
 // ---- the graph's parameters and textures ----------------------------------------------
@@ -796,6 +875,32 @@ mod tests {
         assert_eq!(app.error.as_deref(), Some("cargo failed"));
         app.receive("{");
         assert!(app.error.as_deref().is_some_and(|e| e.starts_with("couldn't read")));
+    }
+
+    #[test]
+    fn the_shader_shows_this_materials_names() {
+        let slot = |field: &str, parameter: Option<&str>, default_of: Option<&str>, value: &str| InspectedSlot {
+            field: field.into(),
+            ty: "f32".into(),
+            parameter: parameter.map(Into::into),
+            default_of: default_of.map(Into::into),
+            value: value.into(),
+        };
+        let slots = [
+            slot("s1", Some("tint"), None, "0.5"),
+            slot("s10", None, Some("lit.power"), "3.0"),
+            slot("i0", Some("age"), None, "0.0"),
+        ];
+        let textures = [InspectedTexture { field: "texture0".into(), parameter: "albedo".into(), default: None }];
+        let wgsl = "struct Material {\n    s1: f32,\n    s10: f32,\n};\n    let v0 = material.s1 * material.s10 + inst.i0;\n    let t = textureSample(texture0, material_sampler, in.uv);";
+        let text = annotate_wgsl(wgsl, &slots, &textures);
+        assert!(text.contains("    s1: f32,  // tint = 0.5\n"), "{text}");
+        assert!(text.contains("    s10: f32,  // lit.power (default) = 3.0\n"), "{text}");
+        assert!(
+            text.contains("material.s1/* tint */ * material.s10/* lit.power (default) */ + inst.i0/* age */"),
+            "{text}"
+        );
+        assert!(text.contains("textureSample(texture0/* albedo */, material_sampler, in.uv)"), "{text}");
     }
 
     #[test]

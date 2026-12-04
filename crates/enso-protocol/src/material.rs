@@ -220,8 +220,11 @@ pub struct InspectedSlot {
     /// `s0`, `i0`, ...
     pub field: String,
     pub ty: String,
-    /// The parameter it holds; `None` for a constant.
+    /// The parameter it holds; `None` for an input left to its default.
     pub parameter: Option<String>,
+    /// For an input a call left to its default: the call and the input
+    /// (`lit.power`).
+    pub default_of: Option<String>,
     /// This material's value.
     pub value: String,
 }

@@ -1006,7 +1006,7 @@ stages; `interpolate` moves work to the vertex stage), replacing "a
 graph per stage". No hand-written WGSL anywhere (materials, functions,
 nodes): the examples' shaders become graphs and `.wgsl` content goes.
 Shaders are shared whatever the parameters are called, and a material's
-constants are slots too. Built-in functions are embedded (`engine:`
+constants are slots too (revised 2026-12-04: numbers are code; see below). Built-in functions are embedded (`engine:`
 paths). Lights: directional and point components, the first 16 in a
 storage buffer. Meshes get tangents. Loops are graphs: a `for_each` node
 folds its body over a list (the owner's idea; the fold is the agent's).
@@ -1125,3 +1125,16 @@ than shown as a miniature inside the node (wires then reach the nodes
 inside, and nested calls expand the same way); its frame's title is an
 egui `Area` (the only clickable thing over snarl's nodes' layer); opening
 a function on its own stays (a link button) for its inspector and file.
+
+**2026-12-04: M9 revised: numbers written in a material are code, not
+slots (owner, on `key.material.toml`'s `s0`..`s13`: "WHAT IS THIS? how am
+I supposed to understand what is happening?"; chose "numbers stay in
+code" over keeping M9 or marking tweakable numbers).** Only parameters
+and inputs a material's call leaves to a function's default (M18) are
+slots; `key` went from 14 slots to 3 (+2 per instance). Materials that
+differ only in a written number no longer share a shader; a value meant
+to vary is a parameter. Every golden image is unchanged. Agent's choices:
+M18 stays as it was (a default left out is a slot; `Node::left_to_default`
+marks it, `Slot::default_of` says which call input it is); the inspector's
+Shader tab comments the WGSL with this material's names, while the shared
+shader file stays numbered (M8: it is every sharing material's).

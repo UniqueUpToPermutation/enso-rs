@@ -88,8 +88,11 @@ pub struct Slot {
     pub field: String,
     pub ty: Type,
     pub value: Constant,
-    /// The parameter it holds; `None` for a constant.
+    /// The parameter it holds; `None` for an input left to its default.
     pub parameter: Option<String>,
+    /// For an input a call left to its default (M18): the call and the
+    /// input (`lit/power`).
+    pub default_of: Option<String>,
 }
 
 /// A texture slot: `texture<index>`.
@@ -349,6 +352,7 @@ impl<'m> Lowering<'m> {
                     ty: parameter.ty,
                     value: *value,
                     parameter: Some(name.to_owned()),
+                    default_of: None,
                 });
                 Base::Instance(n)
             }
@@ -359,6 +363,7 @@ impl<'m> Lowering<'m> {
                     ty: parameter.ty,
                     value: *value,
                     parameter: Some(name.to_owned()),
+                    default_of: None,
                 });
                 Base::Uniform(n)
             }
@@ -367,11 +372,18 @@ impl<'m> Lowering<'m> {
         base
     }
 
-    /// The slot holding the constant given to input `input` of node `key`.
+    /// The slot holding the default that `key` (a call's input left out,
+    /// `lit/power`: M18) stands for.
     fn constant(&mut self, key: &str, input: &str, value: Constant) -> Base {
         let n = *self.constants.entry((key.to_owned(), input.to_owned())).or_insert_with(|| {
             let n = self.uniforms.len() as u32;
-            self.uniforms.push(Slot { field: format!("s{n}"), ty: value.ty(), value, parameter: None });
+            self.uniforms.push(Slot {
+                field: format!("s{n}"),
+                ty: value.ty(),
+                value,
+                parameter: None,
+                default_of: Some(key.to_owned()),
+            });
             n
         });
         Base::Uniform(n)
@@ -558,9 +570,15 @@ impl<'l, 'm> StageLowering<'l, 'm> {
 
     fn input_value(&mut self, input: &Input, key: &str, scope: &[String], name: &str) -> Operand {
         match input {
+            // A number is written into the code (M9), but an input a
+            // material's call left to its default is a slot (M18).
             Input::Constant(c) => {
-                let from_function = self.l.nodes.get(key).is_some_and(|i| i.node.from_function);
-                if from_function { Operand::of(Base::Literal(*c)) } else { Operand::of(self.l.constant(key, name, *c)) }
+                let left_to_default = self.l.nodes.get(key).is_some_and(|i| i.node.left_to_default);
+                if left_to_default {
+                    Operand::of(self.l.constant(key, name, *c))
+                } else {
+                    Operand::of(Base::Literal(*c))
+                }
             }
             Input::Ref(r) => {
                 let mut path = r.path.clone();

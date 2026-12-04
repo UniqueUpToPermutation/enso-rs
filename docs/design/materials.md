@@ -36,9 +36,14 @@ M7. **No hand-written WGSL**: not as materials, not in functions, not as
     renderer's own preludes). The examples' shaders become graphs.
 M8. **Parameter names don't count:** two materials that compute the same
     thing share a shader, whatever their parameters are called.
-M9. **Constants become slots:** a constant written in a material is a
-    parameter with no name, so `metallic = 0.0` and `metallic = 0.5` share
-    one shader.
+M9. **Numbers are code** (revised 2026-12-04; it was "constants become
+    slots"): a number written in a material goes into the shader as a
+    literal, so `metallic = 0.0` and `metallic = 0.5` are different
+    shaders. Only parameters (and M18's defaults) are slots. To share a
+    shader across values, make the value a parameter. Why: every number
+    a slot made shaders unreadable (`key.material.toml` had 14 slots, 11
+    of them numbers like the `0.0` in `max(x, 0.0)`) and kept the GPU
+    compiler from folding them.
 M10. **The built-in functions are embedded in the engine** (`engine:`
     paths).
 M11. **Lights: the minimum of §6**, built as part of materials.
@@ -61,10 +66,10 @@ M17. **A material without a vertex graph uses the renderer's default
     vertex stage** for its domain, written in WGSL in the renderer
     (2026-12-04): the compiler then writes only `fs_main`. Such shaders
     differ only in their fragment stage.
-M18. **An input a material leaves to a function's default is a slot**,
-    as if the material had written the value (2026-12-04): materials
-    leaving different inputs to defaults share a shader. Defaults of
-    calls inside a function stay that function's code.
+M18. **An input a material leaves to a function's default is a slot**
+    (2026-12-04), shown as `<call>.<input> (default)`. A number given
+    instead is code (M9). Defaults of calls inside a function stay that
+    function's code.
 
 ## Built so far
 
@@ -119,8 +124,8 @@ M18. **An input a material leaves to a function's default is a slot**,
     golden images unchanged. Shared graphs are project functions. At
     first an input left to a function's default was the function's
     constant, part of its code, so materials leaving different inputs
-    to defaults got different shaders; since M18 it's the material's
-    constant, a slot, and they share one.
+    to defaults got different shaders; since M18 it's a slot of the
+    material's.
   - **enso-visual's examples are graphs too** (`examples/materials/`),
     loaded without content: a direct port (`import::load_file`) compiles
     with a real `CompileContext` and keeps the shared shader in the
@@ -176,9 +181,9 @@ M18. **An input a material leaves to a function's default is a slot**,
     so they're dropped for free. Equal ops in one block are merged.
   - **Slots are numbered by kind, not by type:** `s0..` (`struct
     Material`), `i0..` (`struct Instance`), `texture0..3`. A bool slot
-    is an f32 field, read as `(material.s0 != 0.0)`. A function's
-    constants are written into the code as literals (folding them is
-    left to the GPU compiler); a material's are slots (M9).
+    is an f32 field, read as `(material.s0 != 0.0)`. Numbers, a
+    function's or a material's, are written into the code as literals
+    (folding them is left to the GPU compiler: M9).
   - **Placement:** a node goes in the innermost `branch` side or
     `for_each` body holding all its uses, but never into a body it isn't
     in, and a `sample` never into a branch (its derivatives need every
@@ -279,13 +284,13 @@ M18. **An input a material leaves to a function's default is a slot**,
 - **Stage:** where a node's code runs: vertex or fragment. Decided by
   the compiler (§4), not written in the file.
 - **Compiled graph:** one per stage. Functions expanded, types inferred,
-  dead nodes dropped, parameters and constants replaced by **slots**,
+  dead nodes dropped, parameters replaced by **slots**,
   put in a canonical order. Its canonical text is its identity.
 - **Shader:** the WGSL generated from a domain's compiled graphs. One
   per distinct set of compiled graphs in the project, however many
   materials use it.
 - **Bindings:** what a material puts into a shared shader: each slot's
-  value (from a parameter's default or a constant), which parameter name
+  value (from a parameter's default), which parameter name
   goes to which slot, and its textures.
 
 ## 2. The files (Proposal)
@@ -331,12 +336,11 @@ offset = "up"            # vertex: added to the object-space position
 - **Parameters** are `f32`, `vec2`, `vec3`, `vec4` or `texture`, with a
   default. `per = "instance"` makes one a `struct Instance` field (set per
   draw, as `InstanceValues` is now); the default is per material.
-- **Constants** (`metallic = 0.0`, `x = 0.0`) become slots too (M9): each
-  is a parameter without a name, whose value is the constant. Only a
-  material's own constants: a function's constants (π, the 0.04 in
-  Fresnel) are the same everywhere it's used, so they stay in the code
-  and cost no sharing. An input a material's call leaves to its
-  default counts as the material's (M18): a slot.
+- **Constants** (`metallic = 0.0`, `x = 0.0`) are code (M9), as a
+  function's are (π, the 0.04 in Fresnel): written into the shader as
+  literals. A value meant to differ between materials sharing a shader
+  is a parameter. An input a material's call leaves to its default is a
+  slot (M18).
 - **`interpolate`** (`{ op = "interpolate", value = "..." }`): its input
   is computed per vertex and interpolated across the triangle, as
   Unreal's *Vertex Interpolator*. The only way to choose a stage, and
@@ -479,12 +483,12 @@ the content builder, the runtime and the inspector all share it:
    The result is **one graph per stage**, with each `interpolate`
    becoming a varying.
 5. **Simplify:** common subexpressions merged; nodes no output reaches
-   dropped, with the parameters only they used. Constant folding only
-   inside functions: a material's constants are slots.
+   dropped, with the parameters only they used. Numbers stay literals
+   (M9); folding them is the GPU compiler's.
 6. **Canonicalise:**
-   - parameters and constants become slots, numbered by type in order
-     of first use (`f0`, `v3_0`, `t0`, …), so names and values don't
-     matter (M8, M9);
+   - parameters become slots, numbered in order of first use, so their
+     names and values don't matter (M8); numbers are part of the code
+     (M9);
    - node ids become their position in a topological order, ties broken
      by content.
    
@@ -586,7 +590,9 @@ content browser or the Projects tree (*Inspect Material*).
   - Each node is coloured by the stage the compiler placed it in.
 - **Bindings:** each slot with its parameter (or constant), type and
   value.
-- **Shader:** its key, the generated WGSL, and the other materials that
+- **Shader:** its key, the generated WGSL (each slot and texture read
+  annotated with this material's name: `material.s0/* base_color */`,
+  since the shared text is numbered), and the other materials that
   share it, each one a link.
 - **Errors** in place: the node and input a message names are marked.
 - **Where the data comes from:**

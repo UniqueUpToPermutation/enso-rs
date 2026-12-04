@@ -67,10 +67,21 @@ color = { op = "add", a = "tint", b = 0.5 }
 "#,
     );
     assert_ne!(a.key, c.key, "different graphs, different shaders");
+
+    // M9 (the owner, 2026-12-04): a number written in a material is code,
+    // so materials that write different numbers have different shaders.
+    let d = compiled(&c_text().replace("b = 0.5", "b = 0.25"));
+    assert_ne!(c.key, d.key, "a number is part of the shader");
+    assert!(c.uniforms.iter().all(|s| s.parameter.is_some()), "only parameters are slots: {:?}", c.uniforms);
+    assert!(c.wgsl.contains("0.5"), "{}", c.wgsl);
+}
+
+fn c_text() -> String {
+    "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [1.0, 0.0, 0.0] }\n[output]\ncolor = { op = \"add\", a = \"tint\", b = 0.5 }\n".to_owned()
 }
 
 #[test]
-fn slots_are_numbered_as_met_and_constants_become_slots() {
+fn slots_are_numbered_as_met_and_numbers_are_code() {
     let m = compiled(
         r#"
 domain = "sprite"
@@ -87,23 +98,20 @@ opacity = { op = "select", if = "on", then = "alpha", else = 0.25 }
         m.uniforms.iter().map(|s| (s.field.as_str(), s.ty, s.parameter.as_deref())).collect();
     assert_eq!(
         uniforms,
-        [
-            ("s0", Type::Vec3, None),
-            ("s1", Type::F32, Some("zeta")),
-            ("s2", Type::Bool, Some("on")),
-            ("s3", Type::F32, None)
-        ],
-        "color first (its inputs in order), then opacity; a material's constants are slots too"
+        [("s0", Type::F32, Some("zeta")), ("s1", Type::Bool, Some("on"))],
+        "color first (its inputs in order), then opacity; numbers aren't slots (M9)"
     );
     assert_eq!(m.instance.len(), 1);
     assert_eq!((m.instance[0].field.as_str(), m.instance[0].parameter.as_deref()), ("i0", Some("alpha")));
-    assert!(m.wgsl.contains("struct Material {\n    s0: vec3<f32>,\n    s1: f32,\n    s2: f32,"), "{}", m.wgsl);
-    assert!(m.wgsl.contains("(material.s2 != 0.0)"), "a bool is read from its f32: {}", m.wgsl);
+    assert!(m.wgsl.contains("struct Material {\n    s0: f32,\n    s1: f32,\n"), "{}", m.wgsl);
+    assert!(m.wgsl.contains("(material.s1 != 0.0)"), "a bool is read from its f32: {}", m.wgsl);
+    assert!(m.wgsl.contains("vec3<f32>(0.5, 0.5, 0.5)"), "a number in the code: {}", m.wgsl);
+    assert!(m.wgsl.contains("0.25"), "{}", m.wgsl);
     assert!(m.wgsl.contains("instances[in.param_slot]"), "{}", m.wgsl);
 }
 
 #[test]
-fn a_functions_constants_are_written_into_the_code() {
+fn numbers_given_to_a_call_are_written_into_the_code() {
     let m = compiled(
         r#"
 domain = "mesh"
@@ -111,28 +119,29 @@ domain = "mesh"
 color = { op = "engine:functions/lambert", base_color = [1.0, 1.0, 1.0], normal = "world_normal" }
 "#,
     );
-    assert_eq!(m.uniforms.len(), 1, "the call's base_color only: {:?}", m.uniforms);
+    assert!(m.uniforms.is_empty(), "the call's base_color and lambert's own numbers are code: {:?}", m.uniforms);
 }
 
 /// M18 (the owner, 2026-12-04): an input a material leaves to its
-/// default is the material's constant, a slot: leaving it out or giving
-/// a value shares a shader. Defaults of calls inside a function stay
-/// that function's code.
+/// default is a slot. A number given instead is code (M9, revised the
+/// same day). Defaults of calls inside a function stay that function's
+/// code.
 #[test]
 fn a_default_a_material_leaves_out_is_a_slot() {
     let rim = |power: &str| {
         compiled(&format!("domain = \"mesh\"\n[output]\ncolor = {{ op = \"engine:functions/rim\"{power} }}\n"))
     };
     let (left_out, given) = (rim(""), rim(", power = 8.0"));
-    assert_eq!(left_out.key, given.key, "one shader");
     assert_eq!(left_out.uniforms.len(), 1, "power, a slot: {:?}", left_out.uniforms);
+    assert!(given.uniforms.is_empty(), "8.0 is code: {:?}", given.uniforms);
     assert_eq!(left_out.uniforms[0].value, enso_asset::graph::Constant::F32(3.0), "its default");
 
-    // blinn_phong's inputs left out are slots; what its body computes isn't.
+    // blinn_phong's inputs left out are slots; the one given and what its
+    // body computes aren't.
     let blinn = compiled(
         "domain = \"mesh\"\n[output]\ncolor = { op = \"engine:functions/blinn_phong\", base_color = [1.0, 1.0, 1.0] }\n",
     );
-    assert_eq!(blinn.uniforms.len(), 3, "base_color, specular, shininess: {:?}", blinn.uniforms);
+    assert_eq!(blinn.uniforms.len(), 2, "specular, shininess (base_color is given): {:?}", blinn.uniforms);
 }
 
 #[test]

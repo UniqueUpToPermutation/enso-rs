@@ -629,7 +629,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     as in the graph view): snarl's `SnarlViewer::current_transform`
     hands the viewer the zoom before nodes are drawn.
   Errors outline their node (and colour the input) in the material's own
-  graph; clicking one in the Errors tab shows it there. The Shader tab's
+  graph; clicking one in the Errors tab shows it there. The Shader tab
+  shows the WGSL with this material's names in comments
+  (`annotate_wgsl`: each `struct Material`/`struct Instance` field with
+  its parameter and value, each `material.sN`, `inst.iN` and `textureN`
+  read with its name; a slot standing for a call's input left to its
+  default reads `lit.power (default)`, from `InspectedSlot::default_of`):
+  the shared shader's own text is numbered (M8). The Shader tab's
   *Shared with* links post `open { path }` (another inspector);
   *Open file* posts `open_file { path }`.
 - Stage placement shown is **as written**: what feeds `interpolate` or a

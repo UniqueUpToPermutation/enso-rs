@@ -135,13 +135,14 @@ fn rename_call_outputs(input: &Input, scopes: &[&Names]) -> Input {
 
 /// Put `call`'s function (`inner`: its graph, expanded) in place of `call`.
 fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(&Input) -> Input, out: &mut Vec<Node>) {
-    let value = |id: String, x: Input, from_function: bool| Node {
+    let value = |id: String, x: Input, from_function: bool, left_to_default: bool| Node {
         id,
         op: "value".to_owned(),
         inputs: vec![("x".to_owned(), x)],
         body: None,
         inline: true,
         from_function,
+        left_to_default,
     };
     let mut prefix = Prefix {
         prefix: format!("{}/", call.id),
@@ -153,13 +154,13 @@ fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(
     for input in &function.inputs {
         let id = format!("{}/{}", call.id, input.name);
         match (call.input(&input.name), &input.default) {
-            (Some(given), _) => out.push(value(id, rename(given), call.from_function)),
+            (Some(given), _) => out.push(value(id, rename(given), call.from_function, false)),
             // A default stands for what the caller left out: a material's
-            // call makes it the material's constant (a slot, so materials
-            // that leave different inputs to defaults share a shader: M18);
-            // a call inside a function keeps it that function's.
+            // call makes it a slot of the material's (M18); a call inside a
+            // function keeps it that function's code.
             (None, Some(InputDefault::Value(default))) => {
-                out.push(value(id, Input::Constant(*default), call.from_function));
+                let slot = !call.from_function;
+                out.push(value(id, Input::Constant(*default), call.from_function, slot));
             }
             (None, Some(InputDefault::Stage(stage))) => {
                 // Its own node (`lit/position.default`), so an input named
@@ -172,8 +173,9 @@ fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(
                     body: None,
                     inline: true,
                     from_function: true,
+                    left_to_default: false,
                 });
-                out.push(value(id, Input::Ref(Ref::to(stage_id)), true));
+                out.push(value(id, Input::Ref(Ref::to(stage_id)), true, false));
             }
             (None, None) => {} // checking refuses it
         }
@@ -189,11 +191,19 @@ fn inline(call: &Node, function: &FunctionGraph, inner: &Graph, rename: &dyn Fn(
     let outputs: Vec<(String, Input)> = inner.output.iter().map(|(n, i)| (n.clone(), prefix.input(i, &[]))).collect();
     for name in &prefix.stage {
         let id = format!("{}{name}", prefix.prefix);
-        out.push(Node { id, op: name.clone(), inputs: Vec::new(), body: None, inline: true, from_function: true });
+        out.push(Node {
+            id,
+            op: name.clone(),
+            inputs: Vec::new(),
+            body: None,
+            inline: true,
+            from_function: true,
+            left_to_default: false,
+        });
     }
     // Its outputs, where references to the call now point.
     for (name, input) in outputs {
-        out.push(value(format!("{}.{name}", call.id), input, true));
+        out.push(value(format!("{}.{name}", call.id), input, true, false));
     }
 }
 

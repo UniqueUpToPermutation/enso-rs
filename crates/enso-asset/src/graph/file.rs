@@ -111,11 +111,13 @@ pub struct Node {
     pub body: Option<Graph>,
     /// Written inline in another node's input.
     pub inline: bool,
-    /// Inlined from a function ([`expand_material`](super::expand_material)):
-    /// its constants are the function's, the same for every material, so
-    /// the compiler writes them into the code rather than making them
-    /// slots (docs/design/materials.md M9).
+    /// Inlined from a function ([`expand_material`](super::expand_material)).
     pub from_function: bool,
+    /// Stands for an input a material's call left to the function's
+    /// default ([`expand_material`](super::expand_material)): its constant
+    /// is a slot (docs/design/materials.md M18). Every other constant is
+    /// written into the code (M9).
+    pub left_to_default: bool,
 }
 
 impl Node {
@@ -459,8 +461,15 @@ fn read_node(
         errors.push(GraphError::node(id, "no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)"));
         return None;
     };
-    let mut node =
-        Node { id: id.to_owned(), op: op.to_owned(), inputs: Vec::new(), body: None, inline, from_function: false };
+    let mut node = Node {
+        id: id.to_owned(),
+        op: op.to_owned(),
+        inputs: Vec::new(),
+        body: None,
+        inline,
+        from_function: false,
+        left_to_default: false,
+    };
     let mut body_output = None;
     for (key, value) in table {
         match key.as_str() {

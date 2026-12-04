@@ -422,6 +422,11 @@ fn compiled_inspection(compiled: &CompiledMaterial, out: &Path, path: &str) -> C
         field: s.field.clone(),
         ty: s.ty.name().to_owned(),
         parameter: s.parameter.clone(),
+        // `lit/power` → `lit.power`, as the file would write it.
+        default_of: s.default_of.as_ref().map(|k| match k.rsplit_once('/') {
+            Some((call, input)) => format!("{call}.{input}"),
+            None => k.clone(),
+        }),
         value: s.value.to_string(),
     };
     CompiledInspection {
