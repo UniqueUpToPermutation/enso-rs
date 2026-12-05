@@ -1,0 +1,114 @@
+//! Draw one of the webview's views natively, in a window, and save what it
+//! shows as a PNG: for looking at a change to the graph canvas without VS
+//! Code.
+//!
+//! ```sh
+//! enso-content-builder --inspect materials/cube.material.toml <content> <out> > inspection.json
+//! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png
+//! cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids to open…]
+//! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png 847,353   # click first
+//! ```
+//!
+//! `material` takes what `enso-content-builder --inspect` prints; `graph`
+//! an `EngineGraph` as JSON (what the extension's snapshot carries).
+
+use std::path::PathBuf;
+
+use enso_webview::{Inspector, MaterialInspector};
+
+enum View {
+    Material(Box<MaterialInspector>),
+    Graph(Box<Inspector>),
+}
+
+struct Shot {
+    view: View,
+    out: PathBuf,
+    frames: u32,
+    asked: bool,
+    /// Points to click (logical pixels), one every few frames before the shot.
+    clicks: Vec<egui::Pos2>,
+}
+
+impl eframe::App for Shot {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Click k: moved there at frame 10 + 10k, pressed the next, let go the one after.
+        let Some(k) = self.frames.checked_sub(10) else { return };
+        let (click, step) = ((k / 10) as usize, k % 10);
+        let Some(&pos) = self.clicks.get(click) else { return };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        match step {
+            0 => input.events.push(egui::Event::PointerMoved(pos)),
+            1 => input.events.push(button(true)),
+            2 => input.events.push(button(false)),
+            _ => {}
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| match &mut self.view {
+            View::Material(app) => app.ui(ui),
+            View::Graph(app) => app.ui(ui),
+        });
+        self.frames += 1;
+        let ctx = ui.ctx().clone();
+        // Let the layout settle (sizes as drawn, the fit), then take a
+        // screenshot of the next frame; the callback saves it and closes.
+        if self.frames == 30 + 10 * self.clicks.len() as u32 && !self.asked {
+            self.asked = true;
+            let out = self.out.clone();
+            let close = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                let [w, h] = image.size;
+                let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+                let png = image::RgbaImage::from_raw(w as u32, h as u32, bytes).expect("sized");
+                png.save(&out).expect("saves");
+                println!("saved {}", out.display());
+                close.send_viewport_cmd(egui::ViewportCommand::Close);
+                close.request_repaint();
+            })));
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [kind, input, out, rest @ ..] = args.as_slice() else {
+        eprintln!("usage: screenshot (material|graph) <json> <out.png> [workstream ids]");
+        std::process::exit(2);
+    };
+    let json = std::fs::read_to_string(input).expect("reads the input");
+    let view = match kind.as_str() {
+        "material" => {
+            let mut app = MaterialInspector::new();
+            app.receive(&format!(r#"{{"type":"inspection","inspection":{json}}}"#));
+            View::Material(Box::new(app))
+        }
+        _ => {
+            let mut app = Inspector::new();
+            app.receive(&format!(r#"{{"type":"snapshot","engine":{json}}}"#));
+            for id in rest.iter().filter(|a| !a.contains(',')) {
+                app.receive(&format!(r#"{{"type":"show_workstream","id":{id}}}"#));
+            }
+            View::Graph(Box::new(app))
+        }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 800.0]),
+        ..Default::default()
+    };
+    // `x,y` arguments: points to click first.
+    let clicks = rest
+        .iter()
+        .filter_map(|a| a.split_once(','))
+        .map(|(x, y)| egui::pos2(x.parse().expect("x"), y.parse().expect("y")))
+        .collect();
+    let shot = Shot { view, out: out.into(), frames: 0, asked: false, clicks };
+    eframe::run_native("screenshot", options, Box::new(|_| Ok(Box::new(shot)))).expect("runs");
+}

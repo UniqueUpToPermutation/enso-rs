@@ -8,13 +8,16 @@
 //!   [`AudioEngine`](enso_audio::AudioEngine): it creates and destroys
 //!   nodes and submits an `AudioWorld` describing the wiring and knob
 //!   values.
+//! * [`canvas`]: the one graph renderer, [`GraphCanvas`](canvas::GraphCanvas):
+//!   pan and zoom, node boxes and their pin rows, wires, dragging, menus.
+//!   The two views below are configurations of it.
 //! * [`GraphView`]: the block engine's compute graph, read-only, from an
 //!   [`EngineGraph`](enso_protocol::EngineGraph) snapshot. Needs no engine,
 //!   so it also runs in WebAssembly (the VS Code extension's webview).
 //! * [`MaterialGraphView`]: a material's (or a function's) graph, from an
-//!   `enso_protocol::material` inspection, drawn with egui-snarl like the
-//!   [`GraphView`]'s blocks ([`canvas`] is what they share). Read-only for
-//!   now; snarl so it can become the material editor. WebAssembly-friendly.
+//!   `enso_protocol::material` inspection, on the same canvas: nodes move
+//!   (saved to the file), comments, functions expanding in place.
+//!   WebAssembly-friendly.
 //! * [`PropertyInspector`]: edits layered settings (inherited or set
 //!   here) described by `enso_protocol::content::PropertySchema`s; the
 //!   content browser's parameter editor. Also WebAssembly-friendly.

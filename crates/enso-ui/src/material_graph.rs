@@ -1,10 +1,12 @@
 //! [`MaterialGraphView`]: a material's (or a material function's) graph,
-//! drawn with egui-snarl from an [`InspectedGraph`]
-//! (`enso_protocol::material`). Read-only for now: it's snarl so that it can
-//! become the material editor (moving nodes already works; wiring will).
+//! from an [`InspectedGraph`] (`enso_protocol::material`), drawn on enso's
+//! graph canvas ([`crate::canvas`]) in its material configuration (its
+//! [`CanvasViewer`]). Nodes can be moved (their places are saved to the
+//! file), selected (click; shift-click adds) and commented; wiring is later
+//! work.
 //!
 //! Its nodes are the workstream viewer's ([`GraphView`](crate::GraphView)):
-//! the same box, header and pin labels, from [`crate::canvas`]. On top, the
+//! the same canvas, box, header and pin labels. On top, the
 //! node's icon and op (`mul`, `glow`); under it, its name and the stage it
 //! runs in (`base · per pixel`). What it adds is about values:
 //!
@@ -31,11 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use egui::{Align2, Color32, FontId, Frame, Pos2, Rect, Sense, Stroke, Ui, Vec2, emath::TSTransform, pos2, vec2};
-use egui_snarl::{
-    InPin, InPinId, NodeId, OutPin, OutPinId, Snarl,
-    ui::{BackgroundPattern, NodeLayout, PinInfo, PinPlacement, PinShape, SnarlStyle, SnarlViewer, SnarlWidget},
-};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use enso_protocol::material::{
     InspectedComment, InspectedFunction, InspectedGraph, InspectedNode, InspectedPort, InspectedValue, InspectionError,
     PortSource,
@@ -43,8 +41,9 @@ use enso_protocol::material::{
 
 use crate::{
     canvas::{
-        CanvasText, HEADER_HEIGHT, NODE_INSET, NodeHeader, PIN_LABEL_SIZE, PIN_RADIUS, ROW_HEIGHT, SUBTITLE_SIZE,
-        SUBTITLE_TOP, TITLE_SIZE, TITLE_TOP, node_frame, node_stroke, square,
+        CanvasNode, CanvasText, CanvasViewer, CanvasWire, GraphCanvas, HEADER_HEIGHT, NODE_INSET, NodeFrame, NodeHeader,
+        NodeState, PIN_LABEL_SIZE, PinLook, PinShape, SelectMode, ROW_HEIGHT, SUBTITLE_SIZE, SUBTITLE_TOP, TITLE_SIZE,
+        TITLE_TOP, node_stroke, square,
     },
     icons,
 };
@@ -954,7 +953,7 @@ const GROUP_PAD: f32 = 14.0;
 /// An expanded function's frame's title strip.
 const GROUP_HEADER: f32 = 30.0;
 
-/// Rough width of text at a font size (snarl measures nodes only when it
+/// Rough width of text at a font size (the canvas measures nodes only when it
 /// draws them; laying out needs sizes before).
 fn text_width(text: &str, size: f32) -> f32 {
     text.chars().count() as f32 * size * 0.55
@@ -1079,7 +1078,7 @@ fn pin_offset(node: &ViewNode, size: Vec2, row: usize, count: usize) -> f32 {
     }
 }
 
-/// Rough size of a node before snarl measures it.
+/// Rough size of a node before the canvas measures it.
 fn estimated_size(node: &ViewNode) -> Vec2 {
     if is_comment(node) {
         let width = text_width(&node.title, PIN_LABEL_SIZE).min(COMMENT_WIDTH);
@@ -1372,14 +1371,13 @@ pub fn type_color(ty: &str) -> Color32 {
 }
 
 /// A graph type's pin (no outline, as the workstream viewer's).
-fn type_pin(ty: &str) -> PinInfo {
+fn type_pin(ty: &str) -> PinLook {
     let shape = match ty {
         "texture" | "light" | "lights" => PinShape::Square,
         "bool" => PinShape::Triangle,
         _ => PinShape::Circle,
     };
-    let color = type_color(ty);
-    PinInfo::default().with_shape(shape).with_fill(color).with_wire_color(color).with_stroke(Stroke::NONE)
+    PinLook::filled(shape, type_color(ty))
 }
 
 /// Size of a type icon.
@@ -1466,7 +1464,12 @@ struct Source {
 
 /// The material graph: see the [module docs](self).
 pub struct MaterialGraphView {
-    snarl: Snarl<ViewNode>,
+    canvas: GraphCanvas,
+    /// The nodes built last, where each is (top left, graph space), and
+    /// the wires between them.
+    nodes: Vec<ViewNode>,
+    places: Vec<Pos2>,
+    wires: Vec<Wire>,
     source: Option<Source>,
     /// Which graph is shown (the app's name for it): the same graph again
     /// keeps where its nodes were moved and what's expanded; another starts
@@ -1474,6 +1477,8 @@ pub struct MaterialGraphView {
     shown: Option<String>,
     /// Expanded function calls, by node key.
     expanded: HashSet<String>,
+    /// Selected nodes, by key.
+    selected: HashSet<String>,
     /// Where the last layout put each node (by key): a node elsewhere was
     /// moved by the user, and stays where they put it.
     auto: HashMap<String, Pos2>,
@@ -1486,60 +1491,51 @@ pub struct MaterialGraphView {
     as_drawn: bool,
     /// The graph is new to the view: once laid out as drawn, show it all.
     fresh: bool,
+    /// Show every node on the next frame they've all been drawn in.
+    fit_pending: bool,
     /// Where each node the file's `[layout]` can name was when last built
     /// or reported moved (by key): one elsewhere, with the pointer let go,
     /// is a move to report ([`GraphEvent::Moved`]).
     settled: HashMap<String, Pos2>,
-    /// Each comment on a box and that box, which it's kept above.
-    attached: Vec<(NodeId, NodeId)>,
+    /// Each comment on a box and that box (node indices), which it's kept
+    /// above.
+    attached: Vec<(usize, usize)>,
     /// The comment being written or edited, in a window.
     editing: Option<CommentEditor>,
     groups: Vec<Group>,
-    /// Per group, the snarl nodes inside it (nested ones too).
-    group_nodes: Vec<Vec<NodeId>>,
-    /// Each node's rect as last drawn (graph space): the frames go around.
-    rects: HashMap<NodeId, Rect>,
-    /// Part of the widget's id: a new one is a new view (pan and zoom
-    /// reset), for another graph or *Fit*.
-    generation: u64,
-    style: SnarlStyle,
+    /// Per group, the nodes inside it (nested ones too).
+    group_nodes: Vec<Vec<usize>>,
+    /// Each node's box as last drawn (graph space), by index: the frames go
+    /// around them.
+    rects: HashMap<usize, Rect>,
+    /// Graph space → screen, as last drawn.
+    to_global: egui::emath::TSTransform,
     events: Vec<GraphEvent>,
 }
 
 impl Default for MaterialGraphView {
     fn default() -> Self {
-        let style = SnarlStyle {
-            collapsible: Some(false),
-            header_drag_space: Some(Vec2::ZERO),
-            node_layout: Some(NodeLayout { min_pin_row_height: ROW_HEIGHT, ..NodeLayout::coil() }),
-            pin_placement: Some(PinPlacement::Edge),
-            pin_size: Some(2.0 * PIN_RADIUS),
-            pin_stroke: Some(Stroke::NONE),
-            // Drag the background to select (our change to snarl); the
-            // right or middle button, or scrolling, pans.
-            drag_select: Some(true),
-            wire_width: Some(1.8),
-            min_scale: Some(0.1),
-            max_scale: Some(3.0),
-            ..SnarlStyle::new()
-        };
         Self {
-            snarl: Snarl::new(),
+            canvas: GraphCanvas::new("enso-material-graph").with_zoom(0.1, 3.0).with_drag_select(),
+            nodes: Vec::new(),
+            places: Vec::new(),
+            wires: Vec::new(),
             source: None,
             shown: None,
             expanded: HashSet::new(),
+            selected: HashSet::new(),
             auto: HashMap::new(),
             measured: HashMap::new(),
             as_drawn: false,
             fresh: false,
+            fit_pending: false,
             settled: HashMap::new(),
             attached: Vec::new(),
             editing: None,
             groups: Vec::new(),
             group_nodes: Vec::new(),
             rects: HashMap::new(),
-            generation: 0,
-            style,
+            to_global: egui::emath::TSTransform::IDENTITY,
             events: Vec::new(),
         }
     }
@@ -1555,12 +1551,15 @@ impl MaterialGraphView {
     /// expanded stays expanded).
     pub fn set_graph(&mut self, identity: &str, graph: &InspectedGraph, cx: &GraphContext<'_>) {
         if self.shown.as_deref() != Some(identity) {
-            self.generation += 1;
             self.expanded.clear();
+            self.selected.clear();
             self.auto.clear();
             self.measured.clear();
             self.fresh = true;
-            self.snarl = Snarl::new();
+            self.nodes.clear();
+            self.places.clear();
+            self.canvas.forget();
+            self.fit();
         }
         self.shown = Some(identity.to_owned());
         self.source = Some(Source {
@@ -1575,9 +1574,10 @@ impl MaterialGraphView {
         self.rebuild();
     }
 
-    /// Build the snarl again from the source, keeping moved nodes.
-    fn rebuild(&mut self) {
-        let Some(source) = &self.source else { return };
+    /// The nodes built again from the source (and laid out), but what the
+    /// user moved stays where they put it.
+    fn built(&self) -> Option<Built> {
+        let source = self.source.as_ref()?;
         let cx = GraphContext {
             parameters: &source.parameters,
             errors: &source.errors,
@@ -1586,25 +1586,23 @@ impl MaterialGraphView {
             numbered: source.numbered,
             editable: source.editable,
         };
-        let built = build(&source.graph, &cx, &self.expanded);
+        Some(build(&source.graph, &cx, &self.expanded))
+    }
+
+    /// Build the nodes again from the source, keeping moved nodes.
+    fn rebuild(&mut self) {
+        let Some(built) = self.built() else { return };
         let auto = layout_sized(&built, &self.sizes_of(&built));
-        let moved: HashMap<String, Pos2> = self
-            .snarl
-            .nodes_info()
-            .filter(|n| self.auto.get(&n.value.key).is_none_or(|at| at.distance(n.pos) > 0.5))
-            .map(|n| (n.value.key.clone(), n.pos))
-            .collect();
-        self.auto = built.nodes.iter().zip(&auto).map(|(n, at)| (n.key.clone(), *at)).collect();
-        let mut snarl = Snarl::new();
-        let ids: Vec<NodeId> = built
+        let moved: HashMap<&str, Pos2> = self
             .nodes
             .iter()
-            .zip(auto)
-            .map(|(node, at)| snarl.insert_node(moved.get(&node.key).copied().unwrap_or(at), node.clone()))
+            .zip(&self.places)
+            .filter(|(n, at)| self.auto.get(&n.key).is_none_or(|was| was.distance(**at) > 0.5))
+            .map(|(n, at)| (n.key.as_str(), *at))
             .collect();
-        for &((from, output), (to, input)) in &built.wires {
-            snarl.connect(OutPinId { node: ids[from], output }, InPinId { node: ids[to], input });
-        }
+        let places: Vec<Pos2> =
+            built.nodes.iter().zip(&auto).map(|(node, at)| moved.get(node.key.as_str()).copied().unwrap_or(*at)).collect();
+        self.auto = built.nodes.iter().zip(&auto).map(|(n, at)| (n.key.clone(), *at)).collect();
         self.attached = built
             .nodes
             .iter()
@@ -1612,19 +1610,21 @@ impl MaterialGraphView {
             .filter_map(|(k, node)| {
                 let Kind::Comment { on: Some(name), .. } = &node.kind else { return None };
                 let target = built.nodes.iter().position(|n| names(n, name))?;
-                Some((ids[k], ids[target]))
+                Some((k, target))
             })
             .collect();
         self.group_nodes = (0..built.groups.len())
             .map(|g| {
                 (0..built.nodes.len())
                     .filter(|&k| built.member_in(built.groups[g].parent, k) == Some(Member::Group(g)))
-                    .map(|k| ids[k])
                     .collect()
             })
             .collect();
+        self.selected.retain(|key| built.nodes.iter().any(|n| &n.key == key));
         self.groups = built.groups;
-        self.snarl = snarl;
+        self.wires = built.wires;
+        self.nodes = built.nodes;
+        self.places = places;
         self.rects.clear();
         self.as_drawn = false;
         self.settled = self.saved_places().map(|(key, _, at)| (key.to_owned(), at)).collect();
@@ -1646,8 +1646,8 @@ impl MaterialGraphView {
         }
         self.as_drawn = true;
         let mut changed = false;
-        for (id, rect) in &self.rects {
-            let Some(node) = self.snarl.get_node(*id) else { continue };
+        for (&k, rect) in &self.rects {
+            let Some(node) = self.nodes.get(k) else { continue };
             let size = if is_comment(node) { rect.size() } else { rect.size() + vec2(0.0, name_room(node)) };
             let was = self.measured.insert(node.key.clone(), size);
             changed |= was.is_none_or(|was| (was - size).length() > 0.5);
@@ -1655,24 +1655,13 @@ impl MaterialGraphView {
         if !changed {
             return;
         }
-        let Some(source) = &self.source else { return };
-        let cx = GraphContext {
-            parameters: &source.parameters,
-            errors: &source.errors,
-            marked: source.marked.as_deref(),
-            functions: &source.functions,
-            numbered: source.numbered,
-            editable: source.editable,
-        };
-        let built = build(&source.graph, &cx, &self.expanded);
+        let Some(built) = self.built() else { return };
         let places = layout_sized(&built, &self.sizes_of(&built));
-        let ids: Vec<(NodeId, String)> = self.snarl.node_ids().map(|(id, n)| (id, n.key.clone())).collect();
         for (node, at) in built.nodes.iter().zip(places) {
-            let Some((id, _)) = ids.iter().find(|(_, key)| *key == node.key) else { continue };
-            let Some(info) = self.snarl.get_node_info_mut(*id) else { continue };
-            let untouched = self.auto.get(&node.key).is_some_and(|was| was.distance(info.pos) <= 0.5);
+            let Some(k) = self.nodes.iter().position(|n| n.key == node.key) else { continue };
+            let untouched = self.auto.get(&node.key).is_some_and(|was| was.distance(self.places[k]) <= 0.5);
             if untouched {
-                info.pos = at;
+                self.places[k] = at;
                 if self.settled.contains_key(&node.key) {
                     self.settled.insert(node.key.clone(), at);
                 }
@@ -1690,7 +1679,7 @@ impl MaterialGraphView {
     /// Each node the file's `[layout]` can name: its key, that name, and
     /// where it is.
     fn saved_places(&self) -> impl Iterator<Item = (&str, &str, Pos2)> {
-        self.snarl.nodes_info().filter_map(|n| Some((n.value.key.as_str(), n.value.save.as_deref()?, n.pos)))
+        self.nodes.iter().zip(&self.places).filter_map(|(n, at)| Some((n.key.as_str(), n.save.as_deref()?, *at)))
     }
 
     /// Report moved nodes once the pointer is let go.
@@ -1712,12 +1701,12 @@ impl MaterialGraphView {
 
     /// Forget the graph.
     pub fn clear(&mut self) {
-        *self = Self { generation: self.generation + 1, ..Self::default() };
+        *self = Self::default();
     }
 
-    /// Show the whole graph again (pan and zoom reset).
+    /// Show the whole graph again (once it's drawn).
     pub fn fit(&mut self) {
-        self.generation += 1;
+        self.fit_pending = true;
     }
 
     /// Forget every place (the file's `[layout]` and moves alike) and lay
@@ -1727,7 +1716,8 @@ impl MaterialGraphView {
         if let Some(source) = &mut self.source {
             source.graph.layout.clear();
         }
-        self.snarl = Snarl::new();
+        self.nodes.clear();
+        self.places.clear();
         self.auto.clear();
         self.rebuild();
         self.fit();
@@ -1747,7 +1737,7 @@ impl MaterialGraphView {
         let mut rects: Vec<Option<Rect>> = vec![None; self.groups.len()];
         // Inner groups come after the group they're in.
         for g in (0..self.groups.len()).rev() {
-            let nodes = self.group_nodes[g].iter().filter_map(|id| self.rects.get(id).copied());
+            let nodes = self.group_nodes[g].iter().filter_map(|k| self.rects.get(k).copied());
             let inner = (0..self.groups.len())
                 .filter(|&h| self.groups[h].parent == self.groups[g].scope)
                 .filter_map(|h| rects[h]);
@@ -1760,90 +1750,92 @@ impl MaterialGraphView {
         rects
     }
 
+    /// Everything drawn last (nodes, their names and comments, frames).
+    fn bounds(&self) -> Option<Rect> {
+        let nodes = self.rects.iter().map(|(&k, r)| {
+            let name = self.nodes.get(k).map_or(0.0, name_room);
+            Rect::from_min_max(r.min - vec2(0.0, name), r.max)
+        });
+        nodes.chain(self.group_rects().into_iter().flatten()).reduce(|a, b| a.union(b))
+    }
+
     /// Draw it; `textures` gives parameter nodes their pictures.
     pub fn show(&mut self, ui: &mut Ui, textures: &mut dyn Textures) {
         icons::install(ui.ctx());
-        let canvas = ui.available_rect_before_wrap();
+        if self.fit_pending
+            && self.rects.len() == self.nodes.len()
+            && let Some(bounds) = self.bounds()
+        {
+            self.canvas.set_view_rect(bounds.expand(40.0));
+            self.fit_pending = false;
+        }
         self.keep_comments_on_their_boxes();
         let group_rects = self.group_rects();
         let editable = self.source.as_ref().is_some_and(|s| s.editable);
+        let mut nodes: Vec<CanvasNode> = self
+            .nodes
+            .iter()
+            .zip(&self.places)
+            .map(|(node, at)| CanvasNode {
+                movable: !self.attached.iter().any(|(comment, _)| self.nodes[*comment].key == node.key),
+                selected: self.selected.contains(&node.key),
+                ..CanvasNode::new(
+                    egui::Id::unique(("enso-material-node", &node.key)),
+                    *at,
+                    node.inputs.len(),
+                    node.outputs.len(),
+                )
+            })
+            .collect();
+        let wires: Vec<CanvasWire> = self.wires.iter().map(|&(from, to)| CanvasWire::pins(from, to)).collect();
         let mut viewer = Viewer {
+            nodes: &self.nodes,
+            places: &self.places,
             editable,
             requests: Vec::new(),
-            outer: ui.layer_id(),
-            to_global: TSTransform::IDENTITY,
-            visuals: ui.visuals().clone(),
             textures,
             events: &mut self.events,
             toggles: Vec::new(),
-            rects: &mut self.rects,
+            groups: &self.groups,
             group_rects: &group_rects,
         };
-        SnarlWidget::new().id_salt(("enso-material-graph", self.generation)).style(self.style).show(
-            &mut self.snarl,
-            &mut viewer,
-            ui,
-        );
-        let to_global = viewer.to_global;
-        let mut toggles = std::mem::take(&mut viewer.toggles);
+        let response = self.canvas.show(ui, &mut nodes, &wires, &mut viewer);
+        let toggles = std::mem::take(&mut viewer.toggles);
         let requests = std::mem::take(&mut viewer.requests);
+        for (place, node) in self.places.iter_mut().zip(&nodes) {
+            *place = node.pos;
+        }
+        self.rects = response.rects.iter().copied().enumerate().filter(|(_, r)| r.is_positive()).collect();
+        self.to_global = response.to_global;
+        match response.clicked {
+            Some((k, add)) => {
+                let key = self.nodes[k].key.clone();
+                if !add {
+                    self.selected.clear();
+                    self.selected.insert(key);
+                } else if !self.selected.remove(&key) {
+                    self.selected.insert(key);
+                }
+            }
+            None if response.background_clicked => self.selected.clear(),
+            None => {}
+        }
+        if let Some((touched, mode)) = response.selected {
+            let keys = touched.into_iter().filter_map(|k| self.nodes.get(k)).map(|n| n.key.clone());
+            match mode {
+                SelectMode::Replace => self.selected = keys.collect(),
+                SelectMode::Add => self.selected.extend(keys),
+                SelectMode::Remove => keys.for_each(|key| {
+                    self.selected.remove(&key);
+                }),
+            }
+        }
         for request in requests {
             self.comment_request(request);
         }
         self.comment_window(ui);
         self.lay_out_as_drawn(ui.ctx());
         self.report_moves(ui);
-
-        // The frames' titles, over the graph (in screen space: egui can
-        // only click what's on a layer, and the frames are drawn under the
-        // nodes). Hidden when tiny.
-        let scale = to_global.scaling;
-        if scale >= 0.35 {
-            for (g, rect) in self.group_rects().into_iter().enumerate() {
-                let Some(rect) = rect else { continue };
-                let at = to_global * (rect.left_top() + vec2(GROUP_PAD * 0.6, 6.0));
-                if !canvas.contains(at) {
-                    continue;
-                }
-                let group = &self.groups[g];
-                let size = TITLE_SIZE * scale;
-                egui::Area::new(egui::Id::unique(("enso-material-group", self.generation, &group.key)))
-                    .fixed_pos(at)
-                    .order(egui::Order::Middle)
-                    .constrain(false)
-                    .show(ui.ctx(), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0 * scale;
-                        ui.horizontal(|ui| {
-                            let title = egui::RichText::new(format!(
-                                "{} {} {}",
-                                icons::CHEVRON_DOWN,
-                                icons::SYMBOL_NAMESPACE,
-                                group.title
-                            ))
-                            .size(size)
-                            .color(ui.visuals().text_color());
-                            let collapse = ui
-                                .add(egui::Label::new(title).sense(Sense::click()))
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Collapse: show the call as one node");
-                            if collapse.clicked() {
-                                toggles.push(group.key.clone());
-                            }
-                            ui.label(egui::RichText::new(&group.subtitle).size(SUBTITLE_SIZE * scale).weak());
-                            if let Some(id) = &group.open {
-                                let open = egui::RichText::new(icons::LINK_EXTERNAL.to_string()).size(size).weak();
-                                let open = ui
-                                    .add(egui::Label::new(open).sense(Sense::click()))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Open the function's graph on its own");
-                                if open.clicked() {
-                                    self.events.push(GraphEvent::Open { node: id.clone() });
-                                }
-                            }
-                        });
-                    });
-            }
-        }
         for key in toggles {
             self.toggle(&key);
         }
@@ -1853,16 +1845,16 @@ impl MaterialGraphView {
     /// both were last drawn: it moves with the box.
     fn keep_comments_on_their_boxes(&mut self) {
         // A box's comments stack up from it, the first lowest.
-        let mut stacked: HashMap<NodeId, f32> = HashMap::new();
+        let mut stacked: HashMap<usize, f32> = HashMap::new();
         for &(comment, target) in &self.attached {
             let (Some(c), Some(t)) = (self.rects.get(&comment), self.rects.get(&target)) else { continue };
-            let named = self.snarl.get_node(target).is_some_and(|n| !n.name.is_empty());
+            // The box where it is now (moved since it was drawn).
+            let t = Rect::from_min_size(self.places[target], t.size());
+            let named = !self.nodes[target].name.is_empty();
             let under = stacked.entry(target).or_default();
-            let at = above(*t, c.size(), named) - vec2(0.0, *under);
+            let at = above(t, c.size(), named) - vec2(0.0, *under);
             *under += c.height() + COMMENT_GAP;
-            if let Some(info) = self.snarl.get_node_info_mut(comment) {
-                info.pos = at;
-            }
+            self.places[comment] = at;
         }
     }
 
@@ -1898,7 +1890,7 @@ impl MaterialGraphView {
     /// Where comment `id` is now (top left).
     fn comment_place(&self, id: &str) -> Option<Pos2> {
         let key = format!("comment:{id}");
-        self.snarl.nodes_info().find(|n| n.value.key == key).map(|n| n.pos)
+        self.nodes.iter().position(|n| n.key == key).map(|k| self.places[k])
     }
 
     /// Change (or add) a comment here at once, and report it to be saved.
@@ -1988,7 +1980,7 @@ impl MaterialGraphView {
 
     #[cfg(test)]
     fn node(&self, key: &str) -> Option<(&ViewNode, Pos2)> {
-        self.snarl.nodes_info().find(|n| n.value.key == key).map(|n| (&n.value, n.pos))
+        self.nodes.iter().position(|n| n.key == key).map(|k| (&self.nodes[k], self.places[k]))
     }
 }
 
@@ -2017,79 +2009,6 @@ enum CommentRequest {
     Delete {
         id: String,
     },
-}
-
-/// Draws the nodes, each frame.
-struct Viewer<'a> {
-    /// Comments can be added and changed ([`GraphContext::editable`]).
-    editable: bool,
-    /// What the context menus asked for, done once the frame's drawn.
-    requests: Vec<CommentRequest>,
-    /// The layer the widget is shown in (sharp text goes just above it).
-    outer: egui::LayerId,
-    /// Scene → screen, from snarl, this frame.
-    to_global: TSTransform,
-    visuals: egui::Visuals,
-    textures: &'a mut dyn Textures,
-    events: &'a mut Vec<GraphEvent>,
-    /// Calls to expand or collapse (node keys), once the frame's drawn.
-    toggles: Vec<String>,
-    rects: &'a mut HashMap<NodeId, Rect>,
-    group_rects: &'a [Option<Rect>],
-}
-
-impl Viewer<'_> {
-    fn words(&self, ui: &Ui) -> CanvasText {
-        CanvasText::with_transform(ui, self.outer, self.to_global)
-    }
-
-    /// A Codicon as a button, drawn sharp: whether it was clicked.
-    fn icon_button(&self, ui: &mut Ui, glyph: char, tip: &str) -> bool {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(TITLE_SIZE + 2.0), Sense::click());
-        let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
-        self.words(ui).text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(TITLE_SIZE), color);
-        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
-    }
-
-    /// A pin's row: its name next to the pin (as in the workstream viewer),
-    /// then (inward) its note and its type's icon. A source's one output has
-    /// no name: its type is written.
-    fn pin_row(&self, ui: &mut Ui, pin: &PinView, input: bool, wired: bool) {
-        let words = self.words(ui);
-        let text = ui.visuals().text_color();
-        let weak = ui.visuals().weak_text_color();
-        let error = ui.visuals().error_fg_color;
-        let name_color = if pin.error.is_some() { error } else { text };
-        // Inputs lay out from the pin rightwards, outputs from the pin
-        // leftwards: either way, first is next to the pin.
-        let row = ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let font = FontId::proportional(PIN_LABEL_SIZE);
-            if pin.name.is_empty() {
-                // A source's output: its type (unknown: the `?` icon says so).
-                if !pin.ty.is_empty() {
-                    words.label(ui, &pin.ty, font, weak);
-                }
-            } else {
-                words.label(ui, &pin.name, font, name_color);
-            }
-            // A swizzle shows on the wire's input; a default, without one.
-            if input && !pin.note.is_empty() && (wired || pin.note.starts_with("default") || pin.note == "missing") {
-                let color = if pin.note == "missing" { error } else { weak };
-                words.label(ui, &pin.note, FontId::proportional(SUBTITLE_SIZE), color);
-            }
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-            draw_type_icon(ui, &words, rect, &pin.ty);
-            response.on_hover_text(format!("{}: {}", if pin.ty.is_empty() { "?" } else { &pin.ty }, type_doc(&pin.ty)));
-        });
-        let mut tip = pin.tip.clone();
-        if let Some(err) = &pin.error {
-            tip = format!("{tip}\n{err}");
-        }
-        if !tip.is_empty() {
-            row.response.on_hover_text(tip);
-        }
-    }
 }
 
 /// A node drawn as one line, on its output's row: a constant (its colour
@@ -2128,7 +2047,71 @@ fn with_errors(tip: &str, errors: &[String]) -> String {
         .join("\n")
 }
 
+/// The material graph's configuration of the canvas: what's in its nodes,
+/// each frame.
+struct Viewer<'a> {
+    nodes: &'a [ViewNode],
+    places: &'a [Pos2],
+    /// Comments can be added and changed ([`GraphContext::editable`]).
+    editable: bool,
+    /// What the context menus asked for, done once the frame's drawn.
+    requests: Vec<CommentRequest>,
+    textures: &'a mut dyn Textures,
+    events: &'a mut Vec<GraphEvent>,
+    /// Calls to expand or collapse (node keys), once the frame's drawn.
+    toggles: Vec<String>,
+    groups: &'a [Group],
+    group_rects: &'a [Option<Rect>],
+}
+
 impl Viewer<'_> {
+    /// A Codicon as a button, drawn sharp: whether it was clicked.
+    fn icon_button(&self, ui: &mut Ui, words: &CanvasText, glyph: char, tip: &str) -> bool {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(TITLE_SIZE + 2.0), Sense::click());
+        let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+        words.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(TITLE_SIZE), color);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    }
+
+    /// A pin's row: its name next to the pin (as in the workstream viewer),
+    /// then (inward) its note and its type's icon. A source's one output has
+    /// no name: its type is written.
+    fn pin_row(&self, ui: &mut Ui, words: &CanvasText, pin: &PinView, input: bool, wired: bool) {
+        let text = ui.visuals().text_color();
+        let weak = ui.visuals().weak_text_color();
+        let error = ui.visuals().error_fg_color;
+        let name_color = if pin.error.is_some() { error } else { text };
+        // Inputs lay out from the pin rightwards, outputs from the pin
+        // leftwards: either way, first is next to the pin.
+        let row = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let font = FontId::proportional(PIN_LABEL_SIZE);
+            if pin.name.is_empty() {
+                // A source's output: its type (unknown: the `?` icon says so).
+                if !pin.ty.is_empty() {
+                    words.label(ui, &pin.ty, font, weak);
+                }
+            } else {
+                words.label(ui, &pin.name, font, name_color);
+            }
+            // A swizzle shows on the wire's input; a default, without one.
+            if input && !pin.note.is_empty() && (wired || pin.note.starts_with("default") || pin.note == "missing") {
+                let color = if pin.note == "missing" { error } else { weak };
+                words.label(ui, &pin.note, FontId::proportional(SUBTITLE_SIZE), color);
+            }
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+            draw_type_icon(ui, words, rect, &pin.ty);
+            response.on_hover_text(format!("{}: {}", pin_ty(pin), type_doc(&pin.ty)));
+        });
+        let mut tip = pin.tip.clone();
+        if let Some(err) = &pin.error {
+            tip = format!("{tip}\n{err}");
+        }
+        if !tip.is_empty() {
+            row.response.on_hover_text(tip);
+        }
+    }
+
     /// A compact node's pin: room for its hover text, nothing drawn.
     fn bare_pin(&self, ui: &mut Ui, pin: &PinView) {
         let (_, response) = ui.allocate_exact_size(vec2(4.0, ROW_HEIGHT - 4.0), Sense::hover());
@@ -2137,8 +2120,7 @@ impl Viewer<'_> {
 
     /// A one-line node's content: its colour or value or name, then its
     /// type's icon (next to the pin: outputs lay out from the pin leftwards).
-    fn one_line_row(&self, ui: &mut Ui, view: &ViewNode, pin: &PinView) {
-        let words = self.words(ui);
+    fn one_line_row(&self, ui: &mut Ui, words: &CanvasText, view: &ViewNode, pin: &PinView) {
         let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         // What it is first (a stage input's own icon, `watch` for `time`),
         // then its colour, value or name, then its type's icon.
@@ -2148,7 +2130,7 @@ impl Viewer<'_> {
             ui.spacing_mut().item_spacing.x = 5.0;
             // Laid out from the pin leftwards: type icon, content, what it is.
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-            draw_type_icon(ui, &words, rect, &pin.ty);
+            draw_type_icon(ui, words, rect, &pin.ty);
             match &view.kind {
                 Kind::Constant { value } => match swatch(value) {
                     Some(color) => {
@@ -2176,119 +2158,52 @@ fn pin_ty(pin: &PinView) -> &str {
     if pin.ty.is_empty() { "?" } else { &pin.ty }
 }
 
-impl SnarlViewer<ViewNode> for Viewer<'_> {
-    fn title(&mut self, node: &ViewNode) -> String {
-        node.title.clone()
-    }
-
-    fn current_transform(&mut self, to_global: &mut TSTransform, _snarl: &mut Snarl<ViewNode>) {
-        self.to_global = *to_global;
-    }
-
-    /// The expanded functions' frames, under the nodes (outer first).
-    fn draw_background(
-        &mut self,
-        background: Option<&BackgroundPattern>,
-        viewport: &Rect,
-        snarl_style: &SnarlStyle,
-        style: &egui::Style,
-        painter: &egui::Painter,
-        _snarl: &Snarl<ViewNode>,
-    ) {
-        if let Some(background) = background {
-            background.draw(viewport, snarl_style, style, painter);
-        }
-        let visuals = &style.visuals;
-        for rect in self.group_rects.iter().flatten() {
-            painter.rect(
-                *rect,
-                6.0,
-                visuals.faint_bg_color,
-                visuals.widgets.noninteractive.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), GROUP_HEADER - 4.0));
-            painter.rect_filled(strip, 6.0, visuals.widgets.noninteractive.weak_bg_fill);
-        }
-    }
-
-    fn node_frame(
-        &mut self,
-        _default: Frame,
-        node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        snarl: &Snarl<ViewNode>,
-    ) -> Frame {
-        let node = &snarl[node];
+impl CanvasViewer for Viewer<'_> {
+    fn frame(&mut self, node: usize, state: NodeState, visuals: &egui::Visuals) -> NodeFrame {
+        let node = &self.nodes[node];
         let stroke = if !node.errors.is_empty() || node.marked || node.inputs.iter().any(|p| p.error.is_some()) {
-            Stroke::new(2.0, Color32::from_rgb(230, 80, 80))
+            Stroke::new(if state.selected { 3.0 } else { 2.0 }, Color32::from_rgb(230, 80, 80))
         } else {
-            node_stroke(&self.visuals, false, false)
+            node_stroke(visuals, state.selected, false)
         };
-        let frame = node_frame(&self.visuals, stroke);
+        let frame = NodeFrame::standard(visuals, stroke);
         if is_comment(node) {
             // A note: tinted, a thin outline.
-            let fill = self.visuals.window_fill.lerp_to_gamma(Color32::from_rgb(232, 196, 92), 0.16);
-            return frame
-                .fill(fill)
-                .stroke(Stroke::new(1.0, self.visuals.weak_text_color().gamma_multiply(0.5)))
-                .inner_margin(egui::Margin::symmetric(NODE_INSET as i8, 6));
+            let thin = Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.5));
+            return NodeFrame {
+                fill: visuals.window_fill.lerp_to_gamma(Color32::from_rgb(232, 196, 92), 0.16),
+                stroke: if state.selected { stroke } else { thin },
+                top: 6.0,
+                ..frame
+            };
         }
         if node.compact && !one_line(node) && is_symbol(&node.title) {
-            // A circle: as tall as wide, its pins' rows in the middle.
+            // A circle: as tall as wide, its pins' rows in the middle
+            // (above and below it when it's shorter than its rows).
             let d = circle_diameter(node);
             let rows = node.inputs.len().max(node.outputs.len()).max(1) as f32;
-            let side = CIRCLE_INSET as i8;
-            // Negative when the circle is shorter than its rows: the frame
-            // is drawn inside them.
-            let top = ((d - rows * ROW_HEIGHT) / 2.0).floor() as i8;
-            frame
-                .inner_margin(egui::Margin { left: side, right: side, top, bottom: top })
-                .corner_radius(egui::CornerRadius::same(u8::MAX))
+            let top = ((d - rows * ROW_HEIGHT) / 2.0).floor();
+            NodeFrame { rounding: f32::INFINITY, side: CIRCLE_INSET, top, bottom: top, header_gap: 0.0, ..frame }
         } else if node.compact {
-            let side = COMPACT_INSET as i8;
-            frame.inner_margin(egui::Margin { left: side, right: side, top: 3, bottom: 3 })
+            NodeFrame { side: COMPACT_INSET, top: 3.0, bottom: 3.0, header_gap: 0.0, ..frame }
         } else {
             frame
         }
     }
 
-    /// No frame of its own: the header is the top of the node's box.
-    fn header_frame(
-        &mut self,
-        _default: Frame,
-        _node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        _snarl: &Snarl<ViewNode>,
-    ) -> Frame {
-        Frame::NONE
-    }
-
-    fn show_header(
-        &mut self,
-        node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        ui: &mut Ui,
-        snarl: &mut Snarl<ViewNode>,
-    ) {
-        let view = &snarl[node];
+    fn header(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
+        let view = &self.nodes[node];
+        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         if is_comment(view) {
             // Its icon, and its text wrapped.
-            let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-            let words = self.words(ui);
-            let tip = view.tip.clone();
-            let body = view.title.clone();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(ICON, PIN_LABEL_SIZE + 4.0), Sense::hover());
                 words.text(rect.center(), Align2::CENTER_CENTER, icons::COMMENT, FontId::proportional(ICON), weak);
-                ui.allocate_ui(vec2(COMMENT_WIDTH, f32::INFINITY), |ui| {
-                    let label =
-                        egui::Label::new(egui::RichText::new(body).size(PIN_LABEL_SIZE + 1.0).color(text)).wrap();
-                    ui.add(label).on_hover_text(tip);
+                ui.allocate_ui_with_layout(vec2(COMMENT_WIDTH, f32::INFINITY), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_max_width(COMMENT_WIDTH);
+                    let body = egui::RichText::new(&view.title).size(PIN_LABEL_SIZE + 1.0).color(text);
+                    ui.add(egui::Label::new(body).wrap()).on_hover_text(&view.tip);
                 });
             });
             return;
@@ -2298,9 +2213,9 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             return;
         }
         if view.compact {
-            // A primitive op: only room for its symbol, which is drawn in
-            // the middle of the box once its size is known
-            // (`final_node_rect`), its name above the box.
+            // A primitive op: only room for its symbol, drawn in the middle
+            // of the box once its size is known (`decorate`), its name
+            // above the box.
             let width = if is_symbol(&view.title) {
                 circle_diameter(view) - 2.0 * CIRCLE_INSET
             } else {
@@ -2310,8 +2225,6 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             ui.allocate_exact_size(vec2(width, 0.0), Sense::hover());
             return;
         }
-        let words = self.words(ui);
-        let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
         let header = NodeHeader { icon: view.icon, title: &view.title, subtitle: &view.subtitle };
         let mut size = header.size(ui.painter());
         if view.subtitle.is_empty() {
@@ -2322,17 +2235,19 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         let mut open = None;
         ui.horizontal(|ui| {
             let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            header.draw(&words, rect.min, text, weak);
+            header.draw(words, rect.min, text, weak);
             let tip = with_errors(&view.tip, &view.errors);
             if !tip.is_empty() {
                 response.on_hover_text(tip);
             }
             if let Kind::Op { id, expandable, openable } = &view.kind {
-                if *expandable && self.icon_button(ui, icons::CHEVRON_RIGHT, "Expand: show what's inside, in place") {
+                if *expandable
+                    && self.icon_button(ui, words, icons::CHEVRON_RIGHT, "Expand: show what's inside, in place")
+                {
                     toggle = true;
                 }
                 let what = if *expandable { "Open the function's graph on its own" } else { "Open its body" };
-                if *openable && self.icon_button(ui, icons::LINK_EXTERNAL, what) {
+                if *openable && self.icon_button(ui, words, icons::LINK_EXTERNAL, what) {
                     open = Some(id.clone());
                 }
             }
@@ -2345,75 +2260,45 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         }
     }
 
-    fn inputs(&mut self, node: &ViewNode) -> usize {
-        node.inputs.len()
-    }
-
-    fn outputs(&mut self, node: &ViewNode) -> usize {
-        node.outputs.len()
-    }
-
-    fn show_input(
-        &mut self,
-        pin: &InPin,
-        ui: &mut Ui,
-        snarl: &mut Snarl<ViewNode>,
-    ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        let node = &snarl[pin.id.node];
-        let view = node.inputs[pin.id.input].clone();
-        if node.compact {
-            self.bare_pin(ui, &view);
+    fn input(&mut self, node: usize, input: usize, wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook {
+        let view = &self.nodes[node];
+        let pin = &view.inputs[input];
+        if view.compact {
+            self.bare_pin(ui, pin);
         } else {
-            self.pin_row(ui, &view, true, !pin.remotes.is_empty());
+            self.pin_row(ui, words, pin, true, wired);
         }
-        let info = type_pin(&view.ty);
+        let look = type_pin(&pin.ty);
         // Unwired (left to a default): hollow, as the workstream viewer's knobs.
-        if pin.remotes.is_empty() {
-            info.with_fill(Color32::TRANSPARENT).with_stroke(Stroke::new(1.5, type_color(&view.ty)))
+        if wired { look } else { PinLook::hollow(look.shape, look.fill) }
+    }
+
+    fn output(&mut self, node: usize, output: usize, _wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook {
+        let view = &self.nodes[node];
+        let pin = &view.outputs[output];
+        if one_line(view) {
+            self.one_line_row(ui, words, view, pin);
+        } else if view.compact {
+            self.bare_pin(ui, pin);
         } else {
-            info
+            self.pin_row(ui, words, pin, false, true);
         }
+        type_pin(&pin.ty)
     }
 
-    fn show_output(
-        &mut self,
-        pin: &OutPin,
-        ui: &mut Ui,
-        snarl: &mut Snarl<ViewNode>,
-    ) -> impl egui_snarl::ui::SnarlPin + 'static {
-        let node = snarl[pin.id.node].clone();
-        let view = node.outputs[pin.id.output].clone();
-        if one_line(&node) {
-            self.one_line_row(ui, &node, &view);
-        } else if node.compact {
-            self.bare_pin(ui, &view);
-        } else {
-            self.pin_row(ui, &view, false, !pin.remotes.is_empty());
+    /// Only a parameter has a body: its default, a value or a texture.
+    fn body(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
+        let view = &self.nodes[node];
+        let Kind::Parameter(info) = &view.kind else { return };
+        if one_line(view) {
+            return;
         }
-        type_pin(&view.ty)
-    }
-
-    fn has_body(&mut self, node: &ViewNode) -> bool {
-        matches!(node.kind, Kind::Parameter(_)) && !one_line(node)
-    }
-
-    fn show_body(
-        &mut self,
-        node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        ui: &mut Ui,
-        snarl: &mut Snarl<ViewNode>,
-    ) {
-        let kind = snarl[node].kind.clone();
-        let words = self.words(ui);
         let weak = ui.visuals().weak_text_color();
+        ui.add_space(2.0);
         let swatch_box = |ui: &mut Ui, color: Color32| {
             let (rect, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
             ui.painter().rect(rect, 3.0, color, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
         };
-        // Only a parameter has a body: its default, a value or a texture.
-        let Kind::Parameter(info) = kind else { return };
         if let Some(path) = &info.texture {
             match self.textures.texture(path) {
                 Some((texture, size)) => {
@@ -2423,13 +2308,7 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
                 None => {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
                     ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, weak), egui::StrokeKind::Inside);
-                    words.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        icons::FILE_MEDIA,
-                        FontId::proportional(20.0),
-                        weak,
-                    );
+                    words.text(rect.center(), Align2::CENTER_CENTER, icons::FILE_MEDIA, FontId::proportional(20.0), weak);
                 }
             }
             words.label(ui, path, FontId::proportional(SUBTITLE_SIZE), weak);
@@ -2445,20 +2324,12 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
         }
     }
 
-    fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, snarl: &mut Snarl<ViewNode>) {
-        self.rects.insert(node, rect);
-        let view = &snarl[node];
-        let words = self.words(ui);
+    fn decorate(&mut self, node: usize, rect: Rect, ui: &mut Ui, words: &CanvasText) {
+        let view = &self.nodes[node];
         if !view.name.is_empty() {
             // Its name above the box, centred.
             let font = FontId::proportional(NAME_SIZE);
-            words.text(
-                rect.center_top() - vec2(0.0, 3.0),
-                Align2::CENTER_BOTTOM,
-                &view.name,
-                font,
-                ui.visuals().text_color(),
-            );
+            words.text(rect.center_top() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, &view.name, font, ui.visuals().text_color());
         }
         if !view.compact || one_line(view) {
             return;
@@ -2477,34 +2348,73 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             words.text(pos2(left + ICON + 4.0, y), Align2::LEFT_CENTER, &view.title, op_name_font(), text);
         }
         let id = egui::Id::unique(("enso-material-node-tip", &view.key));
-        ui.interact(rect, id, Sense::hover()).on_hover_text(with_errors(&view.tip, &view.errors));
+        ui.interact(rect.shrink(2.0), id, Sense::hover()).on_hover_text(with_errors(&view.tip, &view.errors));
     }
 
-    fn has_graph_menu(&mut self, _pos: Pos2, _snarl: &mut Snarl<ViewNode>) -> bool {
+    /// The expanded functions' frames (outer first), their titles to click:
+    /// the chevron collapses the call, the arrow opens its graph alone.
+    fn background(&mut self, ui: &mut Ui, words: &CanvasText) {
+        let painter = ui.painter().clone();
+        let visuals = ui.visuals().clone();
+        let (text, weak) = (visuals.text_color(), visuals.weak_text_color());
+        for (group, rect) in self.groups.iter().zip(self.group_rects) {
+            let Some(rect) = *rect else { continue };
+            painter.rect(rect, 6.0, visuals.faint_bg_color, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), GROUP_HEADER - 4.0));
+            painter.rect_filled(strip, 6.0, visuals.widgets.noninteractive.weak_bg_fill);
+
+            let width = |text: &str, size: f32| painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), text_color()).size().x;
+            fn text_color() -> Color32 {
+                Color32::WHITE
+            }
+            let title = format!("{} {} {}", icons::CHEVRON_DOWN, icons::SYMBOL_NAMESPACE, group.title);
+            let at = strip.left_center() + vec2(GROUP_PAD * 0.6, 0.0);
+            let title_rect = Rect::from_min_size(at - vec2(0.0, 9.0), vec2(width(&title, TITLE_SIZE), 18.0));
+            let collapse = ui
+                .interact(title_rect, egui::Id::unique(("enso-material-group", &group.key)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Collapse: show the call as one node");
+            if collapse.clicked() {
+                self.toggles.push(group.key.clone());
+            }
+            let color = if collapse.hovered() { visuals.strong_text_color() } else { text };
+            words.text(at, Align2::LEFT_CENTER, &title, FontId::proportional(TITLE_SIZE), color);
+            let mut x = title_rect.right() + 6.0;
+            words.text(pos2(x, at.y), Align2::LEFT_CENTER, &group.subtitle, FontId::proportional(SUBTITLE_SIZE), weak);
+            x += width(&group.subtitle, SUBTITLE_SIZE) + 6.0;
+            if let Some(id) = &group.open {
+                let icon = Rect::from_min_size(pos2(x, at.y - 9.0), vec2(TITLE_SIZE + 2.0, 18.0));
+                let open = ui
+                    .interact(icon, egui::Id::unique(("enso-material-group-open", &group.key)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Open the function's graph on its own");
+                let color = if open.hovered() { visuals.strong_text_color() } else { weak };
+                words.text(icon.center(), Align2::CENTER_CENTER, icons::LINK_EXTERNAL, FontId::proportional(TITLE_SIZE), color);
+                if open.clicked() {
+                    self.events.push(GraphEvent::Open { node: id.clone() });
+                }
+            }
+        }
+    }
+
+    fn has_graph_menu(&mut self) -> bool {
         self.editable
     }
 
-    fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _snarl: &mut Snarl<ViewNode>) {
+    fn graph_menu(&mut self, at: Pos2, ui: &mut Ui) {
         if ui.button(format!("{} Add comment", icons::COMMENT)).clicked() {
-            self.requests.push(CommentRequest::New { node: None, at: pos });
+            self.requests.push(CommentRequest::New { node: None, at });
             ui.close();
         }
     }
 
-    fn has_node_menu(&mut self, node: &ViewNode) -> bool {
+    fn has_node_menu(&mut self, node: usize) -> bool {
+        let node = &self.nodes[node];
         self.editable && (is_comment(node) || node.save.is_some())
     }
 
-    fn show_node_menu(
-        &mut self,
-        node: NodeId,
-        _inputs: &[InPin],
-        _outputs: &[OutPin],
-        ui: &mut Ui,
-        snarl: &mut Snarl<ViewNode>,
-    ) {
-        let Some(info) = snarl.get_node_info(node) else { return };
-        let (view, pos) = (&info.value, info.pos);
+    fn node_menu(&mut self, node: usize, _at: Pos2, ui: &mut Ui) {
+        let (view, pos) = (&self.nodes[node], self.places[node]);
         let mut request = None;
         if let Kind::Comment { id, on } = &view.kind {
             if ui.button("Edit…").clicked() {
@@ -2526,12 +2436,6 @@ impl SnarlViewer<ViewNode> for Viewer<'_> {
             ui.close();
         }
     }
-
-    // Read-only for now: wiring changes nothing.
-    fn connect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
-    fn disconnect(&mut self, _from: &OutPin, _to: &InPin, _snarl: &mut Snarl<ViewNode>) {}
-    fn drop_outputs(&mut self, _pin: &OutPin, _snarl: &mut Snarl<ViewNode>) {}
-    fn drop_inputs(&mut self, _pin: &InPin, _snarl: &mut Snarl<ViewNode>) {}
 }
 
 #[cfg(test)]
@@ -2859,8 +2763,8 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut view);
         assert_eq!(view.node("node:base").unwrap().1, pos2(900.0, 900.0));
-        let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:lit").unwrap().0;
-        view.snarl.get_node_info_mut(id).unwrap().pos = pos2(-500.0, -500.0);
+        let k = view.nodes.iter().position(|n| n.key == "node:lit").unwrap();
+        view.places[k] = pos2(-500.0, -500.0);
         view.reset_layout();
         // Laid out as it would be from scratch, by the sizes as drawn.
         let built = build(&graph(), &GraphContext::default(), &HashSet::new());
@@ -3077,8 +2981,8 @@ mod tests {
         view.set_graph("sky", &graph, &cx);
         let ctx = egui::Context::default();
         frame(&ctx, &mut view);
-        let ids: Vec<(NodeId, bool)> =
-            view.snarl.node_ids().map(|(id, n)| (id, matches!(n.kind, Kind::Parameter(_)))).collect();
+        let ids: Vec<(usize, bool)> =
+            view.nodes.iter().enumerate().map(|(k, n)| (k, matches!(n.kind, Kind::Parameter(_)))).collect();
         let wide = |view: &mut MaterialGraphView| {
             for &(id, param) in &ids {
                 if param {
@@ -3097,8 +3001,8 @@ mod tests {
         }
         // What's drawn: each box (as drawn), the name over it.
         let mut drawn: Vec<(String, Rect)> = Vec::new();
-        for (id, node) in view.snarl.node_ids() {
-            let pos = view.snarl.get_node_info(id).unwrap().pos;
+        for (id, node) in view.nodes.iter().enumerate() {
+            let pos = view.places[id];
             let rect = Rect::from_min_size(pos, view.rects[&id].size());
             drawn.push((node.key.clone(), rect));
             if !node.name.is_empty() {
@@ -3161,8 +3065,8 @@ mod tests {
         frame(&ctx, &mut view);
         frame(&ctx, &mut view);
         // Move a node, update the same graph: it stays; another graph: laid out again.
-        let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:base").unwrap().0;
-        view.snarl.get_node_info_mut(id).unwrap().pos = pos2(999.0, 999.0);
+        let k = view.nodes.iter().position(|n| n.key == "node:base").unwrap();
+        view.places[k] = pos2(999.0, 999.0);
         view.set_graph("m", &graph(), &cx);
         assert_eq!(view.node("node:base").unwrap().1, pos2(999.0, 999.0));
 
@@ -3370,6 +3274,65 @@ mod tests {
     }
 
     #[test]
+    fn a_node_dragged_with_the_mouse_is_reported_moved_once_let_go() {
+        let params = params();
+        let cx = GraphContext { parameters: &params, ..Default::default() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("m", &graph(), &cx);
+        let ctx = egui::Context::default();
+        let run = |view: &mut MaterialGraphView, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| view.show(ui, &mut NoTextures));
+            output.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            run(&mut view, Vec::new());
+        }
+        view.take_events();
+        let k = view.nodes.iter().position(|n| n.key == "node:base").unwrap();
+        let before = view.places[k];
+        // Its box's middle, on screen (clear of its title's buttons).
+        let grab = view.to_global * view.rects[&k].center_bottom() - vec2(0.0, 4.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut view, vec![egui::Event::PointerMoved(grab)]);
+        run(&mut view, vec![button(grab, true)]);
+        for step in 1..=5 {
+            run(&mut view, vec![egui::Event::PointerMoved(grab + vec2(8.0 * step as f32, 0.0))]);
+        }
+        assert_eq!(view.take_events(), [], "not while held");
+        run(&mut view, vec![button(grab + vec2(40.0, 0.0), false)]);
+        run(&mut view, Vec::new());
+        assert!(view.places[k].x > before.x + 10.0, "{before:?} → {:?}", view.places[k]);
+        let events = view.take_events();
+        assert!(matches!(events.as_slice(), [GraphEvent::Moved { .. }]), "{events:?}");
+        // A click selects it; one on the background, nothing.
+        let at = view.to_global * view.rects[&k].center_bottom() - vec2(0.0, 4.0);
+        run(&mut view, vec![egui::Event::PointerMoved(at)]);
+        run(&mut view, vec![button(at, true)]);
+        run(&mut view, vec![button(at, false)]);
+        assert_eq!(view.selected, HashSet::from(["node:base".to_owned()]));
+
+        // Dragging the background draws a rectangle: what it touches is
+        // selected (here, everything), and the view doesn't pan.
+        let everything = view.rects.values().copied().reduce(|a, b| a.union(b)).unwrap();
+        let (from, to) = (view.to_global * (everything.min - vec2(30.0, 30.0)), view.to_global * (everything.max + vec2(10.0, 10.0)));
+        let view_before = view.canvas.view_rect();
+        run(&mut view, vec![egui::Event::PointerMoved(from)]);
+        run(&mut view, vec![button(from, true)]);
+        for step in 1..=5 {
+            run(&mut view, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 5.0))]);
+        }
+        run(&mut view, vec![button(to, false)]);
+        assert_eq!(view.selected.len(), view.nodes.len());
+        assert_eq!(view.canvas.view_rect(), view_before);
+    }
+
+    #[test]
     fn letting_go_of_moved_nodes_reports_where_everything_is() {
         let params = params();
         let cx = GraphContext { parameters: &params, ..Default::default() };
@@ -3378,8 +3341,8 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut view);
         assert_eq!(view.take_events(), [], "nothing moved yet");
-        let id = view.snarl.node_ids().find(|(_, n)| n.key == "node:base").unwrap().0;
-        view.snarl.get_node_info_mut(id).unwrap().pos = pos2(100.4, -20.6);
+        let k = view.nodes.iter().position(|n| n.key == "node:base").unwrap();
+        view.places[k] = pos2(100.4, -20.6);
         frame(&ctx, &mut view);
         let events = view.take_events();
         let [GraphEvent::Moved { layout }] = events.as_slice() else { panic!("{events:?}") };

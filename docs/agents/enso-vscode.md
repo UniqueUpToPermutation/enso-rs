@@ -192,7 +192,9 @@ through `build_with`/`rebuild`, which are generic over `R: Block`).
 ## The graph view (`enso-ui/src/graph_view.rs`)
 
 `GraphView::set_graph`, `show` (canvas), `show_details`, `set_selected`.
-Read-only. Layout is pure (unit-tested): one lane per workstream, **closed
+Read-only. Drawn on enso-ui's graph canvas (`canvas::GraphCanvas`, shared
+with the material graph; see [enso-ui.md](enso-ui.md)): the layout below
+gives each box's place and size, the canvas draws it. Layout is pure (unit-tested): one lane per workstream, **closed
 by default** (just its title bar, with a chevron; clicking it opens or
 closes the lane: `set_expanded`, `is_expanded`; `show_workstream(id)` opens
 and frames one, `select(block)` opens the block's). Links with a hidden
@@ -668,8 +670,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   gone or changed type (`keep_parameters`, a `reset` each).
 - **The app** (`MaterialInspector`): tabs Graph / Bindings / Shader /
   Errors. The graph is enso-ui's `MaterialGraphView`
-  (`enso-ui/src/material_graph.rs`, egui-snarl; owner, 2026-12-04: "very
-  close to the workstream viewer", snarl so it can become the editor):
+  (`enso-ui/src/material_graph.rs`; owner, 2026-12-04: "very close to the
+  workstream viewer"; since 2026-12-05 drawn on the same canvas,
+  `enso_ui::canvas::GraphCanvas`, in its material configuration):
   - **Every pin shows its type**: an icon (one to four dots for
     `f32`..`vec4`, a toggle for `bool`, Codicons `file-media` for
     `texture`, `symbol-structure` for a light, `symbol-array` for
@@ -688,13 +691,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     make them bigger … just for materials … with the exception of inputs
     and outputs"): every named node's and parameter's (`ViewNode::name`),
     centred, at `NAME_SIZE` (16 px; the subtitle was 11), drawn in
-    `final_node_rect`; stage inputs (whose title is their name) and the
+    the viewer's `decorate`; stage inputs (whose title is their name) and the
     outputs node have none. The workstream viewer is unchanged.
   - **Small nodes** (owner, 2026-12-04): a **primitive op** (arithmetic
     as `+ − × ÷`, comparisons as `< ≤ = …`, one- or two-input math by
     name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
     `compact_title`) is drawn small: its symbol in the middle of the box
-    (drawn in `final_node_rect`, once snarl has sized it), its name above
+    (drawn in `decorate`, once the canvas has sized it), its name above
     the box like every node's, no pin labels or type icons (the
     tooltips say them). A **symbol** (`+ − × ÷`, comparisons; `is_symbol`)
     is drawn big in a **circle** (owner, 2026-12-04; the frame's corner
@@ -795,10 +798,10 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     `"""` string; the table goes with its last comment). A body shows
     only its own comments (`comments_under`).
   - **Selecting:** dragging the background draws a selection rectangle
-    (owner, 2026-12-04; `SnarlStyle::drag_select`, our change to the
-    vendored snarl, third_party/README.md); shift adds to the selection,
-    command takes away, a click on the background clears it; dragging a
-    selected node moves them all. The **right or middle button**, or
+    (owner, 2026-12-04; the canvas's `with_drag_select`); shift adds to the
+    selection, command takes away, a click on the background clears it,
+    a click on a node selects it (shift adds); dragging a selected node
+    moves them all. The **right or middle button**, or
     scrolling (two fingers on a trackpad), pans; pinch or ctrl+scroll
     zooms.
   - **Positions are saved** into the file's `[layout]` (owner,
@@ -865,8 +868,7 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     them again. A path outside the content folder (`engine:`), or not a
     png/jpg, shows a placeholder.
   - Text is drawn with enso-ui's `canvas::CanvasText` (sharp at any zoom,
-    as in the graph view): snarl's `SnarlViewer::current_transform`
-    hands the viewer the zoom before nodes are drawn.
+    as in the graph view), which the canvas hands every viewer call.
   Errors outline their node (and colour the input) in the material's own
   graph; clicking one in the Errors tab shows it there. The Shader tab
   shows the WGSL with this material's names in comments

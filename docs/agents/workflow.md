@@ -39,6 +39,24 @@ available.
    restoring it.
 4. You can't see the window. Say so, and ask the owner to check visuals
    (e.g. smooth motion).
+5. **The graph views** (the workstream viewer, the material graph, the
+   canvas under both) *can* be looked at: the `screenshot` example draws
+   either webview view natively and saves a PNG, which you can read.
+
+   ```sh
+   enso-content-builder --inspect materials/cube.material.toml <content> <out> > inspection.json
+   cargo run -p enso-webview --example screenshot -- material inspection.json shot.png [x,y …]
+   cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids] [x,y …]
+   ```
+
+   `x,y` (logical pixels, half a Retina PNG's) are clicked first, one
+   every ten frames (expand a call, open a lane). `engine.json` is an
+   `EngineGraph` (`serde_json::to_string(&enso_vscode::graph(&engine.snapshot()))`;
+   don't step an engine with an `Inspection` in it to get one: its
+   reader waits for VS Code). For a change meant to look the same, shoot
+   before (a `git worktree` of the base commit, same target dir) and
+   after, and compare the bytes: GraphView's move onto the canvas was
+   checked so.
 
 ## Shell quirks
 

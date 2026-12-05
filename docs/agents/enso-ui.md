@@ -2,7 +2,8 @@
 
 ## enso-ui
 
-A node-graph editor (egui-snarl, vendored; see `third_party/README.md`)
+A node-graph editor (egui-snarl, vendored, see `third_party/README.md`;
+only the patch editor uses it: the graph views draw on enso-ui's own canvas)
 for the audio patch, written against the `enso_audio::AudioEngine` trait
 only (no blocks: only the `winit` feature uses `enso-block`).
 
@@ -27,7 +28,7 @@ Adding a node kind: see [enso-audio.md](enso-audio.md#adding-a-node-kind),
 then add it to `MENU`.
 
 The patch editor is behind the default feature **`patch-editor`** (it pulls
-in enso-audio). Without it, enso-ui is egui + egui-snarl + enso-protocol
+in enso-audio and egui-snarl). Without it, enso-ui is egui + enso-protocol
 and builds for WebAssembly.
 
 - `winit.rs` (feature **`winit`**, default; `enso_ui::register` adds
@@ -58,36 +59,75 @@ and builds for WebAssembly.
   compute graph from an `enso_protocol::EngineGraph`. Used by the VS Code
   extension's webview (`enso-webview`); usable in the app too. See
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
-- `canvas.rs`: what the graph views share, so their nodes are the same:
-  sizes (`TITLE_SIZE`, `SUBTITLE_SIZE`, `PIN_LABEL_SIZE`, `PIN_RADIUS`,
-  `NODE_ROUNDING`, `PAD`; `NODE_INSET`, pin centre to label and title
-  indent; `TITLE_TOP`, `SUBTITLE_TOP`, `HEADER_HEIGHT`, `ROW_HEIGHT`), the
-  box (`paint_node` for a view that lays nodes out itself, `node_frame`
-  for one whose nodes egui lays out, snarl's with pins on the edge: no
-  shadow, same fill, outline and insets), `NodeHeader { icon, title,
-  subtitle }` (`size`, `draw`), `node_stroke`, `CanvasText` (sharp text on a
-  zoomed canvas: `new` for an `egui::Scene`, `with_transform` for snarl,
-  which hands its viewer the transform in `current_transform`; `label`
-  allocates the zoom-1 size and draws it sharp), `draw_curve`, `line`,
-  `type_color` (the workstream viewer's hash colour per Rust type).
+- `canvas.rs`: **the one graph renderer**, `GraphCanvas` (design:
+  [material-blocks.md](../design/material-blocks.md) §2). Both graph
+  views are configurations of it; neither draws nodes or wires itself.
+  - **The model:** `show(ui, &mut [CanvasNode], &[CanvasWire], &mut dyn
+    CanvasViewer) -> CanvasResponse`. A `CanvasNode` is an id (keeps its
+    measured size across frames and rebuilds), a top-left `pos` (dragging
+    changes it when `movable`), pin counts, a `min_size` and `selected`. A
+    `CanvasWire` runs from an `End` (`Pin { node, pin }`, or `At(pos)`: a
+    closed lane's title bar) to another, its stroke given or its output
+    pin's colour.
+  - **The viewer** (`CanvasViewer`) says what's in each node: `frame`
+    (`NodeFrame`: fill, stroke, rounding, `side`/`top`/`bottom` margins;
+    `standard` is the shared box), `header`, `input`/`output` (a row's
+    content, laid out from the edge inward, returning its `PinLook`:
+    circle, square or triangle, filled or hollow, a tooltip), `body`,
+    `decorate` (over the node once its box is known), `background` (lanes,
+    bands, frames; clickable), `foreground`, and the node and background
+    context menus.
+  - **A node's layout:** the header, then one row per pin pair (input `i`
+    left, output `i` right, `ROW_HEIGHT` or taller), then the body; the
+    box fits what they took (at least `min_size`), pins on its edges in
+    their rows' middles. Rows lay out from both edges, so the width must
+    be known first: the canvas keeps each node's size from the last frame
+    and, when it changed, asks egui to discard the frame and lay it out
+    again (`request_discard`), so nothing flickers. The node's own click
+    and drag area is registered *before* its content, with that kept size,
+    so buttons inside it still get their clicks.
+  - **Interaction:** pan and zoom are an `egui::Scene` (scroll pans; pinch
+    or ctrl+scroll zooms); clicking a node reports it (with shift or
+    command: add to the selection); dragging a movable node moves it, and
+    every selected one with it if it's selected; `with_drag_select` makes
+    a background drag a selection rectangle (`CanvasResponse::selected`,
+    `SelectMode`: shift adds, command takes away), the right or middle
+    button panning instead. `fit()` / `set_view_rect`. Wires are painted
+    into a slot reserved under the nodes, once the pins are placed.
+  - **The shared look:** sizes (`TITLE_SIZE`, `SUBTITLE_SIZE`,
+    `PIN_LABEL_SIZE`, `PIN_RADIUS`, `NODE_ROUNDING`, `PAD`; `NODE_INSET`,
+    pin centre to label and title indent; `TITLE_TOP`, `SUBTITLE_TOP`,
+    `HEADER_HEIGHT`, `ROW_HEIGHT`), `NodeHeader { icon, title, subtitle }`,
+    `node_stroke`, `CanvasText` (sharp text on the zoomed scene; `label`
+    allocates the zoom-1 size and draws it sharp), `draw_curve`, `line`,
+    `type_color` (the workstream viewer's hash colour per Rust type).
+  - **Gotcha:** text has no width in a headless test context (glyphs
+    aren't measured yet), so a test that needs sizes allocates fixed ones.
+  - **Seeing it:** `cargo run -p enso-webview --example screenshot` draws
+    either webview view in a window and saves a PNG (clicks can be given
+    as `x,y`); see [workflow.md](workflow.md).
+- `graph_view.rs` on the canvas: `BlockViewer` (header, interface rows,
+  lanes and bands in `background`, `host` labels in `foreground`); the
+  layout (`GraphLayout`) is unchanged and gives each box as `min_size`,
+  so it looks as it did before (checked pixel for pixel).
 - `material_graph.rs`: `MaterialGraphView`, a material's or function's
-  graph from an `enso_protocol::material::InspectedGraph`, on egui-snarl,
-  read-only for now but for positions (nodes drag, a background drag
-  selects, `SnarlStyle::drag_select`; wiring is a no-op). Its nodes are drawn
-  with `canvas` (`node_frame`, `NodeHeader`; snarl's own header frame,
-  drag space and shadow switched off). `set_graph(identity, graph,
-  &GraphContext { parameters: &[ParamInfo], errors, marked, functions })`
-  keeps a copy and builds the snarl (keeping nodes the user moved, i.e.
-  not where the last layout put them, and what's expanded, while
-  `identity` is the same; another identity is a new view, fitted);
-  expanding or collapsing a call builds it again. `fit()`, `show(ui, &mut
-  dyn Textures)` (the app's texture source), `take_events()`
-  (`GraphEvent::Open { node }`; `GraphEvent::Moved { layout }` when moved
-  nodes are let go: every box's place by its `[layout]` name,
-  `ViewNode::save`, read back through `InspectedGraph::layout`;
-  `GraphEvent::SetComment` / `RemoveComment` for comments, added and
-  edited through right-click menus where `GraphContext::editable`). Pure
-  parts, tested without egui:
+  graph from an `enso_protocol::material::InspectedGraph`, on the canvas
+  (its `Viewer` is the material configuration). Nodes drag (their places
+  are saved), a click selects (shift adds), a background drag selects with
+  a rectangle; wiring is later work. The view keeps `nodes`, `places` and
+  `wires` (by index) and makes `CanvasNode`s of them each frame.
+  `set_graph(identity, graph, &GraphContext { parameters: &[ParamInfo],
+  errors, marked, functions })` keeps a copy and builds the nodes (keeping
+  nodes the user moved, i.e. not where the last layout put them, and
+  what's expanded, while `identity` is the same; another identity is a new
+  view, fitted once drawn); expanding or collapsing a call builds it
+  again. `fit()`, `show(ui, &mut dyn Textures)` (the app's texture
+  source), `take_events()` (`GraphEvent::Open { node }`;
+  `GraphEvent::Moved { layout }` when moved nodes are let go: every box's
+  place by its `[layout]` name, `ViewNode::save`, read back through
+  `InspectedGraph::layout`; `GraphEvent::SetComment` / `RemoveComment` for
+  comments, added and edited through right-click menus where
+  `GraphContext::editable`). Pure parts, tested without egui:
   `build` (scopes: the graph given and each expanded call's function
   graph, keys prefixed `<call>/`; every source a node:
   `const:<node>.<input>` per use, `param:<name>` and `input:<name>`
@@ -97,11 +137,10 @@ and builds for WebAssembly.
   `resolve` wires through expanded calls both ways) and `layout`
   (compound: each scope in columns back from its end, rows level with
   what each member feeds, an expanded call one box in its
-  parent's). The frames are painted in `draw_background` from the node
-  rects of the last frame (`final_node_rect`); their titles (collapse,
-  open) are `egui::Area`s over the canvas, since nothing under the nodes
-  can be clicked. Type colours and icons (`type_color`, `draw_type_icon`)
-  are here. See
+  parent's). The frames, and their clickable titles (collapse, open),
+  are drawn in the viewer's `background` from the node boxes of the last
+  frame. Type colours and icons (`type_color`, `draw_type_icon`) are
+  here. See
   [enso-vscode.md](enso-vscode.md#the-material-inspector-enso-webviewsrcmaterialrs-materialpaneljs).
 - `property_inspector.rs`: `PropertyInspector`, a schema-driven editor
   for *layered* settings. Rows are `Property { schema: &PropertySchema

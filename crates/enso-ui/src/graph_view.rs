@@ -25,14 +25,14 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
+    Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui,
     pos2, vec2,
 };
 use enso_protocol::{BlockNode, EngineGraph, FieldSchema, InterfaceNode, TypeSchema, WorkstreamGraph};
 
 use crate::canvas::{
-    CanvasText, HEADER_HEIGHT, NODE_INSET, NodeHeader, PAD, PIN_LABEL_SIZE, PIN_RADIUS as PIN, ROW_HEIGHT,
-    TITLE_TOP, draw_curve, line, node_stroke, paint_node, type_color,
+    CanvasNode, CanvasText, CanvasViewer, CanvasWire, End as WireEnd, GraphCanvas, HEADER_HEIGHT, NodeFrame, NodeHeader, NodeState,
+    PAD, PIN_LABEL_SIZE, PinLook, PinShape, ROW_HEIGHT, line, node_stroke, type_color,
 };
 
 // Layout metrics, in scene units (pixels at zoom 1).
@@ -58,7 +58,7 @@ const COLLAPSED_WIDTH: f32 = 420.0;
 pub struct GraphView {
     graph: Option<EngineGraph>,
     layout: GraphLayout,
-    scene_rect: Rect,
+    canvas: GraphCanvas,
     /// Block ID.
     selected: Option<String>,
     /// Fit the whole graph on the next frame.
@@ -79,7 +79,7 @@ impl Default for GraphView {
         Self {
             graph: None,
             layout: GraphLayout::default(),
-            scene_rect: Rect::ZERO,
+            canvas: GraphCanvas::new("enso-graph"),
             selected: None,
             fit: false,
             clicked: false,
@@ -140,7 +140,7 @@ impl GraphView {
     pub fn show_workstream(&mut self, id: u32) {
         self.set_expanded(id, true);
         if let Some(lane) = self.layout.lanes.iter().find(|l| l.workstream == id) {
-            self.scene_rect = lane.rect.expand(40.0);
+            self.canvas.set_view_rect(lane.rect.expand(40.0));
             self.fit = false;
         }
     }
@@ -158,8 +158,9 @@ impl GraphView {
         self.selected = Some(block.to_owned());
         if let Some(node) = self.layout.nodes.iter().find(|n| n.block == block) {
             // Same zoom, centred on the block.
-            let size = if self.scene_rect.is_positive() { self.scene_rect.size() } else { node.rect.size() * 3.0 };
-            self.scene_rect = Rect::from_center_size(node.rect.center(), size);
+            let view = self.canvas.view_rect();
+            let size = if view.is_positive() { view.size() } else { node.rect.size() * 3.0 };
+            self.canvas.set_view_rect(Rect::from_center_size(node.rect.center(), size));
         }
     }
 
@@ -182,97 +183,62 @@ impl GraphView {
             return;
         };
         if self.fit && self.layout.bounds.is_positive() {
-            self.scene_rect = self.layout.bounds.expand(40.0);
+            self.canvas.set_view_rect(self.layout.bounds.expand(40.0));
             self.fit = false;
         }
         let blocks: HashMap<&str, &BlockNode> =
             graph.workstreams.iter().flat_map(|w| &w.blocks).map(|b| (b.id.as_str(), b)).collect();
         let layout = &self.layout;
-        let mut clicked = None;
-        let mut toggled = None;
-        let scene = egui::Scene::new().zoom_range(0.1..=4.0);
-        let outer_layer = ui.layer_id();
-        scene.show(ui, &mut self.scene_rect, |ui| {
-            let painter = ui.painter().clone();
-            let words = CanvasText::new(ui, outer_layer);
-            let visuals = ui.visuals().clone();
-            let text = visuals.text_color();
-            let weak = visuals.weak_text_color();
-
-            for lane in &layout.lanes {
-                let header = ui
-                    .interact(lane.header, egui::Id::unique(("enso-graph-lane", lane.workstream)), Sense::click())
-                    .on_hover_text(if lane.expanded { "Click to close" } else { "Click to open" });
-                if header.clicked() {
-                    toggled = Some((lane.workstream, !lane.expanded));
-                }
-                let fill = if header.hovered() { visuals.widgets.hovered.weak_bg_fill } else { visuals.faint_bg_color };
-                painter.rect_filled(lane.rect, 6.0, visuals.faint_bg_color);
-                painter.rect_filled(lane.header, 6.0, fill);
-                let chevron = if lane.expanded { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT };
-                words.text(
-                    lane.header.left_center() + vec2(PAD, 0.0),
-                    Align2::LEFT_CENTER,
-                    format!("{chevron} {}", lane.title),
-                    FontId::proportional(15.0),
-                    text,
-                );
-                for band in &lane.bands {
-                    painter.rect(
-                        band.rect,
-                        4.0,
-                        Color32::TRANSPARENT,
-                        Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
-                        egui::StrokeKind::Inside,
-                    );
-                    words.text(
-                        band.rect.left_top() + vec2(PAD, 4.0),
-                        Align2::LEFT_TOP,
-                        band.title,
-                        FontId::proportional(12.0),
-                        weak,
-                    );
-                }
+        let selected = self.selected.as_deref();
+        // The boxes, and where each interface's pin is: (node, input?, index).
+        let mut ends: HashMap<&str, (usize, bool, usize)> = HashMap::new();
+        let mut nodes = Vec::with_capacity(layout.nodes.len());
+        let mut drawn = Vec::with_capacity(layout.nodes.len());
+        for node in &layout.nodes {
+            let Some(block) = blocks.get(node.block.as_str()) else { continue };
+            let k = nodes.len();
+            let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+            for pin in &node.pins {
+                let Some(interface) = block.interfaces.iter().find(|i| i.id == pin.interface) else { continue };
+                let side = if pin.input { &mut inputs } else { &mut outputs };
+                ends.insert(&pin.interface, (k, pin.input, side.len()));
+                side.push(interface);
             }
-
-            let selected = self.selected.as_deref();
-            for edge in &layout.edges {
+            let mut canvas_node =
+                CanvasNode::new(egui::Id::unique(("enso-graph-block", &node.block)), node.rect.min, inputs.len(), outputs.len());
+            canvas_node.min_size = node.rect.size();
+            canvas_node.selected = selected == Some(node.block.as_str());
+            nodes.push(canvas_node);
+            drawn.push(DrawnBlock { block, inputs, outputs });
+        }
+        let weak = ui.visuals().weak_text_color();
+        let wires: Vec<CanvasWire> = layout
+            .edges
+            .iter()
+            .map(|edge| {
                 let touches = |id: &Option<String>| id.as_deref().is_some_and(|b| Some(b) == selected);
                 let highlight = touches(&edge.from_block) || touches(&edge.to_block);
                 let color = match edge.kind {
                     EdgeKind::Port => type_color(&edge.type_name),
                     EdgeKind::Mail => weak,
-                    EdgeKind::Engine => visuals.selection.stroke.color,
+                    EdgeKind::Engine => ui.visuals().selection.stroke.color,
                 };
-                let stroke = Stroke::new(if highlight { 3.0 } else { 1.6 }, color);
-                draw_curve(&painter, edge.from, edge.to, stroke, edge.kind != EdgeKind::Port);
-                if edge.listener {
-                    words.text(edge.to, Align2::LEFT_CENTER, " host", FontId::proportional(11.0), weak);
+                let end = |id: Option<&str>, at: Pos2, input: bool| match id.and_then(|id| ends.get(id)) {
+                    Some(&(node, side, pin)) if side == input => WireEnd::Pin { node, pin },
+                    _ => WireEnd::At(at),
+                };
+                CanvasWire {
+                    from: end(Some(&edge.from_id), edge.from, false),
+                    to: end(edge.to_id.as_deref(), edge.to, true),
+                    stroke: Some(Stroke::new(if highlight { 3.0 } else { 1.6 }, color)),
+                    dashed: edge.kind != EdgeKind::Port,
                 }
-            }
-
-            for node in &layout.nodes {
-                let Some(block) = blocks.get(node.block.as_str()) else { continue };
-                let response =
-                    ui.interact(node.rect, egui::Id::unique(("enso-graph-block", &node.block)), Sense::click());
-                if response.clicked() {
-                    clicked = Some(node.block.clone());
-                }
-                let is_selected = selected == Some(node.block.as_str());
-                let stroke = node_stroke(&visuals, is_selected, response.hovered());
-                paint_node(&painter, node.rect, &visuals, stroke);
-                let subtitle = format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order);
-                let header = NodeHeader { icon: block_icon(block, None), title: &title(block), subtitle: &subtitle };
-                header.draw(&words, node.rect.left_top() + vec2(NODE_INSET, TITLE_TOP), text, weak);
-                for pin in &node.pins {
-                    let Some(interface) = block.interfaces.iter().find(|i| i.id == pin.interface) else { continue };
-                    draw_pin(&painter, &words, pin, interface, text, weak);
-                    let hit = Rect::from_center_size(pin.pos, Vec2::splat(ROW));
-                    ui.interact(hit, egui::Id::unique(("enso-graph-pin", &pin.interface)), Sense::hover())
-                        .on_hover_text(interface_tooltip(interface));
-                }
-            }
-        });
+            })
+            .collect();
+        let mut viewer = BlockViewer { layout, blocks: &drawn, toggled: None };
+        let response = self.canvas.show(ui, &mut nodes, &wires, &mut viewer);
+        let toggled = viewer.toggled;
+        let clicked = response.clicked.map(|(k, _)| drawn[k].block.id.clone());
         self.clicked = clicked.is_some();
         if let Some(block) = clicked {
             self.selected = Some(block);
@@ -831,35 +797,103 @@ fn other_end(ui: &mut Ui, end: Option<End<'_>>, here: &str, jump: &RefCell<Optio
     }
 }
 
-fn draw_pin(
-    painter: &egui::Painter,
-    words: &CanvasText,
-    pin: &PinBox,
-    interface: &InterfaceNode,
-    text: Color32,
-    weak: Color32,
-) {
+/// A block's pin and the row it labels: a mailbox's square, a knob's
+/// ring, a port's dot in its type's colour.
+fn pin_row(ui: &mut Ui, words: &CanvasText, interface: &InterfaceNode) -> PinLook {
+    let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let label = fold_params(&interface.label).0;
+    words.label(ui, &label, FontId::proportional(PIN_LABEL_SIZE), if interface.knob { weak } else { text });
     let color = if interface.knob { weak } else { type_color(&interface.type_name) };
-    let mailbox = interface.kind == "inbox" || interface.kind == "outbox";
-    if mailbox {
-        painter.rect_filled(Rect::from_center_size(pin.pos, Vec2::splat(PIN * 2.0)), 1.0, color);
+    let look = if interface.kind == "inbox" || interface.kind == "outbox" {
+        PinLook::filled(PinShape::Square, color)
     } else if interface.knob {
-        painter.circle_stroke(pin.pos, PIN, Stroke::new(1.5, color));
+        PinLook::hollow(PinShape::Circle, color)
     } else {
-        painter.circle_filled(pin.pos, PIN, color);
-    }
-    let (offset, align) = if pin.input {
-        (vec2(NODE_INSET, 0.0), Align2::LEFT_CENTER)
-    } else {
-        (vec2(-NODE_INSET, 0.0), Align2::RIGHT_CENTER)
+        PinLook::filled(PinShape::Circle, color)
     };
-    words.text(
-        pin.pos + offset,
-        align,
-        fold_params(&interface.label).0,
-        FontId::proportional(PIN_LABEL_SIZE),
-        if interface.knob { weak } else { text },
-    );
+    look.with_tip(interface_tooltip(interface))
+}
+
+/// A drawn block and its interfaces, inputs and outputs in row order.
+struct DrawnBlock<'a> {
+    block: &'a BlockNode,
+    inputs: Vec<&'a InterfaceNode>,
+    outputs: Vec<&'a InterfaceNode>,
+}
+
+/// The workstream viewer's configuration of the canvas.
+struct BlockViewer<'a> {
+    layout: &'a GraphLayout,
+    blocks: &'a [DrawnBlock<'a>],
+    /// A lane whose title was clicked: open or close it.
+    toggled: Option<(u32, bool)>,
+}
+
+impl CanvasViewer for BlockViewer<'_> {
+    fn frame(&mut self, _node: usize, state: NodeState, visuals: &egui::Visuals) -> NodeFrame {
+        NodeFrame { bottom: PAD, ..NodeFrame::standard(visuals, node_stroke(visuals, state.selected, state.hovered)) }
+    }
+
+    fn header(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
+        let block = self.blocks[node].block;
+        let subtitle = format!("{} · #{}", fold_params(&short_type(&block.type_name)).0, block.order);
+        let title = title(block);
+        let header = NodeHeader { icon: block_icon(block, None), title: &title, subtitle: &subtitle };
+        let (rect, _) = ui.allocate_exact_size(header.size(ui.painter()), Sense::hover());
+        header.draw(words, rect.min, ui.visuals().text_color(), ui.visuals().weak_text_color());
+    }
+
+    fn input(&mut self, node: usize, input: usize, _wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook {
+        pin_row(ui, words, self.blocks[node].inputs[input])
+    }
+
+    fn output(&mut self, node: usize, output: usize, _wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook {
+        pin_row(ui, words, self.blocks[node].outputs[output])
+    }
+
+    /// The lanes (a title bar to click) and their phase bands.
+    fn background(&mut self, ui: &mut Ui, words: &CanvasText) {
+        let painter = ui.painter().clone();
+        let visuals = ui.visuals().clone();
+        let (text, weak) = (visuals.text_color(), visuals.weak_text_color());
+        for lane in &self.layout.lanes {
+            let header = ui
+                .interact(lane.header, egui::Id::unique(("enso-graph-lane", lane.workstream)), Sense::click())
+                .on_hover_text(if lane.expanded { "Click to close" } else { "Click to open" });
+            if header.clicked() {
+                self.toggled = Some((lane.workstream, !lane.expanded));
+            }
+            let fill = if header.hovered() { visuals.widgets.hovered.weak_bg_fill } else { visuals.faint_bg_color };
+            painter.rect_filled(lane.rect, 6.0, visuals.faint_bg_color);
+            painter.rect_filled(lane.header, 6.0, fill);
+            let chevron = if lane.expanded { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT };
+            words.text(
+                lane.header.left_center() + vec2(PAD, 0.0),
+                Align2::LEFT_CENTER,
+                format!("{chevron} {}", lane.title),
+                FontId::proportional(15.0),
+                text,
+            );
+            for band in &lane.bands {
+                painter.rect(
+                    band.rect,
+                    4.0,
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+                    egui::StrokeKind::Inside,
+                );
+                words.text(band.rect.left_top() + vec2(PAD, 4.0), Align2::LEFT_TOP, band.title, FontId::proportional(12.0), weak);
+            }
+        }
+    }
+
+    /// `host` at the end of a link to a listener outside the engine.
+    fn foreground(&mut self, ui: &mut Ui, words: &CanvasText) {
+        let weak = ui.visuals().weak_text_color();
+        for edge in self.layout.edges.iter().filter(|e| e.listener) {
+            words.text(edge.to, Align2::LEFT_CENTER, " host", FontId::proportional(11.0), weak);
+        }
+    }
 }
 
 fn interface_tooltip(i: &InterfaceNode) -> String {
@@ -1066,6 +1100,9 @@ enum EdgeKind {
 
 #[derive(Debug)]
 struct EdgeLine {
+    /// The interfaces it links (`to`: none for a listener outside the engine).
+    from_id: String,
+    to_id: Option<String>,
     from: Pos2,
     to: Pos2,
     kind: EdgeKind,
@@ -1277,6 +1314,8 @@ impl GraphLayout {
             }
             let type_name = owner.get(from).map(|(_, i)| i.type_name.clone()).unwrap_or_default();
             layout.edges.push(EdgeLine {
+                from_id: from.to_owned(),
+                to_id: to.map(str::to_owned),
                 from: start,
                 to: end.map_or(start + vec2(60.0, 0.0), |(p, _)| p),
                 kind,
@@ -1387,7 +1426,7 @@ mod tests {
         }
         // An 800×600 view of a 400×300 part of the scene: zoom 2.
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        view.scene_rect = Rect::from_center_size(view.layout.bounds.center(), vec2(400.0, 300.0));
+        view.canvas.set_view_rect(Rect::from_center_size(view.layout.bounds.center(), vec2(400.0, 300.0)));
         view.fit = false;
 
         let ctx = egui::Context::default();
@@ -1422,7 +1461,7 @@ mod tests {
                 view.set_expanded(ws.id, true);
             }
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-            view.scene_rect = Rect::from_center_size(view.layout.bounds.center(), screen.size() / zoom);
+            view.canvas.set_view_rect(Rect::from_center_size(view.layout.bounds.center(), screen.size() / zoom));
             view.fit = false;
             let ctx = egui::Context::default();
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };

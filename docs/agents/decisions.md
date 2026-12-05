@@ -1503,3 +1503,23 @@ Step 1 built (enso-asset `graph/blocks.rs`). Agent's choices:
   keys and WGSL can't change.
 - **expand.rs removed;** its tests now check the call composites' keys
   (`compile_keys`).
+
+**2026-12-05: one graph canvas (step 2 of the material blocks; owner:
+"there shouldn't be two separate graph renderers"; chose our own canvas,
+grown from the workstream viewer's, over egui-snarl).** enso-ui
+`canvas.rs`. Agent's choices:
+- **A viewer trait, not a data model with every look in it:** the canvas
+  places and sizes nodes, rows, pins and wires, handles pan, zoom, drag,
+  click and menus; a `CanvasViewer` draws each part's content. The two
+  views differ most in content (interfaces vs typed values, swatches,
+  textures), so that part stays theirs and the rest is shared.
+- **Sizes from the last frame, with a discarded pass when one changes**
+  (`request_discard`), as egui's own grids do: rows lay out from both
+  edges, so the width must be known first, and nothing flickers.
+- **The workstream viewer unchanged:** its layout's sizes are each node's
+  minimum, and it keeps drag-to-pan; checked by comparing screenshots
+  before and after byte for byte (the new `screenshot` example).
+- **egui-snarl optional** (the patch editor's feature): the webview no
+  longer compiles it. Moving the patch editor onto the canvas, and
+  dropping snarl, is still open (design §4).
+

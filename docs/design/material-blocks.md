@@ -47,6 +47,26 @@ B5. **A function call is a composite block** (2026-12-05), its children
     scope), not node ids; the canonical walk is unchanged, so keys and
     WGSL are too.
 
+- **Step 2 (2026-12-05): one graph canvas** (enso-ui `canvas.rs`,
+  `GraphCanvas`). The workstream viewer and the material graph are its
+  two configurations (`CanvasViewer`); snarl is left only in the patch
+  editor (feature `patch-editor`), so the webview no longer builds it.
+  Choices:
+  - **The canvas lays a node out, the view fills it:** header, one row
+    per pin pair, body, each drawn by the viewer into a `Ui` placed
+    there; the canvas sizes the box around them and puts the pins on its
+    edges. That's what snarl did for the material view, and the workstream
+    viewer fits it by giving its fixed sizes as each node's minimum, so
+    it looks exactly as before (screenshots compared byte for byte).
+  - **The material view behaves as before:** dragging (every selected
+    node), a background drag selecting with a rectangle (right or middle
+    pans), right-click menus for comments, functions expanding in place
+    with clickable frame titles (now drawn by the canvas under the nodes,
+    no longer an overlay window), sizes measured as drawn and laid out
+    again.
+  - **Not carried over:** snarl's wiring (the view was read-only; wiring
+    is the editor's, later).
+
 ## 1. The compile workstream (Proposal)
 
 Compiling a material builds a workstream from its graph and steps it
