@@ -9,17 +9,19 @@
 //!  ├── parallel  Network
 //!  │   ├── commands  ReadCommands: stdin's lines → commands, mailed to the preview
 //!  │   ├── events    WriteEvents: events → JSON lines on stdout
-//!  │   └── vscode    VsCode: the engine's structure → VS Code (its own connection)
+//!  │   └── vscode    VsCode: the engine's structure → VS Code
 //!  └── end       Repeat
 //! ```
 //!
 //! Everything comes in through **one inbox** ([`Traffic`]), because a
 //! block waits on one inbox at a time (`Io::wait`): lines read from stdin,
-//! events to write (frames from the encoder, the preview's own), and
-//! engine snapshots to publish. The read itself blocks, which a block
-//! mustn't (it would hold up the writing), so a thread of its own reads
-//! stdin and posts each line here ([`read_stdin`]), as enso-io's MIDI
-//! inputs post from their threads.
+//! events to write (frames from the encoder, the preview's own), engine
+//! snapshots to publish, and what VS Code said. Reading stdin or the VS
+//! Code socket waits for the other end, and a step waiting there couldn't
+//! be woken for anything else, so a thread of its own reads each and posts
+//! here ([`read_stdin`], [`keep_connected`]), as enso-io's MIDI inputs post
+//! from their threads. Begin waits for mail with no time limit: the
+//! thread sleeps until there's something to do.
 
 use std::{
     io::{BufRead, Write},
@@ -33,7 +35,7 @@ use enso_block::{
 
 use crate::{
     Command, Event,
-    vscode::{SNAPSHOT, TURN, VsCode},
+    vscode::{HOST, Host, SNAPSHOT, VsCode, keep_connected},
 };
 
 /// What goes through the network workstream.
@@ -47,6 +49,8 @@ pub enum Traffic {
     Send(Event),
     /// The engine's structure, to publish to VS Code.
     Publish(Arc<EngineSnapshot>),
+    /// From the VS Code link thread.
+    Host(Host),
 }
 
 const LINES: Tag<Vec<String>> = Tag::named("enso_preview::lines");
@@ -69,23 +73,24 @@ pub struct AwaitTraffic {
     /// The newest snapshot this step, if one came.
     #[output(provides = SNAPSHOT)]
     pub snapshot: Out<Option<Arc<EngineSnapshot>>>,
+    #[output(provides = HOST)]
+    pub host: Out<Vec<Host>>,
 }
 
 impl Block for AwaitTraffic {
     fn process(&mut self, io: &Io) {
-        // At most `TURN`: the VS Code block reads, writes and reconnects
-        // in its steps, traffic or not.
-        if io.wait(self.traffic, Some(TURN)) == enso_block::Waited::Interrupted {
+        if io.wait(self.traffic, None) == enso_block::Waited::Interrupted {
             return;
         }
         // The readers take what they read: these start empty.
-        let (mut lines, mut events) = (io.write(self.lines), io.write(self.events));
+        let (mut lines, mut events, mut host) = (io.write(self.lines), io.write(self.events), io.write(self.host));
         for traffic in io.receive(self.traffic) {
             match traffic {
                 Traffic::Line(line) => lines.push(line),
                 Traffic::Closed => *io.write(self.closed) = true,
                 Traffic::Send(event) => events.push(event),
                 Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(snapshot),
+                Traffic::Host(heard) => host.push(heard),
             }
         }
     }
@@ -164,12 +169,13 @@ impl Block for WriteEvents {
 #[derive(Ports)]
 pub struct Network {
     out: Option<Box<dyn Write + Send>>,
-    to: Option<(String, String)>,
+    /// The name shown in VS Code.
+    app: String,
     #[child(init = ReadCommands::default())]
     pub commands: Child<ReadCommands>,
     #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
     pub events: Child<WriteEvents>,
-    #[child(init = VsCode::new(self.to.take()))]
+    #[child(init = VsCode::new(std::mem::take(&mut self.app)))]
     pub vscode: Child<VsCode>,
 }
 
@@ -191,14 +197,16 @@ pub struct NetworkHandles {
 }
 
 /// Add the network workstream to `engine`: events written to `out`, the
-/// engine published to VS Code at `to` (address, name shown).
+/// engine published to VS Code at `to` (address, name shown), connected
+/// to on a thread of its own.
 pub fn add_network(
     engine: &mut Engine,
     out: Box<dyn Write + Send>,
     to: Option<(String, String)>,
 ) -> Result<NetworkHandles, String> {
+    let (address, app) = to.map_or((None, String::new()), |(address, app)| (Some(address), app));
     let work =
-        Network { out: Some(out), to, commands: Child::default(), events: Child::default(), vscode: Child::default() };
+        Network { out: Some(out), app, commands: Child::default(), events: Child::default(), vscode: Child::default() };
     let root = Phased::new(AwaitTraffic::default(), work, Repeat::default());
     let id = engine.add("network", Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "globe").map_err(|err| err.to_string())?;
@@ -209,6 +217,9 @@ pub fn add_network(
     let outbox = engine.get(read).map_err(|err| err.to_string())?.commands;
     let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
     let commands = engine.listen(outbox, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
+    if let Some(address) = address {
+        keep_connected(address, traffic.clone()).map_err(|err| format!("no thread for VS Code: {err}"))?;
+    }
     Ok(NetworkHandles { id, inbox, traffic, commands })
 }
 

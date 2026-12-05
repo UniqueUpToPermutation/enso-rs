@@ -1,113 +1,125 @@
-//! The network workstream's **VS Code** block (owner, 2026-12-05: "What
+//! The network workstream's **VS Code** side (owner, 2026-12-05: "What
 //! about communication with vscode? That should also be handled in the
-//! network workstream"): the connection to the extension's inspection
-//! server, done by the block itself, step by step, on a non-blocking
-//! socket. It's enso-vscode's `RemoteClient` without its threads:
+//! network workstream"; "the networking thread totally should block … I
+//! don't want the thread to idle"): enso-vscode's `RemoteClient`, as a
+//! block and a reader thread, with nothing polling.
 //!
-//! - **Connect** to the address (100 ms at most: a local address answers
-//!   at once either way), again 2 s after failing or losing it. Then
-//!   `hello`, and the newest snapshot if there is one.
-//! - **Write** what's queued (`hello`, snapshots), as much as the socket
-//!   takes now; the rest next step.
-//! - **Read** what the host sent, if anything: `request_snapshot` queues
-//!   the newest again. The host closing it, or an error: disconnected.
+//! - **The link thread** ([`keep_connected`]) does what waits on VS Code:
+//!   connects (1 s at most; again 2 s after failing or losing it), then
+//!   reads the host's lines, blocked until one comes. It posts each
+//!   ([`Host`]) into the network's inbox, as the stdin thread posts its
+//!   lines: a step waiting on the socket couldn't also be woken for
+//!   frames.
+//! - **The [`VsCode`] block** does the rest when that mail (or a new
+//!   snapshot) wakes the workstream: connected, it writes `hello` and the
+//!   newest snapshot; a new snapshot, or `request_snapshot`, the newest
+//!   again. Writes wait for the socket (2 s at most: a host that takes
+//!   nothing that long is shut out, so the link thread notices, says
+//!   [`Host::Lost`], and connects again).
 //!
-//! The network's Begin waits at most [`TURN`] for traffic, so this gets a
-//! step at least that often (to read, write the rest, or retry).
+//! So the network thread sleeps in its Begin's wait until there's mail.
 
 use std::{
-    io::{ErrorKind, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use enso_block::{Block, EngineSnapshot, In, Io, Ports, Tag};
+use enso_block::{Block, EngineSnapshot, In, Io, MailSender, Ports, Tag};
 use enso_vscode::protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION};
 
-/// The network's Begin waits at most this long, so this block gets a step
-/// at least this often.
-pub const TURN: Duration = Duration::from_millis(50);
+use crate::network::Traffic;
+
 /// Wait this long before connecting again.
 const RETRY: Duration = Duration::from_secs(2);
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// A host that takes nothing for this long is stuck: disconnect.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A host line longer than this is nonsense: disconnect.
-const MAX_LINE: usize = 1 << 20;
+const MAX_LINE: u64 = 1 << 20;
 
 pub(crate) const SNAPSHOT: Tag<Option<Arc<EngineSnapshot>>> = Tag::named("enso_preview::snapshot");
+pub(crate) const HOST: Tag<Vec<Host>> = Tag::named("enso_preview::host");
 
-/// What the connection to VS Code is doing.
-enum Link {
-    /// Not connected; try again at this time.
-    Waiting(Instant),
-    Connected(Connection),
+/// What the link thread heard from VS Code.
+#[derive(Debug, Clone)]
+pub enum Host {
+    /// Connected: write to this. (An `Arc`, because mail is cloned and a
+    /// socket isn't; `&TcpStream` writes, so a shared one will do.)
+    Connected(Arc<TcpStream>),
+    /// A line from the host.
+    Heard(HostMessage),
+    /// The connection is gone (it connects again in a while).
+    Lost,
 }
 
-struct Connection {
-    stream: TcpStream,
-    /// Queued to write.
-    out: Vec<u8>,
-    /// Read, not yet a whole line.
-    partial: Vec<u8>,
-}
-
-/// The engine's structure to VS Code's Workstreams, over a connection this
-/// block keeps itself (see the [module docs](self)).
+/// The engine's structure to VS Code's Workstreams (see the
+/// [module docs](self)).
 #[derive(Ports)]
 pub struct VsCode {
-    /// Where VS Code listens, and the name shown there; `None`: nowhere.
-    to: Option<(String, String)>,
-    link: Link,
+    /// The name shown in VS Code.
+    app: String,
+    stream: Option<Arc<TcpStream>>,
     /// The newest snapshot, as the host takes it (sent on connecting, and
     /// when asked again).
     newest: Option<Arc<str>>,
     #[input(take, requests = SNAPSHOT)]
     pub snapshot: In<Option<Arc<EngineSnapshot>>>,
+    #[input(take, requests = HOST)]
+    pub host: In<Vec<Host>>,
 }
 
 impl VsCode {
-    pub fn new(to: Option<(String, String)>) -> Self {
-        Self { to, link: Link::Waiting(Instant::now()), newest: None, snapshot: In::default() }
+    pub fn new(app: String) -> Self {
+        Self { app, stream: None, newest: None, snapshot: In::default(), host: In::default() }
     }
 
     /// Whether it's connected (for tests).
     pub fn is_connected(&self) -> bool {
-        matches!(self.link, Link::Connected(_))
+        self.stream.is_some()
+    }
+
+    /// `line`, written whole (waiting for the socket); if it can't be, shut
+    /// the connection, so the link thread says it's lost.
+    fn send(&mut self, line: &str) {
+        let Some(stream) = &self.stream else { return };
+        if let Err(err) = (&**stream).write_all(line.as_bytes()) {
+            log::debug!("vscode: writing: {err}");
+            let _ = stream.shutdown(Shutdown::Both);
+            self.stream = None;
+        }
     }
 }
 
 impl Block for VsCode {
     fn process(&mut self, io: &Io) {
-        let Some((address, app)) = &self.to else { return };
+        let mut send_newest = false;
         if let Some(snapshot) = io.take(self.snapshot) {
             let line = line(&ClientMessage::Snapshot { engine: enso_vscode::graph(&snapshot) });
             self.newest = Some(line.into());
-            if let (Link::Connected(connection), Some(newest)) = (&mut self.link, &self.newest) {
-                connection.out.extend_from_slice(newest.as_bytes());
-            }
+            send_newest = true;
         }
-        if let Link::Waiting(at) = self.link
-            && Instant::now() >= at
-        {
-            self.link = match connect(address) {
-                Ok(stream) => {
-                    let hello =
-                        ClientMessage::Hello { protocol: PROTOCOL_VERSION, app: app.clone(), pid: std::process::id() };
-                    let mut out = line(&hello).into_bytes();
-                    if let Some(newest) = &self.newest {
-                        out.extend_from_slice(newest.as_bytes());
-                    }
-                    Link::Connected(Connection { stream, out, partial: Vec::new() })
+        for host in io.take(self.host) {
+            match host {
+                Host::Connected(stream) => {
+                    self.stream = Some(stream);
+                    let hello = ClientMessage::Hello {
+                        protocol: PROTOCOL_VERSION,
+                        app: self.app.clone(),
+                        pid: std::process::id(),
+                    };
+                    self.send(&line(&hello));
+                    send_newest = true;
                 }
-                Err(_) => Link::Waiting(Instant::now() + RETRY),
-            };
-        }
-        if let Link::Connected(connection) = &mut self.link {
-            let served = connection.read(self.newest.as_deref()).and_then(|()| connection.write());
-            if let Err(err) = served {
-                log::debug!("vscode: disconnected from {address}: {err}");
-                self.link = Link::Waiting(Instant::now() + RETRY);
+                Host::Heard(HostMessage::RequestSnapshot) => send_newest = true,
+                // A newer host: ignore it, keep the connection.
+                Host::Heard(HostMessage::Unknown) => {}
+                Host::Lost => self.stream = None,
             }
+        }
+        if send_newest && let Some(newest) = self.newest.clone() {
+            self.send(&newest);
         }
     }
 }
@@ -119,14 +131,38 @@ fn line(message: &ClientMessage) -> String {
     line
 }
 
-/// A non-blocking connection to `address`, or why not.
+/// Keep connected to VS Code at `address`, on a thread of its own, posting
+/// what happens into the network workstream (`traffic`): see the
+/// [module docs](self). Blocked (connecting, reading, or waiting to try
+/// again) all the time; it ends with the process.
+pub fn keep_connected(address: String, traffic: MailSender<Traffic>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("enso-preview:vscode".into()).spawn(move || {
+        loop {
+            match connect(&address) {
+                Ok(stream) => {
+                    let stream = Arc::new(stream);
+                    traffic.send(Traffic::Host(Host::Connected(stream.clone())));
+                    let err = listen(&stream, &traffic);
+                    log::debug!("vscode: disconnected from {address}: {err}");
+                    traffic.send(Traffic::Host(Host::Lost));
+                }
+                Err(err) => log::debug!("vscode: connecting to {address}: {err}"),
+            }
+            std::thread::sleep(RETRY);
+        }
+    })?;
+    Ok(())
+}
+
+/// A connection to `address` (waiting [`CONNECT_TIMEOUT`] at most for
+/// each of its addresses), or why not.
 fn connect(address: &str) -> std::io::Result<TcpStream> {
     let mut last = std::io::Error::new(ErrorKind::NotFound, format!("{address:?} resolves to nothing"));
     for addr in address.to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
-                stream.set_nonblocking(true)?;
+                stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
                 return Ok(stream);
             }
             Err(err) => last = err,
@@ -135,66 +171,38 @@ fn connect(address: &str) -> std::io::Result<TcpStream> {
     Err(last)
 }
 
-impl Connection {
-    /// What the host sent, if anything: `request_snapshot` queues `newest`
-    /// again. An error if it's gone.
-    fn read(&mut self, newest: Option<&str>) -> std::io::Result<()> {
-        let mut buffer = [0u8; 4096];
-        loop {
-            match self.stream.read(&mut buffer) {
-                Ok(0) => return Err(std::io::Error::new(ErrorKind::ConnectionAborted, "closed by the host")),
-                Ok(n) => self.partial.extend_from_slice(&buffer[..n]),
-                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
+/// The host's lines, posted as they come, until it's gone: why.
+fn listen(stream: &TcpStream, traffic: &MailSender<Traffic>) -> std::io::Error {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // At most `MAX_LINE` (a host sending no newline can't fill memory).
+        match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line) {
+            Ok(0) => return std::io::Error::new(ErrorKind::ConnectionAborted, "closed by the host"),
+            Ok(_) if line.last() != Some(&b'\n') => {
+                return std::io::Error::new(ErrorKind::InvalidData, "a line from the host too long (or cut off)");
             }
-        }
-        while let Some(end) = self.partial.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=end).collect();
-            match serde_json::from_slice::<HostMessage>(&line) {
-                Ok(HostMessage::RequestSnapshot) => {
-                    if let Some(newest) = newest {
-                        self.out.extend_from_slice(newest.as_bytes());
-                    }
+            // A broken line: ignored, as `RemoteClient` does.
+            Ok(_) => {
+                if let Ok(message) = serde_json::from_slice::<HostMessage>(&line) {
+                    traffic.send(Traffic::Host(Host::Heard(message)));
                 }
-                // A newer or broken host: ignore the line, keep the connection.
-                Ok(HostMessage::Unknown) | Err(_) => {}
             }
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return err,
         }
-        if self.partial.len() > MAX_LINE {
-            return Err(std::io::Error::new(ErrorKind::InvalidData, "a line from the host too long"));
-        }
-        Ok(())
-    }
-
-    /// As much of what's queued as the socket takes now.
-    fn write(&mut self) -> std::io::Result<()> {
-        while !self.out.is_empty() {
-            match self.stream.write(&self.out) {
-                Ok(0) => return Err(std::io::Error::new(ErrorKind::WriteZero, "the host stopped reading")),
-                Ok(n) => {
-                    self.out.drain(..n);
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{BufRead, BufReader},
-        net::TcpListener,
-    };
+    use std::net::TcpListener;
 
     use enso_block::{Engine, Phased, Repeat};
 
     use super::*;
-    use crate::network::{AwaitTraffic, Network, Traffic, add_network};
+    use crate::network::{AwaitTraffic, Network, add_network};
 
     #[test]
     fn says_hello_sends_snapshots_when_asked_and_notices_the_host_going() {
@@ -205,12 +213,18 @@ mod tests {
         let network = add_network(&mut engine, Box::new(std::io::sink()), to).unwrap();
         let root = engine.root::<Phased<AwaitTraffic, Network, Repeat>>(network.id).unwrap();
         let vscode = engine.get(root.parallel).unwrap().vscode;
+        // Each step waits (without a time limit) for mail: only step when
+        // some is coming.
         let step = |engine: &mut Engine| engine.workstream_mut(network.id).unwrap().step();
 
         network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
         step(&mut engine);
-        assert!(engine.get(vscode).unwrap().is_connected());
         let (stream, _) = host.accept().unwrap();
+        // The link thread posts `Connected` (maybe already handled above).
+        if !engine.get(vscode).unwrap().is_connected() {
+            step(&mut engine);
+        }
+        assert!(engine.get(vscode).unwrap().is_connected());
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
         let mut next = move || serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap();
@@ -220,20 +234,16 @@ mod tests {
         assert_eq!(snapshot["type"], "snapshot");
         assert_eq!(snapshot["engine"]["workstreams"][0]["label"], "network");
 
-        // Asked again: again (read in a step, within `TURN`).
+        // Asked again: again.
         (&stream).write_all(b"{\"type\":\"request_snapshot\"}\n").unwrap();
-        for _ in 0..4 {
-            step(&mut engine);
-        }
+        step(&mut engine);
         assert_eq!(next()["type"], "snapshot");
 
-        // The host gone (both ends of its socket): noticed, and tried
-        // again later.
+        // The host gone (both ends of its socket): noticed (and it
+        // connects again later).
         drop(next);
         drop(stream);
-        for _ in 0..4 {
-            step(&mut engine);
-        }
+        step(&mut engine);
         assert!(!engine.get(vscode).unwrap().is_connected());
         assert!(engine.workstream(network.id).unwrap().failures().is_empty());
     }

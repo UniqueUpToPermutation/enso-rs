@@ -1380,3 +1380,22 @@ dependency for a non-blocking connect (socket2); the extension's address
 is local, where it answers at once. The network's Begin now waits at most
 50 ms, so the block gets its turn without traffic. Other engines keep
 `RemoteClient`.
+
+**2026-12-05: the network thread blocks, and never idles (owner: "It is
+fine if the networking workflow blocks"; "the networking thread totally
+should block … I don't want the thread to idle").** This replaces the
+entry above's non-blocking socket and its 50 ms turns, which woke the
+thread 20 times a second for nothing. Now the blocking parts are on a
+link thread (`vscode::keep_connected`), as stdin's reading is:
+- **Connect:** waiting up to 1 s, then again 2 s after failing or losing
+  the connection.
+- **Read:** blocked until the host says something.
+- **Post:** each event goes into the network's inbox as a `Host` event:
+  `Connected` (with the socket, in an `Arc`, since mail is cloned),
+  `Heard`, or `Lost`.
+
+The `VsCode` block writes, blocking, with a 2 s write timeout. A write
+that fails shuts the socket, so the link thread notices and reconnects.
+Begin waits for mail with no time limit. Agent's choice: why reading
+isn't done in a step. A step blocked on the socket couldn't be woken for
+frames, and a block can wait on one inbox only.
