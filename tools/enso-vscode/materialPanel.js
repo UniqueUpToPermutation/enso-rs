@@ -81,6 +81,16 @@ function register(context, log) {
 }
 
 /**
+ * A document's text with `\n` line ends, as the view holds files (an
+ * edit's `\n`s become the document's own line ends, CRLF on Windows: so
+ * texts are compared, and sent, this way).
+ * @param {vscode.TextDocument} document
+ */
+function textOf(document) {
+  return document.getText().replace(/\r\n/g, "\n");
+}
+
+/**
  * Tell the active inspector's view `type` (`undo`, `redo`).
  * @param {string} type
  */
@@ -151,7 +161,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     post({ type: "busy" });
     try {
       const inspection = await content.inspectMaterial(dir, file, root, out);
-      if (!disposed) post({ type: "inspection", inspection, text: document.getText() });
+      if (!disposed) post({ type: "inspection", inspection, text: textOf(document) });
     } catch (err) {
       const message = String(/** @type {Error} */ (err).message || err);
       log.appendLine(`material inspector: ${file}: ${message}`);
@@ -233,20 +243,28 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (d === document) save();
     else if ([...touched.values()].includes(d)) unsaved();
   });
+  // The texts the view's own edits make, per document, not yet seen
+  // changed to: those changes aren't sent back (by then the view may have
+  // made another, and an old text sent back would undo it in the view).
+  /** @type {Map<vscode.TextDocument, string[]>} */
+  const echoes = new Map();
   // Its text changed (an edit here, an undo, the text editor): the view
   // draws places and comments from the text, saved or not.
   const onChange = vscode.workspace.onDidChangeTextDocument((event) => {
     if (disposed) return;
-    if (event.document === document) {
-      post({ type: "text", text: document.getText() });
-      unsaved();
+    const d = event.document;
+    const rel = d === document ? undefined : [...touched].find(([, t]) => t === d)?.[0];
+    if (d !== document && rel === undefined) return;
+    unsaved();
+    const text = textOf(d);
+    const expected = echoes.get(d) || [];
+    if (expected[0] === text) {
+      expected.shift();
       return;
     }
-    for (const [rel, d] of touched) {
-      if (event.document !== d) continue;
-      post({ type: "text", path: rel, text: d.getText() });
-      unsaved();
-    }
+    // From elsewhere: the view's edits in flight no longer apply.
+    echoes.delete(d);
+    post(rel === undefined ? { type: "text", text } : { type: "text", path: rel, text });
   });
 
   panel.onDidDispose(() => {
@@ -280,7 +298,8 @@ function attach(context, panel, document, dir, rel, file, log) {
         if (previewing && message.command && typeof message.command.type === "string") previewing.send(message.command);
         return;
       case "error":
-        log.appendLine(`material inspector: ${message.message}`);
+      case "log":
+        log.appendLine(`material inspector: ${file}: ${message.message}`);
         return;
       case "open":
         // A material that shares the shader, or a function the graph
@@ -296,7 +315,7 @@ function attach(context, panel, document, dir, rel, file, log) {
           if (!full) return;
           const target = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
           touched.set(message.path, target);
-          post({ type: "bytes", path: message.path, mtime: 0, data: Buffer.from(target.getText()).toString("base64") });
+          post({ type: "bytes", path: message.path, mtime: 0, data: Buffer.from(textOf(target)).toString("base64") });
           return;
         }
         // A parameter's texture, for its node's picture.
@@ -316,14 +335,20 @@ function attach(context, panel, document, dir, rel, file, log) {
           target = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
           touched.set(message.path, target);
         }
-        if (target.getText() !== message.before) {
+        if (textOf(target) !== message.before) {
+          log.appendLine(`material inspector: ${message.path || file}: changed elsewhere since; inspecting it again`);
+          post(message.path ? { type: "text", path: message.path, text: textOf(target) } : { type: "text", text: textOf(target) });
           run();
           return;
         }
         const edit = new vscode.WorkspaceEdit();
-        const whole = new vscode.Range(target.positionAt(0), target.positionAt(message.before.length));
+        const whole = new vscode.Range(target.positionAt(0), target.positionAt(target.getText().length));
         edit.replace(target.uri, whole, message.after);
+        const expected = echoes.get(target) || [];
+        expected.push(message.after);
+        echoes.set(target, expected);
         if (!(await vscode.workspace.applyEdit(edit))) {
+          expected.splice(expected.indexOf(message.after), 1);
           log.appendLine(`material inspector: ${message.path || file}: couldn't change the file`);
         }
         return;

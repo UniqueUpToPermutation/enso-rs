@@ -893,6 +893,19 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     text isn't the one held) or another file empties both. The function
     texts held here now outlive inspections (kept current by `text`), so
     a save keeps the history.
+    **What the panel sends back:** texts with `\n` line ends (`textOf`;
+    an edit's `\n`s become the document's CRLF on Windows, and a text
+    differing only in that read as changed elsewhere and dropped the
+    history), and not the changes its own edits make (`echoes`: the texts
+    each edit makes, awaited per document; an old one sent back after the
+    view's next edit would take that edit back in the view). An edit over
+    a text that isn't `before` sends the document's real text and
+    re-inspects. The view reports what it did to the log (`log {
+    message }`: nothing to undo, a history forgotten), in enso's output
+    channel. **After changing `materialPanel.js` or `package.json`,
+    reload the window** (*Developer: Reload Window*): the webview's
+    WebAssembly loads fresh with each inspector, the extension's
+    JavaScript and keybindings only on reload.
   - **A function call expands in place** (owner, 2026-12-04: "expandable
     so I can see inside them"): its **›** replaces the node with its
     function's nodes in a frame titled `⌄ glow  lit`, wired straight

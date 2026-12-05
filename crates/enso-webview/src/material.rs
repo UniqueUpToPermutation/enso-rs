@@ -34,7 +34,8 @@
 //!                                                   edit, an undo; places and comments are
 //!                                                   drawn from it)
 //!                    unsaved { unsaved }           (whether a change made here is unsaved)
-//!                    undo, redo                    (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y: the
+//! view → extension   log { message }               (a line for enso's output channel)
+//! extension → view   undo, redo                    (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y: the
 //!                                                   changes made here, taken back or made
 //!                                                   again, as `edit`s)
 //! view → extension   preview_start                 (show the live preview: the
@@ -157,6 +158,11 @@ pub enum MaterialRequest {
     },
     PreviewStart,
     PreviewStop,
+    /// A line for the extension's log (enso's output channel): what the
+    /// view did that's useful to know when something seems not to work.
+    Log {
+        message: String,
+    },
     Preview {
         command: PreviewCommand,
     },
@@ -351,9 +357,12 @@ impl MaterialInspector {
         match serde_json::from_str::<MaterialMessage>(json) {
             Ok(MaterialMessage::Inspection { inspection, text }) => {
                 let same = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
-                if self.text != text {
-                    // Not as last held here (another file, or changed
-                    // where no `text` said): the history no longer applies.
+                if self.text != text && !self.undo.is_empty() {
+                    // Not as last held here (changed where no `text` said):
+                    // the history no longer applies.
+                    self.post(&MaterialRequest::Log {
+                        message: "undo/redo: the file was inspected with other text; the history is forgotten".into(),
+                    });
                     self.undo.clear();
                     self.redo.clear();
                 }
@@ -537,7 +546,8 @@ impl MaterialInspector {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
-        self.typing = ui.ctx().egui_wants_keyboard_input();
+        // A text field (a comment being written), not just any focus.
+        self.typing = ui.ctx().text_edit_focused();
         egui::Panel::top("material-header").show(ui, |ui| self.header(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             // The graph tab narrows it to its canvas.
@@ -995,7 +1005,10 @@ impl MaterialInspector {
         if self.typing {
             return;
         }
-        let Some(change) = self.undo.pop() else { return };
+        let Some(change) = self.undo.pop() else {
+            self.post(&MaterialRequest::Log { message: "undo: nothing changed here to take back".into() });
+            return;
+        };
         if self.put_text(&change.file, &change.after, &change.before) {
             self.redo.push(change);
         }
@@ -1022,6 +1035,10 @@ impl MaterialInspector {
             Some(path) => self.files.get_mut(path),
         };
         let Some(held) = held.filter(|held| held.as_str() == from) else {
+            let file = file.as_deref().unwrap_or("the file");
+            self.post(&MaterialRequest::Log {
+                message: format!("undo/redo: {file} changed elsewhere since; the history is forgotten"),
+            });
             self.undo.clear();
             self.redo.clear();
             return false;
@@ -1964,9 +1981,10 @@ mod tests {
         };
         let base = |app: &MaterialInspector| app.places(None).unwrap().0;
 
-        // Nothing to undo yet.
+        // Nothing to undo yet: said in the log, nothing edited.
         app.receive(r#"{"type":"undo"}"#);
-        assert!(app.take_outgoing().is_empty());
+        let sent = app.take_outgoing();
+        assert!(sent.len() == 1 && sent[0].contains(r#""type":"log""#), "{sent:?}");
 
         // A move, then a reset.
         app.save_layout(&[("base".into(), [10.0, -5.0])]);
@@ -2016,8 +2034,71 @@ mod tests {
         // Changed elsewhere since: the history no longer applies.
         app.receive(&serde_json::json!({"type": "text", "text": "domain = \"mesh\"\n"}).to_string());
         app.receive(r#"{"type":"undo"}"#);
-        assert!(app.take_outgoing().is_empty());
+        assert!(app.take_outgoing().iter().all(|m| !m.contains(r#""type":"edit""#)));
         assert!(app.undo.is_empty() && app.redo.is_empty());
+    }
+
+    /// What the extension does with the view's edits: the document's new
+    /// text back (`text`), and that it's unsaved.
+    fn echo(app: &mut MaterialInspector, sent: &[String]) {
+        for message in sent {
+            let message: serde_json::Value = serde_json::from_str(message).unwrap();
+            if message["type"] == "edit" {
+                app.receive(&serde_json::json!({"type": "text", "path": message["path"], "text": message["after"]}).to_string());
+                app.receive(r#"{"type":"unsaved","unsaved":true}"#);
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_with_the_mouse_is_undone() {
+        let text = "domain = \"mesh\"\n\n[layout]\nbase = [500.0, 40.0]\n";
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        app.want_preview = false;
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        for _ in 0..5 {
+            frame(&ctx, &mut app);
+        }
+        app.take_outgoing();
+        let was = app.view.node_rect("base").unwrap();
+        drag(&ctx, &mut app, was.center(), was.center() + egui::vec2(-120.0, 80.0));
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        let moved = app.view.node_rect("base").unwrap();
+        assert!((moved.min - was.min - egui::vec2(-120.0, 80.0)).length() < 2.0, "{was:?} → {moved:?}");
+        let sent = app.take_outgoing();
+        echo(&mut app, &sent);
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        assert_eq!(app.undo.len(), 1, "one change to undo: {sent:?}");
+        assert_eq!(app.take_outgoing(), Vec::<String>::new(), "and no other");
+
+        app.receive(r#"{"type":"undo"}"#);
+        // The extension's echo of the edit.
+        let sent = app.take_outgoing();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        echo(&mut app, &sent);
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        let back = app.view.node_rect("base").unwrap();
+        assert!((back.min - was.min).length() < 2.0, "back where it was: {was:?}, now {back:?}");
+        assert_eq!((app.undo.len(), app.redo.len()), (0, 1));
+        assert_eq!(app.take_outgoing(), Vec::<String>::new(), "not reported as a move");
+
+        // And redone: where it was moved to.
+        app.receive(r#"{"type":"redo"}"#);
+        let sent = app.take_outgoing();
+        echo(&mut app, &sent);
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        let again = app.view.node_rect("base").unwrap();
+        assert!((again.min - moved.min).length() < 2.0, "{moved:?}, now {again:?}");
     }
 
     #[test]

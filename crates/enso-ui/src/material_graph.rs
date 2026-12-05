@@ -1773,6 +1773,14 @@ impl MaterialGraphView {
         self.fit();
     }
 
+    /// Where node `id` of the graph shown (its id in the file) was last
+    /// drawn, on screen.
+    pub fn node_rect(&self, id: &str) -> Option<Rect> {
+        let key = format!("node:{id}");
+        let k = self.nodes.iter().position(|n| n.key == key)?;
+        Some(self.to_global * *self.rects.get(&k)?)
+    }
+
     /// Forget where boxes were moved here: the next graph given (or now)
     /// places every box where its file's `[layout]` says, or lays it out.
     /// For when the file's places changed under the view (an undo).
