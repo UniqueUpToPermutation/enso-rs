@@ -1583,3 +1583,11 @@ undo and redo for the material editor").** Agent's choices:
   press. A text field being typed in keeps its own Ctrl+Z.
 - **A change from elsewhere ends the history** (the entries' texts no
   longer match), rather than trying to merge with it.
+
+**2026-12-05: keyboard shortcuts pass from the webviews to VS Code (owner:
+"the control+Z key binding doesn't work").** eframe's web runner stops
+the propagation of every key event by default, so VS Code's webview
+script, which forwards keys to the workbench's keybindings, never saw
+them. Agent's choice: let through only keys held with Ctrl or Cmd
+(`host_shortcut`), so shortcuts reach VS Code while plain keys (typing,
+arrows, Tab) stay in the view as before.

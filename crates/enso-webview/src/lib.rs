@@ -112,6 +112,15 @@ impl WebApp for PropertiesApp {
     }
 }
 
+/// Whether a key event the page gets is VS Code's too: a shortcut (Ctrl,
+/// or Cmd on a Mac, held). eframe stops every key at the canvas by
+/// default, and VS Code sees a webview's keys only by a listener on its
+/// page, so its keybindings (Ctrl+Z, Ctrl+S in the material inspector,
+/// Ctrl+P, …) never fired over a view. The rest stays the view's.
+pub fn host_shortcut(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { modifiers, .. } if modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
+}
+
 /// The app called `name` (`"graph"`, `"content"`, `"properties"` or
 /// `"material"`; anything else: the graph).
 pub fn app(name: &str) -> Box<dyn WebApp> {
@@ -276,6 +285,17 @@ struct Selected {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_reach_vs_code_other_keys_stay() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        assert!(host_shortcut(&key(egui::Key::Z, egui::Modifiers::COMMAND)), "Ctrl+Z (Cmd+Z)");
+        assert!(host_shortcut(&key(egui::Key::Z, egui::Modifiers::CTRL | egui::Modifiers::SHIFT)), "Ctrl+Shift+Z");
+        assert!(host_shortcut(&key(egui::Key::S, egui::Modifiers::MAC_CMD)), "Cmd+S");
+        assert!(!host_shortcut(&key(egui::Key::Z, egui::Modifiers::NONE)), "typing z");
+        assert!(!host_shortcut(&key(egui::Key::ArrowLeft, egui::Modifiers::SHIFT)));
+        assert!(!host_shortcut(&egui::Event::Text("z".into())));
+    }
 
     const SNAPSHOT: &str = r#"{"type":"snapshot","engine":{"revision":3,"mail_links":[],"workstreams":[
         {"id":0,"label":"audio","realtime":true,"root":"r","links":[],"mail_links":[],"blocks":[

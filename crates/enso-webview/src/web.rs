@@ -53,7 +53,12 @@ impl EnsoView {
         let runner = self.runner.clone();
         let shared = self.shared.clone();
         wasm_bindgen_futures::future_to_promise(async move {
-            let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
+            let options = eframe::WebOptions {
+                renderer: eframe::Renderer::Glow,
+                // Shortcuts go on to VS Code's keybindings (`host_shortcut`).
+                should_stop_propagation: Box::new(|event| !crate::host_shortcut(event)),
+                ..Default::default()
+            };
             runner
                 .start(
                     canvas,

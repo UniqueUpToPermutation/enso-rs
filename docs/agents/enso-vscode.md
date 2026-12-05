@@ -902,7 +902,12 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     a text that isn't `before` sends the document's real text and
     re-inspects. The view reports what it did to the log (`log {
     message }`: nothing to undo, a history forgotten), in enso's output
-    channel. **After changing `materialPanel.js` or `package.json`,
+    channel. **Shortcuts reach VS Code from a view** (2026-12-05: Ctrl+Z
+    did nothing in the inspector): eframe stops every key at the canvas by
+    default (`WebOptions::should_stop_propagation`), and VS Code sees a
+    webview's keys only through a listener on its page, so no keybinding
+    fired over a view. `web.rs` lets keys held with Ctrl or Cmd through
+    (`host_shortcut`); the rest stay the view's. **After changing `materialPanel.js` or `package.json`,
     reload the window** (*Developer: Reload Window*): the webview's
     WebAssembly loads fresh with each inspector, the extension's
     JavaScript and keybindings only on reload.
