@@ -246,5 +246,5 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
    (watch `content/`, rebuild, tell listeners).
 4. **Shipping a project:** a release build bundling `content/`; enso from
    crates.io or git instead of a path.
-5. **The `enso` app:** become a project host (its patch editor a UI
-   module) or stay a standalone tool?
+5. ~~**The `enso` app**~~: removed with its patch editor (2026-12-05,
+   owner); projects are the way to run enso.

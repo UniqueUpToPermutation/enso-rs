@@ -136,7 +136,7 @@ More detail: [tools/enso-vscode/README.md](tools/enso-vscode/README.md).
 
 ```sh
 cargo run -p enso-visual --example [NAME]   # e.g. static_mesh, notes
-cargo run -p enso                           # the app: patch editor, audio, MIDI
+cargo run -p enso-examples --example [NAME]  # an engine project in a window, e.g. static_mesh, notes
 ```
 
 `AGENTS.md` lists the other commands, and `docs/` has the design.

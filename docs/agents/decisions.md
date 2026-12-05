@@ -1535,3 +1535,20 @@ material blocks).** Agent's choices:
 - **The `for_each` tail block is labelled `next run`** (was `next`): a
   body's node named `next` had the same path, and paths are how nodes
   find their blocks. Labels with a space can't clash with node ids.
+
+**2026-12-05: the `enso` desktop app and its patch editor removed (owner:
+"Can we just get rid of it and the enso desktop app?").** The app
+(`crates/enso`: an eframe window with the audio patch editor, audio out
+and MIDI) was the only user of enso-ui's `PatchEditor`, and the patch
+editor the last user of egui-snarl. Removed: the crate, `patch_editor.rs`
+and enso-ui's `patch-editor` feature, the vendored egui-snarl and
+egui-scale. Agent's notes:
+- **What still covers it:** playing from a keyboard is an engine
+  project's `audio` module (`[modules.audio] patch = "synth"`) with the
+  `midi` module; `cargo run -p enso-audio --example play` plays the test
+  synth without a project. `AudioEngine` and its node kinds stay.
+- **Lost:** wiring an audio patch by hand while it plays. A patch editor,
+  if wanted again, would be a view on the one graph canvas (with wiring,
+  which material editing will want too), not snarl.
+- **Clippy is whole again:** the vendored snarl's known clippy error is
+  gone with it, so `cargo clippy --workspace --all-targets` runs clean.

@@ -28,8 +28,6 @@ enso-engine = { path = "crates/enso-engine" }
 enso-content = { path = "crates/enso-content" }
 enso-sim = { path = "crates/enso-sim" }
 enso-ecs = { path = "crates/enso-ecs" }
-# Vendored and ported to egui 0.37 (see third_party/README.md).
-egui-snarl = { path = "third_party/egui-snarl" }
 
 # Procedural macros (enso-block-derive). syn 2: already in the tree via
 # other dependencies; "full" parses arbitrary expressions in attributes.

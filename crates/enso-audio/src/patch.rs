@@ -76,7 +76,7 @@ impl Block for Audio {
     }
 }
 
-/// The patch: the nodes you placed in the patch editor (or the module's
+/// The patch: the nodes placed by whoever drives the engine (or the module's
 /// built-in synth patch), wired as you wired them, and the
 /// [`MidiSource`] where live MIDI enters. Each "MIDI in" node is a filter
 /// fed from that source. Its wires to the speakers are made by the root.

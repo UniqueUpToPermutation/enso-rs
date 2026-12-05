@@ -3,11 +3,6 @@
 //! * [`winit`] (feature `winit`, on by default): the engine module that
 //!   opens the window and forwards keyboard, mouse and window events on
 //!   the `ui` workstream. A project's app adds it with [`register`].
-//! * [`PatchEditor`] (feature `patch-editor`, on by default): the audio
-//!   patch as a node graph (egui-snarl), applied to any
-//!   [`AudioEngine`](enso_audio::AudioEngine): it creates and destroys
-//!   nodes and submits an `AudioWorld` describing the wiring and knob
-//!   values.
 //! * [`canvas`]: the one graph renderer, [`GraphCanvas`](canvas::GraphCanvas):
 //!   pan and zoom, node boxes and their pin rows, wires, dragging, menus.
 //!   The two views below are configurations of it.
@@ -27,8 +22,6 @@ mod doc_text;
 mod graph_view;
 pub mod material_graph;
 pub mod icons;
-#[cfg(feature = "patch-editor")]
-mod patch_editor;
 mod property_inspector;
 #[cfg(feature = "winit")]
 pub mod winit;
@@ -36,8 +29,6 @@ pub mod winit;
 pub use graph_view::{GraphView, short_type};
 pub use material_graph::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures, type_icon};
 pub use property_inspector::{Property, PropertyChange, PropertyInspector, humanize, modify};
-#[cfg(feature = "patch-editor")]
-pub use patch_editor::{MidiPort, PatchEditor, PatchNode};
 
 /// Make enso-ui's engine modules available to `config/engine.toml`:
 /// `winit`. A project's app calls this next to

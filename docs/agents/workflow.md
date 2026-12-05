@@ -9,16 +9,6 @@ available.
 ## Verifying a change
 
 1. `cargo clippy --workspace --all-targets`: no warnings.
-   **Known failure (2026-12-01, clippy 0.1.100):** clippy reports an
-   error (`needless_range_loop`: "the loop variable `i` is only used to
-   index `aawire.segments`") in vendored `third_party/egui-snarl/src/ui/wire.rs`,
-   which stops the workspace run. It isn't caused by your change. Lint
-   our own crates with
-   `cargo clippy --workspace --all-targets --exclude egui-snarl --no-deps`
-   (`--no-deps` stops clippy linting egui-snarl as a dependency of
-   `enso-ui`). Fixing it means changing vendored code; see
-   `third_party/README.md` first. The manifest warning "unused workspace
-   dependency `enso-visual`" is also known and unrelated.
 2. `cargo test --workspace`. This includes the golden-image tests. If a
    change is *meant* to alter the picture, read the `.actual.png` and
    `.diff.png` to confirm the change is what you intended, then accept

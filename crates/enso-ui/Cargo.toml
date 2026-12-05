@@ -1,25 +1,19 @@
 [package]
 name = "enso-ui"
-description = "enso's user interface: the window (winit engine module), the patch editor, the compute-graph view and the material graph."
+description = "enso's user interface: the window (winit engine module), the graph canvas, the compute-graph view and the material graph."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
-# Cargo features are compile-time switches. `patch-editor` (on by default)
-# pulls in the audio engine; `winit` (on by default) the engine module that
-# opens the window. The WebAssembly graph viewer (enso-webview) turns
-# default features off so it builds without audio, MIDI or windows.
+# Cargo features are compile-time switches. `winit` (on by default) is the
+# engine module that opens the window. The WebAssembly graph viewer
+# (enso-webview) turns default features off so it builds without windows.
 [features]
-default = ["patch-editor", "winit"]
-patch-editor = ["dep:enso-audio", "dep:enso-core", "dep:egui-snarl"]
+default = ["winit"]
 winit = ["dep:winit", "dep:enso-engine", "dep:enso-block", "dep:enso-core", "dep:serde"]
 
 [dependencies]
 egui.workspace = true
-# The patch editor's node graph (the graph views draw on enso-ui's own
-# canvas: see src/canvas.rs).
-egui-snarl = { workspace = true, optional = true }
-enso-audio = { workspace = true, optional = true }
 enso-core = { workspace = true, optional = true }
 enso-block = { workspace = true, optional = true }
 enso-engine = { workspace = true, optional = true }

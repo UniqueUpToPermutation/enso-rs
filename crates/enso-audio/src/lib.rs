@@ -3,7 +3,7 @@
 //! The audio engine.
 //!
 //! ```text
-//!   application (sim tick, patch editor)          audio thread (sound card callback)
+//!   application (sim tick, an editor)             audio thread (sound card callback)
 //!   ────────────────────────────────────          ──────────────────────────────────
 //!   create_node / update / destroy ──┐
 //!   AudioWorld (wires, params) ──────┼─▶ AudioEngine::submit ──▶ swapped in between two steps
@@ -73,7 +73,7 @@ pub use world::{AudioWorld, ParamSetting};
 /// * **Live MIDI** goes through [`midi_sender`](Self::midi_sender), not
 ///   through ticks, to keep latency minimal.
 ///
-/// Code that only describes patches (the patch editor, a simulation,
+/// Code that only describes patches (an editor, a simulation,
 /// tests) can be written against this trait (`fn setup(a: &mut impl
 /// AudioEngine)`) instead of a concrete engine. Bring it into scope to call
 /// its methods: `use enso_audio::AudioEngine;`.

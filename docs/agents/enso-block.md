@@ -438,8 +438,7 @@ but everything else should be." Three pieces make that possible:
 - **`WorkstreamThread::spawn(label, thread name, workstream)`**: a
   workstream stepped on its own thread while `should_loop`, until
   `halt()` (flag + interrupt, no wait) or `stop()` (halt + join). Used by
-  enso-engine's runtime, enso-vscode's `Inspection`, the enso app, the
-  preview. To stop several, halt all first, then stop each.
+  enso-engine's runtime, enso-vscode's `Inspection`, the preview. To stop several, halt all first, then stop each.
 - Tests: `tests/forward.rs`.
 
 ## Inspection
@@ -466,7 +465,7 @@ entry, so it survives `take` and rebuilds; `WorkstreamSnapshot::icon`). Used by 
   about audio.
 - `Workstream::peek(port)` → `Option<Ref<T>>`: like `read` but never
   allocates, even on failure (for reading results on real-time threads).
-- `Engine::set_id(InterfaceId, value)`: knobs by ID (the patch editor).
+- `Engine::set_id(InterfaceId, value)`: knobs by ID (an editor working from data).
 - `Events::push` never allocates: it returns `false` and drops the event
   at capacity.
 - `#[derive(Ports)]` emits `::enso_block::...` paths, so a crate using it

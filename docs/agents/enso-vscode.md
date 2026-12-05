@@ -49,8 +49,8 @@ Inspecting a running enso from VS Code. Four pieces:
 | extension | `tools/enso-vscode` | Plain JS: socket server, sidebar tree, webview hosting `enso-webview` |
 
 ```
-enso app                        VS Code extension host (Node)          webview (Chromium)
-────────                        ─────────────────────────────          ──────────────────
+enso engine                     VS Code extension host (Node)          webview (Chromium)
+───────────                     ─────────────────────────────          ──────────────────
 Engine::snapshot ─▶ Inspection ─▶ vscode ──TCP──▶ sessions.js ──postMessage──▶ main.js ─▶ EnsoView (wasm)
    (on revision change)        vscode-reader ◀──      extension.js  ◀─postMessage── request_snapshot
 ```
@@ -166,7 +166,7 @@ main is not part of the blocks system, but everything else should be").
 - Logs only on connect/disconnect (`info`), failures at `debug`.
 - **Who connects:** a project's app (the `Runtime`, session = project
   name; the workstreams run from `Runtime::start` until it's dropped),
-  the enso app, the material preview (its own arrangement, above) and
+  the material preview (its own arrangement, above) and
   `enso-content-builder` (session = `<project> · content`; its graph is
   `vscode-writer`, `vscode-reader` and the `build` workstream it ran, or no build
   if nothing changed).
@@ -365,9 +365,8 @@ selected), the graph's `selected` has `picked: true`
 (setting `enso.properties.revealOnSelect`, default on): makes the tab,
 or `reveal(viewColumn, true)` if it's hidden; never takes focus.
 
-`enso-ui` has a default feature `patch-editor` (egui-snarl + audio);
-`enso-webview` turns it off, which is what keeps cpal and midir out of
-the WebAssembly build.
+`enso-webview` turns off `enso-ui`'s default `winit` feature, which keeps
+winit and the engine out of the WebAssembly build.
 
 ## The content browser (`enso-webview/src/content.rs`, `contentPanel.js`)
 

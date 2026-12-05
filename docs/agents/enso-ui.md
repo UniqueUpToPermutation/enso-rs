@@ -1,35 +1,10 @@
-# enso-ui and the enso app
+# enso-ui
 
-## enso-ui
-
-A node-graph editor (egui-snarl, vendored, see `third_party/README.md`;
-only the patch editor uses it: the graph views draw on enso-ui's own canvas)
-for the audio patch, written against the `enso_audio::AudioEngine` trait
-only (no blocks: only the `winit` feature uses `enso-block`).
-
-- `patch_editor.rs`: `PatchNode { desc: Option<NodeDesc> (None = an
-  "Output" node = `NodeId::SPEAKERS`), id: Option<NodeId>, applied, knobs:
-  Vec<(ParamInfo, f32)> }`. Pins, titles and knob ranges come from
-  `NodeDesc`.
-  - `show(ui, ports)` draws the graph through a `Viewer` (typed pins; only
-    same-signal wires connect; add/remove menus; knob sliders and MIDI
-    pickers that edit the node's `desc` in place).
-  - `sync(&mut impl AudioEngine)`: creates engine nodes for new graph
-    nodes, `update_node` when a desc changed (MIDI port/channel), destroys
-    engine nodes whose graph node is gone (`created` list), then refills an
-    `AudioWorld` (every wire by pin index, every knob value) and submits
-    it. The engine diffs: unchanged frames cost a comparison. Errors (a
-    cycle) show via `error()`; `Busy` is ignored (transient).
-- Rewiring doesn't cut sounding notes or delay tails (nodes keep their
-  state). Tests (`patch_editor::tests`) render offline through
-  `BlockAudioEngine::render` and check exactly that, plus cycles and knobs.
-
-Adding a node kind: see [enso-audio.md](enso-audio.md#adding-a-node-kind),
-then add it to `MENU`.
-
-The patch editor is behind the default feature **`patch-editor`** (it pulls
-in enso-audio and egui-snarl). Without it, enso-ui is egui + enso-protocol
-and builds for WebAssembly.
+egui panels and the window module. Without the default `winit` feature,
+enso-ui is egui + enso-protocol and builds for WebAssembly (the webview).
+The patch editor (egui-snarl) and the `enso` desktop app were removed on
+2026-12-05 (decisions.md); sound from a keyboard is an engine project's
+`audio` module (enso-engine.md).
 
 - `winit.rs` (feature **`winit`**, default; `enso_ui::register` adds
   the kind): the engine module that opens the window. `configure` makes
@@ -157,26 +132,3 @@ and builds for WebAssembly.
   enso-content, and builds for WebAssembly. No crate was used: egui-probe
   and the like inspect Rust types compiled into the app, and these types
   live in enso-content, which doesn't build for the browser.
-
-## crates/enso: the app
-
-`cargo run -p enso [-- <output name>]`. eframe 0.37 (wgpu backend, the
-same wgpu 30 as the renderer). At startup:
-
-1. One shared block engine (`Arc<Mutex<Engine>>`). Open the audio device;
-   `BlockAudioEngine::in_engine(device.audio_config(), engine, "audio")`;
-   `editor.sync` once; `audio.start(device, clock)`.
-2. The `midi` workstream (enso-io's `MidiDevices`) on a `WorkstreamThread`,
-   linked to the synth by tag (`check_tags`); the UI listens (`Latest`) to
-   its `inputs` outbox for the status bar and the editor's MIDI ports.
-3. With VS Code: enso-vscode's `Inspection` (`vscode-writer`, `vscode-reader`) in
-   the same engine, so the graph shows all four workstreams.
-
-Each frame: `editor.show`, `editor.sync(&mut audio)`, then publish the
-block graph to VS Code if `audio.revision()` moved (`enso-vscode`; status
-bar shows "VS Code: connected"; `ENSO_VSCODE` configures it, see
-[enso-vscode.md](enso-vscode.md)). With no audio
-device, `audio.render` into a scratch buffer applies changes silently. The
-status bar shows the device, buffer, load (`audio.stats()`), MIDI inputs, crashed blocks, and editor errors.
-
-Not yet: saving/loading patches (the graph maps to plain `NodeDesc`s and wires), the visual renderer in the window, MIDI learn.

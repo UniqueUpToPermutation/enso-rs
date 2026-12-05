@@ -196,7 +196,7 @@
       },
       {
         "view": "enso.sessions",
-        "contents": "Waiting for enso to connect.\nRun `cargo run -p enso` (or `cargo run -p enso-vscode --example demo`) in this workspace; it connects to the port in the `enso.port` setting."
+        "contents": "Waiting for enso to connect.\nRun a project (its Run button, or `cargo run -p enso-examples --example static_mesh`, or `cargo run -p enso-vscode --example demo`) in this workspace; it connects to the port in the `enso.port` setting."
       }
     ],
     "menus": {

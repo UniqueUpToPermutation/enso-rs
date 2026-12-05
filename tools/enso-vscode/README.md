@@ -74,7 +74,7 @@ through the project's `.enso` link). Running the project builds
 yet.
 
 ```
-enso app ──TCP, JSON lines──▶ this extension (listens on 127.0.0.1:7878)
+enso engine ──TCP, JSON lines──▶ this extension (listens on 127.0.0.1:7878)
                                  ├─ sidebar: sessions → workstreams → blocks
                                  └─ webview: the graph viewer, Rust compiled to WebAssembly
 ```
@@ -127,8 +127,10 @@ releases need Node ≥ 20.19.
 
 ## Use
 
-1. Run enso: `cargo run -p enso`, or `cargo run -p enso-vscode --example demo`
-   for a small made-up engine that rebuilds itself every 3 s.
+1. Run enso: a project (the Projects view's Run, or e.g.
+   `cargo run -p enso-examples --example static_mesh`), or
+   `cargo run -p enso-vscode --example demo` for a small made-up engine
+   that rebuilds itself every 3 s.
 2. Click a workstream in the **Workstreams** view (enso icon in the
    activity bar): the graph opens with that workstream's lane open. The
    `enso` status bar item and *enso: Show Compute Graph* open it too; set

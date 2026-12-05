@@ -17,7 +17,7 @@ version = "0.1.0"
 [workspace.dependencies]
 enso-engine = { path = ".enso/crates/enso-engine" }
 enso-block = { path = ".enso/crates/enso-block" }
-# The window (`winit` module). Only what an engine needs: no patch editor.
+# The window (`winit` module). Only what an engine needs.
 enso-ui = { path = ".enso/crates/enso-ui", default-features = false, features = ["winit"] }
 # Content: compiling content/ and loading it (`content` module).
 enso-content = { path = ".enso/crates/enso-content" }

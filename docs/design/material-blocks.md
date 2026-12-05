@@ -1,6 +1,6 @@
 # Design: the material compiler as blocks, one graph renderer
 
-**Status:** built (steps 1–3, 2026-12-05; §4 open). Builds on [materials.md](materials.md) (the
+**Status:** built (steps 1–3, 2026-12-05). The patch editor question in §4 was settled by removing it. Builds on [materials.md](materials.md) (the
 compiler, M1–M18 still hold) and [blocks.md](blocks.md) (the block
 platform).
 
@@ -163,9 +163,9 @@ stages, errors), and the canvas draws it in its material configuration.
 
 ## 4. Open
 
-- **The patch editor** (the enso app's audio graph) is also on snarl. B2
-  says one renderer: move it onto the canvas after step 3, then remove
-  egui-snarl from the tree?
+- ~~**The patch editor**~~ (the enso app's audio graph, on snarl):
+  removed with the app (owner, 2026-12-05), and egui-snarl with it: one
+  renderer left.
 - **Editing materials** (wiring, adding nodes) stays later work; the
   canvas is built so it can.
 

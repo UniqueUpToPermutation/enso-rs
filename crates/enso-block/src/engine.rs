@@ -168,8 +168,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Like [`set`](Self::set), by ID: for tools working from data (the
-    /// patch editor).
+    /// Like [`set`](Self::set), by ID: for tools working from data (an
+    /// editor of a data-defined composite).
     pub fn set_id<T: Send + Sync + 'static>(&mut self, input: InterfaceId, value: T) -> Result<(), EngineError> {
         self.collect_garbage();
         let (index, port) = self.find_id(input)?;
