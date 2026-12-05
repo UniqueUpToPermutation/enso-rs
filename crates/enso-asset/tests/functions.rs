@@ -1,11 +1,12 @@
-//! Material functions: the library and expansion (docs/design/materials.md,
-//! step 2).
+//! Material functions: the library, and calls compiled as composites of
+//! the function's blocks (docs/design/materials.md step 2,
+//! material-blocks.md B5).
 
 use std::collections::BTreeMap;
 
 use enso_asset::graph::{
-    ENGINE_FUNCTIONS, EngineOnly, FunctionGraph, GraphError, Input, InputDefault, Library, MaterialGraph, NoFunctions,
-    Ref, Type, check_function, check_material, expand_material,
+    ENGINE_FUNCTIONS, EngineOnly, FunctionGraph, GraphError, InputDefault, Library, MaterialGraph, check_function,
+    check_material, compile_keys, compile_material,
 };
 
 fn show(errors: &[GraphError]) -> String {
@@ -16,21 +17,17 @@ fn library(files: &[(&str, &str)]) -> Library<BTreeMap<String, String>> {
     Library::new(files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect())
 }
 
-/// `text` read, checked, expanded, and the expansion checked again with
-/// no functions at all.
-fn expanded(text: &str, library: &Library<BTreeMap<String, String>>) -> MaterialGraph {
+/// `text` read, checked and compiled: the keys of the blocks compiling it
+/// built (a call's: its function's, prefixed with the call's).
+fn compiled(text: &str, library: &Library<BTreeMap<String, String>>) -> Vec<String> {
     let material = MaterialGraph::parse(text).unwrap_or_else(|e| panic!("{}", show(&e)));
     check_material(&material, library).unwrap_or_else(|e| panic!("{}", show(&e)));
-    let expanded = expand_material(&material, library).unwrap_or_else(|e| panic!("{}", show(&e)));
-    for node in &expanded.graph.nodes {
-        assert!(!node.calls_function(), "{} still calls {}", node.id, node.op);
-    }
-    check_material(&expanded, &NoFunctions).unwrap_or_else(|e| panic!("the expansion: {}", show(&e)));
-    expanded
+    compile_material(&material, library).unwrap_or_else(|e| panic!("{}", show(&e)));
+    compile_keys(&material, library)
 }
 
-fn ids(material: &MaterialGraph) -> Vec<&str> {
-    material.graph.nodes.iter().map(|n| n.id.as_str()).collect()
+fn has(keys: &[String], key: &str) -> bool {
+    keys.iter().any(|k| k == key)
 }
 
 #[test]
@@ -44,10 +41,9 @@ fn the_engines_functions_read_and_check() {
 }
 
 #[test]
-fn a_call_is_replaced_by_the_functions_nodes() {
+fn a_call_is_a_composite_of_the_functions_blocks() {
     let library = Library::new(EngineOnly);
-    let material = MaterialGraph::parse(
-        r#"
+    let text = r#"
 domain = "mesh"
 [parameters]
 tint = { type = "vec3", default = [1.0, 0.5, 0.25] }
@@ -55,39 +51,16 @@ tint = { type = "vec3", default = [1.0, 0.5, 0.25] }
 lit = { op = "engine:functions/lambert", base_color = "tint", normal = "world_normal" }
 [output]
 color = "lit.color.rgb"
-"#,
-    )
-    .unwrap();
+"#;
+    let material = MaterialGraph::parse(text).unwrap();
     check_material(&material, &library).unwrap_or_else(|e| panic!("{}", show(&e)));
-    let expanded = expand_material(&material, &library).unwrap();
-    assert_eq!(
-        ids(&expanded),
-        [
-            "lit/base_color",
-            "lit/normal",
-            "lit/position.default",
-            "lit/position",
-            "lit/light",
-            "lit/output.color",
-            "lit/lights",
-            "lit.color"
-        ],
-        "inputs (position: its default), the function's nodes, the stage inputs it reads, its output"
-    );
-    let input = |id: &str| expanded.graph.node(id).unwrap().input("x").cloned();
-    assert_eq!(input("lit/base_color"), Some(Input::Ref(Ref::to("tint"))), "what the call gave");
-    assert_eq!(input("lit/position"), Some(Input::Ref(Ref::to("lit/position.default"))), "a stage input default");
-    assert_eq!(expanded.graph.node("lit/position.default").unwrap().op, "world_position");
-    assert_eq!(
-        expanded.graph.output,
-        [("color".to_owned(), Input::Ref(Ref { base: "lit.color".into(), path: vec!["rgb".into()] }))],
-        "`lit.color.rgb`: the output node, then the swizzle"
-    );
-    let body = expanded.graph.node("lit/light").unwrap().body.as_ref().unwrap();
-    assert!(body.node("lit/next").is_some(), "a body's nodes get the prefix too");
-    let typed = check_material(&expanded, &NoFunctions).unwrap();
-    assert_eq!(typed.ty("lit.color"), Some(Type::Vec3));
-    assert_eq!(typed.ty("lit/light/lit/n_dot_l"), Some(Type::F32));
+    compile_material(&material, &library).unwrap_or_else(|e| panic!("{}", show(&e)));
+    let keys = compile_keys(&material, &library);
+    for key in ["lit/base_color", "lit/normal", "lit/position", "lit/position.default", "lit/light", "lit.color"] {
+        assert!(has(&keys, key), "{key}: inputs (position: its default), the function's nodes, its output: {keys:?}");
+    }
+    assert!(keys.iter().any(|k| k.starts_with("lit/light/")), "the loop's body, inside the call: {keys:?}");
+    assert!(has(&keys, "tint") && has(&keys, "world_normal"), "the material's own sources: {keys:?}");
 }
 
 /// A call inside a function's body makes nodes named after it (`f/f0`);
@@ -116,18 +89,17 @@ v = "loop"
 "#,
     )]);
     // The material's call is named `f`, as the body's is.
-    let material =
-        expanded("domain = \"mesh\"\n[nodes]\nf = { op = \"functions/outer\" }\n[output]\ncolor = \"f\"\n", &library);
-    let body = material.graph.node("f/loop").unwrap().body.as_ref().unwrap();
-    let input = body.node("f/f/f0").expect("the body's call's input, prefixed").input("x");
-    assert_eq!(input, Some(&Input::Ref(Ref::to("f/f0"))), "the function's own `f0`, outside the body");
+    let keys =
+        compiled("domain = \"mesh\"\n[nodes]\nf = { op = \"functions/outer\" }\n[output]\ncolor = \"f\"\n", &library);
+    assert!(has(&keys, "f/f0"), "the function's own `f0`: {keys:?}");
+    assert!(has(&keys, "f/loop/f/f0"), "the body's call's input, inside the loop and the call: {keys:?}");
 }
 
 #[test]
 fn a_functions_stage_inputs_cant_be_captured_by_the_callers_nodes() {
     let library =
         library(&[("functions/pulse", "[outputs]\nv = \"f32\"\n[output]\nv = { op = \"sin\", x = \"time\" }\n")]);
-    let material = expanded(
+    let keys = compiled(
         r#"
 domain = "sky"
 [nodes]
@@ -138,10 +110,8 @@ color = { op = "mul", a = [1.0, 1.0, 1.0], b = { op = "add", a = "pulse", b = "t
 "#,
         &library,
     );
-    let stage = material.graph.node("pulse/time").expect("the function's `time`: a node of its own");
-    assert_eq!(stage.op, "time", "the stage input, not the material's node");
-    let sin = material.graph.node("pulse/output.v").unwrap();
-    assert_eq!(sin.input("x"), Some(&Input::Ref(Ref::to("pulse/time"))));
+    assert!(has(&keys, "pulse/time"), "the function's `time`: a stage input of its own, not the material's node");
+    assert!(has(&keys, "pulse/output.v") && has(&keys, "time"), "{keys:?}");
     assert_eq!(library.dependencies(), ["functions/pulse"]);
 }
 
@@ -157,7 +127,7 @@ fn functions_call_functions_and_calls_in_bodies_expand() {
             "[inputs]\nlight = \"light\"\n[outputs]\nwarm = \"vec3\"\ncold = \"vec3\"\n[output]\nwarm = \"light.color\"\ncold = { op = \"mul\", a = \"light.color\", b = 0.5 }\n",
         ),
     ]);
-    let material = expanded(
+    let keys = compiled(
         r#"
 domain = "mesh"
 [nodes]
@@ -178,16 +148,9 @@ color = "sum"
 "#,
         &library,
     );
-    assert!(material.graph.node("outer/l/light").is_some(), "a call inside a function: two prefixes");
-    assert!(material.graph.node("outer.color").is_some());
-    let body = material.graph.node("sum").unwrap().body.as_ref().unwrap();
-    let body_ids: Vec<_> = body.nodes.iter().map(|n| n.id.as_str()).collect();
-    assert!(body_ids.contains(&"parts/light") && body_ids.contains(&"parts.cold"), "{body_ids:?}");
-    let next_b = body.node("next.b").unwrap();
-    assert_eq!(next_b.input("a"), Some(&Input::Ref(Ref::to("parts.cold"))), "the call's output, by name");
-    assert_eq!(next_b.input("b"), Some(&Input::Ref(Ref::to("outer.color"))), "the outer call, from the body");
-    let typed = check_material(&material, &NoFunctions).unwrap();
-    assert_eq!(typed.ty("sum/parts.cold"), Some(Type::Vec3));
+    assert!(has(&keys, "outer/l/light"), "a call inside a function: two prefixes: {keys:?}");
+    assert!(has(&keys, "outer.color"), "{keys:?}");
+    assert!(has(&keys, "sum/parts/light") && has(&keys, "sum/parts.cold"), "a call in a body: {keys:?}");
     assert_eq!(library.dependencies(), ["functions/shade", "functions/split"]);
 }
 

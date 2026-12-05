@@ -28,15 +28,41 @@ depend on this crate and find each other by its tags.
   - `ops.rs`: `OPS` (name, inputs, a typing `Rule`, doc), `builtin`,
     `stage_input` (ops without inputs are also names: `"uv"`),
     `light_field`.
-  - `check.rs`: `check_material`/`check_function` → `Typed` (each node's
-    outputs by scoped id: a body's nodes are `<for_each>/<id>`; a
-    built-in op's one output is `out`) or every `GraphError`.
-    `Functions` (a signature by path; `NoFunctions`; any `Fn`),
-    `domain_outputs`. Names resolve innermost first: a body's `item` and
-    `acc`, its nodes, the graph around it, then parameters (or inputs),
-    then stage inputs; a node may shadow a stage input (`uv = { op =
-    "uv" }`), not a parameter. A failed node isn't reported again by the
-    nodes that use it.
+  - `blocks.rs` (material-blocks.md step 1): **a graph as blocks**. `plan`
+    walks the graph as the old checker did (inputs first, depth first, in
+    file order), resolving every reference to the block and output it
+    reads (innermost first: a body's `item` and `acc` (its `#head`), its
+    nodes, the graph around it, then parameters or inputs, then stage
+    inputs; a node may shadow a stage input, not a parameter), refusing
+    cycles before they're links, and giving every error a place in that
+    walk (`Sort`), so the blocks' errors sort into the old order. `run`
+    builds the workstream (`GraphBlock` composites: the root, a call, a
+    `for_each`'s body; `NodeBlock` leaves: op, constant (one per use),
+    parameter, stage input, a function's input or output (`value`), a
+    `for_each`'s `#head` and `#tail`, `#output`; `CompileBlock` when
+    compiling), steps it once and reads each block's report (`Typed`,
+    errors) back. On the wires: `Expr` (a `Value`: material `Type`, `Arg`
+    (a `NodeTerm`, parameter, stage input, item, acc, constant) and a
+    path, or nothing when the source failed and said so). A call is one
+    block typed by the function's signature when checking
+    (`Calls::Signatures`), a composite of the function's blocks when
+    compiling (`Calls::Graphs`), keyed as expansion used to key them
+    (`lit/base_color`, `lit/position.default`, `lit/<stage>`,
+    `lit.color`); a body's nodes are `<for_each>/<id>` (also inside a
+    call: `lit/light/n_dot_l`). `compile_keys` lists the keys (tests).
+    Output ports are keyed `out:<name>`, apart from inputs (`remap` has
+    an input and an output `x`).
+    A call inside a body gets the body's scope (`Root::bodies`): its
+    nodes are in the loop, as the expansion put them (without it,
+    `cook_torrance`'s light ops landed outside the loop; caught by
+    enso-visual's `material_wgsl` test).
+  - `check.rs`: `check_material`/`check_function` (and `_partly`) →
+    `Typed` (each node's outputs by scoped id; a built-in op's one output
+    is `out`) or every `GraphError`, done by the blocks. `Functions` (a
+    signature by path; `NoFunctions`; any `Fn`), `domain_outputs`,
+    `swizzle`. A failed node isn't reported again by the nodes that use
+    it. One difference from before the blocks: a `for_each` whose `init`
+    fails still has its body's own errors reported.
   - `library.rs` (step 2): `Library<S: FunctionSource>` (`Folder`,
     a `BTreeMap` of texts, `EngineOnly`): `function(path)` (read, parsed,
     checked with the library itself, cached; a cycle's chain named),
@@ -47,12 +73,9 @@ depend on this crate and find each other by its tags.
     (add a new one to the list). A `content/` folder, so the VS Code
     Projects view lists them under its *enso* entry: `engine:functions/x`
     is `content/functions/x.function.toml`.
-  - `expand.rs`: `expand_material`/`expand_function`: calls inlined,
-    see the module docs for the ids (`lit/x`, `lit.color`, `lit/lights`,
-    `lit/position.default`; a body's nodes prefixed too: `lit/next`).
-    Check first: expansion doesn't type. Marks each node it inlines
-    `from_function` (its constants become literals, not slots).
-  - `compile.rs` (step 3): `compile_material(material, functions)` →
+  - `compile.rs` (step 3): `compile_material(material, functions)`
+    (checks, then runs the blocks with calls as composites; their
+    `CompileBlock` calls `lower` on the output's terms) →
     `CompiledMaterial` (`vertex`/`fragment` `StageGraph`s of `Instr`s,
     `varyings`, `uniforms`/`instance` `Slot`s, `textures`, canonical
     `text`, `key`, `wgsl`) or every error. The module docs explain the

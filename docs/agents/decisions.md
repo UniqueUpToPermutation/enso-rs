@@ -1484,3 +1484,22 @@ actually do").**
 - The phase is still shown, where it doesn't crowd the label: bands in
   the graph, a `phase` row in the details, a `Begin ·` prefix in the
   sidebar.
+
+**2026-12-05: the material compiler as blocks (owner: "rewrite the
+material compiler with blocks. Every material node should be a block",
+and one graph renderer for the enso graph and the material graph; chose
+our own canvas over egui-snarl, node blocks plus one compile block, and
+calls as composite blocks).** Design: docs/design/material-blocks.md.
+Step 1 built (enso-asset `graph/blocks.rs`). Agent's choices:
+- **Checking keeps its API** (`check_material`, `Typed`, error wording
+  and order), now done by the blocks, so the inspector and every test
+  are unchanged. Checking makes a call one block typed by the signature,
+  because the library hands checking only signatures; compiling makes
+  it a composite.
+- **Errors in the old order** by planning the blocks in the checker's
+  walk and sorting their errors by their place in it.
+- **Lowering kept, reading terms:** the compile block lowers each node's
+  term (key, op, resolved inputs, scope) with the old canonical walk, so
+  keys and WGSL can't change.
+- **expand.rs removed;** its tests now check the call composites' keys
+  (`compile_keys`).

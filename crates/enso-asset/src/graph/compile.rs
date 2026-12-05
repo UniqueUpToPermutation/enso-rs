@@ -24,11 +24,13 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
+    sync::Arc,
 };
 
 use super::{
-    Constant, FunctionGraphs, Graph, GraphError, Input, MaterialGraph, NoFunctions, Node, ParamDefault, Per, Ref, Type,
-    Typed, check_material, expand_material, ops, wgsl,
+    Constant, FunctionGraphs, GraphError, MaterialGraph, ParamDefault, Per, Type, blocks,
+    blocks::{Arg, NodeTerm, Value},
+    check_material, ops, wgsl,
 };
 use crate::ShaderKind;
 
@@ -166,18 +168,34 @@ pub enum Base {
     Literal(Constant),
 }
 
-/// Compile `material` (checked and expanded here, with `functions`).
+/// Compile `material` (checked here, with `functions`): its graph built as
+/// blocks ([`super::blocks`]), each function call a composite of the
+/// function's own blocks, stepped once; the compile block at the end
+/// lowers what they built.
 pub fn compile_material(
     material: &MaterialGraph,
     functions: &dyn FunctionGraphs,
 ) -> Result<CompiledMaterial, Vec<GraphError>> {
     check_material(material, functions)?;
-    let expanded = expand_material(material, functions)?;
-    let typed = check_material(&expanded, &NoFunctions)?;
-    let mut lowering = Lowering::new(&expanded, &typed);
+    let plan = blocks::plan(&blocks::Subject::Material(material), &blocks::Calls::Graphs(functions));
+    let ran = blocks::run(plan, Some(material));
+    if !ran.errors.is_empty() {
+        return Err(ran.errors);
+    }
+    ran.compiled.unwrap_or_else(|| Err(vec![GraphError::file("the graph's blocks didn't compile it")]))
+}
+
+/// Lower a checked material's outputs (the compile block's job): the
+/// whole-graph part of compiling.
+pub(crate) fn lower(
+    material: &MaterialGraph,
+    outputs: &[(String, Option<Value>)],
+) -> Result<CompiledMaterial, Vec<GraphError>> {
+    let outputs: Vec<(String, Value)> = outputs.iter().filter_map(|(n, v)| Some((n.clone(), v.clone()?))).collect();
+    let mut lowering = Lowering::new(material, &outputs);
     let fragment = lowering.stage(Stage::Fragment);
-    let has_vertex = wgsl::has_vertex_stage(expanded.domain);
-    let vertex_outputs = expanded.graph.output.iter().any(|(n, _)| wgsl::output_stage(n) == Stage::Vertex);
+    let has_vertex = wgsl::has_vertex_stage(material.domain);
+    let vertex_outputs = outputs.iter().any(|(n, _)| wgsl::output_stage(n) == Stage::Vertex);
     let vertex =
         (has_vertex && (vertex_outputs || !lowering.varyings.is_empty())).then(|| lowering.stage(Stage::Vertex));
     if lowering.textures.len() > wgsl::MAX_TEXTURES {
@@ -187,7 +205,7 @@ pub fn compile_material(
             wgsl::MAX_TEXTURES
         )));
     }
-    if expanded.domain == ShaderKind::Sky {
+    if material.domain == ShaderKind::Sky {
         for slot in &lowering.instance {
             let name = slot.parameter.as_deref().unwrap_or_default();
             lowering
@@ -199,7 +217,7 @@ pub fn compile_material(
         return Err(lowering.errors);
     }
     let mut compiled = CompiledMaterial {
-        domain: expanded.domain,
+        domain: material.domain,
         vertex,
         fragment,
         varyings: lowering.varyings.iter().map(|(_, ty)| *ty).collect(),
@@ -217,22 +235,6 @@ pub fn compile_material(
 }
 
 // ---- lowering --------------------------------------------------------------------------
-
-/// A node of the expanded graph, by scoped key (`direct/next`).
-struct NodeInfo<'m> {
-    node: &'m Node,
-    /// The `for_each` nodes it's inside, outermost first.
-    scope: Vec<String>,
-}
-
-/// What a reference names.
-enum Target {
-    Node(String),
-    Item(String),
-    Acc(String),
-    Parameter(String),
-    Stage(String),
-}
 
 /// Where a node goes: inside which `for_each` bodies and `branch` sides.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -255,8 +257,9 @@ enum Role {
 /// constant is one slot whichever stage reads it).
 struct Lowering<'m> {
     material: &'m MaterialGraph,
-    typed: &'m Typed,
-    nodes: HashMap<String, NodeInfo<'m>>,
+    outputs: &'m [(String, Value)],
+    /// Every node the outputs reach, by key.
+    nodes: HashMap<String, Arc<NodeTerm>>,
     uniforms: Vec<Slot>,
     instance: Vec<Slot>,
     textures: Vec<TextureSlot>,
@@ -268,12 +271,14 @@ struct Lowering<'m> {
 }
 
 impl<'m> Lowering<'m> {
-    fn new(material: &'m MaterialGraph, typed: &'m Typed) -> Self {
+    fn new(material: &'m MaterialGraph, outputs: &'m [(String, Value)]) -> Self {
         let mut nodes = HashMap::new();
-        collect(&material.graph, "", &[], &mut nodes);
+        for (_, value) in outputs {
+            collect(value, &mut nodes);
+        }
         Self {
             material,
-            typed,
+            outputs,
             nodes,
             uniforms: Vec::new(),
             instance: Vec::new(),
@@ -287,12 +292,10 @@ impl<'m> Lowering<'m> {
 
     fn stage(&mut self, stage: Stage) -> StageGraph {
         let mut roots: Vec<(String, Root)> = self
-            .material
-            .graph
-            .output
+            .outputs
             .iter()
             .filter(|(name, _)| wgsl::output_stage(name) == stage)
-            .map(|(name, input)| (name.clone(), Root::Output(input.clone())))
+            .map(|(name, value)| (name.clone(), Root::Output(value.clone())))
             .collect();
         // The domain's order, not the file's.
         roots.sort_by_key(|(name, _)| wgsl::output_order(name));
@@ -306,32 +309,6 @@ impl<'m> Lowering<'m> {
         let outputs = roots.iter().map(|(name, root)| (name.clone(), lower.root(root))).collect();
         let block = lower.pending.remove(&Vec::new()).unwrap_or_default();
         StageGraph { block, outputs }
-    }
-
-    /// What `r`, read in `scope`, names.
-    fn resolve(&self, scope: &[String], r: &Ref) -> Target {
-        for depth in (0..=scope.len()).rev() {
-            if depth > 0 {
-                let body = &scope[depth - 1];
-                match r.base.as_str() {
-                    "item" => return Target::Item(body.clone()),
-                    "acc" => return Target::Acc(body.clone()),
-                    _ => {}
-                }
-            }
-            let key = match depth {
-                0 => r.base.clone(),
-                _ => format!("{}/{}", scope[depth - 1], r.base),
-            };
-            if self.nodes.get(&key).is_some_and(|n| n.scope.len() == depth) {
-                return Target::Node(key);
-            }
-        }
-        if self.material.parameters.iter().any(|p| p.name == r.base) {
-            Target::Parameter(r.base.clone())
-        } else {
-            Target::Stage(r.base.clone())
-        }
     }
 
     /// The slot holding parameter `name`.
@@ -390,22 +367,33 @@ impl<'m> Lowering<'m> {
     }
 }
 
-fn collect<'m>(graph: &'m Graph, prefix: &str, scope: &[String], out: &mut HashMap<String, NodeInfo<'m>>) {
-    for node in &graph.nodes {
-        let key = format!("{prefix}{}", node.id);
-        if let Some(body) = &node.body {
-            let inner: Vec<String> = scope.iter().cloned().chain([key.clone()]).collect();
-            collect(body, &format!("{key}/"), &inner, out);
-        }
-        out.insert(key, NodeInfo { node, scope: scope.to_vec() });
+/// Every node `value` reaches, by key.
+fn collect(value: &Value, out: &mut HashMap<String, Arc<NodeTerm>>) {
+    let Arg::Node(term) = &value.arg else { return };
+    if out.insert(term.key.clone(), term.clone()).is_some() {
+        return;
+    }
+    for (_, input) in &term.inputs {
+        collect(input, out);
+    }
+    if let Some(acc) = &term.body_acc {
+        collect(acc, out);
+    }
+}
+
+/// The key of the node `value` is, if it's one.
+fn node_key(value: Option<&Value>) -> Option<String> {
+    match value.map(|v| &v.arg) {
+        Some(Arg::Node(term)) => Some(term.key.clone()),
+        _ => None,
     }
 }
 
 /// A stage output's source.
 #[derive(Clone)]
 enum Root {
-    /// An output of the material, in the top scope.
-    Output(Input),
+    /// An output of the material.
+    Output(Value),
     /// The value of an `interpolate` node (a varying).
     Interpolated(String),
 }
@@ -438,46 +426,41 @@ impl<'l, 'm> StageLowering<'l, 'm> {
         }
     }
 
-    fn info(&self, key: &str) -> &NodeInfo<'m> {
-        &self.l.nodes[key]
+    fn term(&self, key: &str) -> Arc<NodeTerm> {
+        self.l.nodes[key].clone()
     }
 
     /// Whether node `key` is an `interpolate` this stage reads as a varying.
     fn is_varying(&self, key: &str) -> bool {
         self.stage == Stage::Fragment
-            && self.info(key).node.op == "interpolate"
+            && self.l.nodes[key].op == "interpolate"
             && wgsl::has_vertex_stage(self.l.material.domain)
     }
 
     /// The nodes `key` depends on, how, in canonical order.
     fn deps(&self, key: &str) -> Vec<(Role, String)> {
-        let info = self.info(key);
-        let node = info.node;
+        let term = self.term(key);
         let mut out = Vec::new();
-        let mut add = |role: Role, scope: &[String], input: Option<&Input>| {
-            if let Some(Input::Ref(r)) = input
-                && let Target::Node(k) = self.l.resolve(scope, r)
-            {
+        let mut add = |role: Role, value: Option<&Value>| {
+            if let Some(k) = node_key(value) {
                 out.push((role, k));
             }
         };
-        match node.op.as_str() {
+        match term.op.as_str() {
             _ if self.is_varying(key) => {}
             "for_each" => {
-                add(Role::Plain, &info.scope, node.input("over"));
-                add(Role::Plain, &info.scope, node.input("init"));
-                let inner: Vec<String> = info.scope.iter().cloned().chain([key.to_owned()]).collect();
-                let next = node.body.as_ref().and_then(|b| b.output.iter().find(|(n, _)| n == "acc")).map(|(_, i)| i);
-                add(Role::Body, &inner, next);
+                add(Role::Plain, term.input("over"));
+                add(Role::Plain, term.input("init"));
+                add(Role::Body, term.body_acc.as_ref());
             }
             "branch" => {
-                add(Role::Plain, &info.scope, node.input("if"));
-                add(Role::Then, &info.scope, node.input("then"));
-                add(Role::Else, &info.scope, node.input("else"));
+                add(Role::Plain, term.input("if"));
+                add(Role::Then, term.input("then"));
+                add(Role::Else, term.input("else"));
             }
             op => {
                 for name in ops::builtin(op).map(|o| o.inputs).unwrap_or_default() {
-                    add(Role::Plain, &info.scope, node.input(name));
+                    add(Role::Plain, term.input(name));
                 }
             }
         }
@@ -492,18 +475,8 @@ impl<'l, 'm> StageLowering<'l, 'm> {
         let mut root_nodes = Vec::new();
         for (_, root) in roots {
             let target = match root {
-                Root::Output(Input::Ref(r)) => match self.l.resolve(&[], r) {
-                    Target::Node(k) => Some(k),
-                    _ => None,
-                },
-                Root::Interpolated(key) => match self.info(key).node.input("value") {
-                    Some(Input::Ref(r)) => match self.l.resolve(&[], r) {
-                        Target::Node(k) => Some(k),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-                Root::Output(Input::Constant(_)) => None,
+                Root::Output(value) => node_key(Some(value)),
+                Root::Interpolated(key) => node_key(self.term(key).input("value")),
             };
             if let Some(k) = target {
                 self.visit(&k, &mut seen, &mut order);
@@ -513,11 +486,11 @@ impl<'l, 'm> StageLowering<'l, 'm> {
         let mut ctx: HashMap<String, Vec<Ctx>> = root_nodes.into_iter().map(|k| (k, Vec::new())).collect();
         for key in order.iter().rev() {
             let mut own = ctx.remove(key).unwrap_or_default();
-            let info = self.info(key);
+            let term = self.term(key);
             // Not into a body it isn't in; a sample not into a branch.
             let cut = own.iter().position(|c| match c {
-                Ctx::Body(f) => !info.scope.contains(f),
-                Ctx::Then(_) | Ctx::Else(_) => info.node.op == "sample",
+                Ctx::Body(f) => !term.scope.contains(f),
+                Ctx::Then(_) | Ctx::Else(_) => term.op == "sample",
             });
             if let Some(cut) = cut {
                 own.truncate(cut);
@@ -552,52 +525,41 @@ impl<'l, 'm> StageLowering<'l, 'm> {
 
     fn root(&mut self, root: &Root) -> Operand {
         match root {
-            Root::Output(input) => self.input_value(input, "", &[], "output"),
+            Root::Output(value) => self.value(value, "", "output"),
             Root::Interpolated(key) => {
-                let input = self.info(key).node.input("value").cloned().expect("checked");
-                self.input_value(&input, key, &[], "value")
+                let value = self.term(key).input("value").cloned().expect("checked");
+                self.value(&value, key, "value")
             }
         }
     }
 
-    /// An input of node `key` (in `scope`).
+    /// An input of node `key`.
     fn input(&mut self, key: &str, name: &str) -> Operand {
-        let info = self.info(key);
-        let scope = info.scope.clone();
-        let input = info.node.input(name).cloned().expect("checked");
-        self.input_value(&input, key, &scope, name)
+        let value = self.term(key).input(name).cloned().expect("checked");
+        self.value(&value, key, name)
     }
 
-    fn input_value(&mut self, input: &Input, key: &str, scope: &[String], name: &str) -> Operand {
-        match input {
+    /// `value`, read by input `name` of node `key`.
+    fn value(&mut self, value: &Value, key: &str, name: &str) -> Operand {
+        let mut operand = match &value.arg {
             // A number is written into the code (M9), but an input a
             // material's call left to its default is a slot (M18).
-            Input::Constant(c) => {
-                let left_to_default = self.l.nodes.get(key).is_some_and(|i| i.node.left_to_default);
+            Arg::Constant(c) => {
+                let left_to_default = self.l.nodes.get(key).is_some_and(|t| t.left_to_default);
                 if left_to_default {
                     Operand::of(self.l.constant(key, name, *c))
                 } else {
                     Operand::of(Base::Literal(*c))
                 }
             }
-            Input::Ref(r) => {
-                let mut path = r.path.clone();
-                let mut operand = match self.l.resolve(scope, r) {
-                    Target::Node(k) => {
-                        if path.first().is_some_and(|p| p == super::OUT) {
-                            path.remove(0);
-                        }
-                        self.node(&k)
-                    }
-                    Target::Item(f) => Operand::of(Base::Item(self.for_each_ids[&f])),
-                    Target::Acc(f) => Operand::of(Base::Acc(self.for_each_ids[&f])),
-                    Target::Parameter(p) => Operand::of(self.l.parameter(&p)),
-                    Target::Stage(s) => self.stage_input(&s, key),
-                };
-                operand.path.extend(path);
-                operand
-            }
-        }
+            Arg::Node(term) => self.node(&term.key),
+            Arg::Item(f) => Operand::of(Base::Item(self.for_each_ids[f])),
+            Arg::Acc(f) => Operand::of(Base::Acc(self.for_each_ids[f])),
+            Arg::Param(p) => Operand::of(self.l.parameter(p)),
+            Arg::Stage(s) => self.stage_input(s, key),
+        };
+        operand.path.extend(value.path.iter().cloned());
+        operand
     }
 
     fn stage_input(&mut self, name: &str, user: &str) -> Operand {
@@ -620,15 +582,13 @@ impl<'l, 'm> StageLowering<'l, 'm> {
         if let Some(done) = self.memo.get(key) {
             return done.clone();
         }
-        let info = self.info(key);
-        let node = info.node;
-        let scope: Vec<String> = info.scope.to_vec();
-        let in_body = !scope.is_empty();
-        let ty = self.l.typed.ty(key).unwrap_or(Type::F32);
+        let term = self.term(key);
+        let in_body = !term.scope.is_empty();
+        let ty = term.ty;
         let ctx = self.ctx.get(key).cloned().unwrap_or_default();
-        let operand = match node.op.as_str() {
+        let operand = match term.op.as_str() {
             "value" => self.input(key, "x"),
-            op if node.inputs.is_empty() && ops::stage_input(op).is_some() => self.stage_input(op, key),
+            op if term.inputs.is_empty() && ops::stage_input(op).is_some() => self.stage_input(op, key),
             "interpolate" if self.is_varying(key) => {
                 if in_body {
                     self.l.errors.push(GraphError::node(key, "`interpolate` can't be inside a for_each body"));
@@ -647,10 +607,8 @@ impl<'l, 'm> StageLowering<'l, 'm> {
                 let id = self.take_id();
                 self.for_each_ids.insert(key.to_owned(), id);
                 let init = self.input(key, "init");
-                let inner: Vec<String> = scope.iter().cloned().chain([key.to_owned()]).collect();
-                let next =
-                    node.body.as_ref().and_then(|b| b.output.iter().find(|(n, _)| n == "acc")).map(|(_, i)| i.clone());
-                let next = self.input_value(&next.expect("checked"), key, &inner, "acc");
+                let next = term.body_acc.clone().expect("checked");
+                let next = self.value(&next, key, "acc");
                 let body = self.block(&ctx, Ctx::Body(key.to_owned()));
                 self.push(&ctx, Instr { id, ty, kind: InstrKind::ForEach { init, body, next } });
                 Operand::of(Base::Value(id))

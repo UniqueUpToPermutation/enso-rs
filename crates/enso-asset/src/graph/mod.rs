@@ -40,10 +40,10 @@
 //! Errors are values ([`GraphError`]), each naming the node and input it's
 //! about, so the inspector can mark them and a broken material fails alone.
 
+mod blocks;
 mod check;
 mod compile;
 mod eval;
-mod expand;
 mod file;
 mod library;
 pub mod ops;
@@ -61,7 +61,7 @@ pub use compile::{
     compile_material, operand_text,
 };
 pub use eval::{Point, PointLight, Value, evaluate};
-pub use expand::{expand_function, expand_material};
+pub use blocks::compile_keys;
 pub use file::{
     Comment, FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
