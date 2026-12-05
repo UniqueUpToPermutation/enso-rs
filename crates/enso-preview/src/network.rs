@@ -9,7 +9,7 @@
 //!  ├── parallel  Network
 //!  │   ├── commands  ReadCommands: stdin's lines → commands, mailed to the preview
 //!  │   ├── events    WriteEvents: events → JSON lines on stdout
-//!  │   └── vscode    PublishEngine: the engine's structure → VS Code (RemoteClient)
+//!  │   └── vscode    VsCode: the engine's structure → VS Code (its own connection)
 //!  └── end       Repeat
 //! ```
 //!
@@ -31,7 +31,10 @@ use enso_block::{
     Phased, Ports, Repeat, Tag, Workstream, WorkstreamId,
 };
 
-use crate::{Command, Event};
+use crate::{
+    Command, Event,
+    vscode::{SNAPSHOT, TURN, VsCode},
+};
 
 /// What goes through the network workstream.
 #[derive(Debug, Clone)]
@@ -49,7 +52,6 @@ pub enum Traffic {
 const LINES: Tag<Vec<String>> = Tag::named("enso_preview::lines");
 const CLOSED: Tag<bool> = Tag::named("enso_preview::stdin_closed");
 const EVENTS: Tag<Vec<Event>> = Tag::named("enso_preview::events");
-const SNAPSHOT: Tag<Option<Arc<EngineSnapshot>>> = Tag::named("enso_preview::snapshot");
 
 /// Begin: waits until traffic comes, then sorts it for the Parallel
 /// blocks.
@@ -71,7 +73,9 @@ pub struct AwaitTraffic {
 
 impl Block for AwaitTraffic {
     fn process(&mut self, io: &Io) {
-        if io.wait(self.traffic, None) == enso_block::Waited::Interrupted {
+        // At most `TURN`: the VS Code block reads, writes and reconnects
+        // in its steps, traffic or not.
+        if io.wait(self.traffic, Some(TURN)) == enso_block::Waited::Interrupted {
             return;
         }
         // The readers take what they read: these start empty.
@@ -156,39 +160,6 @@ impl Block for WriteEvents {
     }
 }
 
-/// The engine's structure, published to VS Code's Workstreams by an
-/// enso-vscode `RemoteClient` (made on the first step; its own threads
-/// keep the connection, never blocking this one).
-#[derive(Ports)]
-pub struct PublishEngine {
-    /// Where VS Code listens, and the name shown there; `None`: nowhere.
-    to: Option<(String, String)>,
-    client: Option<enso_vscode::RemoteClient>,
-    #[input(take, requests = SNAPSHOT)]
-    pub snapshot: In<Option<Arc<EngineSnapshot>>>,
-}
-
-impl PublishEngine {
-    pub fn new(to: Option<(String, String)>) -> Self {
-        Self { to, client: None, snapshot: In::default() }
-    }
-}
-
-impl Block for PublishEngine {
-    fn process(&mut self, io: &Io) {
-        let Some(snapshot) = io.take(self.snapshot) else { return };
-        if self.client.is_none()
-            && let Some((address, app)) = self.to.take()
-        {
-            let options = enso_vscode::ClientOptions { app, ..Default::default() };
-            self.client = Some(enso_vscode::RemoteClient::with_options(address, options));
-        }
-        if let Some(client) = &self.client {
-            client.publish(&snapshot);
-        }
-    }
-}
-
 /// The Parallel phase: the three, side by side.
 #[derive(Ports)]
 pub struct Network {
@@ -198,8 +169,8 @@ pub struct Network {
     pub commands: Child<ReadCommands>,
     #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
     pub events: Child<WriteEvents>,
-    #[child(init = PublishEngine::new(self.to.take()))]
-    pub vscode: Child<PublishEngine>,
+    #[child(init = VsCode::new(self.to.take()))]
+    pub vscode: Child<VsCode>,
 }
 
 impl Block for Network {

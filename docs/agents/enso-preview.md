@@ -62,7 +62,7 @@ in its own workstream too"), all shown under VS Code's Workstreams:
  ├─ parallel  Network                         ├─ parallel  JpegEncoder ──mail──▶ network
  │  ├─ commands  ReadCommands ──mail──▶ main  └─ end       Repeat
  │  ├─ events    WriteEvents  (stdout)
- │  └─ vscode    PublishEngine (RemoteClient)
+ │  └─ vscode    VsCode (its own TCP connection)
  └─ end       Repeat
 ```
 
@@ -70,8 +70,9 @@ in its own workstream too"), all shown under VS Code's Workstreams:
   One inbox, `Traffic`: a block waits on one inbox at a time
   (`Io::wait`), so lines read from stdin, events to write (the
   encoder's frames, the main thread's `loaded` and errors) and engine
-  snapshots to publish all come in there. Begin waits with no time
-  limit and sorts them onto tagged outputs the Parallel blocks take.
+  snapshots to publish all come in there. Begin waits at most 50 ms
+  (`vscode::TURN`, so `VsCode` gets its turn) and sorts them onto
+  tagged outputs the Parallel blocks take.
   `ReadCommands` mails `Command`s to the main thread (`engine.listen`);
   a line it can't read goes to `WriteEvents` (linked by `Network`) as an
   `error`. The blocking stdin read is a thread (`read_stdin`) posting
@@ -94,14 +95,28 @@ in its own workstream too"), all shown under VS Code's Workstreams:
   threads and joins them: it ends ~20 ms after stdin closes.
 - Tests: `network::tests` (lines → commands, a bad line → an error
   line, closed → `quit` once), `encode::tests` (every frame encoded and
-  written by the network). Stepped by hand there: each workstream only
-  once it has mail, since Begin waits for it with no time limit.
+  written by the network), `vscode::tests` (against a `TcpListener`:
+  `hello`, the snapshot, `request_snapshot` answered, the host's going
+  noticed). Stepped by hand there; the encode workstream only once it
+  has mail, since its Begin waits for it with no time limit.
+- **VS Code** (`src/vscode.rs`; owner, 2026-12-05: "What about
+  communication with vscode? That should also be handled in the network
+  workstream"): the `VsCode` block keeps the connection to the
+  extension's inspection server itself, instead of enso-vscode's
+  `RemoteClient` and its threads, on a **non-blocking** socket, a little
+  each step: connect (100 ms at most; a local address answers at once
+  either way; again 2 s after failing or losing it), queue `hello` and
+  the newest snapshot, write what the socket takes now (the rest next
+  step), read what the host sent (`request_snapshot` queues the newest
+  again; end of stream or an error: disconnected). The protocol is
+  enso-protocol's, so the extension sees no difference. With VS Code not
+  listening (refused every 2 s) it still draws 60 frames a second.
 
 ## Under Workstreams
 
 Like a running engine (and `enso-content-builder`), the binary connects
-to the VS Code extension with enso-vscode's `RemoteClient` (in the
-network workstream's `PublishEngine`) and publishes
+to the VS Code extension (the network workstream's `VsCode` block,
+above) and publishes
 its block engine (all three workstreams) when it changes (owner,
 2026-12-04: "have the engine of this helper process displayed under
 workstreams"). The extension starts it with `ENSO_VSCODE` set to where

@@ -1369,3 +1369,14 @@ as a block in its own workstream too").** The binary owns the engine;
   never be acknowledged.
 - The main thread polls commands (1 ms while waiting for an
   acknowledgement): a `MailReceiver` can't be waited on. Still 60 fps.
+
+**2026-12-05: the preview's VS Code connection in the network workstream
+too (owner: "What about communication with vscode? That should also be
+handled in the network workstream").** The `VsCode` block replaces
+enso-vscode's `RemoteClient` (which connects, writes and reads on threads
+of its own) with a non-blocking socket served a little each step. Agent's
+choices: connecting uses `connect_timeout` of 100 ms rather than a new
+dependency for a non-blocking connect (socket2); the extension's address
+is local, where it answers at once. The network's Begin now waits at most
+50 ms, so the block gets its turn without traffic. Other engines keep
+`RemoteClient`.
