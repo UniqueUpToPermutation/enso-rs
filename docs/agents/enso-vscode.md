@@ -791,11 +791,13 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
     double-click on the background) shows it all again. *Reset layout*
     (owner, 2026-12-04) lays the graph shown out afresh
-    (`MaterialGraphView::reset_layout`: its `[layout]` and moves
-    forgotten) and takes its places out of the file
-    (`FileChange::ResetLayout`, `without_layout_under`: only that
-    graph's, so a body's stay; free comments go under the graph; the
-    editor's Undo brings them back).
+    (`MaterialGraphView::reset_layout`: its `[layout]`, each node's
+    `position` and moves forgotten, so every box moves at once; until
+    2026-12-05 nodes with a `position` stayed until the saved file was
+    inspected again, a second later) and takes its places out of the
+    file's text (`FileChange::ResetLayout`, `without_layout_under`: only
+    that graph's, so a body's stay; free comments go under the graph;
+    unsaved until Ctrl+S, below).
   - **Comments** (owner, 2026-12-04: "comment nodes … attached to a node
     or … free floating"; the file's `[comments]`, materials.md §2.1): a
     tinted note box (`comment` icon, its text wrapped at 220 px), drawn
@@ -846,18 +848,33 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     (`read { path }` → `bytes`, kept until the next inspection; moves
     made meanwhile wait in `pending`), and the edit names it: `edit { path,
     before, after }`, which `materialPanel.js` applies to that file's
-    document (`openTextDocument`) and saves. Not saved: compiled stages,
+    document (`openTextDocument`; `read` of a function file answers with
+    that document's text, so its unsaved changes are kept). Not kept: compiled stages,
     and engine functions (`engine:…`, not a file in the content folder).
     `with_layout`: other entries and the rest of the file kept, dotted
     names quoted) over the text the extension sent with the inspection
     (`inspection { inspection, text }`, the editor document's), and posts
     `edit { before, after }`. `materialPanel.js` applies it to the custom
-    editor's `TextDocument` as one `WorkspaceEdit` and saves it (the
-    builder reads the file from disk), only if the document is still
-    `before` (else it inspects again); VS Code's undo for the document
-    covers it. The save re-inspects, and the inspection's
-    `InspectedGraph::layout` (the whole table; function files may have
-    one too) places every box, sources included.
+    editor's `TextDocument` as one `WorkspaceEdit`, only if the document is
+    still `before` (else it inspects again); VS Code's undo for the
+    document covers it.
+  - **Saved only with Ctrl+S** (owner, 2026-12-05: "make it so that it
+    doesn't save automatically. Just if the user uses control+S"). Edits
+    (moves, resets, comments) leave the documents dirty (the tab's dot;
+    the header's *● not saved*, from `unsaved { unsaved }`, which the
+    panel sends after every change and save). Ctrl+S (Cmd+S) in an
+    inspector is the command `enso.saveInspector` (keybinding `when
+    activeCustomEditorId == 'enso.inspector'`): it saves the inspected
+    file and the function files this inspector changed (`touched`), as
+    does saving the file any other way (`onDidSaveTextDocument`). The
+    builder reads files from disk, so until then the inspection is of the
+    saved file: the app draws places and comments from **the text as
+    edited** (`places`, `places_in`: `[layout]` and `[comments]` parsed
+    with `toml_edit`, each node's inspected `position` dropped for its
+    name in `[layout]`), and the panel sends `text { path?, text }` on
+    every change of those documents (an undo, the text editor), so the
+    graph follows. The save re-inspects; the inspection's layout then
+    matches.
   - **A function call expands in place** (owner, 2026-12-04: "expandable
     so I can see inside them"): its **›** replaces the node with its
     function's nodes in a frame titled `⌄ glow  lit`, wired straight

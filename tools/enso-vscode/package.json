@@ -104,6 +104,11 @@
         "icon": "$(type-hierarchy-sub)"
       },
       {
+        "command": "enso.saveInspector",
+        "title": "Save the Inspector's Changes",
+        "category": "enso"
+      },
+      {
         "command": "enso.contentNewFolder",
         "title": "New Folder\u2026",
         "category": "enso",
@@ -286,6 +291,10 @@
       ],
       "commandPalette": [
         {
+          "command": "enso.saveInspector",
+          "when": "activeCustomEditorId == 'enso.inspector'"
+        },
+        {
           "command": "enso.selectBlock",
           "when": "false"
         },
@@ -386,6 +395,12 @@
         "command": "enso.redo",
         "key": "ctrl+y",
         "when": "focusedView == enso.projects"
+      },
+      {
+        "command": "enso.saveInspector",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "activeCustomEditorId == 'enso.inspector'"
       }
     ],
     "languages": [

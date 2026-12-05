@@ -1757,8 +1757,14 @@ impl MaterialGraphView {
     /// the graph out again, then show it all. Saving that is the app's (it
     /// clears the file's `[layout]`): nothing is reported moved.
     pub fn reset_layout(&mut self) {
+        // Every place the file gave, at once: its `[layout]` and each
+        // node's own (else those nodes stay put until the file, saved
+        // without them, is inspected again, and move then).
         if let Some(source) = &mut self.source {
             source.graph.layout.clear();
+            for node in &mut source.graph.nodes {
+                node.position = None;
+            }
         }
         self.nodes.clear();
         self.places.clear();
@@ -2860,14 +2866,17 @@ mod tests {
 
     #[test]
     fn resetting_the_layout_forgets_saved_and_moved_places() {
-        let placed = InspectedGraph { layout: vec![("base".into(), [900.0, 900.0])], ..graph() };
+        // Places both ways an inspection gives them: in `[layout]`, and on
+        // a node (`position`), which a reset must forget too, else that node
+        // stays until the file is inspected again (it moved a second later).
+        let mut placed = InspectedGraph { layout: vec![("base".into(), [900.0, 900.0])], ..graph() };
+        placed.nodes.iter_mut().find(|n| n.id == "lit").unwrap().position = Some([700.0, 700.0]);
         let mut view = MaterialGraphView::new();
         view.set_graph("m", &placed, &GraphContext::default());
         let ctx = egui::Context::default();
         frame(&ctx, &mut view);
         assert_eq!(view.node("node:base").unwrap().1, pos2(900.0, 900.0));
-        let k = view.nodes.iter().position(|n| n.key == "node:lit").unwrap();
-        view.places[k] = pos2(-500.0, -500.0);
+        assert_eq!(view.node("node:lit").unwrap().1, pos2(700.0, 700.0));
         view.reset_layout();
         // Laid out as it would be from scratch, by the sizes as drawn.
         let built = build(&graph(), &GraphContext::default(), &HashSet::new());

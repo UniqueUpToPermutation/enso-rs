@@ -24,6 +24,12 @@ const VIEW_TYPE = "enso.inspector";
 const SETTLE_MS = 300;
 
 /**
+ * The open inspectors: each one's panel and what Ctrl+S does in it.
+ * @type {Set<{ panel: vscode.WebviewPanel, save: () => Promise<void> }>}
+ */
+const open = new Set();
+
+/**
  * Register `enso.inspectMaterial` and `enso.inspectFunction` (at
  * activation; the same thing, two menu titles). The argument names the
  * file: `{ project: { path }, content, file }` (a Projects view item, or
@@ -40,12 +46,19 @@ function register(context, log) {
   context.subscriptions.push(
     vscode.commands.registerCommand("enso.inspectMaterial", run),
     vscode.commands.registerCommand("enso.inspectFunction", run),
+    // Ctrl+S in an inspector (package.json `keybindings`): its file and
+    // the function files it changed.
+    vscode.commands.registerCommand("enso.saveInspector", async () => {
+      for (const inspector of open) {
+        if (inspector.panel.active) await inspector.save();
+      }
+    }),
     vscode.window.registerCustomEditorProvider(
       VIEW_TYPE,
       {
         // The inspector reads the file from disk (the builder does); the
-        // document names it, and takes the inspector's one edit: where the
-        // nodes are (`[layout]`).
+        // document names it, and takes the inspector's edits (where the
+        // nodes are, `[layout]`; comments), unsaved until Ctrl+S.
         resolveCustomTextEditor(document, panel) {
           const at = projects.locateContent(document.uri.fsPath);
           if (!at) {
@@ -184,8 +197,47 @@ function attach(context, panel, document, dir, rel, file, log) {
   };
   panel.onDidChangeViewState(() => (panel.visible ? startPreview() : stopPreview()));
 
+  // The function files changed here (their documents, unsaved): saved
+  // with this one.
+  /** @type {Map<string, vscode.TextDocument>} */
+  const touched = new Map();
+  // Whether anything changed here is unsaved, for the view's note.
+  const unsaved = () => post({ type: "unsaved", unsaved: [document, ...touched.values()].some((d) => d.isDirty) });
+  const save = async () => {
+    const documents = [document, ...touched.values()].filter((d) => d.isDirty);
+    let saved = true;
+    for (const d of documents) saved = (await d.save()) && saved;
+    if (!saved) log.appendLine(`material inspector: ${file}: couldn't save every change`);
+    if (!disposed) unsaved();
+  };
+  const inspector = { panel, save };
+  open.add(inspector);
+  // Saved some other way (Save All, the text editor): the functions too.
+  const onSave = vscode.workspace.onDidSaveTextDocument((d) => {
+    if (d === document) save();
+    else if ([...touched.values()].includes(d)) unsaved();
+  });
+  // Its text changed (an edit here, an undo, the text editor): the view
+  // draws places and comments from the text, saved or not.
+  const onChange = vscode.workspace.onDidChangeTextDocument((event) => {
+    if (disposed) return;
+    if (event.document === document) {
+      post({ type: "text", text: document.getText() });
+      unsaved();
+      return;
+    }
+    for (const [rel, d] of touched) {
+      if (event.document !== d) continue;
+      post({ type: "text", path: rel, text: d.getText() });
+      unsaved();
+    }
+  });
+
   panel.onDidDispose(() => {
     disposed = true;
+    open.delete(inspector);
+    onSave.dispose();
+    onChange.dispose();
     clearTimeout(timer);
     watcher.dispose();
     stopPreview();
@@ -220,20 +272,33 @@ function attach(context, panel, document, dir, rel, file, log) {
         if (typeof message.path === "string") inspect(context, dir, rel, message.path, log);
         return;
       case "read":
+        if (typeof message.path !== "string") return;
+        if (message.path.endsWith(".function.toml")) {
+          // A function file, to change: as the editor has it (an unsaved
+          // change of ours included).
+          const full = content.resolveInside(root, message.path);
+          if (!full) return;
+          const target = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
+          touched.set(message.path, target);
+          post({ type: "bytes", path: message.path, mtime: 0, data: Buffer.from(target.getText()).toString("base64") });
+          return;
+        }
         // A parameter's texture, for its node's picture.
-        if (typeof message.path === "string") post(content.readPreview(root, message.path));
+        post(content.readPreview(root, message.path));
         return;
       case "edit": {
-        // Nodes were moved: the file with its `[layout]` changed, this one
-        // or (`path`) a function's in the content folder. Only over the
-        // text the view had (else it gets the file again, and the user
-        // moves again); saved, since the builder reads the file.
+        // Nodes were moved (or a comment changed): the file with its
+        // `[layout]` changed, this one or (`path`) a function's in the
+        // content folder. Only over the text the view had (else it gets
+        // the file again, and the user moves again). Not saved: the
+        // document shows it changed, and Ctrl+S saves it (`save`).
         if (typeof message.before !== "string" || typeof message.after !== "string") return;
         let target = document;
         if (typeof message.path === "string") {
           const full = content.resolveInside(root, message.path);
           if (!full) return;
           target = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
+          touched.set(message.path, target);
         }
         if (target.getText() !== message.before) {
           run();
@@ -242,8 +307,8 @@ function attach(context, panel, document, dir, rel, file, log) {
         const edit = new vscode.WorkspaceEdit();
         const whole = new vscode.Range(target.positionAt(0), target.positionAt(message.before.length));
         edit.replace(target.uri, whole, message.after);
-        if (!(await vscode.workspace.applyEdit(edit)) || !(await target.save())) {
-          log.appendLine(`material inspector: ${message.path || file}: couldn't save where the nodes are`);
+        if (!(await vscode.workspace.applyEdit(edit))) {
+          log.appendLine(`material inspector: ${message.path || file}: couldn't change the file`);
         }
         return;
       }

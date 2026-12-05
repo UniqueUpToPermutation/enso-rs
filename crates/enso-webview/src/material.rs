@@ -22,11 +22,18 @@
 //!                                                   picture; answered by `bytes`)
 //! extension → view   bytes { path, mtime, data?, error? }
 //! view → extension   edit { path?, before, after } (the file's text, with `[layout]`
-//!                                                   changed: nodes were moved; written
-//!                                                   only if it's still `before`; `path`:
-//!                                                   a function's file, content-relative,
-//!                                                   instead of this one, its text
-//!                                                   read first with `read`)
+//!                                                   or `[comments]` changed: nodes were
+//!                                                   moved, a comment written; made in the
+//!                                                   editor's document only if it's still
+//!                                                   `before`, not saved: Ctrl+S saves;
+//!                                                   `path`: a function's file, content-
+//!                                                   relative, instead of this one, its
+//!                                                   text read first with `read`, which
+//!                                                   gives a function file as edited)
+//! extension → view   text { path?, text }          (a file's text changed, saved or not: an
+//!                                                   edit, an undo; places and comments are
+//!                                                   drawn from it)
+//!                    unsaved { unsaved }           (whether a change made here is unsaved)
 //! view → extension   preview_start                 (show the live preview: the
 //!                                                   extension runs `enso-material-preview`)
 //!                    preview_stop                  (hidden: it stops it)
@@ -52,8 +59,9 @@
 //! its texture, a stage input); a function's node with each of its
 //! outputs. Nodes go in columns by depth, or where the file's `[layout]`
 //! puts them, and can be dragged; letting go of a move in the file's own
-//! graph saves where every node is into its `[layout]` (with `toml_edit`,
-//! which keeps the rest of the file as written). A node's open button opens its
+//! graph writes where every node is into its `[layout]` (with `toml_edit`,
+//! which keeps the rest of the file as written), in the editor's text:
+//! saved with Ctrl+S, drawn from the text until then. A node's open button opens its
 //! function's graph, a `for_each` its body; the path back is above the
 //! graph. A toggle shows the compiled stages instead: canonical values,
 //! which is why two materials share a shader.
@@ -101,6 +109,19 @@ pub enum MaterialMessage {
     /// From the live preview's process (or about it).
     Preview {
         event: PreviewEvent,
+    },
+    /// A file's text as the editor now has it, saved or not (an undo, an
+    /// edit elsewhere, or one of ours): the inspected file's (`path`
+    /// `None`) or a function's (content-relative).
+    Text {
+        #[serde(default)]
+        path: Option<String>,
+        text: String,
+    },
+    /// Whether what was changed here (in this file or a function's) is
+    /// still unsaved (after a change, a save, an undo).
+    Unsaved {
+        unsaved: bool,
     },
     #[serde(other)]
     Unknown,
@@ -191,6 +212,9 @@ pub struct MaterialInspector {
     files: HashMap<String, String>,
     /// Moves to save into a function's file once its text has been read.
     pending: Vec<(String, FileChange)>,
+    /// Changes made here (places, comments) not saved yet: they're in the
+    /// editor's text, and saved with Ctrl+S.
+    unsaved: bool,
     live: LivePreview,
     /// Whether a material shows the preview (the header's toggle).
     want_preview: bool,
@@ -281,6 +305,7 @@ impl Default for MaterialInspector {
             outgoing: Vec::new(),
             files: HashMap::new(),
             pending: Vec::new(),
+            unsaved: false,
             live: LivePreview::default(),
             want_preview: true,
             preview_area: None,
@@ -332,6 +357,22 @@ impl MaterialInspector {
             }
             Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
             Ok(MaterialMessage::Preview { event }) => self.live.receive(event),
+            Ok(MaterialMessage::Text { path: None, text }) => {
+                if self.text.as_ref() != Some(&text) {
+                    self.text = Some(text);
+                    self.stale = true;
+                }
+            }
+            Ok(MaterialMessage::Text { path: Some(path), text }) => {
+                // Only a file read here (others are read when changed).
+                if let Some(held) = self.files.get_mut(&path)
+                    && *held != text
+                {
+                    *held = text;
+                    self.stale = true;
+                }
+            }
+            Ok(MaterialMessage::Unsaved { unsaved }) => self.unsaved = unsaved,
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
         }
@@ -601,6 +642,12 @@ impl MaterialInspector {
                 if self.busy {
                     ui.spinner();
                 }
+                if self.unsaved {
+                    ui.weak("● not saved (Ctrl+S)").on_hover_text(
+                        "Where the boxes are and the comments, as changed here: in the file's text, \
+                         saved with Ctrl+S (Cmd+S)",
+                    );
+                }
             });
         });
         ui.horizontal(|ui| {
@@ -683,7 +730,8 @@ impl MaterialInspector {
                 }
                 let tip = if saved {
                     "Lay this graph out again, forgetting where its boxes were put \
-                     (its places in the file go; Undo in the file brings them back)"
+                     (its places go from the file: saved with Ctrl+S, undone with Ctrl+Z \
+                     in its text editor)"
                 } else {
                     "Lay this graph out again, forgetting where its boxes were moved"
                 };
@@ -708,15 +756,19 @@ impl MaterialInspector {
         };
         // A body's places are in its file's `[layout]` too, under its
         // node's id (`light/diffuse`).
+        // As the file's text has them, saved or not (the inspection is
+        // of the file as last saved), else as inspected.
         let target = self.layout_target();
         if let Some(target) = &target
-            && let Some(root) = self.file_graph(target.file.as_deref())
+            && let Some((layout, comments)) = self.places(target.file.as_deref())
         {
-            if !target.prefix.is_empty() {
-                graph.layout = layout_under(&root.layout, &target.prefix);
-            }
+            graph.layout = layout_under(&layout, &target.prefix);
             // Its own comments (a body's are in the file's, by prefix).
-            graph.comments = comments_under(&root.comments, &target.prefix);
+            graph.comments = comments_under(&comments, &target.prefix);
+            // Each node's place is by its name in `layout`, not as inspected.
+            for node in &mut graph.nodes {
+                node.position = None;
+            }
         }
         let marked = if self.mode == Mode::Authored && self.crumbs.is_empty() { self.marked.clone() } else { None };
         // The view keeps its own nodes (where they were dragged): give it
@@ -855,6 +907,8 @@ impl MaterialInspector {
             let Some(before) = self.text.clone() else { return };
             if let Some(after) = self.changed_or_error(&before, &change) {
                 self.text = Some(after.clone());
+                self.unsaved = true;
+                self.stale = true;
                 self.post(&MaterialRequest::Edit { path: None, before, after });
             }
             return;
@@ -886,6 +940,8 @@ impl MaterialInspector {
         let Some(before) = self.files.get(path).cloned() else { return };
         if let Some(after) = self.changed_or_error(&before, change) {
             self.files.insert(path.to_owned(), after.clone());
+            self.unsaved = true;
+            self.stale = true;
             self.post(&MaterialRequest::Edit { path: Some(path.to_owned()), before, after });
         }
     }
@@ -936,6 +992,21 @@ impl MaterialInspector {
 
     /// The whole graph of `file` (`None`: the inspected file's; else a
     /// function file, as [`Self::layout_target`] names it).
+    /// The `[layout]` and `[comments]` of `file` (`None`: the inspected
+    /// one; else a function's): from its text as edited, when there is one
+    /// that reads; else as inspected.
+    fn places(&self, file: Option<&str>) -> Option<Places> {
+        let text = match file {
+            None => self.text.as_deref(),
+            Some(file) => self.files.get(file).map(String::as_str),
+        };
+        if let Some(places) = text.and_then(places_in) {
+            return Some(places);
+        }
+        let graph = self.file_graph(file)?;
+        Some((graph.layout.clone(), graph.comments.clone()))
+    }
+
     fn file_graph(&self, file: Option<&str>) -> Option<&InspectedGraph> {
         let inspection = self.inspection.as_ref()?;
         match file {
@@ -1275,6 +1346,37 @@ fn typed(ui: &mut Ui, ty: &str) {
 }
 
 /// The entries of `layout` under `prefix` (`light/`), without it.
+/// A file's `[layout]` entries (name, place; in order) and its
+/// `[comments]`.
+type Places = (Vec<(String, [f32; 2])>, Vec<InspectedComment>);
+
+/// A file's `[layout]` (in order) and `[comments]`, read from its text;
+/// `None` if it doesn't parse.
+fn places_in(text: &str) -> Option<Places> {
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let number = |v: &toml_edit::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).map(|f| f as f32);
+    let mut layout = Vec::new();
+    if let Some(table) = doc.get("layout").and_then(|t| t.as_table_like()) {
+        for (name, item) in table.iter() {
+            let Some(array) = item.as_array() else { continue };
+            let xy: Vec<f32> = array.iter().filter_map(number).collect();
+            if let [x, y] = xy[..] {
+                layout.push((name.to_owned(), [x, y]));
+            }
+        }
+    }
+    let mut comments = Vec::new();
+    if let Some(table) = doc.get("comments").and_then(|t| t.as_table_like()) {
+        for (id, item) in table.iter() {
+            let Some(fields) = item.as_table_like() else { continue };
+            let Some(text) = fields.get("text").and_then(|t| t.as_str()) else { continue };
+            let node = fields.get("node").and_then(|n| n.as_str()).map(str::to_owned);
+            comments.push(InspectedComment { id: id.to_owned(), text: text.to_owned(), node });
+        }
+    }
+    Some((layout, comments))
+}
+
 fn layout_under(layout: &[(String, [f32; 2])], prefix: &str) -> Vec<(String, [f32; 2])> {
     layout.iter().filter_map(|(name, at)| Some((name.strip_prefix(prefix)?.to_owned(), *at))).collect()
 }
@@ -1685,6 +1787,51 @@ mod tests {
         app.reset_layout();
         let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
         assert_eq!((sent["type"].as_str(), sent["after"].as_str()), (Some("edit"), Some(reset.as_str())));
+    }
+
+    #[test]
+    fn changes_wait_unsaved_in_the_text_and_are_drawn_from_it() {
+        let text = "domain = \"mesh\"\n\n[layout]\nbase = [1.0, 2.0]\n\n[comments]\nwhy = { text = \"Because\", node = \"base\" }\n";
+        assert_eq!(
+            places_in(text),
+            Some((
+                vec![("base".to_owned(), [1.0, 2.0])],
+                vec![InspectedComment { id: "why".into(), text: "Because".into(), node: Some("base".into()) }]
+            ))
+        );
+        assert_eq!(places_in("[layout]\nbase = [1, 2]\n").unwrap().0, [("base".to_owned(), [1.0, 2.0])], "integers too");
+        assert_eq!(places_in("not = = toml"), None);
+
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        frame(&ctx, &mut app);
+        app.take_outgoing();
+        assert!(!app.unsaved);
+
+        // A move: an edit of the text (the extension doesn't save it), drawn
+        // from the text at once, not when the file is inspected again.
+        app.save_layout(&[("base".into(), [10.0, -5.0])]);
+        let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
+        assert_eq!(sent["type"], "edit");
+        assert!(app.unsaved && app.stale);
+        assert_eq!(app.places(None).unwrap().0, [("base".to_owned(), [10.0, -5.0])]);
+        frame(&ctx, &mut app);
+
+        // A reset: every place of the graph gone from the text, at once.
+        app.reset_layout();
+        assert_eq!(app.places(None).unwrap().0, []);
+        assert_eq!(app.places(None).unwrap().1.len(), 1, "comments stay");
+
+        // The text changed elsewhere (an undo): drawn from it.
+        app.receive(&serde_json::json!({"type": "text", "text": text}).to_string());
+        assert!(app.stale);
+        assert_eq!(app.places(None).unwrap().0, [("base".to_owned(), [1.0, 2.0])]);
+        // Saved (or undone back to the file): no note.
+        app.receive(r#"{"type":"unsaved","unsaved":false}"#);
+        assert!(!app.unsaved);
+        frame(&ctx, &mut app);
     }
 
     #[test]

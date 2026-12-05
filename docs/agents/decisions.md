@@ -1552,3 +1552,19 @@ egui-scale. Agent's notes:
   which material editing will want too), not snarl.
 - **Clippy is whole again:** the vendored snarl's known clippy error is
   gone with it, so `cargo clippy --workspace --all-targets` runs clean.
+
+**2026-12-05: the inspector's layout reset in one go, and its edits
+saved only with Ctrl+S (owner: "sometimes some of the nodes move and then
+a second later the rest of the nodes move"; "make it so that it doesn't
+save automatically. Just if the user uses control+S").** Agent's notes:
+- **The glitch:** a reset forgot the graph's `[layout]` but not each
+  node's inspected `position`, so those nodes stayed until the saved
+  file was inspected again. The reset forgets both.
+- **Unsaved edits are the document's,** not a store of the webview's:
+  edits go into the editor's `TextDocument` unsaved (VS Code's dirty dot,
+  undo and Save All keep working), Ctrl+S in an inspector saves it and
+  the function files it changed. The inspection is of the file on disk,
+  so the view draws places and comments from the edited text and follows
+  its changes (`text` messages).
+- **Comments too:** they went through the same save, and saving only
+  some edits on Ctrl+S would surprise.
