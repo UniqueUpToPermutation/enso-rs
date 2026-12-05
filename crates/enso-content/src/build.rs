@@ -8,7 +8,7 @@ use std::{
 };
 
 use enso_block::{Block, BlockId, Engine, InterfaceId, Key, LinkError, Linker, Ports, Registrar, Workstream};
-use enso_vscode::{ClientOptions, RemoteClient};
+use enso_vscode::{ClientOptions, Inspection};
 
 use crate::{
     ContentError, Importers, Outcome,
@@ -69,8 +69,11 @@ pub fn build(
     importers: &Importers,
     options: &BuildOptions,
 ) -> Result<BuildReport, ContentError> {
-    // Connecting starts now, in the background, while the folder is read.
-    let vscode = options.vscode.as_ref().map(|inspect| {
+    // The engine VS Code is shown: the connection's own workstreams, then
+    // the build's. Connecting starts now, on their threads, while the
+    // folder is read.
+    let mut engine = Engine::new();
+    let vscode = options.vscode.as_ref().and_then(|inspect| {
         // A short connect timeout: a build shouldn't wait long for a VS Code
         // that isn't there (on Windows a refused loopback connection takes
         // the whole timeout).
@@ -79,7 +82,16 @@ pub fn build(
             connect_timeout: Duration::from_millis(300),
             ..Default::default()
         };
-        RemoteClient::with_options(&inspect.address, options)
+        match Inspection::add(&mut engine, &inspect.address, options) {
+            Ok(mut vscode) => {
+                vscode.run(&mut engine);
+                Some(vscode)
+            }
+            Err(err) => {
+                log::warn!("no connection to VS Code: {err}");
+                None
+            }
+        }
     });
     let plan = plan(content, out, importers)?;
     let old = if options.force { Manifest::default() } else { Manifest::load(out) };
@@ -110,11 +122,11 @@ pub fn build(
     }
 
     let outcomes = if keep.iter().any(|&k| k) {
-        run(content, &plan, &keep, vscode.as_ref())?
+        run(content, &plan, &keep, &mut engine, vscode.as_ref())?
     } else {
         // Nothing to do: an empty graph says so.
         if let Some(vscode) = &vscode {
-            vscode.publish(&Engine::new().snapshot());
+            vscode.publish(engine.snapshot());
         }
         Vec::new()
     };
@@ -293,15 +305,16 @@ fn shared_file(out: &Path, path: &str) -> PathBuf {
     path.split('/').fold(out.to_path_buf(), |dir, part| dir.join(part))
 }
 
-/// Build the kept part of the plan as a workstream in a block engine (the
-/// same kind an app runs, so VS Code can show it), step it once (every
-/// block after the ones it takes parameters from), and read each compile
-/// block's outcome.
+/// Build the kept part of the plan as a workstream in `engine` (the same
+/// kind an app runs, so VS Code can show it), step it once (every block
+/// after the ones it takes parameters from), and read each compile block's
+/// outcome.
 fn run(
     content: &Path,
     plan: &Plan,
     keep: &[bool],
-    vscode: Option<&RemoteClient>,
+    engine: &mut Engine,
+    vscode: Option<&Inspection>,
 ) -> Result<Vec<(usize, Outcome)>, ContentError> {
     let root = BlockId::random();
     let id = |node: usize| root.child(Key::named(&plan.nodes[node].key));
@@ -330,13 +343,13 @@ fn run(
     let options = enso_block::BuildOptions { id: Some(root), ..Default::default() };
     let workstream = Workstream::build_with(graph, options)
         .map_err(|err| ContentError::Invalid(format!("couldn't build the content graph: {err}")))?;
-    let mut engine = Engine::new();
     let ws = engine.add(BUILD_WORKSTREAM, workstream);
     engine.set_icon(ws, "tools").expect("just added");
     if let Some(vscode) = vscode {
-        vscode.publish(&engine.snapshot()); // shown while it compiles
+        vscode.publish(engine.snapshot()); // shown while it compiles
     }
-    engine.step_all();
+    // Only the build: the connection's workstreams are on their threads.
+    engine.workstream_mut(ws).expect("the engine holds it").step();
     let workstream = engine.workstream(ws).expect("the engine holds it");
 
     let outcomes = plan
@@ -362,6 +375,11 @@ struct PlannedBlock {
     upstream: Option<BlockId>,
 }
 
+/// The content build: one chain per importer, settings flowing down from
+/// its [`Defaults`](crate::Defaults) through each settings file's
+/// [`Override`](crate::Override) to a [`Compile`](crate::Compile) per
+/// source file. Rebuilt from the content folder for each build.
+///
 /// The build graph's root: a data-defined composite (like the audio
 /// patch) with a child per planned block, linked parameters-out →
 /// parameters-in.

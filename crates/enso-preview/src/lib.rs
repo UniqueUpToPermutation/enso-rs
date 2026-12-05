@@ -22,7 +22,6 @@ mod assets;
 pub mod encode;
 pub mod network;
 mod stage;
-pub mod vscode;
 
 use std::{
     collections::BTreeMap,

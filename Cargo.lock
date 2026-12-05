@@ -1272,6 +1272,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "enso-audio",
+ "enso-block",
  "enso-core",
  "enso-io",
  "enso-ui",
@@ -1416,6 +1417,7 @@ name = "enso-io"
 version = "0.1.0"
 dependencies = [
  "crossbeam-queue",
+ "enso-block",
  "enso-core",
  "env_logger",
  "log",

@@ -44,7 +44,15 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
 ```
 
 - Notes go straight from MIDI to audio for latency, and are copied to the
-  ECS for visuals and logic.
+  ECS for visuals and logic. (Today: the `midi` workstream owns the
+  inputs; each input's callback, on midir's thread, sends through that
+  block's outbox with a `Forwarder`, linked by the `MIDI_IN` tag to the
+  audio engine's `MidiSource` inbox. The sim doesn't listen yet.)
+- **Every thread but the program's main one is a workstream's**
+  (owner, 2026-12-05), except threads a driver owns (midir's callbacks,
+  cpal's, which steps the audio workstream). Something that has to block
+  where mail can't wake it (a socket read, stdin) is a workstream of its
+  own (`Io::blocking`), mailing the one that handles it.
 - One `enso_core::Clock` is created at startup and shared by every thread;
   events are stamped on arrival (see [enso-io.md](enso-io.md)).
 - Events carry high-resolution timestamps. Don't quantise; the player

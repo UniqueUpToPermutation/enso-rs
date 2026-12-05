@@ -69,6 +69,9 @@ fn take<T: Asset>(queue: &Queue<T>) -> Vec<LoadRequest<T>> {
     std::mem::take(&mut *queue.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
+/// Loads one kind of asset (textures, fonts, meshes, …) from the compiled
+/// content folder when something asks for it, and tells the renderer.
+///
 /// An importer's loader in the `content` workstream: reads compiled files
 /// when the [registry](enso_asset::registry) asks (`requests`, tag
 /// [`Asset::LOAD`]), fills each resource's front end (or marks it failed),
@@ -220,6 +223,9 @@ fn ready<T: Asset>(waiting: &[Waiting<T>]) -> Vec<bool> {
     }
 }
 
+/// Hands on assets of a kind that are made in code, not loaded from files
+/// (a skeleton the game builds, say).
+///
 /// A kind's loader when it has no importer: assets made in code only
 /// (meshes, skeletons, materials: render-blocks.md §3). Passes inserts on
 /// (`requests`, tag [`Asset::LOAD`] → `loaded`, tag [`Asset::LOADED`]);
@@ -261,6 +267,9 @@ impl<T: Asset> Block for Inserts<T> {
     }
 }
 
+/// Lets go of assets of one kind nobody uses any more, so the GPU's copy
+/// is freed too.
+///
 /// A kind's release block in the `content` workstream: each step, sends a
 /// [`Release<T>`] (tag [`Asset::RELEASE`]) for every resource of its kind
 /// whose last reference went, so backends (the renderer's `GpuUploader`)

@@ -20,6 +20,7 @@
 //!   content browser's parameter editor. Also WebAssembly-friendly.
 
 pub mod canvas;
+mod doc_text;
 mod graph_view;
 pub mod material_graph;
 pub mod icons;

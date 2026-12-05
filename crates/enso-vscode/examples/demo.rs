@@ -10,8 +10,9 @@
 use std::time::Duration;
 
 use enso_block::{Block, Child, Delivery, Engine, In, Inbox, Io, LinkError, Linker, Out, Outbox, Ports, Workstream};
-use enso_vscode::RemoteClient;
+use enso_vscode::{ClientOptions, Inspection};
 
+/// A slow wave (a sine at `rate`) for the smoother to follow.
 #[derive(Ports, Default)]
 struct Lfo {
     #[input(default = 0.5)]
@@ -25,6 +26,8 @@ impl Block for Lfo {
     }
 }
 
+/// Smooths what comes `in` (the LFOs, summed): the higher `amount`, the
+/// slower it follows. Mails each level to the `render` workstream.
 #[derive(Ports, Default)]
 struct Smooth {
     #[input(name = "in", merge = Sum)]
@@ -45,6 +48,9 @@ impl Block for Smooth {
     }
 }
 
+/// The `sim` workstream's root: an LFO into a smoother; every 3 s the demo
+/// rebuilds it with a second LFO, or without, so the graph view has a
+/// change to follow.
 #[derive(Ports)]
 struct Sim {
     second: bool,
@@ -74,6 +80,8 @@ impl Block for Sim {
     }
 }
 
+/// Takes the newest level mailed from the sim (older ones are dropped:
+/// `latest`) and outputs it.
 #[derive(Ports, Default)]
 struct Receive {
     #[inbox(latest)]
@@ -89,6 +97,8 @@ impl Block for Receive {
     }
 }
 
+/// Stands in for drawing: takes a `size` and a `brightness` and does
+/// nothing with them.
 #[derive(Ports, Default)]
 struct Draw {
     #[input]
@@ -98,6 +108,8 @@ struct Draw {
 }
 impl Block for Draw {}
 
+/// The `render` workstream's root: the sim's level, received, sets what's
+/// drawn's size.
 #[derive(Ports, Default)]
 struct Render {
     #[child]
@@ -123,7 +135,9 @@ fn main() {
     let _meter = engine.listen(level, Delivery::Latest).expect("non-real-time");
 
     let address = enso_vscode::address_from_env().unwrap_or_else(|| enso_vscode::DEFAULT_ADDRESS.to_owned());
-    let remote = RemoteClient::connect(&address);
+    // Its own two workstreams (in this engine, so they're in the graph too).
+    let mut remote = Inspection::add(&mut engine, &address, ClientOptions::default()).expect("adds");
+    remote.run(&mut engine);
     println!("publishing to {address} (start the enso extension in VS Code); Ctrl-C to stop");
 
     let mut published = None;
@@ -139,7 +153,7 @@ fn main() {
             }
         }
         if published != Some(engine.revision()) {
-            remote.publish(&engine.snapshot());
+            remote.publish(engine.snapshot());
             published = Some(engine.revision());
         }
         std::thread::sleep(Duration::from_millis(10));

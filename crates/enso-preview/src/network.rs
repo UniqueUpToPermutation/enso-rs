@@ -1,7 +1,10 @@
 //! The **network** workstream (owner, 2026-12-05: "move everything related
 //! to networking into a networking workstream with blocks"): everything
 //! the preview says to and hears from the outside, as blocks, so it shows
-//! under VS Code's Workstreams.
+//! under VS Code's Workstreams. And the two **reader** workstreams that
+//! feed it (owner, 2026-12-05: "everything else should be" part of the
+//! blocks system; reader workstreams chosen over one thread waiting on
+//! everything, which stdin can't do portably).
 //!
 //! ```text
 //!  network (Phased)
@@ -9,8 +12,10 @@
 //!  ├── parallel  Network
 //!  │   ├── commands  ReadCommands: stdin's lines → commands, mailed to the preview
 //!  │   ├── events    WriteEvents: events → JSON lines on stdout
-//!  │   └── vscode    VsCode: the engine's structure → VS Code
+//!  │   └── vscode writer  WriteVsCode (enso-vscode): the engine's structure → VS Code
 //!  └── end       Repeat
+//!  stdin            ReadStdin: one line per step ──mail──▶ network
+//!  vscode-reader    ReadVsCode (enso-vscode): connects, reads ──mail──▶ network
 //! ```
 //!
 //! Everything comes in through **one inbox** ([`Traffic`]), because a
@@ -18,10 +23,9 @@
 //! events to write (frames from the encoder, the preview's own), engine
 //! snapshots to publish, and what VS Code said. Reading stdin or the VS
 //! Code socket waits for the other end, and a step waiting there couldn't
-//! be woken for anything else, so a thread of its own reads each and posts
-//! here ([`read_stdin`], [`keep_connected`]), as enso-io's MIDI inputs post
-//! from their threads. Begin waits for mail with no time limit: the
-//! thread sleeps until there's something to do.
+//! be woken for anything else, so each is read by a workstream of its own
+//! that mails here. Begin waits for mail with no time limit: the thread
+//! sleeps until there's something to do.
 
 use std::{
     io::{BufRead, Write},
@@ -29,14 +33,12 @@ use std::{
 };
 
 use enso_block::{
-    Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
-    Phased, Ports, Repeat, Tag, Workstream, WorkstreamId,
+    Phase, Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
+    Phased, Ports, Repeat, SHOULD_LOOP, Tag, Workstream, WorkstreamId,
 };
+use enso_vscode::{ClientOptions, HOST, Host, ReadVsCode, Published, SNAPSHOT, WriteVsCode, Watch};
 
-use crate::{
-    Command, Event,
-    vscode::{HOST, Host, SNAPSHOT, VsCode, keep_connected},
-};
+use crate::{Command, Event};
 
 /// What goes through the network workstream.
 #[derive(Debug, Clone)]
@@ -49,16 +51,27 @@ pub enum Traffic {
     Send(Event),
     /// The engine's structure, to publish to VS Code.
     Publish(Arc<EngineSnapshot>),
-    /// From the VS Code link thread.
+    /// From the `vscode-reader` workstream.
     Host(Host),
+}
+
+impl From<Host> for Traffic {
+    fn from(host: Host) -> Self {
+        Self::Host(host)
+    }
 }
 
 const LINES: Tag<Vec<String>> = Tag::named("enso_preview::lines");
 const CLOSED: Tag<bool> = Tag::named("enso_preview::stdin_closed");
 const EVENTS: Tag<Vec<Event>> = Tag::named("enso_preview::events");
 
-/// Begin: waits until traffic comes, then sorts it for the Parallel
-/// blocks.
+/// The preview's mail room: sleeps until something comes in (a line from
+/// the extension on stdin, an event to send back, a snapshot of the
+/// preview's engine, news from the VS Code connection), then sorts it for
+/// the blocks that handle each kind.
+///
+/// The `network` workstream's Begin phase. Everything reaches it through
+/// its one `traffic` inbox, so a single wait covers them all.
 #[derive(Ports, Default)]
 pub struct AwaitTraffic {
     #[inbox]
@@ -72,7 +85,7 @@ pub struct AwaitTraffic {
     pub events: Out<Vec<Event>>,
     /// The newest snapshot this step, if one came.
     #[output(provides = SNAPSHOT)]
-    pub snapshot: Out<Option<Arc<EngineSnapshot>>>,
+    pub snapshot: Out<Option<Published>>,
     #[output(provides = HOST)]
     pub host: Out<Vec<Host>>,
 }
@@ -89,13 +102,17 @@ impl Block for AwaitTraffic {
                 Traffic::Line(line) => lines.push(line),
                 Traffic::Closed => *io.write(self.closed) = true,
                 Traffic::Send(event) => events.push(event),
-                Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(snapshot),
+                // Nobody waits for it to be out (generation 0).
+                Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(Published { snapshot, generation: 0 }),
                 Traffic::Host(heard) => host.push(heard),
             }
         }
     }
 }
 
+/// Understands what the material inspector asks the preview to do: show a
+/// material, change a parameter, resize, quit, ….
+///
 /// Stdin's lines, read as [`Command`]s and mailed to the preview; a line
 /// it can't read is said as an error. Stdin closed: [`Command::Quit`].
 #[derive(Ports, Default)]
@@ -133,7 +150,9 @@ impl Block for ReadCommands {
     }
 }
 
-/// Events, as JSON lines on stdout (or the writer it's given).
+/// Answers the material inspector: rendered frames, errors and status,
+/// as JSON lines on stdout (or the writer it's given), which the extension
+/// reads.
 #[derive(Ports)]
 pub struct WriteEvents {
     out: Box<dyn Write + Send>,
@@ -165,7 +184,11 @@ impl Block for WriteEvents {
     }
 }
 
-/// The Parallel phase: the three, side by side.
+/// The preview's talk with the outside: commands in, frames and events
+/// out, and its own graph to VS Code's Workstreams view.
+///
+/// The `network` workstream's Parallel phase: [`ReadCommands`],
+/// [`WriteEvents`] and [`WriteVsCode`], side by side.
 #[derive(Ports)]
 pub struct Network {
     out: Option<Box<dyn Write + Send>>,
@@ -175,8 +198,8 @@ pub struct Network {
     pub commands: Child<ReadCommands>,
     #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
     pub events: Child<WriteEvents>,
-    #[child(init = VsCode::new(std::mem::take(&mut self.app)))]
-    pub vscode: Child<VsCode>,
+    #[child(name = "vscode writer", init = WriteVsCode::new(std::mem::take(&mut self.app), Arc::default()))]
+    pub vscode: Child<WriteVsCode>,
 }
 
 impl Block for Network {
@@ -185,20 +208,59 @@ impl Block for Network {
     }
 }
 
+/// Listens to the material inspector: the extension started this process
+/// and writes its commands to the process's standard input, one per line.
+///
+/// The `stdin` workstream's root: reads one line per step (blocked until
+/// it comes) and mails it to the network; once stdin closes, mails
+/// [`Traffic::Closed`] and stops asking for steps.
+///
+/// Reading stdin can't be interrupted on every platform, so stopping the
+/// preview doesn't wait for this one: it ends with the process (or
+/// sooner, with stdin).
+#[derive(Ports, Default)]
+pub struct ReadStdin {
+    #[outbox]
+    pub lines: Outbox<Traffic>,
+    #[output(provides = SHOULD_LOOP)]
+    pub again: Out<bool>,
+}
+
+impl Block for ReadStdin {
+    fn process(&mut self, io: &Io) {
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(0) | Err(_) => {
+                io.send(self.lines, Traffic::Closed);
+                *io.write(self.again) = false;
+            }
+            Ok(_) => {
+                let line = line.trim_end_matches(['\n', '\r']).to_owned();
+                io.send(self.lines, Traffic::Line(line));
+                *io.write(self.again) = true;
+            }
+        }
+    }
+}
+
+type Root = Phased<AwaitTraffic, Network, Repeat>;
+
 /// The network workstream, added to an engine: how to reach it.
 pub struct NetworkHandles {
     pub id: WorkstreamId,
+    /// The `vscode-reader` workstream, if it connects to VS Code.
+    pub reader: Option<WorkstreamId>,
     /// Its one inbox.
     pub inbox: Inbox<Traffic>,
-    /// For posting to it from outside the engine.
+    /// For the preview's main thread to post to it.
     pub traffic: MailSender<Traffic>,
     /// The commands it reads.
     pub commands: MailReceiver<Command>,
 }
 
 /// Add the network workstream to `engine`: events written to `out`, the
-/// engine published to VS Code at `to` (address, name shown), connected
-/// to on a thread of its own.
+/// engine published to VS Code at `to` (address, name shown), through a
+/// `vscode-reader` workstream mailing it what it hears.
 pub fn add_network(
     engine: &mut Engine,
     out: Box<dyn Write + Send>,
@@ -207,35 +269,41 @@ pub fn add_network(
     let (address, app) = to.map_or((None, String::new()), |(address, app)| (Some(address), app));
     let work =
         Network { out: Some(out), app, commands: Child::default(), events: Child::default(), vscode: Child::default() };
-    let root = Phased::new(AwaitTraffic::default(), work, Repeat::default());
+    let root = Phased::new(AwaitTraffic::default(), work, Repeat::default()).named(Phase::Parallel, "handle traffic");
     let id = engine.add("network", Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "globe").map_err(|err| err.to_string())?;
-    type Root = Phased<AwaitTraffic, Network, Repeat>;
     let root = engine.root::<Root>(id).map_err(|err| err.to_string())?;
     let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.traffic;
     let read = engine.get(root.parallel).map_err(|err| err.to_string())?.commands;
     let outbox = engine.get(read).map_err(|err| err.to_string())?.commands;
     let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
     let commands = engine.listen(outbox, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
-    if let Some(address) = address {
-        keep_connected(address, traffic.clone()).map_err(|err| format!("no thread for VS Code: {err}"))?;
-    }
-    Ok(NetworkHandles { id, inbox, traffic, commands })
+    let reader = match address {
+        Some(address) => Some(add_link(engine, address, inbox)?),
+        None => None,
+    };
+    Ok(NetworkHandles { id, reader, inbox, traffic, commands })
 }
 
-/// Read stdin's lines into the network workstream (`traffic`), on a thread
-/// of its own, then [`Traffic::Closed`] once it closes.
-pub fn read_stdin(traffic: MailSender<Traffic>) {
-    std::thread::Builder::new()
-        .name("enso-preview:stdin".into())
-        .spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { break };
-                traffic.send(Traffic::Line(line));
-            }
-            traffic.send(Traffic::Closed);
-        })
-        .expect("a thread to read stdin");
+/// The `vscode-reader` workstream, mailing the network (`inbox`).
+fn add_link(engine: &mut Engine, address: String, inbox: Inbox<Traffic>) -> Result<WorkstreamId, String> {
+    // The status is the writer's business here: nobody reads it.
+    let reader = ReadVsCode::<Traffic>::new(address, ClientOptions::default(), Arc::new(Watch::default()));
+    let id = engine.add("vscode-reader", Workstream::build(reader).map_err(|err| err.to_string())?);
+    engine.set_icon(id, "plug").map_err(|err| err.to_string())?;
+    let heard = engine.root::<ReadVsCode<Traffic>>(id).map_err(|err| err.to_string())?.heard;
+    engine.connect_mail(heard, inbox).map_err(|err| err.to_string())?;
+    Ok(id)
+}
+
+/// Add the `stdin` workstream (see [`ReadStdin`]), mailing the network
+/// (`inbox`). Only for the binary: stepping it reads the process's stdin.
+pub fn add_stdin(engine: &mut Engine, inbox: Inbox<Traffic>) -> Result<WorkstreamId, String> {
+    let id = engine.add("stdin", Workstream::build(ReadStdin::default()).map_err(|err| err.to_string())?);
+    engine.set_icon(id, "terminal").map_err(|err| err.to_string())?;
+    let lines = engine.root::<ReadStdin>(id).map_err(|err| err.to_string())?.lines;
+    engine.connect_mail(lines, inbox).map_err(|err| err.to_string())?;
+    Ok(id)
 }
 
 /// A writer tests can read afterwards (what the network wrote).
@@ -263,6 +331,12 @@ impl Write for Written {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::BufReader,
+        net::TcpListener,
+        time::Duration,
+    };
+
     use super::*;
 
     #[test]
@@ -287,5 +361,54 @@ mod tests {
         engine.step_all();
         assert_eq!(network.commands.drain().collect::<Vec<_>>(), [Command::Quit, Command::Home]);
         assert!(engine.workstream(network.id).unwrap().failures().is_empty());
+    }
+
+    #[test]
+    fn says_hello_sends_snapshots_when_asked_and_notices_the_host_going() {
+        let host = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = host.local_addr().unwrap().to_string();
+        let mut engine = Engine::new();
+        let to = Some((address, "material preview · test".to_owned()));
+        let network = add_network(&mut engine, Box::new(std::io::sink()), to).unwrap();
+        let reader = network.reader.expect("a reader workstream");
+        let vscode = engine.get(engine.root::<Root>(network.id).unwrap().parallel).unwrap().vscode;
+        // Each network step waits (without a time limit) for mail: only
+        // step it when some is coming. A reader step connects, or reads one
+        // line (blocked until it comes).
+        let step = |engine: &mut Engine, id| engine.workstream_mut(id).unwrap().step();
+
+        network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+        step(&mut engine, network.id);
+        step(&mut engine, reader); // connects, mails `Connected`
+        let (stream, _) = host.accept().unwrap();
+        step(&mut engine, network.id);
+        assert!(engine.get(vscode).unwrap().is_connected());
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let mut next = move || serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap();
+        let hello = next();
+        assert_eq!((hello["type"].as_str(), hello["app"].as_str()), (Some("hello"), Some("material preview · test")));
+        let snapshot = next();
+        assert_eq!(snapshot["type"], "snapshot");
+        let labels: Vec<&str> =
+            snapshot["engine"]["workstreams"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["network", "vscode-reader"]);
+
+        // Asked again: again.
+        (&stream).write_all(b"{\"type\":\"request_snapshot\"}\n").unwrap();
+        step(&mut engine, reader);
+        step(&mut engine, network.id);
+        assert_eq!(next()["type"], "snapshot");
+
+        // The host gone (both ends of its socket): noticed (and it
+        // connects again later).
+        drop(next);
+        drop(stream);
+        step(&mut engine, reader);
+        step(&mut engine, network.id);
+        assert!(!engine.get(vscode).unwrap().is_connected());
+        for id in [network.id, reader] {
+            assert!(engine.workstream(id).unwrap().failures().is_empty());
+        }
     }
 }

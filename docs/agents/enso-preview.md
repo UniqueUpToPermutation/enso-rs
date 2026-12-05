@@ -50,7 +50,7 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 
 ## Workstreams
 
-The process is one block engine with three workstreams (owner,
+The process is one block engine with five workstreams (owner,
 2026-12-05: "move everything related to networking into a networking
 workstream with blocks … your jpeg encoder should be visible as a block
 in its own workstream too"), all shown under VS Code's Workstreams:
@@ -62,9 +62,16 @@ in its own workstream too"), all shown under VS Code's Workstreams:
  ├─ parallel  Network                         ├─ parallel  JpegEncoder ──mail──▶ network
  │  ├─ commands  ReadCommands ──mail──▶ main  └─ end       Repeat
  │  ├─ events    WriteEvents  (stdout)
- │  └─ vscode    VsCode ◀──mail── link thread (connects, reads)
+ │  └─ vscode writer  WriteVsCode (enso-vscode)
  └─ end       Repeat
+ stdin          (its own thread)  ReadStdin ──mail──▶ network
+ vscode-reader  (its own thread)  ReadVsCode<Traffic> (enso-vscode) ──mail──▶ network
 ```
+
+Every thread but the main one is a workstream's (owner, 2026-12-05:
+"It is fine if main is not part of the blocks system, but everything else
+should be"; reader workstreams chosen over one thread waiting on
+everything, which stdin can't do portably).
 
 - **network** (`src/network.rs`): everything to and from the outside.
   One inbox, `Traffic`: a block waits on one inbox at a time
@@ -76,48 +83,50 @@ in its own workstream too"), all shown under VS Code's Workstreams:
   it onto tagged outputs the Parallel blocks take.
   `ReadCommands` mails `Command`s to the main thread (`engine.listen`);
   a line it can't read goes to `WriteEvents` (linked by `Network`) as an
-  `error`. The blocking stdin read is a thread (`read_stdin`) posting
-  each line (`Traffic::Line`, then `Closed`) into that inbox, as
-  enso-io's MIDI inputs post from theirs: a block mustn't block.
+  `error`.
+- **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
+  it reads the process's stdin): one line per step, blocked until it
+  comes, mailed as `Traffic::Line`; at the end `Closed`, and it stops
+  asking for steps. A read of stdin can't be cancelled portably, so
+  stopping doesn't wait for this thread (`Running::start(.., join:
+  false)`): it ends with the process.
 - **encode** (`src/encode.rs`): `AwaitFrames` hands on **every** frame
   (not `AwaitMail`, which keeps only the newest: a frame skipped would
   never be acknowledged, and the preview would stall with it in flight).
   `JpegEncoder` mails each as a `frame` event to the network's inbox
   (`engine.connect_mail`); one that fails is an `error` and goes back
   as `unsent`, which the main thread counts as acknowledged.
-- **The main thread** owns the engine: adds the network and encode
-  workstreams, starts each on a thread (`Running`: step while
-  `should_loop`, until halted; as enso-engine's runtime), then lets
+- **The main thread** owns the engine: adds the network (with its
+  `vscode-reader`), encode and stdin workstreams, starts each on a
+  `WorkstreamThread` (`Running`), then lets
   `Preview::new` add render. Its loop drains the commands, watches the
   files, mails the engine's snapshot when `revision()` changes, and
   draws when a frame is due and fewer than two are in flight (sleeping
   until then; 1 ms polls while waiting for an acknowledgement, since a
-  `MailReceiver` can't be waited on). `quit` halts and interrupts the
-  threads and joins them: it ends ~20 ms after stdin closes.
+  `MailReceiver` can't be waited on). `quit` halts every thread (waking
+  waits, shutting the reader's socket) and joins all but stdin's: it ends
+  ~10 ms after stdin closes, or after a `quit` with stdin still open.
 - Tests: `network::tests` (lines → commands, a bad line → an error
   line, closed → `quit` once), `encode::tests` (every frame encoded and
-  written by the network), `vscode::tests` (against a `TcpListener`:
-  `hello`, the snapshot, `request_snapshot` answered, the host's going
-  noticed). Stepped by hand there, and only once mail is on its way,
-  since both Begins wait for it with no time limit.
-- **VS Code** (`src/vscode.rs`; owner, 2026-12-05: "What about
-  communication with vscode? That should also be handled in the network
-  workstream"; "It is fine if the networking workflow blocks"): this
-  replaces enso-vscode's `RemoteClient`, in two parts:
-  - **The link thread** (`keep_connected`, started by `add_network`)
-    does what waits on VS Code:
-    - connects, waiting up to 1 s, then again 2 s after failing or
-      losing the connection;
-    - reads the host's lines, blocked until one comes;
-    - posts each event into the network's inbox as a `Host` event:
-      `Connected(socket)`, `Heard(message)` or `Lost`.
-
-    It works like the stdin thread: a step blocked on the socket
-    couldn't be woken for frames.
-  - **The `VsCode` block** does the writing, with plain blocking writes
-    (2 s at most). Connected: `hello`, then the newest snapshot. A new
-    snapshot or `request_snapshot`: the newest again. A write that fails
-    shuts the socket, so the link thread says `Lost` and reconnects.
+  written by the network), and in `network::tests` against a
+  `TcpListener`: `hello`, the snapshot, `request_snapshot` answered, the
+  host's going noticed (the network and `vscode-reader` stepped by hand,
+  the network only once mail is on its way, since its Begin waits for it
+  with no time limit).
+- **VS Code** (owner, 2026-12-05: "What about communication with vscode?
+  That should also be handled in the network workstream"; "It is fine if
+  the networking workflow blocks"): enso-vscode's blocks, arranged here.
+  - **`vscode-reader`** (`ReadVsCode<Traffic>`, added by `add_network` when
+    there's an address): connects (up to 1 s, again 2 s after failing or
+    losing it), reads the host's lines blocked until one comes, and mails
+    each as `Traffic::Host`: `Connected(socket)`, `Heard(message)` or
+    `Lost`. A read blocks where mail can't wake it, hence its own
+    workstream; stopping shuts its socket (`Io::blocking`).
+  - **`WriteVsCode`** in the network's Parallel phase does the writing, with
+    plain blocking writes (2 s at most). Connected: `hello`, then the
+    newest snapshot. A new snapshot or `request_snapshot`: the newest
+    again. A write that fails shuts the socket, so the reader says `Lost`
+    and reconnects.
 
   The protocol is enso-protocol's, so the extension sees no difference.
   With VS Code not listening it still draws 60 frames a second.
@@ -125,9 +134,9 @@ in its own workstream too"), all shown under VS Code's Workstreams:
 ## Under Workstreams
 
 Like a running engine (and `enso-content-builder`), the binary connects
-to the VS Code extension (the network workstream's `VsCode` block,
+to the VS Code extension (the network workstream's `WriteVsCode` block,
 above) and publishes
-its block engine (all three workstreams) when it changes (owner,
+its block engine (all its workstreams) when it changes (owner,
 2026-12-04: "have the engine of this helper process displayed under
 workstreams"). The extension starts it with `ENSO_VSCODE` set to where
 its window listens (`enso.host`, `enso.port`); run by hand, the default

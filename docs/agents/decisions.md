@@ -1399,3 +1399,88 @@ that fails shuts the socket, so the link thread notices and reconnects.
 Begin waits for mail with no time limit. Agent's choice: why reading
 isn't done in a step. A step blocked on the socket couldn't be woken for
 frames, and a block can wait on one inbox only.
+
+**2026-12-05: every thread but main is a workstream's (owner: "It is
+fine if main is not part of the blocks system, but everything else should
+be. The preview's network thread should be folded into the networking
+workstream. And midi callback should be in its own workstream.").**
+Decided with the owner, from the agent's options:
+- **Blocking reads get their own workstreams.** This replaces the stdin
+  thread and the VS Code link thread in the preview (entries above). A
+  thread blocked in a read can't be woken by mail. Windows has no
+  portable way to wait on stdin and a socket together. So each read is a
+  workstream of its own (`stdin`, `vscode-link`) mailing the one that
+  handles it. The alternative was one thread waiting on everything
+  (mio, with the preview talking TCP instead of stdin), a bigger change
+  in the extension and enso-block.
+- **MIDI devices go in a small `midi` workstream.** midir's callbacks run
+  on the OS's threads, which nothing lets us replace. Listing and opening
+  ports can't go on the audio thread: it allocates, locks and takes
+  milliseconds. (The owner asked whether MIDI could live in the audio
+  workstream: its event path already does, through `MidiSource`.) So
+  `MidiDevices` owns the inputs and hot-plugs them. Each callback sends
+  straight to audio, without a hop through the `midi` thread, through a
+  `Forwarder` of the block's own outbox, linked by tag. The link
+  therefore shows in the graph.
+- **`RemoteClient` becomes blocks everywhere** (owner: "Yes, in this
+  change"). The runtime, the enso app and the content builder use
+  `Inspection`: `vscode` plus `vscode-link`, in the engine they publish.
+
+Agent's choices:
+- **`Io::blocking(cancel, work)`.** Without it, a blocked reader
+  couldn't be stopped. Its cancel is run by the interrupt, so stopping
+  the link shuts its socket. Stdin can't be cancelled portably, so the
+  preview doesn't join the `stdin` thread at shutdown: it ends with the
+  process.
+- **`Io::forward` returns a `Forwarder` kept current by its workstream**
+  on every targets change. This is cheaper to build than shared target
+  tables, and it's refused on real-time workstreams, since refreshing
+  allocates.
+- **`WorkstreamThread`** replaces three copies of "step while asked
+  until halted": the runtime's, the preview's, and the app's would-be
+  copy.
+- **The tag lives in enso-io** (`MIDI_IN`), so enso-audio now depends on
+  enso-io. The alternative was two definitions of one name.
+- **Config change.** `[modules.audio] midi` is gone; it's now
+  `[modules.midi] only`. No project used it.
+- **The content builder's graph** now shows `vscode` and `vscode-link`
+  next to `build`.
+
+**2026-12-05: each block's doc comment is its description in the
+details (owner: "add details comments to each block that are displayed at
+the bottom of the properties window").**
+- **The text is the block type's Rust doc comment**, captured by
+  `#[derive(Ports)]` (`Ports::doc`), not a separate string or file. One
+  text serves rustdoc and the inspector, and it can't drift from the
+  code. The cost: docs are now read by people who aren't reading the
+  code, so each starts with a plain sentence of what the block is for.
+- Hand-written `Ports` impls (`Phased`, the render and ECS phases) get it
+  through `#[derive(BlockDoc)]`, a const, because a derive can't add a
+  method to an impl it doesn't write.
+- On the wire, `BlockNode.doc` is skipped when empty, so older snapshots
+  and hosts still read each other.
+- Drawn as a small Markdown subset (`enso-ui/src/doc_text.rs`, no new
+  dependency): `egui_commonmark` would be another egui-versioned crate to
+  vendor, for the little doc comments use.
+
+**2026-12-05: the VS Code workstreams say which way they talk (owner:
+"vscode-link should be vscode reader and vscode should be vscode write").**
+- Workstreams `vscode` → `vscode-writer` and `vscode-link` →
+  `vscode-reader`, hyphenated like the other workstream names. The blocks
+  follow: `VsCode` → `WriteVsCode`, `LinkVsCode` → `ReadVsCode`
+  (`AwaitVsCode` stays: it waits for what to write). In the material
+  preview's network, the writer's child is labelled `vscode writer`.
+- The icons stay (`vscode`, `plug`). Entries above keep the old names.
+
+**2026-12-05: phase blocks are labelled by what they do (owner: "The
+names begin parallel and end still give no idea of what the blocks
+actually do").**
+- A `Phased` child's label is its type in words (`type_words`), or one
+  given with `Phased::named` where the type says little (`RenderBegin` →
+  `prepare frame`). Better than renaming the types: code still reads
+  `RenderBegin`, `root.begin`.
+- Keys stay `begin`/`parallel`/`end`: block IDs don't change, so what VS
+  Code holds by ID (selection, open lanes) survives. Paths change.
+- The phase is still shown, where it doesn't crowd the label: bands in
+  the graph, a `phase` row in the details, a `Begin ·` prefix in the
+  sidebar.

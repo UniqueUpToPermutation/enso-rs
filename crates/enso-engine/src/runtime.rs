@@ -16,6 +16,12 @@
 //! Parallel phases run on one pool they all share, rayon's global one
 //! (enso-block does it, nothing to turn on; `[engine] workers` sizes it;
 //! blocks.md §3a). Audio is real-time and never uses it.
+//!
+//! The connection to VS Code (`[vscode] address`) is two workstreams of
+//! the same engine, `vscode-writer` and `vscode-reader` (enso-vscode's
+//! `Inspection`), running from [`Runtime::start`] until the runtime is
+//! dropped, so a project that fails to start still shows up. They aren't
+//! the modules' and don't count for [`Runtime::finished`].
 
 use std::{
     collections::HashMap,
@@ -23,13 +29,13 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
-use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, Workstream};
+use enso_block::{Block, Engine, Key, Ports, Registrar, Spec, Workstream, WorkstreamThread};
 use enso_core::Clock;
-use enso_vscode::{ClientOptions, RemoteClient};
+use enso_vscode::{ClientOptions, Inspection};
 
 use crate::{
     Configure, Context, HostLoop, Module, Project, Registry, Schedule,
@@ -59,13 +65,6 @@ struct Instance {
     module: Box<dyn Module>,
 }
 
-struct Worker {
-    label: String,
-    handle: JoinHandle<()>,
-    /// Wakes the workstream if its Begin phase waits (for mail, a tick).
-    interrupter: enso_block::Interrupter,
-}
-
 /// Stops a running [`Runtime::run`] from anywhere (another thread, a
 /// signal handler).
 #[derive(Clone, Default)]
@@ -81,9 +80,16 @@ impl StopHandle {
     }
 }
 
-/// The root of a phase workstream (startup or shutdown): one child per
-/// block a module added, labelled with the module's name. Children find
-/// each other by tag; the root links nothing itself.
+/// The root of the `startup` or `shutdown` workstream: one child per block
+/// a module added (labelled with the module's name; numbered if it added
+/// several).
+///
+/// It runs once, on the program's main thread: **startup** after every
+/// module is configured and started, before the other workstreams get
+/// their threads; **shutdown** after they've stopped. Modules hand each
+/// other things here, linked by tag: the window opens in startup, and the
+/// renderer finds it there. A block that fails in startup stops the
+/// engine from running at all.
 #[derive(Ports)]
 struct PhaseRoot {
     blocks: Vec<PhaseBlock>,
@@ -128,12 +134,11 @@ pub struct Runtime {
     startup: Option<Workstream>,
     shutdown: Option<Workstream>,
     stage: Stage,
-    workers: Vec<Worker>,
-    /// Tells the workstream threads to finish (set at shutdown).
-    halt: Arc<AtomicBool>,
+    workers: Vec<WorkstreamThread>,
     /// Ends `run`.
     stop: StopHandle,
-    vscode: Option<RemoteClient>,
+    /// The connection to VS Code: its own two workstreams, running.
+    vscode: Option<Inspection>,
     published: Option<u64>,
     /// A module's loop for the host thread, run by `run` instead of ours.
     host_loop: Option<Box<dyn HostLoop>>,
@@ -148,9 +153,7 @@ impl Runtime {
     /// shut down.
     pub fn start(project: Project, registry: &Registry) -> Self {
         let mut runtime = Self {
-            vscode: project.vscode_address().map(|address| {
-                RemoteClient::with_options(address, ClientOptions { app: project.name().to_owned(), ..Default::default() })
-            }),
+            vscode: None,
             project,
             clock: Clock::new(),
             engine: Arc::new(Mutex::new(Engine::new())),
@@ -161,11 +164,23 @@ impl Runtime {
             shutdown: None,
             stage: Stage::Ready,
             workers: Vec::new(),
-            halt: Arc::new(AtomicBool::new(false)),
             stop: StopHandle::default(),
             published: None,
             host_loop: None,
         };
+
+        if let Some(address) = runtime.project.vscode_address() {
+            let options = ClientOptions { app: runtime.project.name().to_owned(), ..Default::default() };
+            let mut engine = lock(&runtime.engine);
+            match Inspection::add(&mut engine, address, options) {
+                Ok(mut vscode) => {
+                    vscode.run(&mut engine);
+                    runtime.vscode = Some(vscode);
+                }
+                // Not fatal: the engine runs on without inspection.
+                Err(err) => log::error!("no connection to VS Code: {err}"),
+            }
+        }
 
         let (mut startup, mut shutdown) = (Vec::new(), Vec::new());
         let configs = runtime.project.engine().modules.clone();
@@ -309,10 +324,8 @@ impl Runtime {
             };
             let Schedule::Thread = s.schedule;
             let name = format!("enso:{}/{}", s.module, s.label);
-            let halt = self.halt.clone();
-            let interrupter = workstream.interrupter();
-            match thread::Builder::new().name(name).spawn(move || step_while_asked(workstream, &halt)) {
-                Ok(handle) => self.workers.push(Worker { label: s.label, handle, interrupter }),
+            match WorkstreamThread::spawn(s.label.clone(), name, workstream) {
+                Ok(thread) => self.workers.push(thread),
                 Err(err) => self.fail(&s.module, "start", format!("no thread for {:?}: {err}", s.label)),
             }
         }
@@ -326,7 +339,7 @@ impl Runtime {
             self.project.name(),
             self.modules.len(),
             self.workers.len(),
-            self.workers.iter().map(|w| w.label.as_str()).collect::<Vec<_>>().join(", "),
+            self.workers.iter().map(WorkstreamThread::label).collect::<Vec<_>>().join(", "),
             enso_block::parallel_threads(),
         );
         true
@@ -346,7 +359,7 @@ impl Runtime {
         if let Some(vscode) = &self.vscode
             && self.published != Some(engine.revision())
         {
-            vscode.publish(&engine.snapshot());
+            vscode.publish(engine.snapshot());
             self.published = Some(engine.revision());
         }
     }
@@ -390,15 +403,15 @@ impl Runtime {
             return;
         }
         self.stage = Stage::Down;
-        self.halt.store(true, Ordering::Relaxed);
         // A Begin phase may be waiting (for mail, for its next tick): wake
-        // them all, so each step ends now.
+        // them all first, so each step ends now, then wait for each.
         for worker in &self.workers {
-            worker.interrupter.interrupt();
+            worker.halt();
         }
         for worker in self.workers.drain(..) {
-            if worker.handle.join().is_err() {
-                log::error!("workstream thread {:?} panicked", worker.label);
+            let label = worker.label().to_owned();
+            if worker.stop().is_err() {
+                log::error!("workstream thread {label:?} panicked");
             }
         }
         if let Some(shutdown) = &mut self.shutdown {
@@ -419,7 +432,7 @@ impl Runtime {
     /// engine stepped by a device or a window, e.g. audio only, runs until
     /// stopped).
     pub fn finished(&self) -> bool {
-        !self.workers.is_empty() && self.workers.iter().all(|w| w.handle.is_finished())
+        !self.workers.is_empty() && self.workers.iter().all(WorkstreamThread::is_finished)
     }
 
     /// How often [`update`](Self::update) should run (`engine.update_rate`).
@@ -462,7 +475,7 @@ impl Runtime {
     /// Labels of the workstreams that have threads (after
     /// [`startup`](Self::startup)).
     pub fn threads(&self) -> impl Iterator<Item = &str> {
-        self.workers.iter().map(|w| w.label.as_str())
+        self.workers.iter().map(WorkstreamThread::label)
     }
 
     fn context<'a>(&'a self, name: &'a str) -> Context<'a> {
@@ -526,17 +539,5 @@ impl Host<'_> {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shut_down();
-    }
-}
-
-/// A workstream thread: step back to back while the workstream's End
-/// phase asks for another step and the engine isn't shutting down. The
-/// Begin phase sets the pace (e.g. `Every` sleeps until the next tick).
-fn step_while_asked(mut workstream: Workstream, halt: &AtomicBool) {
-    while !halt.load(Ordering::Relaxed) {
-        workstream.step();
-        if !workstream.should_loop() {
-            break;
-        }
     }
 }

@@ -25,6 +25,10 @@ use crate::{
     text::FontLayout,
 };
 
+/// Moves assets onto the graphics card: when content has loaded a mesh,
+/// texture, font, shader or material, this makes the GPU's copy of it (a
+/// *backend*) that the passes draw with, and frees it once nothing uses it.
+///
 /// Turns loaded assets into backends and released ones into nothing, in
 /// the render workstream's Begin phase. Listens (by tag) to content's
 /// `Loaded<T>` and `Release<T>` for textures, fonts, shaders, meshes,

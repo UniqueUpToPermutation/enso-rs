@@ -12,15 +12,24 @@
 //! it, drag between pins to wire (orange squares = MIDI, blue circles =
 //! audio). Wiring changes are applied while it plays (nodes keep their
 //! state); knob changes are sent straight to the nodes.
+//!
+//! One block engine holds everything but the window: `audio` (stepped by
+//! the sound card), `midi` (every input, on a thread of its own, linked to
+//! the synth by tag) and, with VS Code, `vscode-writer` and `vscode-reader`. The UI
+//! thread only edits the patch and reads what they mail it.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use eframe::egui;
-use enso_audio::{AudioConfig, AudioEngine, AudioStream, BlockAudioEngine, MidiSender, OutputDevice, Stats};
-use enso_core::{Clock, MidiEvent};
-use enso_io::midi::MidiInputs;
-use enso_vscode::{RemoteClient, Status};
+use enso_audio::{AudioConfig, AudioEngine, AudioStream, BlockAudioEngine, OutputDevice, Stats};
+use enso_block::{Delivery, Engine, MailReceiver, Workstream, WorkstreamThread};
+use enso_core::Clock;
+use enso_io::devices::{MidiDevices, MidiInput};
 use enso_ui::{MidiPort, PatchEditor};
+use enso_vscode::{ClientOptions, Inspection, Status};
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,enso=info,enso_io=info"))
@@ -41,24 +50,18 @@ struct Enso {
     audio_error: Option<String>,
     /// Scratch for rendering without a device.
     silent: Vec<f32>,
-    inputs: MidiInputs<MidiForward>,
+    /// The `midi` workstream's thread (stopped when the app is dropped).
+    _midi: Option<WorkstreamThread>,
+    /// The open MIDI inputs, as the `midi` workstream mails them.
+    midi_inputs: Option<MailReceiver<Vec<MidiInput>>>,
+    inputs: Vec<MidiInput>,
     editor: PatchEditor,
     last_poll: Instant,
     stats: Stats,
-    /// The VS Code extension, if enabled.
-    remote: Option<RemoteClient>,
+    /// The VS Code extension, if enabled: its own two workstreams.
+    remote: Option<Inspection>,
     /// The engine revision last published to it.
     published: Option<u64>,
-}
-
-/// Lets `MidiInputs` (enso-io) send to the engine's `MidiSender`.
-#[derive(Clone)]
-struct MidiForward(MidiSender);
-
-impl enso_io::midi::MidiSink for MidiForward {
-    fn send(&mut self, event: MidiEvent) {
-        self.0.send(event);
-    }
 }
 
 impl Enso {
@@ -70,7 +73,8 @@ impl Enso {
         };
         let config = device.as_ref().map_or(AudioConfig::new(48_000), |d| d.audio_config());
 
-        let mut audio = BlockAudioEngine::new(config);
+        let engine = Arc::new(Mutex::new(Engine::new()));
+        let mut audio = BlockAudioEngine::in_engine(config, engine.clone(), "audio");
         let mut editor = PatchEditor::with_starter_patch();
         editor.sync(&mut audio);
 
@@ -83,10 +87,27 @@ impl Enso {
             }
         };
 
-        let mut inputs = MidiInputs::new(clock, MidiForward(audio.midi_sender()));
-        inputs.refresh();
-
-        let remote = enso_vscode::address_from_env().map(RemoteClient::connect);
+        let mut guard = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (midi, midi_inputs) = match start_midi(&mut guard, clock) {
+            Ok((thread, inputs)) => (Some(thread), Some(inputs)),
+            Err(err) => {
+                log::error!("no MIDI: {err}");
+                (None, None)
+            }
+        };
+        let remote = enso_vscode::address_from_env().and_then(|address| {
+            match Inspection::add(&mut guard, address, ClientOptions::default()) {
+                Ok(mut remote) => {
+                    remote.run(&mut guard);
+                    Some(remote)
+                }
+                Err(err) => {
+                    log::error!("no connection to VS Code: {err}");
+                    None
+                }
+            }
+        });
+        drop(guard);
 
         Self {
             clock,
@@ -94,7 +115,9 @@ impl Enso {
             stream,
             audio_error,
             silent: vec![0.0; 2 * config.max_block],
-            inputs,
+            _midi: midi,
+            midi_inputs,
+            inputs: Vec::new(),
             editor,
             last_poll: Instant::now(),
             stats: Stats::default(),
@@ -109,18 +132,21 @@ impl Enso {
         let Some(remote) = &self.remote else { return };
         let revision = self.audio.revision();
         if self.published != Some(revision) {
-            remote.publish(&self.audio.snapshot());
+            remote.publish(self.audio.snapshot());
             self.published = Some(revision);
         }
     }
 
-    /// Housekeeping a few times a second: MIDI hot-plug, audio stats.
+    /// What the `midi` workstream said, and a few times a second the audio
+    /// stats.
     fn poll(&mut self) {
+        if let Some(inputs) = self.midi_inputs.as_ref().and_then(|r| r.drain().last()) {
+            self.inputs = inputs;
+        }
         if self.last_poll.elapsed() < Duration::from_millis(500) {
             return;
         }
         self.last_poll = Instant::now();
-        self.inputs.refresh();
         if self.stream.is_some() {
             self.stats = self.audio.stats();
         }
@@ -152,7 +178,7 @@ impl Enso {
                 (None, None) => {}
             }
             ui.separator();
-            let names: Vec<_> = self.inputs.connected().iter().map(|i| i.name()).collect();
+            let names: Vec<_> = self.inputs.iter().map(|i| i.name.as_str()).collect();
             if names.is_empty() {
                 ui.label("🎹 no MIDI inputs");
             } else {
@@ -193,8 +219,7 @@ impl eframe::App for Enso {
             );
         });
 
-        let ports: Vec<MidiPort> =
-            self.inputs.connected().iter().map(|i| MidiPort { id: i.port(), name: i.name().to_owned() }).collect();
+        let ports: Vec<MidiPort> = self.inputs.iter().map(|i| MidiPort { id: i.port, name: i.name.clone() }).collect();
         egui::CentralPanel::default().show(ui, |ui| self.editor.show(ui, &ports));
         self.editor.sync(&mut self.audio);
         self.publish();
@@ -207,4 +232,18 @@ impl eframe::App for Enso {
         // Keep the stats moving even when the mouse is still.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
+}
+
+/// The `midi` workstream (every input, linked to the synth by tag), on a
+/// thread of its own, and where it mails the open inputs.
+fn start_midi(engine: &mut Engine, clock: Clock) -> Result<(WorkstreamThread, MailReceiver<Vec<MidiInput>>), String> {
+    let id = engine.add("midi", Workstream::build(MidiDevices::new(clock)).map_err(|e| e.to_string())?);
+    engine.set_icon(id, "piano").map_err(|e| e.to_string())?;
+    engine.check_tags().map_err(|e| e.to_string())?;
+    let outbox = engine.root::<MidiDevices>(id).map_err(|e| e.to_string())?.inputs;
+    // The UI shows the newest list.
+    let inputs = engine.listen(outbox, Delivery::Latest).map_err(|e| e.to_string())?;
+    let workstream = engine.take(id).ok_or("the engine doesn't hold it")?;
+    let thread = WorkstreamThread::spawn("midi", "enso:midi", workstream).map_err(|e| e.to_string())?;
+    Ok((thread, inputs))
 }

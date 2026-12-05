@@ -377,7 +377,10 @@ function blockItem(session, ws, block) {
     : vscode.TreeItemCollapsibleState.None;
   const item = new vscode.TreeItem(block.label || "(root)", collapsible);
   item.id = `${session.id}/${ws.id}/${session.graph.revision}/${block.id}`;
-  item.description = shortType(block.type_name);
+  // A phase's own block is labelled by what it does: lead with its phase.
+  const parent = ws.blocks.find((/** @type {any} */ b) => b.id === block.parent);
+  const phase = block.phase && !(parent && parent.phase) ? `${phaseTitle(block.phase)} · ` : "";
+  item.description = `${phase}${shortType(block.type_name)}`;
   item.tooltip = `${block.path}\n${block.type_name}\nruns #${block.order}\n${block.id}`;
   item.iconPath = new vscode.ThemeIcon(block.children.length ? "symbol-namespace" : "symbol-class");
   item.command = { command: "enso.selectBlock", title: "Show in graph", arguments: [session, block.id] };
@@ -402,6 +405,11 @@ function revealInTree(id, blockId) {
     });
     return;
   }
+}
+
+/** `begin` → `Begin`: a phase as the graph's bands title it. @param {string} phase */
+function phaseTitle(phase) {
+  return phase.charAt(0).toUpperCase() + phase.slice(1);
 }
 
 /** `a::b::Gain<c::D>` → `Gain<D>` (as enso_ui::short_type does). */

@@ -148,6 +148,8 @@ pub(crate) struct BlockEntry {
     pub type_id: TypeId,
     /// The same, for display (inspection tools).
     pub type_name: &'static str,
+    /// The type's doc comment ([`Ports::doc`](crate::Ports::doc)).
+    pub doc: &'static str,
     pub label: String,
     /// Labels from the root, for display: "" for the root, "voice/osc" below.
     pub path: String,
@@ -268,6 +270,7 @@ impl Build {
         let entry = build.block_mut(root_index);
         entry.type_id = type_id;
         entry.type_name = root_type;
+        entry.doc = root.doc();
         entry.block = Some(root);
         build.check()?;
 
@@ -628,6 +631,7 @@ impl BlockEntry {
             id,
             type_id: TypeId::of::<()>(),
             type_name: "",
+            doc: "",
             label,
             path,
             children: Vec::new(),
@@ -762,6 +766,7 @@ impl Registrar<'_> {
         let entry = self.build.block_mut(index);
         entry.type_id = type_id;
         entry.type_name = type_name;
+        entry.doc = block.doc();
         entry.block = Some(block);
         index
     }

@@ -25,7 +25,9 @@ use crate::{Event, Image, network::Traffic};
 
 const FRAMES: Tag<Vec<Image>> = Tag::named("enso_preview::frames");
 
-/// Begin: waits until frames come, then hands them all on.
+/// Keeps the `encode` workstream asleep until the renderer has drawn a
+/// frame of the preview, then hands every frame that came on to
+/// [`JpegEncoder`].
 #[derive(Ports, Default)]
 pub struct AwaitFrames {
     #[inbox]
@@ -43,7 +45,13 @@ impl Block for AwaitFrames {
     }
 }
 
-/// Frames as JPEG at `quality`, base64, as `frame` events.
+/// Compresses each rendered frame to a JPEG (at `quality`), so the preview
+/// panel in VS Code can show it; base64 in a `frame` event, mailed to the
+/// network workstream to be written out.
+///
+/// Its own workstream, so encoding never slows the rendering. A frame that
+/// fails to encode is mailed to `unsent`, so the preview doesn't wait for
+/// it to be shown before drawing the next.
 #[derive(Ports)]
 pub struct JpegEncoder {
     quality: u8,

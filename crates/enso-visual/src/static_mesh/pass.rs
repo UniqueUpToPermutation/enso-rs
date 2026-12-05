@@ -57,6 +57,8 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 2] 
     }),
 ];
 
+/// Draws the scene's solid 3D objects (meshes that don't bend).
+///
 /// Draws the scene's [`MeshDraw`](super::MeshDraw)s: instanced, batched by
 /// material and mesh (opaque first), recorded into a render bundle for
 /// [`Compose`](crate::Compose) (output `pass`, tag [`MESH_PASS`]). Draws

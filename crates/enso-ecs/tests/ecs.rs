@@ -418,13 +418,13 @@ fn load_and_store_run_in_work_around_the_blocks_using_the_world() {
     let snapshot = engine.snapshot();
     let blocks = &snapshot.workstreams[0].blocks;
     let block = |path: &str| blocks.iter().find(|b| b.path == path).unwrap_or_else(|| panic!("no {path}: {blocks:#?}"));
-    let (load, store) = (block("parallel/database load"), block("parallel/database store"));
+    let (load, store) = (block("move and watch/database load"), block("move and watch/database store"));
     assert_eq!((load.phase, store.phase), (Some(Phase::Parallel), Some(Phase::Parallel)));
-    for user in ["parallel/main/movement", "parallel/main/watch"] {
+    for user in ["move and watch/main/movement", "move and watch/main/watch"] {
         assert!(load.order < block(user).order && block(user).order < store.order, "{user}");
     }
     // `tick` touches no ECS: nothing orders it after load.
-    assert!(block("parallel/main/tick").order < load.order);
+    assert!(block("move and watch/main/tick").order < load.order);
 
     // Generated ports are named after the pins they're linked to.
     let labels = |b: &enso_block::BlockSnapshot| b.interfaces.iter().map(|i| i.label.clone()).collect::<Vec<_>>();

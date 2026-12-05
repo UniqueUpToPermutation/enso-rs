@@ -1,4 +1,5 @@
-//! The client against a fake host (a `TcpListener` in the test).
+//! The `vscode-writer` and `vscode-reader` workstreams (`Inspection`) against a fake
+//! host (a `TcpListener` in the test), on threads of their own.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -8,7 +9,7 @@ use std::{
 
 use enso_block::{Block, Child, Engine, In, LinkError, Linker, Out, Ports, Workstream};
 use enso_vscode::{
-    ClientOptions, RemoteClient, Status,
+    ClientOptions, Inspection, Status,
     protocol::{ClientMessage, PROTOCOL_VERSION},
 };
 
@@ -49,6 +50,14 @@ fn options() -> ClientOptions {
     ClientOptions { retry: Duration::from_millis(20), ..Default::default() }
 }
 
+/// The test engine with the connection's workstreams added and running.
+fn connect(address: String, options: ClientOptions) -> (Engine, Inspection) {
+    let mut engine = engine();
+    let mut client = Inspection::add(&mut engine, address, options).unwrap();
+    client.run(&mut engine);
+    (engine, client)
+}
+
 struct Host {
     lines: BufReader<TcpStream>,
 }
@@ -84,9 +93,8 @@ fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
 #[test]
 fn sends_hello_then_snapshots() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = RemoteClient::with_options(listener.local_addr().unwrap().to_string(), options());
-    let engine = engine();
-    client.publish(&engine.snapshot());
+    let (engine, client) = connect(listener.local_addr().unwrap().to_string(), options());
+    client.publish(engine.snapshot());
 
     let mut host = Host::accept(&listener);
     match host.next() {
@@ -105,6 +113,10 @@ fn sends_hello_then_snapshots() {
     let out = &ws.blocks[1].interfaces[0];
     assert_eq!((out.kind.as_str(), out.id.len()), ("out", 36 + 1 + 16));
     assert_eq!(ws.links[0].from, out.id);
+    // The connection is in the graph: both its workstreams, linked.
+    let labels: Vec<&str> = graph.workstreams.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["main", "vscode-writer", "vscode-reader"]);
+    assert!(graph.mail_links.iter().any(|l| l.to.is_some()), "{:?}", graph.mail_links);
     wait_for("connected status", || client.is_connected());
 
     // Garbage and unknown messages are ignored; a request is answered.
@@ -118,9 +130,8 @@ fn sends_hello_then_snapshots() {
 #[test]
 fn reconnects_and_resends_the_latest() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = RemoteClient::with_options(listener.local_addr().unwrap().to_string(), options());
-    let mut engine = engine();
-    client.publish(&engine.snapshot());
+    let (mut engine, client) = connect(listener.local_addr().unwrap().to_string(), options());
+    client.publish(engine.snapshot());
 
     let mut host = Host::accept(&listener);
     assert!(matches!(host.next(), ClientMessage::Hello { .. }));
@@ -131,7 +142,7 @@ fn reconnects_and_resends_the_latest() {
     // Published while nobody listens: delivered on reconnecting.
     let ws = engine.workstreams().next().unwrap().0;
     engine.rebuild(ws, Pair::default()).unwrap();
-    client.publish(&engine.snapshot());
+    client.publish(engine.snapshot());
 
     let mut host = Host::accept(&listener);
     assert!(matches!(host.next(), ClientMessage::Hello { .. }));
@@ -143,18 +154,20 @@ fn reconnects_and_resends_the_latest() {
 fn no_host_is_harmless() {
     // Bind and drop, so the port is (almost certainly) closed.
     let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
-    let client = RemoteClient::with_options(address, options());
-    client.publish(&engine().snapshot());
+    let (engine, client) = connect(address, options());
+    client.publish(engine.snapshot());
     wait_for("a failed attempt", || matches!(client.status(), Status::Connecting(Some(_))));
-    drop(client); // returns promptly
+    let start = Instant::now();
+    drop(client); // stops both workstreams, promptly
+    assert!(start.elapsed() < Duration::from_secs(2), "took {:?} to stop", start.elapsed());
 }
 
 #[test]
 fn flush_waits_until_the_host_has_the_snapshot() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    let client = RemoteClient::with_options(address, options());
-    client.publish(&engine().snapshot());
+    let (engine, client) = connect(address, options());
+    client.publish(engine.snapshot());
     let host = std::thread::spawn(move || {
         let mut host = Host::accept(&listener);
         assert!(matches!(host.next(), ClientMessage::Hello { .. }));
@@ -171,9 +184,23 @@ fn flush_without_a_host_returns_at_once() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().to_string()
     };
-    let client = RemoteClient::with_options(address, ClientOptions { retry: Duration::from_secs(60), ..options() });
-    client.publish(&engine().snapshot());
+    let (engine, client) = connect(address, ClientOptions { retry: Duration::from_secs(60), ..options() });
+    client.publish(engine.snapshot());
     let start = Instant::now();
     assert!(!client.flush(Duration::from_secs(30)));
     assert!(start.elapsed() < Duration::from_secs(5), "waited {:?} for a host that isn't there", start.elapsed());
+}
+
+#[test]
+fn stopping_while_connected_ends_the_blocked_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (engine, client) = connect(listener.local_addr().unwrap().to_string(), options());
+    client.publish(engine.snapshot());
+    let mut host = Host::accept(&listener);
+    assert!(matches!(host.next(), ClientMessage::Hello { .. }));
+    wait_for("connected status", || client.is_connected());
+    // The link is blocked reading the host, which says nothing.
+    let start = Instant::now();
+    drop(client);
+    assert!(start.elapsed() < Duration::from_secs(2), "took {:?} to stop", start.elapsed());
 }

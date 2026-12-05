@@ -1,10 +1,11 @@
 //! The `audio` module: a [`BlockAudioEngine`] in the shared block engine,
-//! playing on a sound card, fed by every MIDI input.
+//! playing on a sound card. Its MIDI comes from the `midi` module: the
+//! patch's MIDI source provides `enso_io::devices::MIDI_IN`, so the `midi`
+//! workstream is linked to it by tag.
 //!
 //! ```toml
 //! [modules.audio]
 //! device = "default"   # an output whose name contains this; "default"; or "none" (silent)
-//! midi = ""            # only MIDI inputs whose names contain this ("": all)
 //! patch = "synth"      # "synth": MIDI → test synth → gain → speakers; "empty": nothing
 //! gain_db = -6.0      # output level of the "synth" patch, in dB
 //! ```
@@ -13,12 +14,7 @@
 //! sound card's callback, not by a runtime thread: real-time audio runs
 //! on the device's own thread.
 
-use std::time::{Duration, Instant};
-
-use enso_audio::{
-    AudioConfig, AudioEngine, AudioStream, AudioWorld, BlockAudioEngine, MidiSender, NodeDesc, NodeId, OutputDevice,
-};
-use enso_io::midi::{MidiInputs, MidiSink};
+use enso_audio::{AudioConfig, AudioEngine, AudioStream, AudioWorld, BlockAudioEngine, NodeDesc, NodeId, OutputDevice};
 use serde::Deserialize;
 
 use crate::{Configure, Context, Module, ModuleError};
@@ -28,14 +24,13 @@ use crate::{Configure, Context, Module, ModuleError};
 #[serde(deny_unknown_fields, default)]
 pub struct AudioSettings {
     pub device: String,
-    pub midi: String,
     pub patch: Patch,
     pub gain_db: f32,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { device: "default".into(), midi: String::new(), patch: Patch::Synth, gain_db: -6.0 }
+        Self { device: "default".into(), patch: Patch::Synth, gain_db: -6.0 }
     }
 }
 
@@ -48,25 +43,12 @@ pub enum Patch {
     Empty,
 }
 
-/// MIDI inputs → the audio engine. (A named type because every input
-/// gets a clone of the sink, and boxed closures can't be cloned.)
-#[derive(Clone)]
-struct ToAudio(MidiSender);
-
-impl MidiSink for ToAudio {
-    fn send(&mut self, event: enso_core::MidiEvent) {
-        self.0.send(event);
-    }
-}
-
 pub struct AudioModule {
     settings: AudioSettings,
     audio: Option<BlockAudioEngine>,
     device: Option<OutputDevice>,
     stream: Option<AudioStream>,
-    midi: Option<MidiInputs<ToAudio>>,
     world: AudioWorld,
-    last_refresh: Option<Instant>,
 }
 
 impl AudioModule {
@@ -76,9 +58,7 @@ impl AudioModule {
             audio: None,
             device: None,
             stream: None,
-            midi: None,
             world: AudioWorld::new(),
-            last_refresh: None,
         }
     }
 
@@ -131,22 +111,10 @@ impl Module for AudioModule {
             log::info!("audio: playing on {} at {} Hz", stream.name(), stream.sample_rate());
             self.stream = Some(stream);
         }
-        let mut midi = MidiInputs::new(cx.clock(), ToAudio(audio.midi_sender()));
-        if !self.settings.midi.is_empty() {
-            midi = midi.only(&self.settings.midi);
-        }
-        self.midi = Some(midi);
         Ok(())
     }
 
     fn update(&mut self, _cx: &mut Context<'_>) {
-        // Hot-plug MIDI every half second (listing ports takes a moment).
-        if self.last_refresh.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
-            self.last_refresh = Some(Instant::now());
-            if let Some(midi) = &mut self.midi {
-                midi.refresh();
-            }
-        }
         if let Some(audio) = &mut self.audio {
             // Re-submit: applies anything still pending (e.g. Busy earlier).
             let _ = audio.submit(&self.world);
@@ -154,7 +122,6 @@ impl Module for AudioModule {
     }
 
     fn stop(&mut self) {
-        self.midi = None;
         self.stream = None; // sound stops here
     }
 }

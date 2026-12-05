@@ -180,7 +180,7 @@ fn a_link_back_to_an_earlier_phase_is_an_error() {
     let err = Workstream::build(Phased::new(Nothing, WantsCount::default(), Counter::default())).err().expect("error");
     match err {
         BuildError::PhaseOrder { from, to, from_phase, to_phase } => {
-            assert_eq!((from.as_str(), to.as_str()), ("end/count", "parallel/count"));
+            assert_eq!((from.as_str(), to.as_str()), ("counter/count", "wants count/count"));
             assert_eq!((from_phase, to_phase), (Phase::End, Phase::Parallel));
         }
         other => panic!("expected PhaseOrder, got {other}"),
@@ -193,7 +193,10 @@ fn the_snapshot_shows_phases() {
     let mut engine = Engine::new();
     engine.add(
         "ws",
-        Workstream::build(Phased::new(note("b", &log), pair(("w1", "w2"), &log), Repeat::default())).unwrap(),
+        Workstream::build(
+            Phased::new(note("b", &log), pair(("w1", "w2"), &log), Repeat::default()).named(Phase::Begin, "listen"),
+        )
+        .unwrap(),
     );
     let snapshot = engine.snapshot();
     let phases: Vec<(&str, Option<Phase>)> =
@@ -202,13 +205,44 @@ fn the_snapshot_shows_phases() {
         phases,
         [
             ("", None),
-            ("begin", Some(Phase::Begin)),
-            ("parallel", Some(Phase::Parallel)),
-            ("parallel/a", Some(Phase::Parallel)),
-            ("parallel/b", Some(Phase::Parallel)),
-            ("end", Some(Phase::End)),
+            ("listen", Some(Phase::Begin)),
+            ("pair", Some(Phase::Parallel)),
+            ("pair/a", Some(Phase::Parallel)),
+            ("pair/b", Some(Phase::Parallel)),
+            ("repeat", Some(Phase::End)),
         ]
     );
+}
+
+/// A phase's block is labelled by what it does: its type's name in words,
+/// or the label it was given. Its ID comes from its phase, so relabelling
+/// doesn't change it.
+#[test]
+fn phases_are_labelled_by_what_they_do() {
+    assert_eq!(enso_block::type_words::<enso_block::AwaitMail<u32>>(), "await mail");
+    assert_eq!(enso_block::type_words::<WantsCount>(), "wants count");
+    #[allow(clippy::upper_case_acronyms, dead_code)]
+    struct GPUUploader;
+    assert_eq!(enso_block::type_words::<GPUUploader>(), "gpu uploader");
+    #[allow(dead_code)]
+    struct Mp3Decoder;
+    assert_eq!(enso_block::type_words::<Mp3Decoder>(), "mp3 decoder");
+
+    // The Begin block's ID and label, in a workstream whose root has the
+    // same ID each time.
+    let root_id = Workstream::build(Nothing).unwrap().id();
+    let id = |root: Phased<Nothing, Counter, Repeat>| {
+        let options = enso_block::BuildOptions { id: Some(root_id), ..Default::default() };
+        let mut engine = Engine::new();
+        engine.add("ws", Workstream::build_with(root, options).unwrap());
+        let snapshot = engine.snapshot();
+        let begin = snapshot.workstreams[0].blocks.iter().find(|b| b.phase == Some(Phase::Begin)).unwrap();
+        (begin.id, begin.label.clone())
+    };
+    let (plain, plain_label) = id(Phased::new(Nothing, Counter::default(), Repeat::default()));
+    let (named, named_label) = id(Phased::new(Nothing, Counter::default(), Repeat::default()).named(Phase::Begin, "idle"));
+    assert_eq!((plain_label.as_str(), named_label.as_str()), ("nothing", "idle"));
+    assert_eq!(plain, named);
 }
 
 #[test]

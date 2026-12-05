@@ -25,8 +25,13 @@ use crate::{
 ///   refreshes the queries;
 /// - `In<DatabaseDelta<S>>` in Parallel or End: what changed in `S` this step,
 ///   made by database store after it applies the step's writes.
+///
+/// The Parallel block is labelled after `work` (`SimParallel` → `sim
+/// parallel`), not after the wrapper; give it a better one with
+/// [`Phased::named`].
 pub fn phased<B: Block, W: Block, E: Block>(ecs: &Ecs, begin: B, work: W, end: E) -> Phased<B, EcsParallel<W>, E> {
     Phased::new(begin, EcsParallel::new(ecs, work), end)
+        .named(enso_block::Phase::Parallel, enso_block::type_words::<W>())
 }
 
 /// One port per distinct type among the `unlinked` interfaces of mark kind
@@ -91,10 +96,19 @@ fn in_work(pin: &Unlinked) -> bool {
 /// Applies (database load) or collects into (database store) a type-erased delta.
 type DeltaFn = fn(&mut dyn Any, &mut crate::World);
 
-/// **Database load** (first in Parallel, before every block reading a query):
-/// applies the deltas written to unlinked `Out<DatabaseDelta<S>>` pins (one
-/// input per set, draining every writer), then refreshes one output per
-/// query type left unlinked in Parallel.
+/// **Database load**: brings the workstream's ECS world up to date at the
+/// start of the Parallel phase, before any block reads it.
+///
+/// 1. Applies incoming deltas: what another workstream's world changed
+///    (the sim's scene, mailed to the renderer), one input per set of
+///    components, every delta that came, in order.
+/// 2. Refreshes the queries: one output per query type that blocks in the
+///    Parallel phase read (`In<Query<..>>`), so they all see the world as
+///    it was at the start of the step.
+///
+/// It's added by itself, after the workstream's own blocks, and wired to
+/// them by what they declare: its pins are made for them.
+#[derive(enso_block::BlockDoc)]
 pub struct DatabaseLoad {
     ecs: Ecs,
     incoming: Vec<(AnyPort, DeltaFn)>,
@@ -119,6 +133,10 @@ impl DatabaseLoad {
 
 impl Ports for DatabaseLoad {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl Block for DatabaseLoad {
@@ -155,11 +173,23 @@ impl Block for DatabaseLoad {
     }
 }
 
-/// **Database store** (last in Parallel, after every block that reads or writes the
-/// world): applies one input per store type left unlinked in Parallel,
-/// draining every writer (in the order they ran): spawns, then writes,
-/// then despawns. Then fills one output per unlinked `In<DatabaseDelta<S>>`
-/// (in Parallel or End) with what changed in `S`.
+/// **Database store**: writes the step's changes into the workstream's ECS
+/// world at the end of the Parallel phase, after every block that reads
+/// or writes it.
+///
+/// 1. Applies what blocks wrote (`Out<Store<..>>`, spawns, despawns), every
+///    writer in the order they ran: spawns first, then writes, then
+///    despawns. Two blocks writing one component: the later one wins.
+/// 2. Expands prefabs whose scene has loaded (the scene's entities become
+///    the prefab's children) and gives new entities their world position,
+///    so they appear where they belong on their first frame.
+/// 3. Makes the outgoing deltas: what changed in each watched set of
+///    components (`In<DatabaseDelta<..>>`), for another workstream to
+///    mirror (the sim's scene, mailed to the renderer).
+///
+/// It's added by itself, after the workstream's own blocks, and wired to
+/// them by what they declare.
+#[derive(enso_block::BlockDoc)]
 pub struct DatabaseStore {
     ecs: Ecs,
     inputs: Vec<(AnyPort, Stage, ApplyFn)>,
@@ -185,6 +215,10 @@ impl DatabaseStore {
 
 impl Ports for DatabaseStore {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl Block for DatabaseStore {
@@ -243,11 +277,15 @@ impl Block for DatabaseStore {
     }
 }
 
-/// A Parallel phase with an ECS: **database load**, the workstream's own Parallel
-/// block (`main`), **database store** (see [`phased`]). Load runs before every
-/// block reading a query, store after every block reading or writing the
-/// world (and after load); blocks that don't touch the ECS run alongside
-/// them, on the pool.
+/// A Parallel phase with an ECS world: the workstream's own blocks
+/// (`main`) between **database load** and **database store**.
+///
+/// Load runs before every block that reads the world, so they all see it
+/// as it was at the start of the step; store runs after every block that
+/// reads or writes it, and applies their writes all at once. Blocks that
+/// don't touch the world run alongside them, on the shared thread pool.
+/// (See [`phased`].)
+#[derive(enso_block::BlockDoc)]
 pub struct EcsParallel<W> {
     parts: Option<(W, Ecs)>,
     pub load: Child<DatabaseLoad>,
@@ -268,6 +306,10 @@ impl<W: Block> EcsParallel<W> {
 
 impl<W: Block> Ports for EcsParallel<W> {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl<W: Block> Block for EcsParallel<W> {

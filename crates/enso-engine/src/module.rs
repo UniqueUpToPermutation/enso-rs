@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use enso_block::{Block, Engine, Phased, Repeat, Workstream, WorkstreamId};
+use enso_block::{Block, Engine, Phase, Phased, Repeat, Workstream, WorkstreamId};
 use enso_core::Clock;
 
 use crate::{Project, Settings};
@@ -30,7 +30,9 @@ pub type ModuleError = Box<dyn std::error::Error + Send + Sync>;
 /// 4. the startup workstream runs once (inside the host loop, if a module
 ///    owns it), then the runtime starts a thread per scheduled workstream;
 /// 5. [`update`](Self::update), regularly (`engine.update_rate`, default
-///    30 Hz): housekeeping, e.g. MIDI hot-plugging;
+///    30 Hz): housekeeping on the host thread (work that's part of the
+///    show belongs in a workstream: MIDI hot-plugging is the `midi`
+///    module's);
 /// 6. at shutdown: the threads stop, the shutdown workstream runs once,
 ///    then [`stop`](Self::stop), in reverse order.
 ///
@@ -146,7 +148,7 @@ impl<'a> Configure<'a> {
     pub fn add_paced<W: Block>(&mut self, label: &str, work: W, rate: f64) -> Result<WorkstreamId, ModuleError> {
         let every = crate::Every::new(rate, self.context.clock)
             .map_err(|err| -> ModuleError { format!("workstream {label:?}: {err}").into() })?;
-        let workstream = Workstream::build(Phased::new(every, work, Repeat::default()))?;
+        let workstream = Workstream::build(Phased::new(every, work, Repeat::default()).named(Phase::Begin, "pace"))?;
         self.add_workstream(label, workstream, Schedule::Thread)
     }
 
@@ -165,7 +167,7 @@ impl<'a> Configure<'a> {
         let every = crate::Every::new(rate, self.context.clock)
             .map_err(|err| -> ModuleError { format!("workstream {label:?}: {err}").into() })?;
         let ecs = enso_ecs::Ecs::new();
-        let workstream = Workstream::build(enso_ecs::phased(&ecs, every, work, Repeat::default()))?;
+        let workstream = Workstream::build(enso_ecs::phased(&ecs, every, work, Repeat::default()).named(Phase::Begin, "pace"))?;
         Ok((self.add_workstream(label, workstream, Schedule::Thread)?, ecs))
     }
 
@@ -277,11 +279,12 @@ impl Registry {
         Self::default()
     }
 
-    /// The modules enso-engine provides: `audio`. (The window, `winit`, is
-    /// in `enso-ui`: `enso_ui::register(&mut registry)`.)
+    /// The modules enso-engine provides: `audio` and `midi`. (The window,
+    /// `winit`, is in `enso-ui`: `enso_ui::register(&mut registry)`.)
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         registry.add("audio", |settings| Ok(Box::new(crate::modules::audio::AudioModule::new(settings.parse()?))));
+        registry.add("midi", |settings| Ok(Box::new(crate::modules::midi::MidiModule::new(settings.parse()?))));
         registry
     }
 

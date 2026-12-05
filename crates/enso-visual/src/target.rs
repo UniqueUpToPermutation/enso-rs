@@ -68,6 +68,9 @@ pub struct FrameTarget {
     pub(crate) present: Mutex<Option<wgpu::SurfaceTexture>>,
 }
 
+/// Picks what this frame is drawn into: the window, or an offscreen image
+/// (tests, the material preview).
+///
 /// Where the render workstream draws, in its Begin phase: makes the
 /// [`RenderContext`] once the GPU is there (output `context`, tag
 /// [`CONTEXT`]) and, each step, this frame's target (`target`, tag

@@ -107,6 +107,9 @@ impl Default for WinitSettings {
     }
 }
 
+/// The window's side of the engine: the `ui` workstream, which passes the
+/// window's keyboard, mouse and resize events on to whoever wants them.
+///
 /// The `ui` workstream's root. Its children are the UI's parts; for now
 /// only the window's input. Their mailboxes float up, so other
 /// workstreams connect to them directly.
@@ -123,8 +126,13 @@ pub struct Ui {
 
 impl Block for Ui {}
 
-/// Takes what the event loop posts to `input` and sends it out again,
-/// sorted by kind and all together.
+/// The window's input: everything you do in the window (keys, mouse, typed
+/// text, resizing, closing), passed on to other workstreams.
+///
+/// The event loop, on the main thread, posts each event to `input`; this
+/// block sends them out again sorted by kind (`pointer`, `keys`, `text`,
+/// `window`) and all together, in order (`events`), so a block can listen
+/// to just what it needs.
 #[derive(Ports, Default)]
 pub struct WindowInput {
     /// Fed by the event loop. Room for a burst of mouse moves.
@@ -229,6 +237,9 @@ impl NativeWindow for SharedWindow {
 /// block to hand on. A `OnceLock`: set once, then read from anywhere.
 type WindowSlot = OnceLock<Arc<SharedWindow>>;
 
+/// Hands the window to the modules that draw into it (the renderer), once,
+/// at startup.
+///
 /// This module's startup block: outputs the window the event loop opened
 /// (it runs right after), tagged [`WINDOW`] for other modules' startup
 /// blocks. No window: the module fails, and the engine doesn't run.

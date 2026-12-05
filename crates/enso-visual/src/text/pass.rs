@@ -57,6 +57,8 @@ struct Buffers {
     glyphs: Vec<PlacedGlyph>,
 }
 
+/// Draws the scene's text, crisp at any size (MSDF fonts).
+///
 /// Draws the scene's texts ([`TextDraw`](super::TextDraw) plus
 /// [`TextString`](crate::TextString)): laid out fresh each frame, one
 /// instanced quad per glyph, batched by material and font. Output `pass`

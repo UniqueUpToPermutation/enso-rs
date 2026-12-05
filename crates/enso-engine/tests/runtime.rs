@@ -141,7 +141,7 @@ fn a_module_can_ask_for_an_ecs_in_code() {
         ws.blocks.iter().map(|b| b.path.clone()).collect()
     };
     let with = paths("world");
-    assert!(with.iter().any(|p| p == "parallel/database load") && with.iter().any(|p| p == "parallel/database store"), "{with:?}");
+    assert!(with.iter().any(|p| p == "ticker/database load") && with.iter().any(|p| p == "ticker/database store"), "{with:?}");
     let without = paths("clock");
     assert!(!without.iter().any(|p| p.contains("ecs")), "{without:?}");
 }
@@ -192,6 +192,28 @@ fn audio_module_joins_the_shared_engine() {
     assert!(audio.blocks.iter().flat_map(|b| &b.interfaces).any(|i| i.kind == InterfaceKind::Inbox));
     // The audio thread isn't a runtime thread: the sound card steps it.
     assert_eq!(runtime.threads().collect::<Vec<_>>(), ["clock"]);
+}
+
+/// Talks to the real MIDI system; fine with no devices attached.
+#[test]
+fn midi_module_feeds_the_audio_synth_from_a_thread_of_its_own() {
+    let listener = Listener::default();
+    let mut runtime = Runtime::start(
+        project(&[("audio", "audio", r#"device = "none""#), ("midi", "midi", r#"only = "no device is called this""#)]),
+        &registry(&listener),
+    );
+    assert!(runtime.failed().is_empty(), "{:?}", runtime.failed());
+    assert!(runtime.startup());
+    assert_eq!(runtime.threads().collect::<Vec<_>>(), ["midi"]);
+    // midi's events outbox → audio's MIDI source inbox, linked by tag.
+    let snapshot = runtime.engine().lock().unwrap().snapshot();
+    let midi = snapshot.workstreams.iter().find(|w| w.label == "midi").unwrap();
+    let events = midi.blocks[0].interfaces.iter().find(|i| i.label == "events").unwrap().id;
+    assert!(snapshot.mail_links.iter().any(|l| l.from == events && l.to.is_some() && l.by_tag));
+    // Its thread sleeps between refreshes; shutting down wakes it.
+    let start = std::time::Instant::now();
+    runtime.shut_down();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
 }
 
 /// Takes over the host thread's loop: runs `updates` host updates, then

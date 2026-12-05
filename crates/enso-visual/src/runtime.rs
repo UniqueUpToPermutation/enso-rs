@@ -68,7 +68,7 @@
 //!   the last frame until the next delta comes.
 //! - GPU errors are logged, never a panic (wgpu's default is to panic).
 
-use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phased, Ports, Registrar, Repeat, Tag, Waited, Workstream};
+use enso_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phase, Phased, Ports, Registrar, Repeat, Tag, Waited, Workstream};
 use enso_ecs::{Ecs, EcsParallel};
 use enso_engine::{
     Configure, Module, ModuleError, Registry, Schedule,
@@ -117,10 +117,14 @@ impl Default for RenderSettings {
     }
 }
 
-/// The `render` module's startup block: takes the window (tag
-/// [`WINDOW`]), makes its surface, opens a GPU that can present to it and
-/// configures the surface, then mails it all to the render workstream (tag
-/// [`SURFACE`]). Fails without a window or a usable GPU.
+/// Gets the graphics card ready, once, at startup: the `render` module's
+/// block in the `startup` workstream.
+///
+/// Takes the window the `winit` module opened (tag [`WINDOW`]), makes a
+/// surface to draw into it, opens a GPU that can show that surface and
+/// configures it (size, format, vsync), then mails it all to the render
+/// workstream (tag [`SURFACE`]). Without a window or a usable GPU it fails,
+/// and the engine says why instead of running.
 #[derive(Ports)]
 pub struct OpenGpu {
     vsync: bool,
@@ -149,12 +153,16 @@ impl Block for OpenGpu {
     }
 }
 
-/// First in the `render` workstream's Begin phase: parks until a delta comes (but
-/// not on its first step, so the window gets a frame even without a sim),
-/// then joins every delta that came, in order, into its `delta` output,
-/// which database load applies to the scene (the workstream's ECS) in Parallel.
-/// Keeps the newest delta (emptied) and mails the one it held before back
-/// ([`DRAWN`]).
+/// Waits for the sim: the render workstream draws a frame each time the
+/// sim sends what changed in the scene, and sleeps in between.
+///
+/// First in the `render` workstream's Begin phase: parks until a delta
+/// comes (but not on its first step, so the window gets a frame even
+/// without a sim), then joins every delta that came, in order, into its
+/// `delta` output, which database load applies to the scene (the
+/// workstream's ECS) in Parallel. None is ever skipped: each carries only
+/// what changed. Keeps the newest delta (emptied) and mails the one it held
+/// before back to the sim ([`DRAWN`]) to be refilled.
 #[derive(Ports, Default)]
 pub struct AwaitDeltas {
     /// Deltas mailed by the sim. Shown as `delta`, like the output it
@@ -192,10 +200,15 @@ impl Block for AwaitDeltas {
     }
 }
 
-/// The `render` workstream's Begin phase: [`AwaitDeltas`], then the
-/// [`Target`] (once a delta came, so a window's texture is acquired just
-/// before it's drawn into), then [`GpuUploader`] (which needs the target's
-/// context).
+/// The render workstream's Begin phase: gets everything a frame needs, on
+/// the workstream's own thread, in this order:
+///
+/// 1. [`AwaitDeltas`]: waits for the sim's changes;
+/// 2. [`Target`]: what to draw into (the window's next image, acquired just
+///    before it's drawn into);
+/// 3. [`GpuUploader`]: puts newly loaded assets (meshes, textures,
+///    materials) on the GPU, and frees released ones.
+#[derive(enso_block::BlockDoc)]
 pub struct RenderBegin {
     parts: Option<Target>,
     pub deltas: Child<AwaitDeltas>,
@@ -211,6 +224,10 @@ impl RenderBegin {
 
 impl Ports for RenderBegin {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl Block for RenderBegin {
@@ -248,10 +265,15 @@ impl Default for Passes {
     }
 }
 
-/// The `render` workstream's Parallel phase: [`Frame`], the passes (each
-/// records its draws, side by side on the pool) and [`Compose`] (draws
-/// them in one render pass). Linked by tag, so each runs once what it reads
-/// is ready.
+/// The render workstream's Parallel phase: draws the frame, on the shared
+/// thread pool.
+///
+/// [`Frame`] works out what this frame needs (camera, lights), then one
+/// pass per kind of thing (sky, meshes, skinned meshes, sprites, text)
+/// records its draws, the passes side by side, and [`Compose`] submits
+/// them all to the GPU in one go. They're linked by tag, so each runs as
+/// soon as what it reads is ready.
+#[derive(enso_block::BlockDoc)]
 pub struct RenderParallel {
     passes: Option<Passes>,
     pub frame: Child<Frame>,
@@ -286,6 +308,10 @@ impl Default for RenderParallel {
 
 impl Ports for RenderParallel {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl Block for RenderParallel {
@@ -323,6 +349,8 @@ pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
 /// `passes`: for examples and tests (an offscreen target, one pass).
 pub fn root(scene: &Ecs, target: Target, passes: Passes) -> RenderRoot {
     enso_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), Repeat::default())
+        .named(Phase::Begin, "prepare frame")
+        .named(Phase::Parallel, "draw frame")
 }
 
 /// The `render` module: see the [module docs](self).

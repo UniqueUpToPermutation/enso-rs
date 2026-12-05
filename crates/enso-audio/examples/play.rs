@@ -9,11 +9,15 @@
 //! cutoff moves, and every 8 seconds a delay is wired in or out while notes
 //! keep sounding. Ctrl+C quits.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use enso_audio::{AudioEngine, AudioWorld, BlockAudioEngine, NodeDesc, NodeId, OutputDevice, output_device_names};
+use enso_block::{Delivery, Engine, Workstream, WorkstreamThread};
 use enso_core::{Channel, Clock, MidiEvent, MidiMessage, PortId};
-use enso_io::midi::{FnSink, MidiInputs};
+use enso_io::devices::MidiDevices;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -27,7 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Resources first: the nodes, and a handle to the parameter we'll move.
-    let mut audio = BlockAudioEngine::new(device.audio_config());
+    // One block engine for the audio workstream and the MIDI inputs'.
+    let engine = Arc::new(Mutex::new(Engine::new()));
+    let mut audio = BlockAudioEngine::in_engine(device.audio_config(), engine.clone(), "audio");
     let midi_in = audio.create_node(&NodeDesc::MidiIn { port: None, channel: None })?;
     let synth = audio.create_node(&NodeDesc::TestSynth)?;
     let filter = audio.create_node(&NodeDesc::LowPass)?;
@@ -43,15 +49,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stream.buffer_frames()
     );
 
-    // Every MIDI input sends straight to the audio thread.
+    // Every MIDI input, in a `midi` workstream on its own thread: linked
+    // to the synth's MIDI source by tag, so each input's callback sends
+    // straight to the audio thread.
+    let (_midi, inputs) = {
+        let mut engine = engine.lock().unwrap();
+        let id = engine.add("midi", Workstream::build(MidiDevices::new(clock))?);
+        engine.check_tags()?;
+        let outbox = engine.root::<MidiDevices>(id)?.inputs;
+        let inputs = engine.listen(outbox, Delivery::default())?;
+        let workstream = engine.take(id).ok_or("taken")?;
+        (WorkstreamThread::spawn("midi", "play:midi", workstream)?, inputs)
+    };
+    // From here, the main thread only schedules notes and rewires.
     let midi = audio.midi_sender();
-    let mut inputs = MidiInputs::new(clock, FnSink({
-        let midi = midi.clone();
-        move |event: MidiEvent| midi.send(event)
-    }));
-    inputs.refresh();
-    let names: Vec<_> = inputs.connected().iter().map(|i| i.name()).collect();
-    log::info!("MIDI inputs: {names:?}");
 
     // A hello arpeggio, scheduled in the future: events wait on the audio
     // thread until their timestamps come round.
@@ -70,6 +81,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let with_delay = second % 16 >= 8;
         let value = if second % 8 >= 4 { 800.0 } else { 6000.0 };
 
+        for open in inputs.drain() {
+            let names: Vec<_> = open.iter().map(|i| i.name.as_str()).collect();
+            log::info!("MIDI inputs: {names:?}");
+        }
         world.clear();
         world.connect(midi_in, synth);
         world.connect(synth, filter);
@@ -98,8 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             s.disabled_blocks
         );
 
+        // (The `midi` workstream hot-plugs devices by itself.)
         std::thread::sleep(Duration::from_secs(1));
-        inputs.refresh(); // hot-plugged devices
     }
     Ok(())
 }

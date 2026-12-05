@@ -7,6 +7,8 @@ use crate::{
     target::{FrameTarget, TARGET},
 };
 
+/// Puts the frame together and shows it: the last block of every frame.
+///
 /// Draws the frame, last in Parallel: one render pass into the target that
 /// plays back each pass's recorded draws in draw order (sky, meshes,
 /// skinned meshes, sprites, text: blended ones land on top), then submits

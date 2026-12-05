@@ -124,6 +124,15 @@ even with no annotated fields, because `Ports` is a supertrait.
   `Block::register`, which runs after the derived part.
 - Generated code names `::enso_block::...`, so the derive only works
   outside the `enso-block` crate (tests and doctests are outside).
+- **The struct's doc comment becomes `Ports::doc`** (the `///` lines,
+  joined, one leading space stripped), carried by `BlockInfo::doc` and
+  `BlockSnapshot::doc` to VS Code, where it's the block's **Description**
+  at the bottom of the details. A hand-written `Ports` impl gets the same
+  from `#[derive(enso_block::BlockDoc)]` on the struct (an inherent
+  `BLOCK_DOC` const) and `fn doc(&self) -> &'static str { Self::BLOCK_DOC }`.
+  **Every block has one**: start with a plain sentence saying what it's for
+  (someone inspecting a running engine reads it), then the details. Write
+  the doc's links as rustdoc links; the view shows their text only.
 - The macro checks the handle type of each field (`#[output]` on an `In`
   is an error) and reports **all** bad fields at once, with spans. It uses
   syn 2 (also in the tree: syn 3, pulled in by other crates).
@@ -187,7 +196,8 @@ even with no annotated fields, because `Ports` is a supertrait.
   display). `connect_mail(outbox, inbox)` takes handles (they carry their
   tree tag, so the engine finds the workstreams itself);
   `connect_mail_ids` takes `InterfaceId`s. `sender(inbox)` → `MailSender`
-  (`Clone`, for e.g. MIDI threads); `listen(outbox, delivery)` →
+  (`Clone`, for the host thread and tests; a thread that isn't one is
+  better a workstream, or a `Forwarder`); `listen(outbox, delivery)` →
   `MailReceiver` (for the host and tests); `_id` variants of both.
   `root::<R>(id)` / `get(child)` reach handles. `take(id)` moves a workstream out to its thread (it's
   `Send`); `step_all()` steps all of them in order on one thread.
@@ -303,11 +313,22 @@ even with no annotated fields, because `Ports` is a supertrait.
 ## Phases (design §3a, decisions 28–29)
 
 - `phases.rs`: `Phased::new(begin, work, end)` is a root with three
-  children labelled `begin`, `parallel`, `end`; its `register` calls the
+  children, **labelled by what they do** (owner, 2026-12-05): the child's
+  type in words (`type_words::<T>()`: `AwaitFrames` → `await frames`), or
+  a label given with `.named(Phase::Begin, "prepare frame")`. Their keys
+  stay `begin`, `parallel`, `end`, so IDs don't change with the label.
+  Paths use labels (`render/prepare frame/gpu uploader`), so tests that
+  find a block by path follow the label. `enso_ecs::phased` labels the
+  Parallel block after the work, not `EcsParallel`. Named by hand: render
+  (`prepare frame`, `draw frame`), sim (`pace step`, `simulate`),
+  `add_paced` (`pace`), the VS Code writer (`await mail`, `write to vs
+  code`), the preview's network (`handle traffic`). Which phase a block is
+  in shows in the details (a `phase` row) and in the Workstreams sidebar
+  (`Begin · RenderBegin`). Its `register` calls the
   crate-private `Registrar::mark_phases` (an error anywhere but the root),
   which sets `Build::phases`. `Repeat` (End: `should_loop` output, always
   `true`, tagged `SHOULD_LOOP`) and `Nothing` (an empty phase) are ready
-  made. `Phase { Begin, Parallel, End }` (`name()`: the label).
+  made. `Phase { Begin, Parallel, End }` (`name()`: the key, and the name on the wire).
 - Compile (`graph.rs`): `phases_of` gives every block of each subtree its
   phase (`BlockInfo::phase`; the root has none). `execution_order` first
   refuses a port link whose source's phase is later than its target's
@@ -389,6 +410,37 @@ For the ECS (docs/design/ecs.md), but domain-agnostic (`late.rs`):
   decision 16, whatever order the links were made in). `check_takes`
   forbids any other reader of a drained output (`SharedTake`).
 - Tests: `tests/late.rs` (toy marks `Ask` and `Notes`).
+
+## Threads outside the engine (`forward.rs`, `Io::blocking`)
+
+Owner, 2026-12-05: "It is fine if main is not part of the blocks system,
+but everything else should be." Three pieces make that possible:
+
+- **`Io::forward(outbox) -> Forwarder<M>`**: sends through a block's own
+  outbox from a thread that can't be a workstream (a driver's callback:
+  midir's MIDI threads). The messages go wherever the outbox is linked,
+  so the link is in the graph. The workstream keeps a `Forwarding` per
+  forwarder (by port index, stable across rebuilds) and hands it the
+  port's new typed targets whenever it applies a `Targets` or `Swap`
+  command (`apply_commands`); the forwarder holds them as
+  `Mutex<Arc<Vec<Arc<Mailbox<M>>>>>`, locked only to copy the `Arc`. A
+  dropped forwarder is forgotten on the next refresh. Refused (panics,
+  switching the block off) on a real-time workstream: refreshing
+  allocates. Get it once and keep it.
+- **`Io::blocking(cancel, work)`**: runs `work`, which blocks outside the
+  engine (a socket read), with `cancel` armed in the workstream's
+  `Interrupt`: `Interrupter::interrupt` sets the flag, wakes waits, then
+  takes and calls `cancel` (shut the socket), so `work` returns. Armed
+  after the flag is set: `None`, `work` never starts. Not in a pooled
+  Parallel phase (`may_block`). `Io::is_interrupted()` for loops.
+  Stdin can't be cancelled portably: the preview's `stdin` workstream
+  isn't joined at shutdown.
+- **`WorkstreamThread::spawn(label, thread name, workstream)`**: a
+  workstream stepped on its own thread while `should_loop`, until
+  `halt()` (flag + interrupt, no wait) or `stop()` (halt + join). Used by
+  enso-engine's runtime, enso-vscode's `Inspection`, the enso app, the
+  preview. To stop several, halt all first, then stop each.
+- Tests: `tests/forward.rs`.
 
 ## Inspection
 

@@ -98,6 +98,7 @@ pub fn graph(s: &EngineSnapshot) -> EngineGraph {
                         children: b.children.iter().copied().map(block_id).collect(),
                         order: b.order,
                         phase: b.phase.map(|p| p.name().to_owned()),
+                        doc: b.doc.to_owned(),
                         interfaces: b
                             .interfaces
                             .iter()

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 crossbeam-queue.workspace = true
+enso-block.workspace = true
 enso-core.workspace = true
 log.workspace = true
 midir.workspace = true

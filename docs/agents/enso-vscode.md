@@ -44,15 +44,15 @@ Inspecting a running enso from VS Code. Four pieces:
 | Piece | Where | Role |
 |---|---|---|
 | `enso-protocol` | `crates/enso-protocol` | The wire types (serde only, so it builds for WebAssembly) |
-| `enso-vscode` | `crates/enso-vscode` | `RemoteClient`: connects the app to the host, sends snapshots; `graph()` converts `EngineSnapshot` → `EngineGraph` |
+| `enso-vscode` | `crates/enso-vscode` | `Inspection`: the connection to the host as two workstreams (`vscode-writer` writes, `vscode-reader` connects and reads), sends snapshots; `graph()` converts `EngineSnapshot` → `EngineGraph` |
 | `enso-webview` | `crates/enso-webview` | The graph viewer for the webview: `enso_ui::GraphView` in an eframe web app (WebAssembly) |
 | extension | `tools/enso-vscode` | Plain JS: socket server, sidebar tree, webview hosting `enso-webview` |
 
 ```
 enso app                        VS Code extension host (Node)          webview (Chromium)
 ────────                        ─────────────────────────────          ──────────────────
-Engine::snapshot ─▶ RemoteClient ──TCP──▶ sessions.js ──postMessage──▶ main.js ─▶ EnsoView (wasm)
-   (on revision change)  thread          extension.js  ◀─postMessage── request_snapshot
+Engine::snapshot ─▶ Inspection ─▶ vscode ──TCP──▶ sessions.js ──postMessage──▶ main.js ─▶ EnsoView (wasm)
+   (on revision change)        vscode-reader ◀──      extension.js  ◀─postMessage── request_snapshot
 ```
 
 ## Who listens
@@ -128,24 +128,48 @@ which opens (or reveals) the graph tab and sends `show_workstream`
 
 ## The client (`enso-vscode/src/client.rs`)
 
-- A writer thread (connect, `hello`, then sleep on a condvar until there's
-  something to send) and a reader thread per connection.
-- The app thread only swaps an `Arc` under a mutex in `publish` and
-  notifies: it never touches the socket. The app checks
-  `Engine::revision()` (a counter) every frame and builds a snapshot only
+Blocks, in the engine they publish (owner, 2026-12-05: "It is fine if
+main is not part of the blocks system, but everything else should be").
+`RemoteClient` and its two threads are gone.
+
+```text
+ vscode-writer  Phased: AwaitVsCode (waits for ToVsCode mail) → WriteVsCode (writes) → Repeat
+ vscode-reader  ReadVsCode<M>: one step = one connect attempt or one line read ──mail──▶ vscode-writer
+```
+
+- **`Inspection::add(engine, address, options)`** adds both, linked
+  (`connect_mail`), icons `vscode` and `plug`; `run(engine)` takes them
+  out onto `WorkstreamThread`s; dropping it halts both, then joins.
+  `publish(snapshot)` mails `ToVsCode::Publish(Published { snapshot,
+  generation })`: the caller never touches the socket. Callers check
+  `Engine::revision()` (a counter) every frame and build a snapshot only
   when it moved.
-- Write timeout 2 s: a stuck host drops the connection, it can't stall
-  anything. Mutex poisoning is tolerated (`into_inner`). Connections are
-  numbered so a late reader of an old one can't close the new one.
+- **Why two workstreams:** a read blocks until the host speaks, and a
+  thread blocked there can't be woken by mail (a snapshot to write). The
+  link reads under `Io::blocking`, whose cancel shuts the socket, so
+  stopping ends a blocked read at once. Connecting can't be cancelled
+  (`connect_timeout`, 1 s; the builder uses 300 ms); the retry wait is
+  `Io::sleep`, which an interrupt wakes.
+- **`WriteVsCode`** (inputs by tag: `SNAPSHOT`, `HOST`): `hello` on
+  `Host::Connected`, then the newest snapshot; again on a new snapshot or
+  `request_snapshot`. Write timeout 2 s: a write that fails shuts the
+  socket, so the reader reads an error, mails `Host::Lost` and reconnects.
+- **`ReadVsCode<M: From<Host>>`** is generic over what it mails, so a
+  program with its own workstream for the outside (the material
+  preview's `network`, whose inbox takes its `Traffic`) puts `WriteVsCode`
+  there and links the reader to it (decisions 2026-12-05).
+- **Status:** `Watch` (shared by both blocks): `Status`, the newest
+  generation published and the newest written, under a mutex + condvar.
+  `flush(timeout)`: for short-lived programs (the content builder): waits
+  until `sent` catches up with `published`, or the last connect attempt
+  failed (`Connecting(Some(_))`: no host, return at once), or the timeout.
 - Logs only on connect/disconnect (`info`), failures at `debug`.
-- `flush(timeout)`: for short-lived programs (the content builder): waits
-  on the condvar until `sent` (set by the writer after each snapshot)
-  catches up with `generation`, or the last connect attempt failed
-  (`Connecting(Some(_))`: no host, return at once), or the timeout.
-  `set_status` notifies, so a failed attempt wakes it.
 - **Who connects:** a project's app (the `Runtime`, session = project
-  name) and `enso-content-builder` (session = `<project> · content`; its
-  graph is the `build` workstream it ran, or nothing if nothing changed).
+  name; the workstreams run from `Runtime::start` until it's dropped),
+  the enso app, the material preview (its own arrangement, above) and
+  `enso-content-builder` (session = `<project> · content`; its graph is
+  `vscode-writer`, `vscode-reader` and the `build` workstream it ran, or no build
+  if nothing changed).
   Both find the address with `Project::vscode_address()` (`ENSO_VSCODE`,
   else `[vscode] address`). A finished build stays in the sidebar
   (disconnected) until the next build with the same name replaces it.
@@ -217,6 +241,18 @@ mail, accent between workstreams; hover says which). A link from the
 block to itself shows under both its ends. **Clicking the other end's
 bold box goes to its block** (owner, 2026-12-01): the view selects it
 and brings it into view (`select`), and `take_jump()` hands it out once.
+Last comes the block's **Description**, when it has one
+(`BlockNode::doc`: the block type's doc comment, see
+[enso-block.md](enso-block.md#deriveports-crate-enso-block-derive);
+omitted from the JSON when empty), drawn by `enso-ui/src/doc_text.rs`:
+the Markdown subset doc comments use (paragraphs rewrapped to the view,
+lists, fenced code kept as written, `code`, bold, italics; links reduced
+to their text, since their targets are Rust paths). It wraps to the
+**visible** width (the clip rect), laying each galley out itself: a
+`Label` given a `LayoutJob` doesn't wrap in a horizontal layout (list
+items), and wide content above (an ID, a table) stretches
+`available_width` past the view's edge (test
+`text_wraps_to_the_visible_width`).
 The Properties view (a details-only copy) posts `select { block }`; the
 extension's graph source forwards it to the graph tab as `select`, which
 reports `selected` back, so the Properties view follows. With a schema open, the
@@ -878,8 +914,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
 ## Testing
 
 - `cargo test -p enso-block` (`tests/snapshot.rs`), `-p enso-protocol`
-  (wire shape), `-p enso-vscode` (client vs. a fake host: hello, snapshots,
-  garbage input, reconnecting), `-p enso-ui` (layout), `-p enso-webview`
+  (wire shape), `-p enso-vscode` (the workstreams on their threads vs. a
+  fake host: hello, snapshots, garbage input, reconnecting, flush,
+  stopping during a blocked read), `-p enso-ui` (layout), `-p enso-webview`
   (messages; draws headless).
 - `npm test` in `tools/enso-vscode` (session server vs. a fake enso).
 - Not automated: the webview itself. Run the extension (F5 in

@@ -55,6 +55,7 @@ mod block;
 mod build;
 mod control;
 mod engine;
+mod forward;
 mod graph;
 mod ids;
 pub mod late;
@@ -68,12 +69,16 @@ mod workstream;
 
 pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, PortValue, Ports, describe_port};
 pub use engine::{Engine, EngineError};
+pub use forward::{Forwarder, WorkstreamThread};
 pub use ids::{BlockId, InterfaceId, Key, Spec, Tag, TagId, WorkstreamId};
 pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
 /// `#[derive(Ports)]`; see the [`Ports`](trait@Ports) trait. A derive macro
 /// and a trait may share a name: they live in different namespaces (like
 /// serde's `Serialize`).
 pub use enso_block_derive::Ports;
+/// `#[derive(BlockDoc)]`: a block's doc comment as `Self::BLOCK_DOC`, for a
+/// hand-written [`Ports`] impl's `doc` to return.
+pub use enso_block_derive::BlockDoc;
 /// What a type is made of (fields, variants), for inspection: shown in the
 /// VS Code graph view under each port and mailbox that carries it.
 /// `#[derive(Describe)]` writes it; field types without it are shown by
@@ -84,7 +89,7 @@ pub use enso_block_derive::Describe;
 pub use build::{BuildError, Interface, InterfaceKind, LinkError, Linker, LoadContext, Registrar, UnresolvedTag};
 pub use merge::{Events, Merge, MergeMode, Stamped};
 pub use parallel::{configure_parallel_pool, default_parallel_threads, parallel_threads};
-pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP};
+pub use phases::{AwaitMail, Nothing, Phase, Phased, Repeat, SHOULD_LOOP, type_words};
 pub use late::{AnyPort, LateScope, Mark, Marked, PortType, Unlinked};
 /// What [`Io::read`]/[`Io::write`] and [`Workstream::read`] return: like
 /// `std::cell::Ref`/`RefMut`, usable from any thread of the Parallel phase's pool.

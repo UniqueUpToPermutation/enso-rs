@@ -30,6 +30,26 @@ No dependencies, by design: everything depends on it, so it must stay tiny.
 
 ## enso-io: devices
 
+`devices.rs`: **`MidiDevices`**, the MIDI inputs as a block, the root of
+a `midi` workstream (enso-engine's `midi` module; the enso app; the
+`play` example). Owner, 2026-12-05: MIDI "in its own workstream", device
+handling there and each input's callback posting straight to audio.
+
+- Its `events` outbox requests `MIDI_IN` (`Tag<MidiEvent>`); the audio
+  engine's `MidiSource` inbox provides it, so the engine links them
+  across workstreams. Each input's sink is an `enso_block::Forwarder` of
+  that outbox (`impl MidiSink for Forwarder<MidiEvent>`): the callback
+  posts straight into audio's inbox, no hop through the `midi` thread,
+  and the link shows in the graph.
+- Each step: `MidiInputs::refresh` (made on the first step, since the
+  forwarder comes from `Io`), mail the open inputs (`Vec<MidiInput>`,
+  `port` + `name`) to the `inputs` outbox if they changed (and on step
+  0), then `Io::sleep(REFRESH)` (0.5 s; `refresh_every`). Interrupted →
+  stops asking for steps. `only(pattern)` filters.
+- Why not in the audio workstream: listing and opening ports allocates,
+  locks and can take milliseconds; audio steps on the sound card's
+  callback.
+
 `midi.rs`, on midir 0.10 (WinMM on Windows):
 
 - `MidiSink`: where events go, called **on midir's thread**. Implemented for
@@ -43,9 +63,10 @@ No dependencies, by design: everything depends on it, so it must stay tiny.
   with hot-plug support. Call `refresh()` about once a second: it opens new
   devices, drops vanished ones, and keeps each device name's `PortId`
   stable across replugging. Failures are logged once, then retried quietly.
-  `rtrb::Producer` isn't `Clone` (single producer). The audio engine takes
-  MIDI through an `enso_block::MailSender<MidiEvent>` into the patch's
-  `MidiSource` inbox; the app wraps it in a small `Clone` sink (see
+  `rtrb::Producer` isn't `Clone` (single producer). For the engine use
+  `MidiDevices` (above), which drives one of these. Outside it, the audio
+  engine takes MIDI through an `enso_block::MailSender<MidiEvent>` into
+  the patch's `MidiSource` inbox; wrap it in a small `Clone` sink (see
   `crates/enso/src/main.rs`) or an `FnSink` closure. (A plain
   `Arc<ArrayQueue<MidiEvent>>` also implements `MidiSink`.)
 - `MidiOut::open(pattern)` / `send(MidiMessage)`: hardware synths, or a

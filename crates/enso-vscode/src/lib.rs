@@ -6,31 +6,35 @@
 //! (port links, mailbox links, execution order).
 //!
 //! ```text
-//!   enso (client)                                       VS Code (host, listens)
-//!   ─────────────                                       ───────────────────────
-//!   Engine::snapshot ─▶ RemoteClient::publish ─▶ thread ──TCP──▶ extension: tree + graph view
-//!                                                  ◀── request_snapshot
+//!   enso (client)                                         VS Code (host, listens)
+//!   ─────────────                                         ───────────────────────
+//!   Engine::snapshot ─▶ Inspection::publish ─▶ vscode ──TCP──▶ extension: tree + graph view
+//!                                   vscode-reader ◀── request_snapshot
 //! ```
 //!
 //! enso is the client and the host listens, so starting enso while VS Code
 //! is open just works, and restarting either side reconnects by itself.
 //! The protocol is newline-delimited JSON ([`protocol`], crate
-//! `enso-protocol`, shared with the extension's WASM graph view).
+//! `enso-protocol`, shared with the extension's WASM graph view). Both
+//! ends of the connection are blocks, in the engine they publish (see
+//! [`Inspection`]): the `vscode-writer` workstream writes, `vscode-reader` reads.
 //!
 //! ```no_run
 //! # use enso_block::Engine;
-//! # let engine = Engine::new();
-//! let remote = enso_vscode::RemoteClient::connect(enso_vscode::DEFAULT_ADDRESS);
+//! let mut engine = Engine::new();
+//! let options = enso_vscode::ClientOptions::default();
+//! let mut vscode = enso_vscode::Inspection::add(&mut engine, enso_vscode::DEFAULT_ADDRESS, options).unwrap();
+//! vscode.run(&mut engine);
 //! let mut sent = None;
 //! // Each frame: cheap unless something changed.
 //! if sent != Some(engine.revision()) {
-//!     remote.publish(&engine.snapshot());
+//!     vscode.publish(engine.snapshot());
 //!     sent = Some(engine.revision());
 //! }
 //! ```
 //!
-//! Nothing here may disturb a performance: the client never blocks the
-//! caller, never panics, and only logs when the connection changes.
+//! Nothing here may disturb a performance: publishing never blocks the
+//! caller, nothing panics, and it only logs when the connection changes.
 
 mod client;
 mod convert;
@@ -40,7 +44,9 @@ pub use convert::{block_id, graph, interface_id, schema};
 /// on `enso-protocol` themselves).
 pub use enso_protocol as protocol;
 
-pub use client::{ClientOptions, RemoteClient, Status};
+pub use client::{
+    AwaitVsCode, ClientOptions, HOST, Host, Inspection, ReadVsCode, Published, SNAPSHOT, Status, ToVsCode, WriteVsCode, Watch,
+};
 
 /// Where the VS Code extension listens unless configured otherwise
 /// (setting `enso.port`). Loopback only: the engine's structure isn't

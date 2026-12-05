@@ -18,9 +18,18 @@ use enso_block::{Block, In, Out, Ports, SHOULD_LOOP};
 
 use crate::{AudioBuf, AudioConfig};
 
-/// The sink the device listens to: everything linked to its input is
-/// summed. Expose it from the root and hand its input to the
-/// [`AudioDriver`](crate::AudioDriver).
+/// The speakers: what the sound card plays. Everything wired to its `in`
+/// input is summed (stereo), and after each step the driver copies that
+/// sum to the device, made safe for speakers on the way (a broken value
+/// becomes silence, anything louder than full scale is clipped). It does
+/// no processing of its own.
+///
+/// Its `should_loop` is always `true`, so the audio keeps playing until
+/// the engine stops it. The driver stops stepping, and plays silence, once
+/// no block of the workstream asks for another step.
+///
+/// (For code: expose it from the root and hand its input to the
+/// [`AudioDriver`](crate::AudioDriver).)
 #[derive(Ports)]
 pub struct AudioOut {
     config: AudioConfig,

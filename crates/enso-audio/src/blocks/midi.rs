@@ -2,20 +2,26 @@
 
 use enso_block::{Block, In, Inbox, Io, Out, Ports};
 use enso_core::{Channel, MidiEvent, PortId};
+use enso_io::devices::MIDI_IN;
 
 use crate::{AudioContext, BlockEvent, MidiEvents, midi_events};
 
 /// Messages waiting for their time to come.
 const PENDING: usize = 4096;
 
-/// Where MIDI enters an audio workstream. MIDI threads send timestamped
-/// events to its `midi` inbox (through a `MailSender` from the engine; it
-/// stays valid across rebuilds); each step, the events falling in the
-/// step's time window come out of `out`, placed at their exact frames.
-/// Events stamped in the future wait, so they can be scheduled ahead.
+/// Where live MIDI enters the audio workstream. Timestamped events arrive
+/// in its `midi` inbox: from the `midi` workstream (its `events` outbox is
+/// linked here by the [`MIDI_IN`] tag), or from code through a
+/// `MailSender`.
+///
+/// Each step, the events that fall in the step's time window come out of
+/// `out`, each placed at its exact frame, so timing doesn't snap to steps.
+/// Events stamped in the future wait for their time, so notes can be
+/// scheduled ahead. The inbox holds 1024 events; it never makes the audio
+/// thread wait or allocate.
 #[derive(Ports)]
 pub struct MidiSource {
-    #[inbox(name = "midi", capacity = 1024)]
+    #[inbox(name = "midi", capacity = 1024, provides = MIDI_IN)]
     pub input: Inbox<MidiEvent>,
     #[output(initial = midi_events())]
     pub out: Out<MidiEvents>,
@@ -64,7 +70,9 @@ impl Block for MidiSource {
     }
 }
 
-/// Passes on only MIDI from one input device and/or one channel.
+/// A "MIDI in" node: passes on only the MIDI from one input device and/or
+/// one channel (each "any" when not set), from the patch's MIDI source to
+/// whatever it's wired to. Everything else is dropped.
 #[derive(Ports)]
 pub struct MidiFilter {
     /// Only this device (`None`: any).

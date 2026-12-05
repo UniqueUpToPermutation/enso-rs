@@ -73,7 +73,7 @@ fn creates_a_loadable_project() {
     let project = Project::load(&dir).unwrap();
     assert_eq!(project.name(), "My Show");
     let modules: Vec<&str> = project.engine().modules.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(modules, ["winit", "content", "render", "audio", "sim"]);
+    assert_eq!(modules, ["winit", "content", "render", "audio", "midi", "sim"]);
     // Found from inside, too (what `cargo run -p app` relies on).
     assert_eq!(Project::find(&dir.join("crates/app/src")).unwrap().name(), "My Show");
 
@@ -101,7 +101,7 @@ fn the_template_sim_runs() {
     // Only the sim (no sound card or window in tests), no VS Code.
     let config = std::fs::read_to_string(dir.join("config/engine.toml"))
         .unwrap()
-        .replace(r#"modules = ["winit", "content", "render", "audio", "sim"]"#, r#"modules = ["sim"]"#)
+        .replace(r#"modules = ["winit", "content", "render", "audio", "midi", "sim"]"#, r#"modules = ["sim"]"#)
         .replace(r#"address = "127.0.0.1:7878""#, r#"address = "off""#);
     std::fs::write(dir.join("config/engine.toml"), config).unwrap();
 
@@ -119,7 +119,7 @@ fn the_template_sim_runs() {
             .blocks
             .iter()
             .flat_map(|b| &b.interfaces)
-            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "end/render_delta")
+            .find(|i| i.kind == InterfaceKind::Outbox && i.path == "publish/render_delta")
             .expect("the delta outbox")
             .id;
         engine.listen_id::<enso_visual::RenderDelta>(out, Delivery::Queue(16)).unwrap()

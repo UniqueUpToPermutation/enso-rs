@@ -124,10 +124,14 @@ and builds for WebAssembly.
 `cargo run -p enso [-- <output name>]`. eframe 0.37 (wgpu backend, the
 same wgpu 30 as the renderer). At startup:
 
-1. Open the audio device; `BlockAudioEngine::new(device.audio_config())`;
+1. One shared block engine (`Arc<Mutex<Engine>>`). Open the audio device;
+   `BlockAudioEngine::in_engine(device.audio_config(), engine, "audio")`;
    `editor.sync` once; `audio.start(device, clock)`.
-2. Connect every MIDI input to `audio.midi_sender()` (wrapped to implement
-   enso-io's `MidiSink`).
+2. The `midi` workstream (enso-io's `MidiDevices`) on a `WorkstreamThread`,
+   linked to the synth by tag (`check_tags`); the UI listens (`Latest`) to
+   its `inputs` outbox for the status bar and the editor's MIDI ports.
+3. With VS Code: enso-vscode's `Inspection` (`vscode-writer`, `vscode-reader`) in
+   the same engine, so the graph shows all four workstreams.
 
 Each frame: `editor.show`, `editor.sync(&mut audio)`, then publish the
 block graph to VS Code if `audio.revision()` moved (`enso-vscode`; status

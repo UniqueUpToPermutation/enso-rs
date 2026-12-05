@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use enso_block::{
-    Block, Child, In, Inbox, Io, LateScope, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream,
+    Phase, Block, Child, In, Inbox, Io, LateScope, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream,
 };
 use enso_ecs::{
     Assets, Ecs, EcsParallel, Instantiate, PropagateTransforms, Query, Scene, SceneBackend, SceneUploader, Store,
@@ -66,13 +66,19 @@ pub fn workstream_with_parallel(
             }
         }
     }
-    Workstream::build(enso_ecs::phased(ecs, SimBegin::new(settings), parallel, Publish::new(settings)))
+    let root = enso_ecs::phased(ecs, SimBegin::new(settings), parallel, Publish::new(settings))
+        .named(Phase::Begin, "pace step")
+        .named(Phase::Parallel, "simulate");
+    Workstream::build(root)
 }
 
 /// The sim workstream's root.
 pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 
-/// The Parallel phase's blocks:
+/// The sim's work each step, on the shared thread pool: everything that
+/// moves the scene. Between database load (the world as it was) and
+/// database store (this step's changes applied, and the delta for the
+/// renderer made). Its blocks:
 ///
 /// - [`SceneClock`]: the clock (the scene's time, and [`SIM_STEP`]);
 /// - [`SceneUploader`]: keeps the scenes content loads, so instances can be
@@ -85,7 +91,7 @@ pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 /// - the game's blocks ([`with_game`](Self::with_game)), labelled as
 ///   added. They link to the rest, and to each other, by tag; queries and
 ///   stores left unlinked reach the world.
-#[derive(Default)]
+#[derive(Default, enso_block::BlockDoc)]
 pub struct SimParallel {
     pub scene_clock: Child<SceneClock>,
     pub scene_uploader: Child<SceneUploader>,
@@ -131,6 +137,10 @@ impl SimParallel {
 
 impl Ports for SimParallel {
     fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
 }
 
 impl Block for SimParallel {
@@ -147,6 +157,8 @@ impl Block for SimParallel {
     }
 }
 
+/// Starts the show: puts the project's default scene into the world.
+///
 /// Instantiates the default scene (`[modules.sim] scene = ...`) once its
 /// data is in the world ([`SceneBackend`]; a scene that failed to load
 /// gives an empty instance), and says so ([`SCENE_STARTED`]): the
@@ -196,7 +208,9 @@ impl Block for DefaultScene {
     }
 }
 
-/// The Begin phase: decides when a step starts and provides what it needs.
+/// The sim's Begin phase: decides when a step starts and provides what it
+/// needs. It's what keeps the sim in step with the renderer: the sim runs
+/// at most a frame or so ahead of what's on screen, never racing on.
 ///
 /// - The **first `deltas` steps** start at once, with no delta
 ///   (`None` on [`EMPTY_RENDER_DELTA`]): [`Publish`] makes each one.
@@ -288,7 +302,10 @@ impl Block for SimBegin {
     }
 }
 
-/// The clock, in the Parallel phase ([`SimParallel`]): makes the scene's
+/// The scene's clock: how much time this step covers, and how long the
+/// scene has been running.
+///
+/// In the Parallel phase ([`SimParallel`]): makes the scene's
 /// step ([`SIM_STEP`], what game blocks request) of the sim's
 /// ([`SIM_CLOCK`]), and the scene's time ([`RenderSceneGlobals::time`]) is
 /// its time. Until the scene has started ([`SCENE_STARTED`]) the time
@@ -335,11 +352,14 @@ impl Block for SceneClock {
     }
 }
 
-/// The End phase: takes this step's delta (what changed in the scene,
-/// made by database store) and mails it to the renderer ([`FRAME_DELTA`]),
-/// handing database store an emptied delta from Begin to fill next (or, in the
-/// first steps, letting it make one). Asks for another step
-/// ([`SHOULD_LOOP`]).
+/// Sends the step to the screen: the sim's End phase.
+///
+/// Takes this step's delta (what changed in the scene, made by database
+/// store) and mails it to the renderer ([`FRAME_DELTA`]), which applies it
+/// to its own copy of the scene and draws. Hands database store an emptied
+/// delta from Begin to fill next (or, in the first steps, lets it make
+/// one), so the same few deltas circulate and nothing is allocated per
+/// frame. Asks for another step ([`SHOULD_LOOP`]).
 #[derive(Ports)]
 pub struct Publish {
     deltas: usize,

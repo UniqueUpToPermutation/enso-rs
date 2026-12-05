@@ -100,6 +100,10 @@ pub struct BlockNode {
     /// phases themselves). Missing without phases, and from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    /// What the block does: its Rust type's doc comment, as Markdown.
+    /// Missing when it has none, and from older engines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

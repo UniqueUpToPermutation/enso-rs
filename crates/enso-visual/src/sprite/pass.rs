@@ -67,6 +67,9 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 1] 
         attributes: &SPRITE_ATTRIBUTES,
     })];
 
+/// Draws the scene's flat images placed in the world (sprites and
+/// billboards that always face the camera).
+///
 /// Draws the scene's [`SpriteDraw`]s: one instanced quad each, batched by
 /// material (opaque first). Output `pass` (tag [`SPRITE_PASS`]). Sprites
 /// whose material has no backend yet, or isn't of kind `sprite`, are

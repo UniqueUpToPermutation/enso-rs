@@ -22,6 +22,11 @@ pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
     Ok(())
 }
 
+/// A game block of this example, in the sim's Parallel phase: it moves
+/// things, by writing their components, from the scene's time
+/// ([`SceneClock`](enso_sim::SceneClock)), so every run looks the same at
+/// the same moment (the golden-image test relies on it).
+///
 /// Each step, at the scene's time: every tentacle's pose (its rest pose,
 /// each joint bent by a travelling wave) and the camera's eye.
 #[derive(Ports, Default)]

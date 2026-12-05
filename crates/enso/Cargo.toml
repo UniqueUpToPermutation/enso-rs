@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 eframe.workspace = true
 enso-audio.workspace = true
+enso-block.workspace = true
 enso-core.workspace = true
 enso-io.workspace = true
 enso-vscode.workspace = true

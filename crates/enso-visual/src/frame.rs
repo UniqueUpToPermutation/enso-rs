@@ -58,6 +58,10 @@ impl Pass {
     }
 }
 
+/// Prepares what every pass of this frame shares: where the camera is, the
+/// time, the lights and each material's current values, uploaded to the
+/// GPU once so the passes can all read them.
+///
 /// The frame's shared part, in Parallel before the passes: the globals
 /// (time, camera, target size) and the lights ([`Light`](crate::Light))
 /// uploaded, and every material's `struct

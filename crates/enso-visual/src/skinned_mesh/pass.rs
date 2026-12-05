@@ -115,6 +115,9 @@ struct Buffers {
     model_space: Vec<Mat4>,
 }
 
+/// Draws the scene's bending 3D objects: meshes with a skeleton, posed
+/// by the game (tentacles, characters).
+///
 /// Draws the scene's [`SkinnedDraw`](super::SkinnedDraw)s in their
 /// [`Pose`](crate::Pose)s: each draw's skinning matrices computed here
 /// (one per joint) and uploaded together, then instanced and batched like

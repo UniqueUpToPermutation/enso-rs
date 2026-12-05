@@ -3,30 +3,31 @@
 //! JSON lines: commands on stdin, events on stdout (frames, errors). Runs
 //! until stdin closes.
 //!
-//! One block engine, three workstreams, all shown under VS Code's
-//! Workstreams (at `ENSO_VSCODE`, else the default address;
-//! `ENSO_VSCODE=off` doesn't connect):
+//! One block engine, all shown under VS Code's Workstreams (at
+//! `ENSO_VSCODE`, else the default address; `ENSO_VSCODE=off` doesn't
+//! connect):
 //! - **render**, stepped here, on the main thread, once per frame;
 //! - **network** (its own thread): commands in, events out, the engine's
 //!   structure to VS Code;
+//! - **stdin** and **vscode-reader** (each its own thread): read stdin, and
+//!   VS Code's socket, and mail what they read to the network;
 //! - **encode** (its own thread): the frames as JPEG, mailed to the
 //!   network.
+//!
+//! Every thread but this one (and the GPU driver's) is a workstream's.
 
 use std::{
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-use enso_block::{Engine, Interrupter, MailSender, WorkstreamId};
+use enso_block::{Engine, MailSender, WorkstreamId, WorkstreamThread};
 use enso_preview::{
     Command, Event, Preview, domain_name,
     encode::{EncodeHandles, add_encoder},
-    network::{NetworkHandles, Traffic, add_network, read_stdin},
+    network::{NetworkHandles, Traffic, add_network, add_stdin},
 };
 
 /// Pixels on a side (the inspector scales the frame to fit).
@@ -59,7 +60,7 @@ fn main() {
     // Named by the material, so a restarted preview replaces its
     // predecessor in VS Code's list.
     let vscode = enso_vscode::address_from_env().map(|address| (address, format!("material preview · {material}")));
-    let (network, encoder) = match add_workstreams(&mut engine, vscode) {
+    let (network, encoder, stdin) = match add_workstreams(&mut engine, vscode) {
         Ok(handles) => handles,
         Err(message) => {
             // Nothing to say it with but stderr (the extension's log).
@@ -68,11 +69,12 @@ fn main() {
         }
     };
     *ERRORS.traffic.lock().unwrap_or_else(|e| e.into_inner()) = Some(network.traffic.clone());
-    read_stdin(network.traffic.clone());
     let mut running = Running::default();
-    for id in [network.id, encoder.id] {
-        running.start(&mut engine, id);
+    for id in [network.id, encoder.id].into_iter().chain(network.reader) {
+        running.start(&mut engine, id, true);
     }
+    // Reading stdin can't be interrupted everywhere: not waited for.
+    running.start(&mut engine, stdin, false);
     let say = |event: Event| network.traffic.send(Traffic::Send(event));
     // The engine as it is, to VS Code (again whenever it changes).
     let mut published = None;
@@ -150,52 +152,49 @@ fn main() {
     }
 }
 
-/// The network and encode workstreams, added to `engine` and linked.
+/// The network (with its `vscode-reader`), encode and stdin workstreams,
+/// added to `engine` and linked.
 fn add_workstreams(
     engine: &mut Engine,
     vscode: Option<(String, String)>,
-) -> Result<(NetworkHandles, EncodeHandles), String> {
+) -> Result<(NetworkHandles, EncodeHandles, WorkstreamId), String> {
     let network = add_network(engine, Box::new(std::io::stdout()), vscode)?;
     let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
-    Ok((network, encoder))
+    let stdin = add_stdin(engine, network.inbox)?;
+    Ok((network, encoder, stdin))
 }
 
 /// Workstreams stepped on threads of their own, as enso-engine's runtime
 /// does: step while asked, until stopped.
 #[derive(Default)]
 struct Running {
-    halt: Arc<AtomicBool>,
-    threads: Vec<(thread::JoinHandle<()>, Interrupter)>,
+    /// Each with whether to wait for it when stopping.
+    threads: Vec<(WorkstreamThread, bool)>,
 }
 
 impl Running {
-    fn start(&mut self, engine: &mut Engine, id: WorkstreamId) {
-        let Some(mut workstream) = engine.take(id) else { return };
+    /// Step `id` on a thread of its own; `join`: wait for it to end when
+    /// stopping (false for one that may be stuck where an interrupt can't
+    /// reach: it ends with the process).
+    fn start(&mut self, engine: &mut Engine, id: WorkstreamId, join: bool) {
+        let Some(workstream) = engine.take(id) else { return };
         let label = engine.workstreams().find(|(w, _)| *w == id).map_or("?", |(_, label)| label).to_owned();
-        let interrupter = workstream.interrupter();
-        let halt = self.halt.clone();
-        let step = move || {
-            while !halt.load(Ordering::Relaxed) {
-                workstream.step();
-                if !workstream.should_loop() {
-                    break;
-                }
-            }
-        };
-        match thread::Builder::new().name(format!("enso-preview:{label}")).spawn(step) {
-            Ok(handle) => self.threads.push((handle, interrupter)),
+        match WorkstreamThread::spawn(label.clone(), format!("enso-preview:{label}"), workstream) {
+            Ok(thread) => self.threads.push((thread, join)),
             Err(err) => eprintln!("error: no thread for {label}: {err}"),
         }
     }
 
-    /// Halt them (waking any waiting for mail) and wait until they have.
+    /// Halt them all (waking any waiting for mail, cancelling blocked
+    /// reads) and wait until those that can have.
     fn stop(&mut self) {
-        self.halt.store(true, Ordering::Relaxed);
-        for (_, interrupter) in &self.threads {
-            interrupter.interrupt();
+        for (thread, _) in &self.threads {
+            thread.halt();
         }
-        for (handle, _) in self.threads.drain(..) {
-            let _ = handle.join();
+        for (thread, join) in self.threads.drain(..) {
+            if join {
+                let _ = thread.stop();
+            }
         }
     }
 }

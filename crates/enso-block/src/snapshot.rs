@@ -66,6 +66,9 @@ pub struct BlockSnapshot {
     pub path: String,
     /// The Rust type, e.g. `enso_audio::blocks::synth::TestSynth`.
     pub type_name: &'static str,
+    /// What it does: its type's doc comment (Markdown; `""`: none). See
+    /// [`Ports::doc`](crate::Ports::doc).
+    pub doc: &'static str,
     pub parent: Option<BlockId>,
     pub children: Vec<BlockId>,
     /// Position in the workstream's execution order (0 runs first).
@@ -166,6 +169,7 @@ pub(crate) fn workstream(id: WorkstreamId, label: &str, layout: &Layout) -> Work
                 label: if info.parent.is_none() { label.to_owned() } else { info.label.clone() },
                 path: info.path.clone(),
                 type_name: info.type_name,
+                doc: info.doc,
                 parent: info.parent.map(block_id),
                 children: info.children.iter().map(|&c| block_id(c)).collect(),
                 order: order[&index],

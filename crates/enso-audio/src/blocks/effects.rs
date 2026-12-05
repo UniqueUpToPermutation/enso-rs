@@ -13,7 +13,12 @@ fn db_to_gain(db: f32) -> f32 {
 
 // ---- gain ---------------------------------------------------------------------------
 
-/// Volume, in decibels (-60 dB and below is silence).
+/// Volume: makes its input louder or quieter by `db` decibels (0 dB
+/// leaves it as it is, -6 dB is about half the amplitude, -60 dB and below
+/// is silence). Everything wired to `in` is summed first.
+///
+/// A change of `db` glides there over about 10 ms instead of jumping,
+/// which would click.
 #[derive(Ports)]
 pub struct Gain {
     config: AudioConfig,
@@ -54,9 +59,14 @@ impl Block for Gain {
 
 // ---- filter -------------------------------------------------------------------------
 
-/// Resonant low-pass filter (a "topology-preserving transform" state
-/// variable filter: stable however fast the cutoff moves). `cutoff` in Hz,
-/// `resonance` 0..1.
+/// A resonant low-pass filter: lets through what's below `cutoff` (in Hz)
+/// and darkens what's above. `resonance` (0 to 1) adds a peak at the
+/// cutoff, from none to a pronounced whistle. Everything wired to `in` is
+/// summed first.
+///
+/// It's a "topology-preserving transform" state-variable filter: it stays
+/// stable however fast the cutoff moves, so sweeping it live doesn't blow
+/// up. Its state survives rebuilds.
 #[derive(Ports)]
 pub struct LowPass {
     config: AudioConfig,
@@ -122,9 +132,14 @@ impl Block for LowPass {
 
 // ---- delay --------------------------------------------------------------------------
 
-/// Stereo echo. `time` in seconds (up to [`Delay::MAX_SECONDS`]),
-/// `feedback` and `mix` 0..1. The echo buffer survives rebuilds, so
-/// rewiring around a delay doesn't cut its tail.
+/// A stereo echo: repeats its input `time` seconds later (up to
+/// [`Delay::MAX_SECONDS`]). `feedback` (0 to 1) is how much of each echo
+/// comes back again: 0 is a single repeat, near 1 a long trail. `mix` (0
+/// to 1) blends dry input with the echoes. Everything wired to `in` is
+/// summed first.
+///
+/// The echo buffer survives rebuilds, so rewiring around a delay doesn't
+/// cut its tail off.
 #[derive(Ports)]
 pub struct Delay {
     config: AudioConfig,
@@ -201,9 +216,13 @@ impl Block for Delay {
 
 // ---- transpose (MIDI) ---------------------------------------------------------------
 
-/// Shifts notes by `semitones` (rounded). Remembers each sounding note's
-/// shift, so a note-off releases the note that was actually started even if
-/// the knob moved in between (and across rebuilds).
+/// Shifts MIDI notes up or down by `semitones` (rounded: 12 is an octave
+/// up, -7 a fifth down). Notes pushed off the keyboard's range are dropped;
+/// other messages pass unchanged.
+///
+/// It remembers each sounding note's shift, so a note-off releases the
+/// note that actually started even if the knob moved in between (and
+/// across rebuilds): no stuck notes.
 #[derive(Ports)]
 pub struct Transpose {
     #[input(name = "in", default = midi_events(), merge = Append)]

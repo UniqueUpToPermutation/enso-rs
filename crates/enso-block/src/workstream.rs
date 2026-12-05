@@ -16,6 +16,7 @@ use atomic_refcell::{AtomicRef, AtomicRefMut};
 use crate::{
     Block, BlockId, BuildError, Child, In, Inbox, Interface, InterfaceId, Message, Out, Outbox, PortHandle,
     control::{Command, Control, Garbage, RunnerQueues},
+    forward::{Forwarder, Forwarding},
     graph::{Graph, MergeStep, Slot, TargetTable, ParallelPlan},
     mail::{AnyMailbox, Mailbox},
     wake::{Interrupt, Interrupter, Waited},
@@ -70,6 +71,9 @@ pub struct Workstream {
     failures: Vec<(u32, String)>,
     /// Wakes waits in the Begin phase for good (shutting down).
     interrupt: Arc<Interrupt>,
+    /// Forwarders given out ([`Io::forward`]), refreshed when targets
+    /// change.
+    forwarding: Mutex<Vec<Forwarding>>,
 }
 
 impl Workstream {
@@ -103,6 +107,7 @@ impl Workstream {
             disabled: Vec::new(),
             failures: Vec::new(),
             interrupt: Arc::default(),
+            forwarding: Mutex::default(),
         })
     }
 
@@ -153,6 +158,8 @@ impl Workstream {
             step: self.steps,
             context,
             interrupt: &self.interrupt,
+            forwarding: &self.forwarding,
+            realtime: graph.layout.realtime,
         };
         let mut failed = Vec::new();
         let pooled = match &mut graph.parallel {
@@ -193,6 +200,7 @@ impl Workstream {
     /// Apply what the control side sent, while there's room to send back
     /// what it replaces. Moves pointers only: no allocation, no freeing.
     fn apply_commands(&mut self) {
+        let mut retargeted = false;
         while self.queues.garbage.slots() > 0 {
             let Ok(command) = self.queues.commands.pop() else { break };
             let garbage = match command {
@@ -218,10 +226,12 @@ impl Workstream {
                     std::mem::swap(&mut self.targets, &mut swap.targets);
                     self.disabled.clear();
                     self.failures.clear();
+                    retargeted = true;
                     Garbage::Swap(swap)
                 }
                 Command::Targets(mut targets) => {
                     std::mem::swap(&mut self.targets, &mut targets);
+                    retargeted = true;
                     Garbage::Targets(targets)
                 }
                 Command::Set { slot, mut value } => {
@@ -233,6 +243,13 @@ impl Workstream {
             };
             // Can't fail: we checked for room.
             let _ = self.queues.garbage.push(garbage);
+        }
+        // Forwarders follow (never on a real-time workstream: `Io::forward`
+        // refuses there, as refreshing allocates).
+        if retargeted && !self.graph.layout.realtime {
+            let mut forwarding = self.forwarding.lock().unwrap_or_else(PoisonError::into_inner);
+            let targets = &self.targets.0;
+            forwarding.retain(|f| f.refresh(targets.get(f.port as usize).and_then(Option::as_deref)));
         }
     }
 
@@ -503,6 +520,8 @@ struct Shared<'a> {
     step: u64,
     context: &'a (dyn Any + Sync),
     interrupt: &'a Interrupt,
+    forwarding: &'a Mutex<Vec<Forwarding>>,
+    realtime: bool,
 }
 
 impl Shared<'_> {
@@ -538,6 +557,8 @@ impl Shared<'_> {
             context: self.context,
             failure: &failure,
             interrupt: self.interrupt,
+            forwarding: self.forwarding,
+            realtime: self.realtime,
             pooled,
         };
         match catch_unwind(AssertUnwindSafe(|| routine.process(&io))) {
@@ -639,6 +660,9 @@ pub struct Io<'a> {
     context: &'a (dyn Any + Sync),
     failure: &'a RefCell<Option<String>>,
     interrupt: &'a Interrupt,
+    forwarding: &'a Mutex<Vec<Forwarding>>,
+    /// The workstream is real-time (audio).
+    realtime: bool,
     /// Running on a pool thread (the Parallel phase): may not block.
     pooled: bool,
 }
@@ -721,6 +745,46 @@ impl Io<'_> {
             }
             last.post(message);
         }
+    }
+
+    /// A [`Forwarder`]: sends through `outbox` from another thread (a
+    /// device's callback), to wherever it's linked, now and after links
+    /// change. Get it once and keep it (each call makes another for the
+    /// workstream to keep up to date). Allocates: panics (switching the
+    /// block off) on a real-time workstream.
+    pub fn forward<M: Message>(&self, outbox: Outbox<M>) -> Forwarder<M> {
+        let port = self.own(outbox.index);
+        assert!(!self.realtime, "Io::forward on a real-time workstream (keeping a forwarder current allocates)");
+        let targets = self.targets.get(port).and_then(Option::as_deref);
+        let (forwarding, forwarder) = Forwarding::new::<M>(port as u32, targets);
+        self.forwarding.lock().unwrap_or_else(PoisonError::into_inner).push(forwarding);
+        forwarder
+    }
+
+    /// Run `work`, which blocks on something outside the engine (a socket
+    /// read, connecting), so that interrupting the workstream (shutting
+    /// down) calls `cancel` on the interrupting thread to make `work`
+    /// return early: shut the socket down, say. `None`, without running
+    /// `work`, if the workstream is already interrupted. Not in the Parallel
+    /// phase, like [`wait`](Self::wait).
+    ///
+    /// For a thread that has to block where mail can't wake it, so it can
+    /// still be a workstream (and be stopped): its own reader workstream,
+    /// mailing what it reads to the one that handles it.
+    pub fn blocking<R>(&self, cancel: impl FnOnce() + Send + 'static, work: impl FnOnce() -> R) -> Option<R> {
+        self.may_block("blocking");
+        if !self.interrupt.arm(Box::new(cancel)) {
+            return None;
+        }
+        let result = work();
+        self.interrupt.disarm();
+        Some(result)
+    }
+
+    /// Whether the workstream is being shut down (it was interrupted): a
+    /// block looping on its own should stop.
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupt.is_set()
     }
 
     /// Which step this is (0, 1, 2, ...).

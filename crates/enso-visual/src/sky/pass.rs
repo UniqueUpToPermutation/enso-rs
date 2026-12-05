@@ -9,6 +9,8 @@ use crate::{
     frame::{FRAME, FrameInfo, Pass, SKY_PASS},
 };
 
+/// Draws the background: the sky behind everything, from its material.
+///
 /// Draws the scene's sky ([`RenderSceneGlobals::sky`](crate::RenderSceneGlobals::sky)),
 /// once its material has a backend of kind `sky`: one fullscreen triangle.
 /// Output `pass` (tag [`SKY_PASS`]); it covers the target unless the

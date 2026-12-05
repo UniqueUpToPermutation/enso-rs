@@ -32,9 +32,15 @@ pub(crate) struct PatchSpec {
     pub wires: Vec<(Endpoint, Endpoint)>,
 }
 
-/// The audio workstream's root. Does no processing itself: it holds the
-/// patch and the single output, and links the patch's speaker wires to
-/// the output (a parent links its children, decision 8).
+/// The audio workstream's root, stepped by the sound card: one step per
+/// buffer the device asks for. It holds the patch and the speakers
+/// (`output`) and wires the patch's speaker wires to them; it does no
+/// processing itself.
+///
+/// Real-time: nothing in this workstream may allocate, lock or wait.
+/// Changing the patch builds a new tree elsewhere and swaps it in between
+/// two buffers; blocks that stay keep their state (sounding notes, echo
+/// tails).
 #[derive(Ports)]
 pub(crate) struct Audio {
     config: AudioConfig,
@@ -70,8 +76,10 @@ impl Block for Audio {
     }
 }
 
-/// A [`MidiSource`] (where live MIDI enters) and the spec's nodes, wired
-/// as the spec says. Its speaker wires are the root's to make.
+/// The patch: the nodes you placed in the patch editor (or the module's
+/// built-in synth patch), wired as you wired them, and the
+/// [`MidiSource`] where live MIDI enters. Each "MIDI in" node is a filter
+/// fed from that source. Its wires to the speakers are made by the root.
 #[derive(Ports)]
 pub(crate) struct Patch {
     config: AudioConfig,

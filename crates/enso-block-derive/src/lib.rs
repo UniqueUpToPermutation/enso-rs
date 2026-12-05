@@ -22,6 +22,25 @@ pub fn derive_ports(input: TokenStream) -> TokenStream {
     }
 }
 
+/// `#[derive(BlockDoc)]`: the type's doc comment as `Self::BLOCK_DOC`, for
+/// blocks that implement `Ports` by hand, to return from `Ports::doc`
+/// (what `#[derive(Ports)]` generates by itself).
+#[proc_macro_derive(BlockDoc)]
+pub fn derive_block_doc(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let doc = doc_comment(&input.attrs);
+    let ident = &input.ident;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    quote! {
+        impl #impl_generics #ident #type_generics #where_clause {
+            /// This type's doc comment, for [`Ports::doc`](::enso_block::Ports::doc).
+            #[doc(hidden)]
+            pub const BLOCK_DOC: &'static str = #doc;
+        }
+    }
+    .into()
+}
+
 /// What a field's attribute asks for.
 enum Kind {
     Input { default: Option<Expr>, merge: Option<Ident>, take: bool },
@@ -172,6 +191,16 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         }
     });
 
+    // The type's doc comment, for inspection (`Ports::doc`).
+    let doc = doc_comment(&input.attrs);
+    let doc = (!doc.is_empty()).then(|| {
+        quote! {
+            fn doc(&self) -> &'static str {
+                #doc
+            }
+        }
+    });
+
     let ident = &input.ident;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
@@ -181,8 +210,26 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 #(#statements)*
             }
             #carry
+            #doc
         }
     })
+}
+
+/// The `///` lines (`#[doc = "..."]` attributes) as one Markdown text: each
+/// line with the one space after `///` taken off, joined with newlines.
+fn doc_comment(attrs: &[syn::Attribute]) -> String {
+    let lines: Vec<String> = attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::NameValue(syn::MetaNameValue {
+                value: Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }), ..
+            }) => Some(s.value()),
+            _ => None,
+        })
+        .map(|line| line.strip_prefix(' ').unwrap_or(&line).trim_end().to_owned())
+        .collect();
+    lines.join("\n").trim().to_owned()
 }
 
 /// `default = expr` if given, else the type's `Default`.

@@ -206,7 +206,20 @@ mod tests {
         install(&ctx);
         let mut output = ctx.run_ui(Default::default(), |_| {});
         output.textures_delta.clear();
-        let used = ["unmute", "device-camera-video", "globe", "record-keys", "library", "rocket", "debug-stop", "tools"];
+        let used = [
+            "unmute",
+            "device-camera-video",
+            "globe",
+            "record-keys",
+            "library",
+            "rocket",
+            "debug-stop",
+            "tools",
+            "piano",
+            "vscode",
+            "plug",
+            "terminal",
+        ];
         for name in used {
             let icon = by_name(name).unwrap_or_else(|| panic!("no icon named {name:?}"));
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));

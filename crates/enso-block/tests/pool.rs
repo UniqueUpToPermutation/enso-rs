@@ -319,9 +319,9 @@ fn failing_blocks_are_switched_off_and_the_step_completes() {
     assert!(started.elapsed() < Duration::from_secs(5), "waiting in Work must be refused, not block");
     let mut disabled: Vec<_> = ws.disabled().collect();
     disabled.sort();
-    assert_eq!(disabled, ["parallel/panics", "parallel/waits"]);
+    assert_eq!(disabled, ["trouble/panics", "trouble/waits"]);
     let failures = ws.failures();
-    let waits = failures.iter().find(|f| f.path == "parallel/waits").unwrap();
+    let waits = failures.iter().find(|f| f.path == "trouble/waits").unwrap();
     assert!(waits.message.contains("must not block"), "{}", waits.message);
     // The others go on, step after step.
     ws.step();

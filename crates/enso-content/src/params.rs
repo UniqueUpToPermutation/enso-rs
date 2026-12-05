@@ -30,7 +30,12 @@ pub enum Outcome {
 
 pub use enso_asset::import::apply_overrides;
 
-/// An importer's default parameters: the top of its chain.
+/// Where an importer's settings start: its built-in defaults (a texture's
+/// compression, a font's atlas size, …), before any `.toml` file in the
+/// content folder changes them.
+///
+/// The top of the importer's chain: an [`Override`] per settings file
+/// below it, a [`Compile`] per source file at the bottom.
 #[derive(Ports)]
 pub struct Defaults<I: Importer> {
     #[output(initial = Ok(I::Params::default()))]
@@ -53,6 +58,9 @@ impl<I: Importer> Default for Defaults<I> {
 /// Holds its value from the start; nothing to compute.
 impl<I: Importer> Block for Defaults<I> {}
 
+/// One settings file (`.toml` in the content folder): changes some of the
+/// importer's settings for the files in its folder, or for one file.
+///
 /// A TOML file's overrides: takes the parameters from above (a folder's
 /// override or the defaults) and passes them on with what the file sets
 /// replaced.
@@ -89,6 +97,11 @@ impl<I: Importer> Block for Override<I> {
     }
 }
 
+/// Builds one source file (an image, a font, a material, …) into what the
+/// engine loads at run time, with the settings that reach it from the
+/// defaults and the overrides above it. Skipped when neither the file nor
+/// its settings changed since the last build (MD5 manifest).
+///
 /// Compiles one source file with the parameters that reach it, writing the
 /// result next to where the runtime looks for it. It writes only its own
 /// output: what it read and its shared outputs go out in its [`Outcome`],

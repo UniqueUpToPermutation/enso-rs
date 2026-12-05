@@ -15,10 +15,17 @@ const VOICE_GAIN: f32 = 0.15;
 const BEND_RANGE: f32 = 2.0;
 const SUSTAIN: f32 = 0.55;
 
-/// A soft organ-ish tone (a sine plus two quiet harmonics) with an
-/// attack/decay/sustain/release envelope. Responds to note on/off, velocity,
-/// the sustain pedal (CC 64) and pitch bend. 16 voices; when all are busy,
-/// the oldest is stolen. Sounding voices survive rebuilds (`#[state]`).
+/// A simple synthesizer, for testing: plays the MIDI wired to its `midi`
+/// input as a soft organ-ish tone (a sine plus two quiet harmonics) with
+/// an attack/decay/sustain/release envelope, and writes stereo sound to
+/// `out`.
+///
+/// - Responds to note on/off, velocity, the sustain pedal (CC 64) and
+///   pitch bend.
+/// - 16 voices; when all are busy, the oldest is stolen.
+/// - Notes start on their exact frame within the step, not at its start.
+/// - Sounding voices survive rebuilds, so rewiring the patch while
+///   playing doesn't cut notes.
 #[derive(Ports)]
 pub struct TestSynth {
     config: AudioConfig,

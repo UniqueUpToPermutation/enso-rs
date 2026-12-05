@@ -73,7 +73,8 @@ the renderer is blocks now, render-blocks.md).
 control thread                                    audio thread (device callback)
 Engine ──rebuild / set / connect (rtrb)────────▶ AudioDriver → Workstream::step_with(&AudioContext)
        ◀──garbage (old graphs, values)──────────   per step (≤ max_block frames):
-MIDI threads ──MailSender<MidiEvent>────────────▶   MidiSource inbox → blocks → AudioOut
+MIDI callbacks ──Forwarder (midi workstream's───▶   MidiSource inbox → blocks → AudioOut
+                 outbox, linked by MIDI_IN tag)
                                                      then AudioOut's sound → device (speaker-safe)
 any thread ◀──StatsHandle (atomics)──────────────
 ```
@@ -154,7 +155,7 @@ let synth = audio.create_node(&NodeDesc::TestSynth)?;
 let filter = audio.create_node(&NodeDesc::LowPass)?;
 let cutoff = audio.param::<f32>(filter, "cutoff")?;
 let stream = audio.start(device, clock)?;          // or audio.render(..) offline
-let midi = audio.midi_sender();                    // for MIDI threads
+let midi = audio.midi_sender();                    // to post MIDI from code (live input: enso-io's MidiDevices)
 
 // each tick:
 world.clear();

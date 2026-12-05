@@ -254,10 +254,18 @@ pub enum SceneBackend {
 
 impl Component for SceneBackend {}
 
-/// Keeps the scenes content loads, a block in the Parallel phase of a
-/// workstream with an ECS (the sim's): each [`Loaded<Scene>`] becomes a
-/// [`SceneBackend`] in the asset section (failures too), and each
-/// [`Release<Scene>`] removes it. Scenes' `GpuUploader`.
+/// Keeps the scenes that content loads (`.scene.toml` files), so the
+/// world can make instances of them: a block in the Parallel phase of a
+/// workstream with an ECS (the sim's).
+///
+/// - Each [`Loaded<Scene>`] mailed by content becomes a [`SceneBackend`]
+///   in the world's asset section, a failed load too (its instances stay
+///   empty rather than the show stopping).
+/// - Each [`Release<Scene>`] (nothing uses the scene any more) removes it.
+///
+/// An entity with a `Prefab` naming a scene gets the scene's entities as
+/// children once the scene is here (database store does that). It does
+/// for scenes what `GpuUploader` does for the renderer's assets.
 #[derive(Ports, Default)]
 pub struct SceneUploader {
     #[inbox(capacity = 64, requests = Scene::LOADED)]

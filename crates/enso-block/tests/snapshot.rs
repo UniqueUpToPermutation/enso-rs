@@ -162,3 +162,28 @@ fn a_workstream_can_have_an_icon() {
     engine.rebuild(ws, Outer::default()).unwrap();
     assert_eq!(engine.snapshot().workstreams[0].icon.as_deref(), Some("globe"));
 }
+
+/// Counts what it's given.
+///
+/// - one line;
+/// - and `another`.
+#[derive(enso_block::Ports, Default)]
+struct Documented {
+    #[input]
+    count: enso_block::In<u32>,
+}
+impl enso_block::Block for Documented {}
+
+#[derive(enso_block::Ports, Default)]
+struct Undocumented {}
+impl enso_block::Block for Undocumented {}
+
+#[test]
+fn a_block_carries_its_doc_comment() {
+    let mut engine = enso_block::Engine::new();
+    engine.add("documented", enso_block::Workstream::build(Documented::default()).unwrap());
+    engine.add("bare", enso_block::Workstream::build(Undocumented::default()).unwrap());
+    let snapshot = engine.snapshot();
+    assert_eq!(snapshot.workstreams[0].blocks[0].doc, "Counts what it's given.\n\n- one line;\n- and `another`.");
+    assert_eq!(snapshot.workstreams[1].blocks[0].doc, "");
+}

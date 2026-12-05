@@ -313,8 +313,9 @@ fn the_build_shows_up_in_vscode_like_an_engine() {
     let ClientMessage::Hello { app, .. } = hello else { panic!("{hello:?}") };
     assert_eq!(app, "Show · content");
     let ClientMessage::Snapshot { engine } = snapshot else { panic!("{snapshot:?}") };
-    let ws = &engine.workstreams[0];
-    assert_eq!(ws.label, enso_content::BUILD_WORKSTREAM);
+    let labels: Vec<&str> = engine.workstreams.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["vscode-writer", "vscode-reader", enso_content::BUILD_WORKSTREAM]);
+    let ws = &engine.workstreams[2];
     let labels: Vec<&str> = ws.blocks.iter().map(|b| b.label.as_str()).collect();
     for block in ["@defaults/texture", "textures.toml", "art/b.png.toml", "art/deep/c.jpg"] {
         assert!(labels.contains(&block), "{block} missing from {labels:?}");

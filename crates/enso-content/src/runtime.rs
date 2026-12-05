@@ -58,6 +58,12 @@ pub fn register(registry: &mut Registry) {
     registry.add("content", |settings| Ok(Box::new(ContentModule::new(settings.parse()?, Importers::builtin()))));
 }
 
+/// Loads the project's compiled content while the engine runs: whenever
+/// something asks for an asset by path, the matching loader reads it from
+/// disk, and when nothing holds an asset any more its release goes out so
+/// the GPU copy is freed. Its own workstream, because reading files can
+/// take a while and must never hold up audio or drawing.
+///
 /// The `content` workstream's root (not phased): a pacer (if
 /// [`paced`](Self::paced)), then per importer a [`Load`] and a
 /// [`Releases`] child.

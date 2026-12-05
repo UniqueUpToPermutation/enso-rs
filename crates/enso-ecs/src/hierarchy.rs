@@ -106,6 +106,11 @@ impl Component for WorldTransform {}
 /// [`PropagateTransforms`]'s query for roots without a transform.
 pub type Groups = Query<(Children, Without<Parent>, Without<Transform>)>;
 
+/// Works out where everything is in the world: each entity's position,
+/// rotation and scale relative to its parent (`Transform`), combined down
+/// the hierarchy into where it ends up (`WorldTransform`), which is what
+/// gets drawn.
+///
 /// Keeps every [`WorldTransform`] up to date with the hierarchy, with
 /// **no lag**: the world transforms database store applies at the end of a
 /// step are made from that step's `Transform`s. An entity has a world

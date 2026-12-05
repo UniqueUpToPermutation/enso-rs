@@ -320,6 +320,10 @@ impl GraphView {
                 ui.label(value);
                 ui.end_row();
             };
+            // Phase blocks are labelled by what they do: say which phase.
+            if let Some(phase) = PHASES.iter().find(|(p, _)| block.phase.as_deref() == Some(*p)) {
+                row("phase", phase.1.to_owned());
+            }
             row("runs", format!("#{} of {}", block.order, ws.blocks.len()));
             row("children", block.children.len().to_string());
             row("id", block.id.clone());
@@ -367,6 +371,15 @@ impl GraphView {
             block.interfaces.iter().partition(|i| is_input(&i.kind));
         interface_table(ui, "Input", &inputs, &links);
         interface_table(ui, "Output", &outputs, &links);
+
+        // What it does: its type's doc comment, at the bottom.
+        if !block.doc.is_empty() {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.strong("Description");
+            ui.add_space(2.0);
+            crate::doc_text::show(ui, &block.doc);
+        }
 
         // A type was clicked: its source, for whoever shows this to open.
         if let Some(name) = links.open_type.into_inner() {
@@ -1323,6 +1336,7 @@ mod tests {
             order,
             interfaces,
             phase: None,
+            doc: String::new(),
         }
     }
 

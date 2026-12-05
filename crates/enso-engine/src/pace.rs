@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use enso_block::{Block, Io, Out, Ports, Registrar, Tag, Waited};
+use enso_block::{Block, BlockDoc, Io, Out, Ports, Registrar, Tag, Waited};
 use enso_core::{Clock, Timestamp};
 
 /// One step of a paced workstream: what [`Every`] provides.
@@ -22,11 +22,22 @@ pub struct Tick {
 /// phase. Request it with `#[input(requests = TICK)] tick: In<Tick>`.
 pub const TICK: Tag<Tick> = Tag::named("enso_engine::tick");
 
-/// A Begin block: waits until the next tick (`rate` a second), then
-/// outputs it ([`TICK`]). If a step overran, the next starts at once; far
-/// behind (a stall, a debugger), it skips ahead rather than racing to
-/// catch up. It sleeps on the workstream's own thread, as Begin may, and
-/// wakes at once when the workstream is interrupted (shutting down).
+/// Sets a workstream's pace: a Begin block that steps it a fixed number
+/// of times a second (`rate`, from the module's settings).
+///
+/// Each step it sleeps until the next tick is due, then writes the tick to
+/// its `tick` output (tag [`TICK`]): the step's number, the nominal time
+/// between steps, and when the step began on the shared clock. Any block of
+/// the workstream can request it, to move things by the right amount.
+///
+/// - A step that ran long: the next starts at once, and the beat stays
+///   where it was (no drift).
+/// - Far behind (a stall, a debugger): it skips ahead rather than racing
+///   through the missed steps.
+/// - It sleeps on the workstream's own thread, and wakes at once when the
+///   workstream is stopped.
+/// - The beat survives rebuilds.
+#[derive(BlockDoc)]
 pub struct Every {
     period: Duration,
     clock: Clock,
@@ -50,6 +61,10 @@ impl Ports for Every {
     fn register_ports(&mut self, r: &mut Registrar<'_>) {
         self.tick = r.output("tick", Tick::default());
         r.provide(self.tick, TICK);
+    }
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
     }
 }
 

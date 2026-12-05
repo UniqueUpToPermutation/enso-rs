@@ -47,6 +47,7 @@ pub(crate) struct BlockInfo {
     pub id: BlockId,
     pub type_id: TypeId,
     pub type_name: &'static str,
+    pub doc: &'static str,
     pub label: String,
     pub path: String,
     /// Block indices (`None` for the root).
@@ -391,6 +392,7 @@ pub(crate) fn compile(
                     id: b.id,
                     type_id: b.type_id,
                     type_name: b.type_name,
+                    doc: b.doc,
                     label: b.label.clone(),
                     path: b.path.clone(),
                     parent: parents.get(&(i as u32)).copied(),

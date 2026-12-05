@@ -60,14 +60,20 @@ runtime and its threads, the project template.
   tests): a warning when `workers` was set, else a debug line; never a
   failure. The
   startup log line says how many threads it has.
-- **Threads** (`step_while_asked`): step back to back until halted or
-  no block of the workstream asks any more (`Workstream::should_loop`:
-  any `SHOULD_LOOP` output `true`).
+- **Threads** (enso-block's `WorkstreamThread`): step back to back until
+  halted or no block of the workstream asks any more
+  (`Workstream::should_loop`: any `SHOULD_LOOP` output `true`).
   `Runtime::finished()` = there were threads and all have ended; `run`
   and `Host::is_stopped` treat it as a stop (blocks.md decision 29).
-  `Worker` keeps each workstream's `Interrupter`; `shut_down` interrupts
-  them all before joining, so a Begin waiting for mail (or `Every`'s
-  sleep, which uses `Io::sleep`) wakes at once.
+  `shut_down` halts them all before joining any, so a Begin waiting for
+  mail (or `Every`'s sleep, which uses `Io::sleep`), or a block in
+  `Io::blocking`, wakes at once.
+- **VS Code** (`[vscode] address`): enso-vscode's `Inspection`, its
+  `vscode-writer` and `vscode-reader` workstreams added to the shared engine and
+  run from `Runtime::start` (so a project that fails to start still shows
+  up) until the runtime is dropped. Not in `workers`: they never finish,
+  so they don't count for `finished()`. `update` mails a snapshot when
+  `Engine::revision()` moved.
 - **Host loop:** `Module::host_loop()` (asked once after `start`) may
   return a `HostLoop`; `Runtime::run` then runs it instead of its sleep
   loop, handing it a `Host` (`startup`, `update`, `update_period`,
@@ -75,11 +81,17 @@ runtime and its threads, the project template.
   ready, and return if that says `false`. One per runtime: a second module
   asking is a failure. enso-ui's `winit` module uses it (winit's event
   loop must own the main thread on some platforms).
-- `modules/audio.rs`: `AudioModule` (`device`, `midi`, `patch`,
-  `gain_db`): `BlockAudioEngine::in_engine` with the shared engine; opens
-  the device in `configure` (for its sample rate) and plays in `start`;
-  `MidiInputs` refreshed every 0.5 s in `update`. No device → silent, not
-  a failure.
+- `modules/audio.rs`: `AudioModule` (`device`, `patch`, `gain_db`):
+  `BlockAudioEngine::in_engine` with the shared engine; opens the device
+  in `configure` (for its sample rate) and plays in `start`. No device →
+  silent, not a failure. Its MIDI comes from the `midi` module (the
+  patch's `MidiSource` inbox provides enso-io's `MIDI_IN`).
+- `modules/midi.rs`: `MidiModule` (`only`): enso-io's `MidiDevices` as the
+  `midi` workstream on its own thread (icon `piano`): opens every input,
+  hot-plugs every 0.5 s (`Io::sleep`, so shutdown wakes it), and each
+  input's callback sends through its `events` outbox, linked by tag to
+  audio. Was the audio module's `update` (host thread) until 2026-12-05.
+  In the template's module list after `audio`.
 - `template.rs` + `template/`: `create_project(dir, name, enso)`.
   `{{name}}` substituted; `*.toml.in` → `*.toml`; copies enso's
   `Cargo.lock` (no paths in it). **No file in a project names a path on
