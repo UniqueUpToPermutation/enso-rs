@@ -1773,6 +1773,15 @@ impl MaterialGraphView {
         self.fit();
     }
 
+    /// Forget where boxes were moved here: the next graph given (or now)
+    /// places every box where its file's `[layout]` says, or lays it out.
+    /// For when the file's places changed under the view (an undo).
+    pub fn forget_moves(&mut self) {
+        self.nodes.clear();
+        self.places.clear();
+        self.rebuild();
+    }
+
     /// Expand or collapse function call `key` (a node key).
     fn toggle(&mut self, key: &str) {
         if !self.expanded.remove(key) {
@@ -2862,6 +2871,22 @@ mod tests {
         let comment = at(&built, "comment:why");
         assert!(matches!(built.nodes[comment].kind, Kind::Comment { on: Some(_), .. }));
         assert!(place[comment].y < place[copies[0]].y && (place[comment].x - place[copies[0]].x).abs() < 1.0);
+    }
+
+    #[test]
+    fn forgetting_moves_puts_boxes_where_the_layout_says() {
+        let placed = InspectedGraph { layout: vec![("base".into(), [900.0, 900.0])], ..graph() };
+        let mut view = MaterialGraphView::new();
+        view.set_graph("m", &placed, &GraphContext::default());
+        let k = view.nodes.iter().position(|n| n.key == "node:base").unwrap();
+        view.places[k] = pos2(-500.0, -500.0);
+        // Given again, a moved box stays where it was put…
+        view.set_graph("m", &placed, &GraphContext::default());
+        assert_eq!(view.node("node:base").unwrap().1, pos2(-500.0, -500.0));
+        // …unless the moves are forgotten (an undo): where `[layout]` says.
+        view.forget_moves();
+        view.set_graph("m", &placed, &GraphContext::default());
+        assert_eq!(view.node("node:base").unwrap().1, pos2(900.0, 900.0));
     }
 
     #[test]

@@ -109,6 +109,16 @@
         "category": "enso"
       },
       {
+        "command": "enso.undoInspector",
+        "title": "Undo in the Inspector",
+        "category": "enso"
+      },
+      {
+        "command": "enso.redoInspector",
+        "title": "Redo in the Inspector",
+        "category": "enso"
+      },
+      {
         "command": "enso.contentNewFolder",
         "title": "New Folder\u2026",
         "category": "enso",
@@ -295,6 +305,14 @@
           "when": "activeCustomEditorId == 'enso.inspector'"
         },
         {
+          "command": "enso.undoInspector",
+          "when": "activeCustomEditorId == 'enso.inspector'"
+        },
+        {
+          "command": "enso.redoInspector",
+          "when": "activeCustomEditorId == 'enso.inspector'"
+        },
+        {
           "command": "enso.selectBlock",
           "when": "false"
         },
@@ -400,6 +418,23 @@
         "command": "enso.saveInspector",
         "key": "ctrl+s",
         "mac": "cmd+s",
+        "when": "activeCustomEditorId == 'enso.inspector'"
+      },
+      {
+        "command": "enso.undoInspector",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "activeCustomEditorId == 'enso.inspector'"
+      },
+      {
+        "command": "enso.redoInspector",
+        "key": "ctrl+shift+z",
+        "mac": "cmd+shift+z",
+        "when": "activeCustomEditorId == 'enso.inspector'"
+      },
+      {
+        "command": "enso.redoInspector",
+        "key": "ctrl+y",
         "when": "activeCustomEditorId == 'enso.inspector'"
       }
     ],

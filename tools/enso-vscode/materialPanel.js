@@ -24,8 +24,9 @@ const VIEW_TYPE = "enso.inspector";
 const SETTLE_MS = 300;
 
 /**
- * The open inspectors: each one's panel and what Ctrl+S does in it.
- * @type {Set<{ panel: vscode.WebviewPanel, save: () => Promise<void> }>}
+ * The open inspectors: each one's panel, what Ctrl+S does in it, and how
+ * to tell its view something (Ctrl+Z: `undo`).
+ * @type {Set<{ panel: vscode.WebviewPanel, save: () => Promise<void>, post: (message: any) => void }>}
  */
 const open = new Set();
 
@@ -53,6 +54,11 @@ function register(context, log) {
         if (inspector.panel.active) await inspector.save();
       }
     }),
+    // Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y in an inspector: its own history of
+    // the changes made in it (the view keeps it; the document's undo
+    // would miss the function files it changed).
+    vscode.commands.registerCommand("enso.undoInspector", () => tell("undo")),
+    vscode.commands.registerCommand("enso.redoInspector", () => tell("redo")),
     vscode.window.registerCustomEditorProvider(
       VIEW_TYPE,
       {
@@ -72,6 +78,16 @@ function register(context, log) {
       { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false },
     ),
   );
+}
+
+/**
+ * Tell the active inspector's view `type` (`undo`, `redo`).
+ * @param {string} type
+ */
+function tell(type) {
+  for (const inspector of open) {
+    if (inspector.panel.active) inspector.post({ type });
+  }
 }
 
 /** Where this window's inspection server listens (as extension.js's `config`). */
@@ -210,7 +226,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (!saved) log.appendLine(`material inspector: ${file}: couldn't save every change`);
     if (!disposed) unsaved();
   };
-  const inspector = { panel, save };
+  const inspector = { panel, save, post };
   open.add(inspector);
   // Saved some other way (Save All, the text editor): the functions too.
   const onSave = vscode.workspace.onDidSaveTextDocument((d) => {

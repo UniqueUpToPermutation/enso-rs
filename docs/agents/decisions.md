@@ -1568,3 +1568,18 @@ save automatically. Just if the user uses control+S").** Agent's notes:
   its changes (`text` messages).
 - **Comments too:** they went through the same save, and saving only
   some edits on Ctrl+S would surprise.
+
+**2026-12-05: undo and redo in the material inspector (owner: "implement
+undo and redo for the material editor").** Agent's choices:
+- **The inspector's own history, not the document's undo:** its edits
+  can change function files too (moves in a function's graph), which the
+  inspected document's undo can't reach, and the history should hold only
+  what was done in the inspector. Each entry is a file's text before and
+  after, replayed as an `edit` that checks the text is still as held.
+- **Keys through the extension:** Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y are
+  keybindings of the inspector (`activeCustomEditorId`), which post
+  `undo`/`redo` to its view, as Ctrl+S does; the view doesn't read those
+  keys itself, so VS Code's handling and egui's can't both act on one
+  press. A text field being typed in keeps its own Ctrl+Z.
+- **A change from elsewhere ends the history** (the entries' texts no
+  longer match), rather than trying to merge with it.

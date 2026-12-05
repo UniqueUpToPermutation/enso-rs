@@ -875,6 +875,24 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     every change of those documents (an undo, the text editor), so the
     graph follows. The save re-inspects; the inspection's layout then
     matches.
+  - **Undo and redo** (owner, 2026-12-05: "implement undo and redo for
+    the material editor"). The app keeps its own history of the changes
+    made in it (`Change { file, before, after }`, a whole file's text
+    each: a move, a reset, a comment; in this file or a function's).
+    Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (Cmd on a Mac) in an inspector are the
+    commands `enso.undoInspector` / `enso.redoInspector` (keybindings
+    `when activeCustomEditorId == 'enso.inspector'`, over VS Code's own
+    undo, which would miss the function files), which post `undo` /
+    `redo` to the active inspector's view; the graph toolbar's *Undo* and
+    *Redo* do the same. Each is an `edit` back to the other text (only if
+    the file is still as held here, else the history is forgotten), and
+    the view drops its moves (`MaterialGraphView::forget_moves`) so every
+    box goes where the text puts it. Ignored while a text field has the
+    keyboard (a comment being written: egui's own undo). A new change
+    empties redo; a change from elsewhere (`text`, or an inspection whose
+    text isn't the one held) or another file empties both. The function
+    texts held here now outlive inspections (kept current by `text`), so
+    a save keeps the history.
   - **A function call expands in place** (owner, 2026-12-04: "expandable
     so I can see inside them"): its **›** replaces the node with its
     function's nodes in a frame titled `⌄ glow  lit`, wired straight

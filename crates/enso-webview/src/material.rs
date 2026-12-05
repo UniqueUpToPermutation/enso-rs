@@ -34,6 +34,9 @@
 //!                                                   edit, an undo; places and comments are
 //!                                                   drawn from it)
 //!                    unsaved { unsaved }           (whether a change made here is unsaved)
+//!                    undo, redo                    (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y: the
+//!                                                   changes made here, taken back or made
+//!                                                   again, as `edit`s)
 //! view → extension   preview_start                 (show the live preview: the
 //!                                                   extension runs `enso-material-preview`)
 //!                    preview_stop                  (hidden: it stops it)
@@ -123,6 +126,10 @@ pub enum MaterialMessage {
     Unsaved {
         unsaved: bool,
     },
+    /// Ctrl+Z in the inspector: take back the last change made here.
+    Undo,
+    /// Ctrl+Shift+Z or Ctrl+Y: make the last change taken back again.
+    Redo,
     #[serde(other)]
     Unknown,
 }
@@ -207,20 +214,37 @@ pub struct MaterialInspector {
     previews: Previews,
     outgoing: Vec<String>,
     /// Function files' texts (content-relative path → text), read to save
-    /// moves in their graphs; forgotten with each inspection (it may be
-    /// one of them changing).
+    /// moves in their graphs: their editor documents', kept current by
+    /// `text` messages (changes made here included, unsaved); forgotten
+    /// when another file is inspected.
     files: HashMap<String, String>,
     /// Moves to save into a function's file once its text has been read.
     pending: Vec<(String, FileChange)>,
     /// Changes made here (places, comments) not saved yet: they're in the
     /// editor's text, and saved with Ctrl+S.
     unsaved: bool,
+    /// The changes made here, oldest first, for Ctrl+Z; and those taken
+    /// back, for Ctrl+Shift+Z / Ctrl+Y (emptied by a new change).
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    /// A text field had the keyboard last frame (a comment being
+    /// written): Ctrl+Z is its own then.
+    typing: bool,
     live: LivePreview,
     /// Whether a material shows the preview (the header's toggle).
     want_preview: bool,
     /// Where the preview window goes, in its top-right corner: the
     /// graph's canvas (or the tab's area), as last drawn.
     preview_area: Option<egui::Rect>,
+}
+
+/// One change made to a file here: its text before and after.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    /// `None`: the inspected file; else a function's, content-relative.
+    file: Option<String>,
+    before: String,
+    after: String,
 }
 
 /// Where the graph shown saves its places: a file (`None` the one
@@ -306,6 +330,9 @@ impl Default for MaterialInspector {
             files: HashMap::new(),
             pending: Vec::new(),
             unsaved: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
             live: LivePreview::default(),
             want_preview: true,
             preview_area: None,
@@ -323,14 +350,22 @@ impl MaterialInspector {
     pub fn receive(&mut self, json: &str) {
         match serde_json::from_str::<MaterialMessage>(json) {
             Ok(MaterialMessage::Inspection { inspection, text }) => {
-                self.text = text;
-                self.files.clear();
                 let same = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
+                if self.text != text {
+                    // Not as last held here (another file, or changed
+                    // where no `text` said): the history no longer applies.
+                    self.undo.clear();
+                    self.redo.clear();
+                }
+                self.text = text;
                 if !same {
                     // Another material: start at its top, fitted.
                     self.mode = Mode::Authored;
                     self.crumbs.clear();
                     self.marked = None;
+                    self.files.clear();
+                    self.undo.clear();
+                    self.redo.clear();
                 }
                 self.show_blocks(inspection.blocks.clone(), same);
                 self.inspection = Some(*inspection);
@@ -357,10 +392,12 @@ impl MaterialInspector {
             }
             Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
             Ok(MaterialMessage::Preview { event }) => self.live.receive(event),
+            // Changed elsewhere (the text editor, its undo): drawn as it
+            // is now, boxes where it puts them.
             Ok(MaterialMessage::Text { path: None, text }) => {
                 if self.text.as_ref() != Some(&text) {
                     self.text = Some(text);
-                    self.stale = true;
+                    self.changed_under();
                 }
             }
             Ok(MaterialMessage::Text { path: Some(path), text }) => {
@@ -369,9 +406,11 @@ impl MaterialInspector {
                     && *held != text
                 {
                     *held = text;
-                    self.stale = true;
+                    self.changed_under();
                 }
             }
+            Ok(MaterialMessage::Undo) => self.undo(),
+            Ok(MaterialMessage::Redo) => self.redo(),
             Ok(MaterialMessage::Unsaved { unsaved }) => self.unsaved = unsaved,
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
@@ -498,6 +537,7 @@ impl MaterialInspector {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.typing = ui.ctx().egui_wants_keyboard_input();
         egui::Panel::top("material-header").show(ui, |ui| self.header(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             // The graph tab narrows it to its canvas.
@@ -679,6 +719,8 @@ impl MaterialInspector {
         // The mode toggle and the way back.
         let (mut mode, mut crumbs) = (self.mode, self.crumbs.len());
         let (saved, mut reset) = (self.layout_target().is_some(), false);
+        let (can_undo, can_redo) = (!self.undo.is_empty(), !self.redo.is_empty());
+        let (mut undo, mut redo) = (false, false);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut mode, Mode::Authored, "Authored");
             for (k, stage) in stages.iter().enumerate() {
@@ -736,10 +778,25 @@ impl MaterialInspector {
                     "Lay this graph out again, forgetting where its boxes were moved"
                 };
                 reset = ui.small_button("Reset layout").on_hover_text(tip).clicked();
+                // Right to left: Redo, then Undo, before Reset layout.
+                redo = ui
+                    .add_enabled(can_redo, egui::Button::new("Redo").small())
+                    .on_hover_text("Make the last change taken back again (Ctrl+Shift+Z or Ctrl+Y)")
+                    .clicked();
+                undo = ui
+                    .add_enabled(can_undo, egui::Button::new("Undo").small())
+                    .on_hover_text("Take back the last change made here: a move, a reset, a comment (Ctrl+Z)")
+                    .clicked();
             });
         });
         if reset {
             self.reset_layout();
+        }
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
         }
         if mode != self.mode {
             self.mode = mode;
@@ -907,8 +964,7 @@ impl MaterialInspector {
             let Some(before) = self.text.clone() else { return };
             if let Some(after) = self.changed_or_error(&before, &change) {
                 self.text = Some(after.clone());
-                self.unsaved = true;
-                self.stale = true;
+                self.made(Change { file: None, before: before.clone(), after: after.clone() });
                 self.post(&MaterialRequest::Edit { path: None, before, after });
             }
             return;
@@ -922,6 +978,67 @@ impl MaterialInspector {
             self.post(&MaterialRequest::Read { path: path.clone() });
         }
         self.pending.push((path, change));
+    }
+
+    /// A change made here: kept for Ctrl+Z (a new one forgets what was
+    /// undone), unsaved, drawn.
+    fn made(&mut self, change: Change) {
+        self.undo.push(change);
+        self.redo.clear();
+        self.unsaved = true;
+        self.stale = true;
+    }
+
+    /// Ctrl+Z: the last change made here taken back (its file's text as it
+    /// was before it), unless a text field is being typed in (its own undo).
+    fn undo(&mut self) {
+        if self.typing {
+            return;
+        }
+        let Some(change) = self.undo.pop() else { return };
+        if self.put_text(&change.file, &change.after, &change.before) {
+            self.redo.push(change);
+        }
+    }
+
+    /// Ctrl+Shift+Z / Ctrl+Y: the last change taken back made again.
+    fn redo(&mut self) {
+        if self.typing {
+            return;
+        }
+        let Some(change) = self.redo.pop() else { return };
+        if self.put_text(&change.file, &change.before, &change.after) {
+            self.undo.push(change);
+        }
+    }
+
+    /// Make `file`'s text `to`, if it's still `from` (as held here): an
+    /// edit for the extension, and the boxes where `to` puts them. If it
+    /// isn't (changed elsewhere since), the changes kept no longer apply:
+    /// forgotten.
+    fn put_text(&mut self, file: &Option<String>, from: &str, to: &str) -> bool {
+        let held = match file {
+            None => self.text.as_mut(),
+            Some(path) => self.files.get_mut(path),
+        };
+        let Some(held) = held.filter(|held| held.as_str() == from) else {
+            self.undo.clear();
+            self.redo.clear();
+            return false;
+        };
+        *held = to.to_owned();
+        self.post(&MaterialRequest::Edit { path: file.clone(), before: from.to_owned(), after: to.to_owned() });
+        self.unsaved = true;
+        self.changed_under();
+        true
+    }
+
+    /// A file's places changed other than by moving boxes here: draw the
+    /// graph again with every box where its text says (moves made here
+    /// are in it, or were undone).
+    fn changed_under(&mut self) {
+        self.view.forget_moves();
+        self.stale = true;
     }
 
     /// `before` with `change`, if that changes it; an error is shown.
@@ -940,8 +1057,7 @@ impl MaterialInspector {
         let Some(before) = self.files.get(path).cloned() else { return };
         if let Some(after) = self.changed_or_error(&before, change) {
             self.files.insert(path.to_owned(), after.clone());
-            self.unsaved = true;
-            self.stale = true;
+            self.made(Change { file: Some(path.to_owned()), before: before.clone(), after: after.clone() });
             self.post(&MaterialRequest::Edit { path: Some(path.to_owned()), before, after });
         }
     }
@@ -1832,6 +1948,76 @@ mod tests {
         app.receive(r#"{"type":"unsaved","unsaved":false}"#);
         assert!(!app.unsaved);
         frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn changes_made_here_are_undone_and_redone() {
+        let text = "domain = \"mesh\"\n\n[layout]\nbase = [1.0, 2.0]\n";
+        let mut app = MaterialInspector::new();
+        let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
+        app.receive(&message.to_string());
+        app.take_outgoing();
+        let edit = |app: &mut MaterialInspector| -> (Option<String>, String, String) {
+            let sent: serde_json::Value = serde_json::from_str(app.take_outgoing().last().unwrap()).unwrap();
+            assert_eq!(sent["type"], "edit");
+            (sent["path"].as_str().map(str::to_owned), sent["before"].as_str().unwrap().into(), sent["after"].as_str().unwrap().into())
+        };
+        let base = |app: &MaterialInspector| app.places(None).unwrap().0;
+
+        // Nothing to undo yet.
+        app.receive(r#"{"type":"undo"}"#);
+        assert!(app.take_outgoing().is_empty());
+
+        // A move, then a reset.
+        app.save_layout(&[("base".into(), [10.0, -5.0])]);
+        let moved = edit(&mut app).2;
+        app.reset_layout();
+        edit(&mut app);
+        assert_eq!(base(&app), []);
+
+        // Undo the reset: the move's text again, and an edit back to it.
+        app.receive(r#"{"type":"undo"}"#);
+        assert_eq!(edit(&mut app).2, moved);
+        assert_eq!(base(&app), [("base".to_owned(), [10.0, -5.0])]);
+        assert!(app.stale);
+        // Undo the move: the file as it was.
+        app.receive(r#"{"type":"undo"}"#);
+        assert_eq!(edit(&mut app), (None, moved.clone(), text.to_owned()));
+        assert_eq!(base(&app), [("base".to_owned(), [1.0, 2.0])]);
+        // Redo: the move again.
+        app.receive(r#"{"type":"redo"}"#);
+        assert_eq!(edit(&mut app).2, moved);
+        assert_eq!((app.undo.len(), app.redo.len()), (1, 1));
+        // A new change forgets what was undone.
+        app.save_layout(&[("base".into(), [20.0, 0.0])]);
+        edit(&mut app);
+        assert!(app.redo.is_empty());
+
+        // Typing in a text field: Ctrl+Z is its own.
+        app.typing = true;
+        app.receive(r#"{"type":"undo"}"#);
+        assert!(app.take_outgoing().is_empty());
+        app.typing = false;
+
+        // A function file's change is undone in that file.
+        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        app.save_layout(&[("x".into(), [7.0, 8.0])]);
+        let read = app.take_outgoing();
+        assert!(read[0].contains(r#""type":"read""#), "{read:?}");
+        app.receive(r#"{"type":"bytes","path":"functions/glow.function.toml","mtime":0,"data":"W291dHB1dF0K"}"#);
+        let (path, before, after) = edit(&mut app);
+        assert_eq!(path.as_deref(), Some("functions/glow.function.toml"));
+        // Saved (a new inspection of the same text): the history stays.
+        app.receive(&message.to_string().replace(r#"[1.0, 2.0]"#, "[20.0, 0.0]"));
+        app.receive(r#"{"type":"undo"}"#);
+        assert_eq!(edit(&mut app), (path, after, before.clone()));
+        assert_eq!(app.files["functions/glow.function.toml"], before);
+
+        // Changed elsewhere since: the history no longer applies.
+        app.receive(&serde_json::json!({"type": "text", "text": "domain = \"mesh\"\n"}).to_string());
+        app.receive(r#"{"type":"undo"}"#);
+        assert!(app.take_outgoing().is_empty());
+        assert!(app.undo.is_empty() && app.redo.is_empty());
     }
 
     #[test]
