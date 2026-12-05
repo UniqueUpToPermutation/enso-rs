@@ -148,6 +148,9 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   material views; the inspector's blocks
 - [design/ecs.md](docs/design/ecs.md): **the ECS** (draft): database load/store blocks built last,
   query and store pins, sparse sets
+- [design/scene-editor.md](docs/design/scene-editor.md): **the scene editor in VS Code** (decided,
+  being built): a scene editor tab (viewport streamed from a helper engine, the file's text, undo, save),
+  the Scene panel (entity tree), entities in the Properties tab, a move gizmo
 
 Keep this wiki current: if you change a design or learn a non-obvious fact,
 update the matching page in the same change.
