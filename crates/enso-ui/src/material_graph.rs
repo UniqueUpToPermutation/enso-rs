@@ -88,7 +88,20 @@ pub struct GraphContext<'a> {
     /// function's): comments can be added, edited and removed (right-click),
     /// as [`GraphEvent::SetComment`] / [`GraphEvent::RemoveComment`].
     pub editable: bool,
+    /// Where this graph's blocks are among the compile workstream's
+    /// (docs/design/material-blocks.md §3): `Some("")` for the file's own
+    /// graph, `Some("light/")` for node `light`'s body; `None` when it has
+    /// none (a compiled stage, a function opened from a material). A
+    /// selected node's block is then [`MaterialGraphView::selected_block`].
+    pub blocks: Option<&'a str>,
 }
+
+/// The label enso-asset gives a `for_each`'s tail block, where a body's
+/// `acc` goes (its outputs node's block).
+const FOR_EACH_TAIL: &str = "next run";
+/// The label of a `for_each`'s head block, where a body's `item` and `acc`
+/// come from.
+const FOR_EACH_HEAD: &str = "for each";
 
 /// Where textures come from: the app reads them (a webview through its
 /// extension) and decodes them.
@@ -208,6 +221,10 @@ pub struct ViewNode {
     /// for what the file can't name (inside an expanded function, a
     /// default).
     save: Option<String>,
+    /// The path of the block compiling it, in the inspection's blocks
+    /// ([`GraphContext::blocks`]); `None` for what has no block of its own
+    /// (a constant, a swizzle, a comment) or when the graph has no blocks.
+    block: Option<String>,
 }
 
 /// A wire: (node, output) → (node, input), by index.
@@ -544,6 +561,11 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// A source node, made once per key.
+    /// The block at `path` under the graph's ([`GraphContext::blocks`]).
+    fn block_at(&self, path: &str) -> Option<String> {
+        self.cx.blocks.map(|p| format!("{p}{path}"))
+    }
+
     fn source(&mut self, key: String, make: impl FnOnce(String) -> ViewNode) -> usize {
         match self.by_key.get(&key) {
             Some(&at) => at,
@@ -645,6 +667,7 @@ impl<'a> Builder<'a, '_> {
                 position: if root { node.position.map(|[x, y]| pos2(x, y)) } else { None },
                 scope: s,
                 save: root.then(|| node.id.clone()),
+                block: self.block_at(&format!("{prefix}{}", node.id)),
             };
             self.push(node);
         }
@@ -666,6 +689,7 @@ impl<'a> Builder<'a, '_> {
                 scope: 0,
                 compact: false,
                 save: Some("output".to_owned()),
+                block: self.cx.blocks.map(|p| if p.is_empty() { "output".to_owned() } else { format!("{p}{FOR_EACH_TAIL}") }),
             };
             self.push(node);
         }
@@ -688,6 +712,7 @@ impl<'a> Builder<'a, '_> {
                 subtitle: String::new(),
                 tip,
                 save: on.is_none().then(|| format!("#{}", comment.id)),
+                block: None,
                 kind: Kind::Comment { id: comment.id.clone(), on },
                 inputs: Vec::new(),
                 outputs: Vec::new(),
@@ -763,6 +788,7 @@ impl<'a> Builder<'a, '_> {
             scope,
             compact: true,
             save,
+            block: None,
         });
         if !self.out.wires.contains(&(base, (at, 0))) {
             self.out.wires.push((base, (at, 0)));
@@ -810,6 +836,7 @@ impl<'a> Builder<'a, '_> {
                     scope: s,
                     compact: true,
                     save,
+                    block: None,
                 });
                 Some((at, 0))
             }
@@ -838,6 +865,7 @@ impl<'a> Builder<'a, '_> {
                                 scope: outer,
                                 compact: false,
                                 save: None,
+                                block: None,
                             });
                             Some((at, 0))
                         }
@@ -886,6 +914,7 @@ impl<'a> Builder<'a, '_> {
                     scope: 0,
                     compact: input,
                     save: Some(format!("{name}@{reader}")),
+                    block: self.cx.blocks.map(|_| name.clone()),
                 });
                 Some((at, 0))
             }
@@ -905,6 +934,17 @@ impl<'a> Builder<'a, '_> {
                     _ => base_ty(path),
                 };
                 let reader = reader_name(consumer, port);
+                // A body's item and acc come from its head; a node around
+                // it is in the graph it's in; a stage input is the file's.
+                let input_block = match (outer, name.as_str()) {
+                    _ if s != 0 => None,
+                    (true, _) => self.cx.blocks.map(|p| {
+                        let around = p.trim_end_matches('/').rsplit_once('/').map_or("", |(a, _)| a);
+                        if around.is_empty() { name.clone() } else { format!("{around}/{name}") }
+                    }),
+                    (false, "item" | "acc") if self.cx.blocks.is_some_and(|p| !p.is_empty()) => self.block_at(FOR_EACH_HEAD),
+                    (false, _) => self.cx.blocks.map(|_| name.clone()),
+                };
                 let at = self.source(format!("input:{name}@{consumer}.{}", port.name), |key| ViewNode {
                     key,
                     // Around a body: an input of it, as a function's.
@@ -922,6 +962,7 @@ impl<'a> Builder<'a, '_> {
                     scope: 0,
                     compact: true,
                     save: Some(format!("{name}@{reader}")),
+                    block: input_block,
                 });
                 // Learn the type from a reference without a path.
                 let pin = &mut self.out.nodes[at].outputs[0];
@@ -1460,6 +1501,7 @@ struct Source {
     functions: Vec<InspectedFunction>,
     numbered: bool,
     editable: bool,
+    blocks: Option<String>,
 }
 
 /// The material graph: see the [module docs](self).
@@ -1570,6 +1612,7 @@ impl MaterialGraphView {
             functions: cx.functions.to_vec(),
             numbered: cx.numbered,
             editable: cx.editable,
+            blocks: cx.blocks.map(str::to_owned),
         });
         self.rebuild();
     }
@@ -1585,6 +1628,7 @@ impl MaterialGraphView {
             functions: &source.functions,
             numbered: source.numbered,
             editable: source.editable,
+            blocks: source.blocks.as_deref(),
         };
         Some(build(&source.graph, &cx, &self.expanded))
     }
@@ -1971,6 +2015,24 @@ impl MaterialGraphView {
             n += 1;
         }
         id
+    }
+
+    /// Select node `id` of the graph shown (its id in the file), alone, as
+    /// clicking it does; one that isn't drawn: nothing.
+    pub fn select_node(&mut self, id: &str) {
+        let key = format!("node:{id}");
+        if self.nodes.iter().any(|n| n.key == key) {
+            self.selected = HashSet::from([key]);
+        }
+    }
+
+    /// The path of the block compiling the one node selected (in the
+    /// workstream the inspection's blocks hold), when one is and it has a
+    /// block ([`GraphContext::blocks`]).
+    pub fn selected_block(&self) -> Option<&str> {
+        let mut selected = self.selected.iter();
+        let (key, None) = (selected.next()?, selected.next()) else { return None };
+        self.nodes.iter().find(|n| n.key == *key)?.block.as_deref()
     }
 
     /// What the user asked for since the last call.
@@ -2638,6 +2700,47 @@ mod tests {
         let place = layout(&built);
         assert!(place[at("param:tint")].x < place[scaled].x);
         assert!(place[scaled].x < place[at("node:base")].x);
+    }
+
+    #[test]
+    fn each_node_knows_its_block_path() {
+        let functions = functions();
+        let params = [ParamInfo { name: "tint".into(), ty: "vec3".into(), ..ParamInfo::default() }];
+        let cx = GraphContext { functions: &functions, parameters: &params, blocks: Some(""), ..Default::default() };
+        let built = build(&graph(), &cx, &HashSet::from(["node:lit".to_owned()]));
+        let block = |key: &str| built.nodes[at(&built, key)].block.clone();
+        assert_eq!(block("node:base").as_deref(), Some("base"));
+        assert_eq!(block("node:lit/scaled").as_deref(), Some("lit/scaled"), "inside the call's composite");
+        assert_eq!(block("param:tint").as_deref(), Some("tint"));
+        assert_eq!(block("input:uv").as_deref(), Some("uv"));
+        assert_eq!(block("outputs").as_deref(), Some("output"));
+        assert_eq!(block("const:node:base.b"), None, "a constant's block isn't named by the view");
+        // Without blocks, none.
+        let bare = build(&graph(), &GraphContext::default(), &HashSet::new());
+        assert!(bare.nodes.iter().all(|n| n.block.is_none()));
+
+        // In a body: its nodes under its for_each's, item and acc from the
+        // head, what's around it in the graph around, acc into the tail.
+        let outer = Some(PortSource::Outer { node: "normal".into(), path: vec![] });
+        let item = Some(PortSource::Stage { name: "item".into(), path: vec![], ty: String::new() });
+        let body = InspectedGraph {
+            nodes: vec![node(
+                "next",
+                "dot",
+                vec![port("a", "vec3", "normal", outer), port("b", "vec3", "item", item)],
+                vec![out("out", "f32")],
+            )],
+            outputs: vec![port("acc", "f32", "next", Some(PortSource::Node { node: "next".into(), output: "out".into(), path: vec![] }))],
+            layout: Vec::new(),
+            comments: Vec::new(),
+        };
+        let cx = GraphContext { blocks: Some("light/"), ..Default::default() };
+        let built = build(&body, &cx, &HashSet::new());
+        let block = |key: &str| built.nodes[at(&built, key)].block.clone();
+        assert_eq!(block("node:next").as_deref(), Some("light/next"));
+        assert_eq!(block("input:normal@node:next.a").as_deref(), Some("normal"));
+        assert_eq!(block("input:item@node:next.b").as_deref(), Some("light/for each"));
+        assert_eq!(block("outputs").as_deref(), Some("light/next run"));
     }
 
     #[test]

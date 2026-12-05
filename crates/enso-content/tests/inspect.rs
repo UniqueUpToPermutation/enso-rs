@@ -184,3 +184,50 @@ fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
     write(&content.join("m.material.toml"), LIT);
     assert!(enso_content::inspect(&content, &out, "m.material.toml").function.is_none());
 }
+
+/// A `for_each` whose body's result is a node named `next`: its block's
+/// path must name it, not the loop's tail.
+const SUMMED: &str = "domain = \"mesh\"\n\
+    [parameters]\n\
+    tint = { type = \"vec3\", default = [1.0, 1.0, 1.0] }\n\
+    [nodes.light]\n\
+    op = \"for_each\"\n\
+    over = \"lights\"\n\
+    init = [0.0, 0.0, 0.0]\n\
+    [nodes.light.body]\n\
+    next = { op = \"add\", a = \"acc\", b = \"item.color\" }\n\
+    [nodes.light.output]\n\
+    acc = \"next\"\n\
+    [nodes]\n\
+    base = { op = \"mul\", a = \"light\", b = \"tint\" }\n\
+    [output]\n\
+    color = \"base\"\n";
+
+#[test]
+fn each_node_names_its_block_in_the_compile_workstream() {
+    let root = scratch("blocks");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("materials/summed.material.toml"), SUMMED);
+    let inspection = inspect_material(&content, &out, "materials/summed.material.toml");
+    assert!(inspection.errors.is_empty(), "{:?}", inspection.errors);
+
+    let blocks = inspection.blocks.as_ref().expect("the compile workstream");
+    assert_eq!(blocks.workstreams.len(), 1);
+    let ws = &blocks.workstreams[0];
+    assert_eq!(ws.label, "summed", "labelled by the file's name");
+    let path_of = |id: &str| ws.blocks.iter().find(|b| b.id == id).map(|b| b.path.as_str());
+    let has = |path: &str| ws.blocks.iter().any(|b| b.path == path);
+    for path in ["tint", "lights", "light/for each", "light/next run", "output", "compile"] {
+        assert!(has(path), "a block at {path}");
+    }
+
+    let graph = inspection.graph.as_ref().unwrap();
+    assert_eq!(path_of(&graph.node("base").unwrap().block), Some("base"));
+    let light = graph.node("light").unwrap();
+    assert_eq!(path_of(&light.block), Some("light"), "the for_each: its body's composite");
+    let body = light.body.as_ref().unwrap();
+    assert_eq!(path_of(&body.node("next").unwrap().block), Some("light/next"), "the node, not the tail");
+    // Only one block has each node's path.
+    assert_eq!(ws.blocks.iter().filter(|b| b.path == "light/next").count(), 1);
+}

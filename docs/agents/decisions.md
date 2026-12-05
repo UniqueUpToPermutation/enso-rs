@@ -1523,3 +1523,15 @@ grown from the workstream viewer's, over egui-snarl).** enso-ui
   longer compiles it. Moving the patch editor onto the canvas, and
   dropping snarl, is still open (design §4).
 
+
+**2026-12-05: the material inspector from the block graph (step 3 of the
+material blocks).** Agent's choices:
+- **The blocks beside the authored graph, linked by path,** rather than
+  drawing the blocks as the material graph (design §3's proposal): the
+  authored view shows what isn't a block (swizzles, per-use constants
+  with swatches, parameters per reader, comments) and saves places in the
+  file's terms, so it stays; selecting a node shows its block's details,
+  and a Blocks tab shows the whole compile workstream on the same canvas.
+- **The `for_each` tail block is labelled `next run`** (was `next`): a
+  body's node named `next` had the same path, and paths are how nodes
+  find their blocks. Labels with a space can't clash with node ids.

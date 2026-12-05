@@ -6,12 +6,16 @@
 //! material). [`inspect`] picks by the file's name
 //! (`enso-content-builder --inspect` prints it as JSON).
 //!
+//! Both carry the blocks compiling the file builds (its compile
+//! workstream, snapshotted as an `EngineGraph`), each node of the graph
+//! naming its block (docs/design/material-blocks.md §3).
+//!
 //! It never fails: whatever can't be read or compiled becomes an error in
 //! the inspection, next to whatever could be. The inspector is most useful
 //! exactly when a material is broken.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 
@@ -93,6 +97,7 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
     let mut graph = described(&function.graph, &Describe { typed: &typed, names, functions: &library }, "");
     graph.layout = function.layout.clone();
     graph.comments = function.comments.iter().map(comment).collect();
+    inspection.blocks = blocks(graph::function_blocks(&function, &library), &name_of(path), &mut graph, &mut inspection.errors);
     inspection.graph = Some(graph);
     inspection.functions = functions(&function.graph, &library);
     inspection.function = Some(signature);
@@ -136,6 +141,7 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
     }
     authored.layout = material.layout.clone();
     authored.comments = material.comments.iter().map(comment).collect();
+    inspection.blocks = blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors);
     inspection.graph = Some(authored);
     inspection.functions = functions(&material.graph, &library);
 
@@ -144,6 +150,54 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
         Err(errors) => inspection.errors.extend(errors.iter().map(inspection_error)),
     }
     inspection
+}
+
+/// A file's name without its folder and extensions (`cube` for
+/// `materials/cube.material.toml`): its compile workstream's label.
+fn name_of(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.split('.').next().unwrap_or(file).to_owned()
+}
+
+/// The compile workstream `built` as the inspector's blocks (a snapshot of
+/// an engine holding just it), and each of `graph`'s nodes (a body's too)
+/// given the id of its block, found by path: a node's block is labelled
+/// with its id, inside its `for_each`'s (`sum/glow`).
+fn blocks(
+    built: Result<enso_block::Workstream, String>,
+    label: &str,
+    graph: &mut InspectedGraph,
+    errors: &mut Vec<InspectionError>,
+) -> Option<enso_protocol::EngineGraph> {
+    let ws = match built {
+        Ok(ws) => ws,
+        Err(message) => {
+            errors.push(error(format!("couldn't build the graph's blocks: {message}")));
+            return None;
+        }
+    };
+    let mut engine = enso_block::Engine::new();
+    engine.add(label, ws);
+    let snapshot = enso_vscode::graph(&engine.snapshot());
+    let by_path: HashMap<&str, &str> = snapshot
+        .workstreams
+        .iter()
+        .flat_map(|w| &w.blocks)
+        .map(|b| (b.path.as_str(), b.id.as_str()))
+        .collect();
+    fn link(graph: &mut InspectedGraph, by_path: &HashMap<&str, &str>, prefix: &str) {
+        for node in &mut graph.nodes {
+            let path = format!("{prefix}{}", node.id);
+            if let Some(id) = by_path.get(path.as_str()) {
+                node.block = (*id).to_owned();
+            }
+            if let Some(body) = &mut node.body {
+                link(body, by_path, &format!("{path}/"));
+            }
+        }
+    }
+    link(graph, &by_path, "");
+    Some(snapshot)
 }
 
 fn comment(c: &graph::Comment) -> InspectedComment {
@@ -332,6 +386,7 @@ fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]
                 op: node.op.clone(),
                 stages: Vec::new(),
                 position: None,
+                block: String::new(),
             }
         })
         .collect();
@@ -599,6 +654,7 @@ fn block(instrs: &[Instr], types: &CompiledTypes) -> InspectedGraph {
                 stages: Vec::new(),
                 body: body.map(Box::new),
                 position: None,
+                block: String::new(),
             }
         })
         .collect();

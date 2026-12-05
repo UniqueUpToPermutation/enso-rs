@@ -83,7 +83,10 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `enso-content-builder --inspect <file> [<content> <out>]` for the
   material inspector (docs/agents/enso-vscode.md). Never fails (errors
   go in the inspection). Reads functions through a `graph::Folder`;
-  *shared with* from `out`'s manifest. `tests/inspect.rs`.
+  *shared with* from `out`'s manifest. Carries the file's compile
+  workstream (`blocks`, an `EngineGraph` through `enso_vscode::graph`,
+  labelled by the file's name) and each node's block id, found by path
+  (`blocks()`; material-blocks.md step 3). `tests/inspect.rs`.
 - `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
   version and serialised defaults), `outputs` (source → output path),

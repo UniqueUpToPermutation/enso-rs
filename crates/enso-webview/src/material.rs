@@ -45,7 +45,8 @@
 //! function) is saved. The values of Bindings' parameters can be changed
 //! there for the preview (not the file).
 //!
-//! **The graph tab** is enso-ui's [`MaterialGraphView`] (egui-snarl): every
+//! **The graph tab** is enso-ui's [`MaterialGraphView`] (on enso-ui's graph
+//! canvas): every
 //! pin with its type's icon and colour; every value's source a node of its
 //! own (a constant with its colour swatch, a parameter with its default or
 //! its texture, a stage input); a function's node with each of its
@@ -56,6 +57,11 @@
 //! function's graph, a `for_each` its body; the path back is above the
 //! graph. A toggle shows the compiled stages instead: canonical values,
 //! which is why two materials share a shader.
+//!
+//! **The blocks** compiling the file (the inspection's compile
+//! workstream): the selected node's block's details beside the graph, and
+//! the whole workstream in the Blocks tab, as the workstream viewer draws
+//! an engine's (docs/design/material-blocks.md §3).
 
 use egui::{RichText, Ui};
 use std::collections::HashMap;
@@ -64,7 +70,7 @@ use enso_protocol::material::{
     InspectedComment, InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture,
     InspectedValue, InspectionError, MaterialInspection,
 };
-use enso_ui::{GraphContext, GraphEvent, MaterialGraphView, ParamInfo, Textures};
+use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
 
 use crate::live_preview::{LivePreview, PreviewCommand, PreviewEvent, editable, value_editor};
@@ -131,6 +137,9 @@ pub enum MaterialRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Graph,
+    /// The compile workstream's blocks, as the workstream viewer draws an
+    /// engine's.
+    Blocks,
     Bindings,
     Shader,
     Errors,
@@ -166,6 +175,9 @@ pub struct MaterialInspector {
     /// A node to mark (an error's), in the material's own graph.
     marked: Option<String>,
     view: MaterialGraphView,
+    /// The inspection's blocks (its compile workstream): the Blocks tab,
+    /// and the details of the block of the node selected in the graph.
+    blocks: GraphView,
     /// What `view` was last given: the graph's name and the marked node.
     /// Another (or a new inspection, `stale`) gives it the graph again.
     shown: Option<(String, Option<String>)>,
@@ -262,6 +274,7 @@ impl Default for MaterialInspector {
             crumbs: Vec::new(),
             marked: None,
             view: MaterialGraphView::new(),
+            blocks: GraphView::new(),
             shown: None,
             stale: true,
             previews: Previews::default(),
@@ -294,6 +307,7 @@ impl MaterialInspector {
                     self.crumbs.clear();
                     self.marked = None;
                 }
+                self.show_blocks(inspection.blocks.clone(), same);
                 self.inspection = Some(*inspection);
                 self.stale = true;
                 self.preview_follows();
@@ -321,6 +335,48 @@ impl MaterialInspector {
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
         }
+    }
+
+    /// Give the Blocks view the inspection's blocks, the workstream open
+    /// (there's only the one); another file's are fitted afresh.
+    fn show_blocks(&mut self, blocks: Option<enso_protocol::EngineGraph>, same: bool) {
+        let Some(blocks) = blocks else {
+            self.blocks.clear();
+            return;
+        };
+        if !same {
+            self.blocks.clear();
+        }
+        let workstreams: Vec<u32> = blocks.workstreams.iter().map(|w| w.id).collect();
+        self.blocks.set_graph(blocks);
+        for id in workstreams {
+            self.blocks.set_expanded(id, true);
+        }
+    }
+
+    /// The id of the block at `path` in the inspection's blocks.
+    fn block_id(&self, path: &str) -> Option<String> {
+        let graph = self.blocks.graph()?;
+        let block = graph.workstreams.iter().flat_map(|w| &w.blocks).find(|b| b.path == path)?;
+        Some(block.id.clone())
+    }
+
+    /// Where the graph shown's blocks are among the inspection's
+    /// ([`GraphContext::blocks`]): the file's own graph and its bodies, as
+    /// authored; not a compiled stage, nor a function opened from it (its
+    /// blocks are each call's, one per call).
+    fn blocks_prefix(&self) -> Option<String> {
+        if self.mode != Mode::Authored || self.blocks.graph().is_none() {
+            return None;
+        }
+        let mut prefix = String::new();
+        for crumb in &self.crumbs {
+            match crumb {
+                Crumb::Body(id) => prefix.push_str(&format!("{id}/")),
+                Crumb::Function(_) => return None,
+            }
+        }
+        Some(prefix)
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
@@ -419,6 +475,7 @@ impl MaterialInspector {
             }
             match self.tab {
                 Tab::Graph => self.graph_tab(ui),
+                Tab::Blocks => self.blocks_tab(ui),
                 Tab::Bindings => {
                     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.bindings_tab(ui));
                 }
@@ -548,6 +605,10 @@ impl MaterialInspector {
         });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
+            ui.selectable_value(&mut self.tab, Tab::Blocks, "Blocks").on_hover_text(
+                "The blocks compiling it: a block per node (a function call's and a for_each's \
+                 holding their graphs' blocks), stepped once",
+            );
             if function {
                 ui.selectable_value(&mut self.tab, Tab::Bindings, "Inputs and outputs");
             } else {
@@ -665,6 +726,7 @@ impl MaterialInspector {
             let parameters = self.parameters();
             let errors = self.errors_here().to_vec();
             let functions = self.inspection.as_ref().map(|i| i.functions.clone()).unwrap_or_default();
+            let blocks = self.blocks_prefix();
             let cx = GraphContext {
                 parameters: &parameters,
                 errors: &errors,
@@ -672,6 +734,7 @@ impl MaterialInspector {
                 functions: &functions,
                 numbered: matches!(self.mode, Mode::Compiled(_)),
                 editable: target.is_some(),
+                blocks: blocks.as_deref(),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
@@ -681,6 +744,7 @@ impl MaterialInspector {
         if self.previews.busy() {
             ui.ctx().request_repaint();
         }
+        self.block_panel(ui);
         let mut textures = PreviewTextures { previews: &mut self.previews, outgoing: &mut self.outgoing };
         let view = &mut self.view;
         self.preview_area = Some(ui.available_rect_before_wrap());
@@ -699,6 +763,49 @@ impl MaterialInspector {
                 event @ (GraphEvent::SetComment { .. } | GraphEvent::RemoveComment { .. }) => self.save_comment(event),
             }
         }
+    }
+
+    /// Beside the graph, the block of the node selected in it (one node,
+    /// one with a block): its details as the workstream viewer shows them.
+    /// A link's other end clicked there, or *Show in Blocks*, goes to the
+    /// Blocks tab with that block selected.
+    fn block_panel(&mut self, ui: &mut Ui) {
+        let Some(id) = self.view.selected_block().and_then(|path| self.block_id(path)) else { return };
+        self.blocks.set_selected(Some(&id));
+        let mut go = None;
+        egui::Panel::right("material-block").resizable(true).default_size(260.0).min_size(160.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                if ui.small_button("Show in Blocks").clicked() {
+                    go = Some(id.clone());
+                }
+                self.blocks.show_details(ui);
+            });
+        });
+        go = go.or_else(|| self.blocks.take_jump());
+        if let Some(id) = go {
+            self.tab = Tab::Blocks;
+            self.blocks.select(&id);
+        }
+    }
+
+    /// The Blocks tab: the compile workstream, and the selected block's
+    /// details beside it.
+    fn blocks_tab(&mut self, ui: &mut Ui) {
+        if self.blocks.graph().is_none() {
+            ui.weak("No blocks: the file didn't parse, or its blocks couldn't be built (see Errors).");
+            return;
+        }
+        egui::Panel::right("material-blocks-details").resizable(true).default_size(260.0).min_size(160.0).show(
+            ui,
+            |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.blocks.show_details(ui));
+            },
+        );
+        self.blocks.take_jump();
+        egui::Frame::canvas(ui.style()).inner_margin(0).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            self.blocks.show(ui);
+        });
     }
 
     /// Save where the nodes are into their file's `[layout]`
@@ -1381,6 +1488,53 @@ mod tests {
         }
         frame_with(ctx, app, vec![button(to, false)]);
         frame(ctx, app);
+    }
+
+    /// The inspection with blocks: a workstream with a root and node
+    /// `base`'s block.
+    fn with_blocks() -> String {
+        let mut message: serde_json::Value = serde_json::from_str(INSPECTION).unwrap();
+        let block = |id: &str, path: &str, parent: Option<&str>| {
+            serde_json::json!({"id": id, "label": path, "path": path, "type_name": "enso_asset::graph::blocks::NodeBlock",
+                "parent": parent, "children": [], "order": 0, "interfaces": [], "doc": format!("block {path}")})
+        };
+        message["inspection"]["blocks"] = serde_json::json!({"revision": 1, "workstreams": [{"id": 1, "label": "lit", "realtime": false, "root": "r",
+            "blocks": [block("r", "", None), block("b", "base", Some("r"))], "links": [], "mail_links": []}],
+            "mail_links": []});
+        message.to_string()
+    }
+
+    #[test]
+    fn the_selected_nodes_block_is_shown_beside_the_graph_and_in_blocks() {
+        let ctx = egui::Context::default();
+        let mut app = MaterialInspector::new();
+        app.receive(&with_blocks());
+        frame(&ctx, &mut app);
+        assert_eq!(app.blocks_prefix().as_deref(), Some(""), "the file's own graph");
+        assert_eq!(app.block_id("base").as_deref(), Some("b"));
+        assert_eq!(app.view.selected_block(), None);
+
+        app.view.select_node("base");
+        assert_eq!(app.view.selected_block(), Some("base"));
+        frame(&ctx, &mut app);
+        assert_eq!(app.blocks.selected(), Some("b"), "its details beside the graph");
+        app.tab = Tab::Blocks;
+        frame(&ctx, &mut app);
+
+        // A function opened from it has no blocks of its own; a compiled
+        // stage none.
+        app.tab = Tab::Graph;
+        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        assert_eq!(app.blocks_prefix(), None);
+        app.crumbs = vec![Crumb::Body("light".into())];
+        assert_eq!(app.blocks_prefix().as_deref(), Some("light/"));
+        app.crumbs.clear();
+        app.mode = Mode::Compiled(0);
+        assert_eq!(app.blocks_prefix(), None);
+
+        // An inspection without blocks (an older builder): none.
+        app.receive(INSPECTION);
+        assert!(app.blocks.graph().is_none());
     }
 
     #[test]

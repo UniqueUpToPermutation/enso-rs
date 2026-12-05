@@ -39,6 +39,11 @@ pub struct MaterialInspection {
     /// Every problem found, each naming the node and input it's about
     /// when it's about one.
     pub errors: Vec<InspectionError>,
+    /// The blocks compiling it builds (docs/design/material-blocks.md §3):
+    /// one workstream, a block per node (a call a composite of its
+    /// function's), stepped once. Each of `graph`'s nodes names its block
+    /// ([`InspectedNode::block`]). `None` when the file didn't parse.
+    pub blocks: Option<crate::EngineGraph>,
 }
 
 /// One of a material's parameters.
@@ -116,6 +121,9 @@ pub struct InspectedNode {
     pub body: Option<Box<InspectedGraph>>,
     /// Where the file's `[layout]` puts it.
     pub position: Option<[f32; 2]>,
+    /// The block it is, by id in [`MaterialInspection::blocks`]; empty
+    /// when it has none (a compiled stage's nodes).
+    pub block: String,
 }
 
 /// One of a node's outputs.

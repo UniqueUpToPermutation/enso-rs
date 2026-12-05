@@ -61,7 +61,7 @@ pub use compile::{
     compile_material, operand_text,
 };
 pub use eval::{Point, PointLight, Value, evaluate};
-pub use blocks::compile_keys;
+pub use blocks::{compile_keys, function_blocks, material_blocks};
 pub use file::{
     Comment, FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,

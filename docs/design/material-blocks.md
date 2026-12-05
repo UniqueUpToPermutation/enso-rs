@@ -1,6 +1,6 @@
 # Design: the material compiler as blocks, one graph renderer
 
-**Status:** draft (2026-12-05). Builds on [materials.md](materials.md) (the
+**Status:** built (steps 1–3, 2026-12-05; §4 open). Builds on [materials.md](materials.md) (the
 compiler, M1–M18 still hold) and [blocks.md](blocks.md) (the block
 platform).
 
@@ -66,6 +66,26 @@ B5. **A function call is a composite block** (2026-12-05), its children
     again.
   - **Not carried over:** snarl's wiring (the view was read-only; wiring
     is the editor's, later).
+
+- **Step 3 (2026-12-05): the inspector from the block graph**. The
+  inspection carries the compile workstream as an `EngineGraph`, each
+  node naming its block; the material view knows each node's block path,
+  and the inspector shows the selected node's block's details beside the
+  graph and the whole workstream in a Blocks tab, both drawn by the
+  workstream viewer on the one canvas. Choices:
+  - **Beside the authored graph, not instead of it:** §3 proposed drawing
+    the blocks as the material graph. The authored view shows things that
+    aren't blocks (swizzles, one constant per use with its swatch,
+    parameters once per reader, comments, saved places) and the file's
+    layout is in its terms, so it stays the graph you edit; the blocks
+    are what compiled, linked to it by path.
+  - **Paths, not a second id map:** a block's path is the node's id
+    under its `for_each`s and calls, which the view already builds keys
+    from, so the view names each node's block itself; the `for_each`
+    tail was relabelled `next run` so no path names two blocks.
+  - **A function opened from a material has no blocks of its own** (its
+    blocks are per call, inside each call's composite): no panel there;
+    *Inspect* it alone for its own.
 
 ## 1. The compile workstream (Proposal)
 

@@ -668,8 +668,27 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   values are the preview's only and are sent again to a restarted
   process (`starting`); a new inspection drops those whose parameter is
   gone or changed type (`keep_parameters`, a `reset` each).
-- **The app** (`MaterialInspector`): tabs Graph / Bindings / Shader /
-  Errors. The graph is enso-ui's `MaterialGraphView`
+- **The blocks** (docs/design/material-blocks.md step 3): the inspection
+  carries the compile workstream the file builds (`blocks`: an
+  `EngineGraph` of one engine holding just it, labelled by the file's
+  name, from `enso_asset::graph::material_blocks`/`function_blocks`,
+  stepped once), and each authored node its block's id (`block`). A
+  node's block path is its id (`base`; in a body `light/next`; inside an
+  expanded call `lit/scaled`); parameters and stage inputs are blocks by
+  name, the outputs `output`, a body's item and acc its head (`light/for
+  each`), its acc out its tail (`light/next run`). The view knows each
+  node's (`GraphContext::blocks`: the graph's prefix, `""` the file's own,
+  `light/` a body's, `None` a compiled stage or a function opened from it,
+  whose blocks are per call), and `MaterialGraphView::selected_block`
+  gives the one selected node's. The app keeps a `GraphView` of the
+  blocks: beside the graph, the selected node's block's details (as the
+  workstream viewer shows them, *Show in Blocks* or a link's other end
+  goes there), and a **Blocks** tab drawing the workstream (its lane
+  open) on the same canvas, with details beside it. Constants, swizzles
+  and defaults have no block the view names. An older builder's
+  inspection, without blocks: no panel, an empty Blocks tab.
+- **The app** (`MaterialInspector`): tabs Graph / Blocks / Bindings /
+  Shader / Errors. The graph is enso-ui's `MaterialGraphView`
   (`enso-ui/src/material_graph.rs`; owner, 2026-12-04: "very close to the
   workstream viewer"; since 2026-12-05 drawn on the same canvas,
   `enso_ui::canvas::GraphCanvas`, in its material configuration):

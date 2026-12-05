@@ -373,6 +373,11 @@ const ROOT_DOC: &str = "A material's (or function's) graph as blocks: one per no
                         read. Stepped once, it checks the graph and builds what compiling it needs.";
 const CALL_DOC: &str = "A function call: the function's own nodes, its inputs given by the call (or left to their \
                         defaults), its outputs read by the caller.";
+/// A `for_each`'s tail block's label: with a space, which no node's id
+/// has, so the blocks' paths name nodes without clashing (`light/next` is
+/// node `next` in `light`'s body).
+const TAIL_LABEL: &str = "next run";
+
 const BODY_DOC: &str = "A `for_each`: its body, run once for each light, each run getting the light (`item`) and \
                         the value so far (`acc`), and giving the next.";
 
@@ -571,7 +576,7 @@ impl Walk<'_, '_> {
         let mut tail_inputs: Vec<InPlan> = inputs;
         let Some(body) = &node.body else {
             let site = self.plan.site();
-            self.plan.leaf(group, key, "next", "#tail", LeafKind::ForEachTail { site, wired: false }, tail_inputs, &["out"], &scope.bodies);
+            self.plan.leaf(group, key, TAIL_LABEL, "#tail", LeafKind::ForEachTail { site, wired: false }, tail_inputs, &["out"], &scope.bodies);
             return None;
         };
         let bodies: Vec<String> = scope.bodies.iter().cloned().chain([key.to_owned()]).collect();
@@ -607,7 +612,7 @@ impl Walk<'_, '_> {
         let tail = self.plan.leaf(
             group,
             key,
-            "next",
+            TAIL_LABEL,
             "#tail",
             LeafKind::ForEachTail { site: (tail_site.0, body.output.len() as u32 + 1), wired },
             tail_inputs,
@@ -1487,6 +1492,31 @@ fn collect(
         let Some(block) = ws.get(*group) else { continue };
         collect(ws, &block.leaves, &block.groups, typed, errors, keys);
     }
+}
+
+/// `material`'s graph as the blocks compiling it builds, built and stepped
+/// once, so each block holds what it found: for the inspector, which shows
+/// these blocks (docs/design/material-blocks.md §3). A call is a composite
+/// of its function's blocks and the compile block comes last, as when
+/// compiling; when the graph doesn't check, each call is one block typed
+/// by its function's signature and there's no compile block, as when
+/// checking, so a broken graph still has its blocks.
+pub fn material_blocks(material: &MaterialGraph, functions: &dyn FunctionGraphs) -> Result<Workstream, String> {
+    let checks = super::check_material(material, functions).is_ok();
+    let calls = if checks { Calls::Graphs(functions) } else { Calls::Signatures(functions) };
+    let (mut ws, _) = build(plan(&Subject::Material(material), &calls), checks.then_some(material))?;
+    ws.step();
+    Ok(ws)
+}
+
+/// As [`material_blocks`], for a function on its own: its inputs are
+/// sources, its outputs the last block.
+pub fn function_blocks(function: &FunctionGraph, functions: &dyn FunctionGraphs) -> Result<Workstream, String> {
+    let checks = super::check_function(function, functions).is_ok();
+    let calls = if checks { Calls::Graphs(functions) } else { Calls::Signatures(functions) };
+    let (mut ws, _) = build(plan(&Subject::Function(function), &calls), None)?;
+    ws.step();
+    Ok(ws)
 }
 
 /// The scoped keys of the blocks compiling `material` would build, in

@@ -50,6 +50,11 @@ depend on this crate and find each other by its tags.
     (`lit/base_color`, `lit/position.default`, `lit/<stage>`,
     `lit.color`); a body's nodes are `<for_each>/<id>` (also inside a
     call: `lit/light/n_dot_l`). `compile_keys` lists the keys (tests).
+    `material_blocks`/`function_blocks` build and step the workstream for
+    the inspector (compiling when the graph checks, else checking), whose
+    block paths name nodes: labels are node ids, and the `for_each`'s
+    head and tail are `for each` and `next run` (a space, which no id
+    has, so a body's node `next` keeps its path).
     Output ports are keyed `out:<name>`, apart from inputs (`remap` has
     an input and an output `x`).
     A call inside a body gets the body's scope (`Root::bodies`): its
