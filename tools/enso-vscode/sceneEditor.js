@@ -476,12 +476,10 @@ function pageHtml(webview, media) {
   #restart { display: none; margin: 1em auto; }
   #error { display: none; position: absolute; left: 6px; right: 6px; bottom: 6px; padding: 6px 9px; white-space: pre-wrap;
            background: var(--vscode-inputValidation-errorBackground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
-  #hint { position: absolute; left: 8px; top: 8px; color: var(--vscode-descriptionForeground); opacity: 0.7; pointer-events: none; }
 </style>
 </head>
 <body>
 <div id="viewport"><img id="view" alt=""></div>
-<div id="hint">drag: turn · Shift/middle drag: pan · wheel: zoom · W/E/R: move/rotate/scale</div>
 <div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>

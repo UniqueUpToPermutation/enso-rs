@@ -203,11 +203,6 @@ impl EntityView {
             ui.add_space(4.0);
         }
         self.name_box(ui, &model);
-        let mut facts = vec![format!("entity {} of {}", model.entity, model.file)];
-        if let Some(parent) = &model.parent {
-            facts.push(format!("child of {parent}"));
-        }
-        ui.weak(facts.join(" · "));
         ui.separator();
         if model.components.is_empty() {
             ui.weak("No components.");
