@@ -105,6 +105,30 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     };
     assert!(x > 0.1 && y.abs() < 1e-4 && z.abs() < 1e-4, "moved along X: {:?}", [x, y, z]);
 
+    // Dragged by the XZ square: moved in X and Z, not Y.
+    session.render().unwrap();
+    let gizmo = session.editor.gizmo().unwrap();
+    let square = gizmo.plane(1).expect("the XZ square is seen");
+    let middle = square.iter().sum::<Vec2>() / 4.0;
+    assert_eq!(gizmo.hit(middle), Some(Handle::Plane(1)));
+    let events = drag(&mut session, middle, middle + Vec2::new(25.0, 15.0));
+    let [SceneEvent::Moved { entity: 1, translation: Some([px, py, pz]), .. }] = events[..] else { panic!("{events:?}") };
+    assert!((px - x).abs() > 0.05 && py.abs() < 1e-4 && pz.abs() > 0.05, "moved in XZ: {:?}", [px, py, pz]);
+
+    // Dragged by the middle box: moved in the plane facing the camera.
+    session.render().unwrap();
+    let gizmo = session.editor.gizmo().unwrap();
+    let centre = gizmo.screen(gizmo.origin).unwrap();
+    assert_eq!(gizmo.hit(centre), Some(Handle::Centre));
+    let before = enso_visual::glam::Vec3::new(px, py, pz);
+    let events = drag(&mut session, centre, centre + Vec2::new(20.0, -30.0));
+    let [SceneEvent::Moved { entity: 1, translation: Some(after), .. }] = events[..] else { panic!("{events:?}") };
+    let step = enso_visual::glam::Vec3::from(after) - before;
+    assert!(step.length() > 0.05, "moved: {step}");
+    assert!(step.dot(gizmo.forward).abs() < 1e-3, "no nearer the camera, or further: {step}");
+    let on_screen = gizmo.screen(gizmo.origin + step).unwrap() - centre;
+    assert!(on_screen.distance(Vec2::new(20.0, -30.0)) < 1.0, "under the pointer: {on_screen}");
+
     // Turned an eighth round the Z ring (Z points at the camera): around Z.
     session.editor.set_mode(GizmoMode::Rotate);
     let gizmo = session.editor.gizmo().unwrap();

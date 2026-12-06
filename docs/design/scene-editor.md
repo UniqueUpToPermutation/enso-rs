@@ -117,7 +117,8 @@ main thread (as enso-preview and the golden tests do); `network` and
   the CPU, over the read-back pixels) and hit-tests the pointer events
   the viewport sends, in three modes (`gizmo { mode }`; the tab's Move,
   Rotate, Scale buttons, W/E/R): arrows along the world's axes to move,
-  rings around them to turn, handles along the entity's own axes to
+  squares between them to move in two at once, a middle box to move in
+  the plane facing the camera (owner 2026-12-05), rings around them to turn, handles along the entity's own axes to
   scale (and a middle box to scale evenly). A drag changes the entity in
   the helper's world at once (`moving` events), and letting go reports
   what changed, relative to the parent (`moved { entity, translation |

@@ -98,13 +98,23 @@ squares 15 px across), the handle under the pointer or dragged in yellow, 7 px w
 drawn last.
 
 - *translate*: three world-axis arrows, 80 px; hidden when shorter than
-  12 px on screen (pointing at the camera).
+  12 px on screen (pointing at the camera). Between each two, a square
+  (`plane(axis)`, `Handle::Plane(axis)`: the plane across `axis`, in its
+  colour, 45 % over the scene, from 0.3 to 0.55 of an arrow along each;
+  hidden under 60 px², seen edge on), drawn first; and a white box in
+  the middle (`Handle::Centre`, 13 px). Dragging a square or the box
+  moves in a plane through the origin: the square's, or the box's,
+  across the camera's `forward` (the plane facing it). `on_plane(normal,
+  pointer)` is where the pointer's ray meets it (none when nearly along
+  it); the drag holds the point it met first (`Drag::grab`), so the
+  entity stays under the pointer.
 - *rotate*: three rings, 70 px radius, around the world's axes (64
   points each, perspective included, so a ring seen edge-on is a line).
 - *scale*: three handles along the entity's own axes, and a white box in
   the middle (taken first).
 
-Hit: within 10 px of a segment or ring (the nearest wins). `along(direction,
+Hit: a middle box first, then a square the pointer is in, then within
+10 px of a segment or ring (the nearest wins). `along(direction,
 pointer)`: where on the line through the origin the pointer's ray
 (unprojected through the inverse view-projection, wgpu depth 0..1) passes
 nearest, so the entity stays under the pointer at any angle.
@@ -113,13 +123,16 @@ nearest, so the entity stays under the pointer at any angle.
 
 - Unit: the orbit camera (looking through a camera keeps it, turning
   keeps the distance), the gizmo (arrows hit at their tips, a point on an
-  axis found, rings and the middle box hit, colours drawn), `propagate_transforms`
+  axis found, rings and the middle box hit, squares hit inside and gone
+  edge on, colours drawn), `propagate_transforms`
   (hierarchy, groups, stale ones removed).
 - `crates/enso-examples/tests/editor.rs`: a `Session` on the
   `static_mesh` project: a scene from text drawn (frames until content
   has loaded it), only the editor's camera, Home at the scene's camera,
   the gizmo's X tip in its colour, a drag along X → `moving`, `moved`
-  with x > 0 only; an eighth turn on the Z ring → `rotation_degrees`
+  with x > 0 only; a drag on the XZ square → moved in X and Z, not Y; a
+  drag on the middle box → moved across the camera's view, under the
+  pointer; an eighth turn on the Z ring → `rotation_degrees`
   ≈ [0, 0, ±45]; a drag out along the X scale handle → scale x > 1 only;
   50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays).
 - By hand: `ENSO_EDITOR=scenes/main.scene.toml ENSO_VSCODE=off

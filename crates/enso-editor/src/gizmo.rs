@@ -1,5 +1,7 @@
 //! The gizmo on the selected entity, in three modes ([`GizmoMode`]):
-//! **translate** (arrows along the world's axes), **rotate** (rings around
+//! **translate** (arrows along the world's axes, a square between each
+//! two for moving in their plane, and a box in the middle for moving in
+//! the plane facing the camera), **rotate** (rings around
 //! them) and **scale** (handles along the entity's own axes, and a box in
 //! the middle). Drawn into the frame after it's read back (over
 //! everything), the same size on screen however far away, and hit-tested
@@ -37,8 +39,21 @@ const HEAD_BEHIND: f32 = 8.0;
 const HEAD_HALF_WIDTH: f32 = 8.0;
 /// The scale gizmo's middle box: half its side, in pixels.
 const CENTRE_BOX: i32 = 9;
-/// The dot in the middle of the other two: half its side, in pixels.
+/// The move gizmo's middle box: half its side, in pixels.
+const MOVE_BOX: i32 = 6;
+/// The dot in the middle of the rotate gizmo: half its side, in pixels.
 const CENTRE_DOT: i32 = 4;
+/// A plane's square: from this far along each of its two axes to this far,
+/// as parts of an arrow's length.
+const PLANE_NEAR: f32 = 0.3;
+const PLANE_FAR: f32 = 0.55;
+/// A square smaller than this on screen (seen edge on), in square pixels,
+/// isn't drawn.
+const SMALLEST_PLANE: f32 = 60.0;
+/// How much of a square's colour covers what's under it: as drawn, and
+/// under the pointer or dragged.
+const PLANE_ALPHA: f32 = 0.45;
+const PLANE_ALPHA_ACTIVE: f32 = 0.7;
 
 const COLORS: [[u8; 3]; 3] = [[230, 70, 70], [100, 205, 85], [80, 130, 245]];
 /// The handle under the pointer, or being dragged.
@@ -50,7 +65,11 @@ const CENTRE: [u8; 3] = [240, 240, 240];
 pub enum Handle {
     /// Axis 0, 1 or 2 of the gizmo's: its arrow, ring or scale handle.
     Axis(usize),
-    /// The scale gizmo's middle box.
+    /// The move gizmo's square for the plane across axis 0, 1 or 2 (the
+    /// other two axes' plane: `Plane(2)` moves in X and Y).
+    Plane(usize),
+    /// The middle box: the scale gizmo's (scale evenly) or the move
+    /// gizmo's (move in the plane facing the camera).
     Centre,
 }
 
@@ -63,8 +82,9 @@ pub struct Gizmo {
     /// Its axes, unit length in the world: the world's (translate, rotate),
     /// or the entity's own (scale).
     pub axes: [Vec3; 3],
-    /// Where the camera is.
+    /// Where the camera is, and which way it looks (unit length).
     pub eye: Vec3,
+    pub forward: Vec3,
     view_proj: Mat4,
     /// The frame, in pixels.
     size: Vec2,
@@ -78,7 +98,7 @@ impl Gizmo {
         let depth = (origin - camera.eye).dot(forward).max(1e-4);
         let unit = 2.0 * depth * (camera.fov_y / 2.0).tan() / size.y.max(1.0);
         let view_proj = camera.view_proj(size.x / size.y.max(1.0));
-        Self { mode, origin, axes, eye: camera.eye, view_proj, size, unit }
+        Self { mode, origin, axes, eye: camera.eye, forward, view_proj, size, unit }
     }
 
     /// `point` in the frame's pixels (`None`: behind the camera).
@@ -113,13 +133,37 @@ impl Gizmo {
         points.unwrap_or_default()
     }
 
-    /// The handle under `pointer`, if any (the nearest).
+    /// The move gizmo's square for the plane across axis `axis`, on
+    /// screen: its four corners in order (`None`: seen edge on, behind
+    /// the camera, or not moving).
+    pub fn plane(&self, axis: usize) -> Option<[Vec2; 4]> {
+        if self.mode != GizmoMode::Translate {
+            return None;
+        }
+        let (u, v) = (self.axes[(axis + 1) % 3], self.axes[(axis + 2) % 3]);
+        let length = LENGTH * self.unit;
+        let corner = |a: f32, b: f32| self.screen(self.origin + (u * a + v * b) * length);
+        let (n, f) = (PLANE_NEAR, PLANE_FAR);
+        let corners = [corner(n, n)?, corner(f, n)?, corner(f, f)?, corner(n, f)?];
+        (area(&corners) >= SMALLEST_PLANE).then_some(corners)
+    }
+
+    /// The handle under `pointer`, if any: a middle box, else a square the
+    /// pointer is in, else the nearest arrow, ring or handle.
     pub fn hit(&self, pointer: Vec2) -> Option<Handle> {
-        if self.mode == GizmoMode::Scale
+        let centre_box = match self.mode {
+            GizmoMode::Scale => Some(CENTRE_BOX),
+            GizmoMode::Translate => Some(MOVE_BOX),
+            GizmoMode::Rotate => None,
+        };
+        if let Some(half) = centre_box
             && let Some(centre) = self.screen(self.origin)
-            && (pointer - centre).abs().max_element() <= CENTRE_BOX as f32 + 2.0
+            && (pointer - centre).abs().max_element() <= half as f32 + 2.0
         {
             return Some(Handle::Centre);
+        }
+        if let Some(axis) = (0..3).find(|&axis| self.plane(axis).is_some_and(|q| inside(pointer, &q))) {
+            return Some(Handle::Plane(axis));
         }
         (0..3)
             .filter_map(|axis| {
@@ -146,6 +190,20 @@ impl Gizmo {
         (denominator.abs() > 1e-6 * a * c).then(|| (b * e - c * d) / denominator)
     }
 
+    /// Where the pointer's ray meets the plane through the origin across
+    /// `normal` (`None`: it runs along the plane, nearly, or meets it
+    /// behind the camera).
+    pub fn on_plane(&self, normal: Vec3, pointer: Vec2) -> Option<Vec3> {
+        let (from, ray) = self.ray(pointer)?;
+        let facing = ray.dot(normal);
+        // Nearly along it, a pixel moves the point a long way off.
+        if facing.abs() < 0.02 {
+            return None;
+        }
+        let t = (self.origin - from).dot(normal) / facing;
+        (t >= 0.0).then(|| from + ray * t)
+    }
+
     /// The ray through `pointer`: where it starts (the near plane) and its
     /// direction.
     fn ray(&self, pointer: Vec2) -> Option<(Vec3, Vec3)> {
@@ -165,6 +223,16 @@ impl Gizmo {
         let color = |axis: usize| if on(axis) { ACTIVE } else { COLORS[axis] };
         let thickness = |axis: usize| if on(axis) { THICKNESS_ACTIVE } else { THICKNESS };
         let mut order = [0, 1, 2];
+        order.sort_by_key(|&axis| active == Some(Handle::Plane(axis)));
+        for axis in order {
+            if let Some(corners) = self.plane(axis) {
+                let (fill, alpha) = match active == Some(Handle::Plane(axis)) {
+                    true => (ACTIVE, PLANE_ALPHA_ACTIVE),
+                    false => (COLORS[axis], PLANE_ALPHA),
+                };
+                canvas.polygon(&corners, fill, alpha);
+            }
+        }
         order.sort_by_key(|&axis| active == Some(Handle::Axis(axis)));
         for axis in order {
             match self.mode {
@@ -174,7 +242,7 @@ impl Gizmo {
                     let base = to - along * HEAD_BEHIND;
                     let side = along.perp() * HEAD_HALF_WIDTH;
                     canvas.line(from, base, thickness(axis), color(axis));
-                    canvas.triangle([to + along * HEAD_AHEAD, base + side, base - side], color(axis));
+                    canvas.polygon(&[to + along * HEAD_AHEAD, base + side, base - side], color(axis), 1.0);
                 }
                 GizmoMode::Scale => {
                     let Some((from, to)) = self.line(axis) else { continue };
@@ -189,15 +257,33 @@ impl Gizmo {
             }
         }
         if let Some(centre) = self.screen(self.origin) {
+            let fill = if active == Some(Handle::Centre) { ACTIVE } else { CENTRE };
             match self.mode {
-                GizmoMode::Scale => {
-                    let fill = if active == Some(Handle::Centre) { ACTIVE } else { CENTRE };
-                    canvas.square(centre, CENTRE_BOX, fill);
-                }
-                _ => canvas.square(centre, CENTRE_DOT, CENTRE),
+                GizmoMode::Scale => canvas.square(centre, CENTRE_BOX, fill),
+                GizmoMode::Translate => canvas.square(centre, MOVE_BOX, fill),
+                GizmoMode::Rotate => canvas.square(centre, CENTRE_DOT, CENTRE),
             }
         }
     }
+}
+
+/// A polygon's area on screen (its corners in order, either way round).
+fn area(corners: &[Vec2]) -> f32 {
+    let n = corners.len();
+    (0..n).map(|i| corners[i].perp_dot(corners[(i + 1) % n])).sum::<f32>().abs() / 2.0
+}
+
+/// Whether `p` is inside a convex polygon (corners in order, either way
+/// round): on the same side of every edge.
+fn inside(p: Vec2, corners: &[Vec2]) -> bool {
+    let n = corners.len();
+    let sides = (0..n).map(|i| (corners[(i + 1) % n] - corners[i]).perp_dot(p - corners[i]));
+    let (mut left, mut right) = (false, false);
+    for side in sides {
+        left |= side > 0.0;
+        right |= side < 0.0;
+    }
+    !(left && right)
 }
 
 fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -230,24 +316,26 @@ impl Canvas<'_> {
         }
     }
 
-    /// A filled triangle: the pixels whose centres are inside it.
-    fn triangle(&mut self, corners: [Vec2; 3], color: [u8; 3]) {
-        let [a, b, c] = corners;
-        let edge = |p: Vec2, q: Vec2, r: Vec2| (q - p).perp_dot(r - p);
-        let area = edge(a, b, c);
-        if area.abs() < f32::EPSILON {
+    /// A filled convex polygon (the pixels whose centres are inside it),
+    /// `alpha` of `color` over what's there (1: covering it).
+    fn polygon(&mut self, corners: &[Vec2], color: [u8; 3], alpha: f32) {
+        if area(corners) < f32::EPSILON {
             return;
         }
-        let low = a.min(b).min(c).floor().max(Vec2::ZERO);
-        let high = a.max(b).max(c).ceil().min(Vec2::new((self.width - 1) as f32, (self.height - 1) as f32));
+        let low = corners.iter().fold(Vec2::INFINITY, |m, &c| m.min(c)).floor().max(Vec2::ZERO);
+        let high = corners.iter().fold(Vec2::NEG_INFINITY, |m, &c| m.max(c)).ceil();
+        let high = high.min(Vec2::new((self.width - 1) as f32, (self.height - 1) as f32));
         for y in low.y as i32..=high.y as i32 {
             for x in low.x as i32..=high.x as i32 {
-                let p = Vec2::new(x as f32, y as f32);
-                // Inside: on the same side of every edge as the third corner.
-                let inside = [edge(a, b, p), edge(b, c, p), edge(c, a, p)].iter().all(|e| e * area.signum() >= 0.0);
+                if !inside(Vec2::new(x as f32, y as f32), corners) {
+                    continue;
+                }
                 let i = ((y * self.width + x) * 4) as usize;
-                if let Some(pixel) = self.pixels.get_mut(i..i + 4).filter(|_| inside) {
-                    pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
+                if let Some(pixel) = self.pixels.get_mut(i..i + 4) {
+                    for (channel, &c) in pixel.iter_mut().zip(&color) {
+                        *channel = (*channel as f32 + (c as f32 - *channel as f32) * alpha).round() as u8;
+                    }
+                    pixel[3] = 255;
                 }
             }
         }
@@ -318,6 +406,29 @@ mod tests {
         let scale = gizmo(GizmoMode::Scale);
         assert_eq!(scale.hit(Vec2::new(151.0, 99.0)), Some(Handle::Centre));
         assert_eq!(scale.hit(scale.line(0).unwrap().1), Some(Handle::Axis(0)));
+    }
+
+    #[test]
+    fn the_squares_are_taken_inside_and_the_middle_box_moves_too() {
+        let mover = gizmo(GizmoMode::Translate);
+        for axis in 0..3 {
+            let corners = mover.plane(axis).expect("every square seen from here");
+            let middle = corners.iter().sum::<Vec2>() / 4.0;
+            assert_eq!(mover.hit(middle), Some(Handle::Plane(axis)));
+        }
+        assert_eq!(mover.hit(Vec2::new(151.0, 99.0)), Some(Handle::Centre));
+        assert!(gizmo(GizmoMode::Rotate).plane(0).is_none() && gizmo(GizmoMode::Scale).plane(0).is_none());
+        // Where the pointer's ray meets a plane is on it.
+        let at = mover.on_plane(Vec3::Y, Vec2::new(170.0, 120.0)).unwrap();
+        assert!(at.y.abs() < 1e-4, "{at}");
+    }
+
+    #[test]
+    fn a_square_seen_edge_on_isnt_there() {
+        let camera = Camera { eye: Vec3::new(0.0, 0.0, 6.0), target: Vec3::ZERO, ..Camera::default() };
+        let gizmo = Gizmo::new(GizmoMode::Translate, Vec3::ZERO, AXES, &camera, SIZE);
+        assert!(gizmo.plane(0).is_none() && gizmo.plane(1).is_none(), "the YZ and XZ planes are edge on");
+        assert!(gizmo.plane(2).is_some(), "the XY plane faces the camera");
     }
 
     #[test]

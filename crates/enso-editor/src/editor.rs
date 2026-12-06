@@ -49,6 +49,8 @@ struct Drag {
     pointer: Vec2,
     /// Where along the handle's axis the pointer was then (move, scale).
     along: f32,
+    /// Moving in a plane: where the pointer's ray met it then.
+    grab: Vec3,
     /// World → the entity's parent's space, and the parent's rotation.
     to_parent: Mat4,
     parent_rotation: Quat,
@@ -341,6 +343,13 @@ impl Editor {
             },
             _ => 0.0,
         };
+        let grab = match plane_normal(&gizmo, handle) {
+            Some(normal) => match gizmo.on_plane(normal, at) {
+                Some(grab) => grab,
+                None => return, // seen edge on: nowhere on it to hold
+            },
+            None => Vec3::ZERO,
+        };
         let parent = self.world.get::<Parent>(entity).map(|p| p.get());
         let parent_world =
             parent.and_then(|p| self.world.get::<WorldTransform>(p)).map_or(Mat4::IDENTITY, |w| w.matrix());
@@ -357,6 +366,7 @@ impl Editor {
             start: self.world.get::<Transform>(entity).copied().unwrap_or_default(),
             pointer: at,
             along,
+            grab,
             to_parent,
             parent_rotation,
             last: at - centre,
@@ -376,6 +386,10 @@ impl Editor {
                 let along = gizmo.along(gizmo.axes[axis], at)?;
                 let world = gizmo.origin + gizmo.axes[axis] * (along - drag.along);
                 transform.translation = drag.to_parent.transform_point3(world);
+            }
+            (GizmoMode::Translate, Handle::Plane(_) | Handle::Centre) => {
+                let now = gizmo.on_plane(plane_normal(&gizmo, drag.handle)?, at)?;
+                transform.translation = drag.to_parent.transform_point3(gizmo.origin + (now - drag.grab));
             }
             (GizmoMode::Rotate, Handle::Axis(axis)) => {
                 let now = at - gizmo.screen(gizmo.origin)?;
@@ -483,6 +497,17 @@ impl Editor {
         let centre = points.iter().sum::<Vec3>() / points.len() as f32;
         let radius = points.iter().map(|p| p.distance(centre)).fold(0.0, f32::max) + 1.0;
         OrbitCamera::framing(centre, radius)
+    }
+}
+
+/// The plane a move handle moves in, across this (`None`: not one that
+/// moves in a plane): a square's axis, or for the middle box the camera's
+/// looking direction (the plane facing it).
+fn plane_normal(gizmo: &Gizmo, handle: Handle) -> Option<Vec3> {
+    match (gizmo.mode, handle) {
+        (GizmoMode::Translate, Handle::Plane(axis)) => Some(gizmo.axes[axis]),
+        (GizmoMode::Translate, Handle::Centre) => Some(gizmo.forward),
+        _ => None,
     }
 }
 
