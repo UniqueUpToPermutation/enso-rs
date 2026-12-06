@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
-const { helperRun, setTranslation } = require("../sceneText");
+const { helperRun, setTransform, setTranslation } = require("../sceneText");
 
 const SCENE = `# a scene
 [[entity]]
@@ -46,6 +46,25 @@ test("added to the Transform table, or the table added at the entity's end", () 
 test("an array over several lines is replaced whole", () => {
   const text = "[[entity]]\n[entity.Transform]\ntranslation = [\n  1,\n  2,\n  3,\n]\nscale = [1, 1, 1]\n";
   assert.equal(setTranslation(text, 0, [4, 5, 6]), "[[entity]]\n[entity.Transform]\ntranslation = [4, 5, 6]\nscale = [1, 1, 1]\n");
+});
+
+test("a rotation in degrees replaces a quaternion; an even scale is one number", () => {
+  const text = "[[entity]]\n[entity.Transform]\nrotation = [\n  0, 0, 0, 1,\n] # quaternion\nscale = [2, 2, 2]\n";
+  assert.equal(
+    setTransform(text, 0, { rotation_degrees: [0, 0, -45.000001] }),
+    "[[entity]]\n[entity.Transform]\nrotation_degrees = [0, 0, -45]\nscale = [2, 2, 2]\n",
+  );
+  const degrees = "[[entity]]\n[entity.Transform]\nrotation_degrees = [10, 0, 0]\nscale = 2 # big\n";
+  assert.equal(
+    setTransform(degrees, 0, { rotation_degrees: [20, 0, 0], scale: [3, 3, 3] }),
+    "[[entity]]\n[entity.Transform]\nrotation_degrees = [20, 0, 0]\nscale = 3 # big\n",
+  );
+  assert.equal(
+    setTransform(degrees, 0, { scale: [1.5, 2, 2] }),
+    "[[entity]]\n[entity.Transform]\nrotation_degrees = [10, 0, 0]\nscale = [1.5, 2, 2] # big\n",
+  );
+  assert.match(setTransform(SCENE, 0, { scale: [2, 2, 2] }) || "", /\[entity\.Camera\]\n\[entity\.Transform\]\nscale = 2\n\n/);
+  assert.equal(setTransform(SCENE, 9, { scale: [2, 2, 2] }), null);
 });
 
 test("the helper: a project's app, or an example in the enso source", () => {

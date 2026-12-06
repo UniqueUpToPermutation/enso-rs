@@ -45,7 +45,8 @@ use enso_protocol::scene::{SceneCommand, SceneEvent};
 
 pub use camera::OrbitCamera;
 pub use editor::{Editor, Image, MAX_SIZE, propagate_transforms};
-pub use gizmo::Gizmo;
+pub use gizmo::{Gizmo, Handle};
+pub use enso_protocol::scene::GizmoMode;
 
 /// Set (to the scene's path, shown in VS Code): run as the scene editor's
 /// helper, not the project.
@@ -153,6 +154,7 @@ pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
                     Err(message) => say(SceneEvent::Error { message }),
                 },
                 SceneCommand::Select { entity } => session.editor.select(entity),
+                SceneCommand::Gizmo { mode } => session.editor.set_mode(mode),
                 SceneCommand::Pointer(pointer) => {
                     for event in session.editor.pointer(pointer) {
                         say(event);

@@ -986,14 +986,20 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   on arrival (`frame`); a `ResizeObserver` sends the size in device
   pixels; pointer events in frame pixels (moves coalesced per animation
   frame, pointer capture during a drag, the wheel in lines: pixels / 100);
-  Home; a status while the helper builds and starts, and *Restart the
+  Move / Rotate / Scale (also W / E / R with no modifier; the mode kept in
+  the webview's state and sent as `gizmo { mode }` again when a helper is
+  `ready`, and remembered by the extension for a restart); Home; a status while the helper builds and starts, and *Restart the
   helper* if it stops (cargo's last stderr lines shown); a load error as
   a banner until the next good text.
 - **Undo and save are VS Code's own:** the document is the one file the
   editor changes, so a gizmo drag (`moved`) is one `WorkspaceEdit` of the
-  document (`sceneText.setTranslation`: the entity's `translation =` line
-  replaced, its comment kept, or added to its `[entity.Transform]`, or that
-  table added at the entity's end), unsaved until Ctrl+S, one Ctrl+Z.
+  document (`sceneText.setTransform`: whichever of `translation`,
+  `rotation_degrees` and `scale` it carries, the line replaced (an array
+  over several lines too), its comment kept, or added to its
+  `[entity.Transform]`, or that table added at the entity's end; a
+  rotation replaces a quaternion `rotation =`, since a file may give only
+  one; an even scale is written as one number), unsaved until Ctrl+S, one
+  Ctrl+Z.
   The page doesn't stop key events, so VS Code's keys work in it.
 - **The Scene panel** (`sceneTree.js`, view `enso.scene` in the enso
   sidebar): the entities of the scene editor last active (`sceneEditor`'s

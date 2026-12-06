@@ -109,6 +109,9 @@ function attach(context, panel, document, dir, file, log) {
   /** The viewport's last size, for a helper (re)started after it was said. */
   /** @type {any} */
   let size;
+  /** The gizmo's mode the viewport last chose (`gizmo` command), likewise. */
+  /** @type {any} */
+  let gizmo;
   /** @type {SceneEditor} */
   const editor = {
     document,
@@ -160,11 +163,12 @@ function attach(context, panel, document, dir, file, log) {
           case "ready":
             ready = true;
             if (size) handle.send(size);
+            if (gizmo) handle.send(gizmo);
             sendScene();
             handle.send({ type: "select", entity: editor.selected });
             break;
           case "moved":
-            moved(event.entity, event.translation);
+            moved(event.entity, event);
             break;
           case "stopped":
             helper = undefined;
@@ -185,13 +189,17 @@ function attach(context, panel, document, dir, file, log) {
   };
 
   /**
-   * The gizmo let go of entity `index`: its translation into the text, as
-   * one edit (one Ctrl+Z).
-   * @param {number} index @param {number[]} translation
+   * The gizmo let go of entity `index`: what it changed (`translation`,
+   * `rotation_degrees` or `scale`) into the text, as one edit (one Ctrl+Z).
+   * @param {number} index @param {any} event
    */
-  const moved = async (index, translation) => {
-    if (!Number.isInteger(index) || !Array.isArray(translation) || translation.length !== 3) return;
-    const after = sceneText.setTranslation(textOf(document), index, translation);
+  const moved = async (index, event) => {
+    const vector = (/** @type {any} */ v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+    /** @type {any} */
+    const change = {};
+    for (const key of ["translation", "rotation_degrees", "scale"]) if (vector(event[key])) change[key] = event[key];
+    if (!Number.isInteger(index) || Object.keys(change).length === 0) return;
+    const after = sceneText.setTransform(textOf(document), index, change);
     if (after === null) {
       log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
       return;
@@ -233,6 +241,7 @@ function attach(context, panel, document, dir, file, log) {
         const command = message.command;
         if (!command || typeof command.type !== "string") return;
         if (command.type === "resize") size = command;
+        if (command.type === "gizmo") gizmo = command;
         if (helper) helper.send(command);
         return;
       }
@@ -269,6 +278,8 @@ function pageHtml(webview, media) {
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
            border: none; padding: 3px 9px; border-radius: 2px; cursor: pointer; font: inherit; }
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+  button.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  #modes { display: flex; gap: 1px; margin-right: 6px; }
   #status { position: absolute; left: 0; right: 0; top: 40%; text-align: center; white-space: pre-wrap; padding: 0 2em;
             color: var(--vscode-descriptionForeground); }
   #status-box { position: absolute; inset: 0; pointer-events: none; }
@@ -281,8 +292,8 @@ function pageHtml(webview, media) {
 </head>
 <body>
 <div id="viewport"><img id="view" alt=""></div>
-<div id="hint">drag: turn · Shift/middle drag: pan · wheel: zoom</div>
-<div id="toolbar"><button id="home" title="The camera back where it started">Home</button></div>
+<div id="hint">drag: turn · Shift/middle drag: pan · wheel: zoom · W/E/R: move/rotate/scale</div>
+<div id="toolbar"><div id="modes"><button data-mode="translate" title="Move along an axis (W)">Move</button><button data-mode="rotate" title="Turn around an axis (E)">Rotate</button><button data-mode="scale" title="Scale along its axes, or evenly from the middle (R)">Scale</button></div><button id="home" title="The camera back where it started">Home</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
 <script nonce="${nonce}" src="${script}"></script>

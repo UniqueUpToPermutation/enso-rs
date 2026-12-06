@@ -58,41 +58,94 @@ function number(x) {
 }
 
 /**
- * `text` with entity `index`'s (the index of its `[[entity]]`)
- * `Transform.translation` set to `xyz`: the line replaced, or added to its
- * `[entity.Transform]`, or that table added at the entity's end. `null` if
- * the file has no such entity.
- * @param {string} text @param {number} index @param {number[]} xyz
+ * The text with entity `index`'s `[entity.Transform]` changed as a gizmo
+ * drag said (`moved`): its `translation`, `rotation_degrees` or `scale`,
+ * whichever is given; the table made if it has none. A rotation is written
+ * in degrees (`rotation_degrees`, Euler X then Y then Z) and replaces a
+ * quaternion `rotation`; an even scale is written as one number. Null if
+ * there is no such entity.
+ * @param {string} text @param {number} index
+ * @param {{ translation?: number[], rotation_degrees?: number[], scale?: number[] }} change
  * @returns {string | null}
  */
-function setTranslation(text, index, xyz) {
-  const lines = text.split("\n");
+function setTransform(text, index, change) {
+  /** @type {[string, string, string[]][]} key, value, keys it replaces */
+  const writes = [];
+  const vector = (/** @type {number[]} */ v) => `[${v.map(number).join(", ")}]`;
+  if (change.translation) writes.push(["translation", vector(change.translation), []]);
+  if (change.rotation_degrees) writes.push(["rotation_degrees", vector(change.rotation_degrees), ["rotation"]]);
+  if (change.scale) {
+    const s = change.scale.map(number);
+    writes.push(["scale", s.every((v) => v === s[0]) ? s[0] : `[${s.join(", ")}]`, []]);
+  }
+  let lines = text.split("\n");
+  for (const [key, value, replaces] of writes) {
+    const next = setKey(lines, index, key, value, replaces);
+    if (!next) return null;
+    lines = next;
+  }
+  return lines.join("\n");
+}
+
+/** {@link setTransform} for a translation alone. */
+function setTranslation(/** @type {string} */ text, /** @type {number} */ index, /** @type {number[]} */ xyz) {
+  return setTransform(text, index, { translation: xyz });
+}
+
+/**
+ * `key = value` in entity `index`'s `[entity.Transform]` (replacing the
+ * line, an array running over several lines too, keeping its comment;
+ * else first in the table; else the table added at the entity's end), any
+ * `replaces` keys removed.
+ * @param {string[]} lines @param {number} index @param {string} key @param {string} value
+ * @param {string[]} replaces @returns {string[] | null}
+ */
+function setKey(lines, index, key, value, replaces) {
+  lines = lines.slice();
   const range = entityRanges(lines)[index];
   if (!range) return null;
   const [start, end] = range;
-  const value = `translation = [${xyz.map(number).join(", ")}]`;
-  const header = lines.slice(start + 1, end).findIndex((line) => /^\s*\[\s*entity\s*\.\s*Transform\s*\]/.test(line));
+  const line = `${key} = ${value}`;
+  const header = lines.slice(start + 1, end).findIndex((l) => /^\s*\[\s*entity\s*\.\s*Transform\s*\]/.test(l));
   if (header < 0) {
     // At the end of the entity, before the blank lines that part it from the next.
     let at = end;
     while (at > start + 1 && lines[at - 1].trim() === "") at--;
-    lines.splice(at, 0, "[entity.Transform]", value);
-    return lines.join("\n");
+    lines.splice(at, 0, "[entity.Transform]", line);
+    return lines;
   }
   const tableStart = start + 1 + header + 1;
   let tableEnd = tableStart;
   while (tableEnd < end && !HEADER.test(lines[tableEnd])) tableEnd++;
-  for (let i = tableStart; i < tableEnd; i++) {
-    if (!/^\s*translation\s*=/.test(lines[i])) continue;
-    // The array may run over several lines: to the one that closes it.
-    let last = i;
-    while (last < tableEnd - 1 && !lines[last].includes("]")) last++;
-    const comment = lines[last].slice(lines[last].indexOf("]") + 1).match(/\s*#.*$/);
-    lines.splice(i, last - i + 1, value + (comment ? comment[0] : ""));
-    return lines.join("\n");
+  /** The line holding `name =` in the table, and the last line of its value. */
+  const find = (/** @type {string} */ name) => {
+    const pattern = new RegExp(`^\\s*${name}\\s*=`);
+    for (let i = tableStart; i < tableEnd; i++) {
+      if (!pattern.test(lines[i])) continue;
+      // An array may run over several lines: to the one that closes it.
+      let last = i;
+      if (/=\s*\[/.test(lines[i])) while (last < tableEnd - 1 && !lines[last].includes("]")) last++;
+      return [i, last];
+    }
+    return null;
+  };
+  for (const old of replaces) {
+    const found = find(old);
+    if (found) {
+      lines.splice(found[0], found[1] - found[0] + 1);
+      tableEnd -= found[1] - found[0] + 1;
+    }
   }
-  lines.splice(tableStart, 0, value);
-  return lines.join("\n");
+  const found = find(key);
+  if (found) {
+    const [i, last] = found;
+    const rest = lines[last].includes("]") ? lines[last].slice(lines[last].indexOf("]") + 1) : lines[last];
+    const comment = rest.match(/\s*#.*$/);
+    lines.splice(i, last - i + 1, line + (comment ? comment[0] : ""));
+  } else {
+    lines.splice(tableStart, 0, line);
+  }
+  return lines;
 }
 
 // ---- entities -------------------------------------------------------------------------
@@ -317,6 +370,7 @@ function reparentEntity(text, index, parent) {
 module.exports = {
   helperRun,
   setTranslation,
+  setTransform,
   entityRanges,
   entities,
   hierarchy,

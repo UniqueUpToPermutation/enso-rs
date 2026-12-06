@@ -1628,3 +1628,20 @@ design/scene-editor.md. Agent's choices for the helper:
   material preview (stopped while hidden): starting it again means
   loading the whole scene, and idle it sends two frames a second.
 
+**2026-12-05: rotate and scale gizmos (owner: "please make scale,
+rotate, and translate widgets").** Agent's choices:
+- **One gizmo, three modes** switched from the tab's toolbar and W/E/R
+  (the common 3D-editor keys), not three gizmos at once: fewer handles
+  over the scene to tell apart.
+- **Move and turn along the world's axes, scale along the entity's
+  own:** scaling is only along the entity's axes (a world-axis scale of a
+  turned entity would shear it, which a `Transform` can't hold).
+- **Rotation written as `rotation_degrees`** (Euler XYZ, what the
+  importer reads), replacing a quaternion `rotation`: readable, and what
+  hand-written scenes use.
+- **`moved` carries only what changed** (optional fields): the file's
+  other lines stay as written (a hand-typed `scale = 2` isn't rewritten
+  by a move).
+- **A drag works from the transform at its start**, not by increments:
+  no drift, and a turn past 360° comes out right (the swept angle is
+  summed).

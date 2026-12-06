@@ -56,12 +56,29 @@ gizmo drawn over it.
   through the first `Camera` it finds), so only the editor's
   `OrbitCamera` is looked through. The first in the file is kept as
   `scene_camera`: Home goes there, else frames every entity.
-- **Pointer** (frame pixels): left on a gizmo arrow drags it; otherwise
+- **Pointer** (frame pixels): left on a gizmo handle drags it; otherwise
   left or right turns, middle or Shift pans, the wheel zooms. A drag
-  moves the entity's `Transform.translation` in the world as it goes
-  (`moving` once), and on release says `moved { entity, translation }`
-  (relative to the parent: the world point through the parent's inverse
-  world matrix) for the scene editor to write into the text.
+  changes the entity's `Transform` in the world as it goes (`moving`
+  once), always from the transform it had when the drag began, and on
+  release says what it changed, relative to the parent, for the scene
+  editor to write into the text: `moved { entity, translation }`,
+  `{ entity, rotation_degrees }` (Euler XYZ, as the file reads it) or
+  `{ entity, scale }`.
+- **Gizmo mode** (`gizmo { mode }`, `Editor::set_mode`; a drag in
+  progress ends):
+  - *translate*: the world point on the axis nearest the pointer's ray,
+    minus where the drag took hold, through the parent's inverse world
+    matrix.
+  - *rotate*: the angle the pointer has swept around the gizmo's centre
+    on screen (summed move by move, so past a whole turn too; ignored
+    within 2 px of the centre), negated when the axis points at the
+    camera (screen clockwise vs. right-handed); the world turn is put
+    into parent space (`parent⁻¹ · turn · parent · start`).
+  - *scale*, along the entity's own axes (its world rotation): a handle
+    scales that axis by how far along it the pointer is now over where
+    it took hold (at least 0.01×); the middle box scales evenly, doubling
+    every 100 px right or up.
+  - `Editor::gizmo()` is the gizmo as drawn (tests find handles with it).
 - **`OffscreenTarget::resize`** (enso-visual): `resize` swaps in a
   texture of another size behind a lock, so GPU backends survive a
   viewport resize (a new render workstream wouldn't get the assets
@@ -70,22 +87,35 @@ gizmo drawn over it.
 
 ## Gizmo (`gizmo.rs`)
 
-Three world-axis arrows, 80 px long on screen whatever the distance,
-drawn into the RGBA pixels on the CPU (over everything: no depth). Hit:
-within 8 px of an arrow's segment. Dragging uses the point of the axis
-nearest the pointer's ray (unprojected through the inverse view-projection,
-wgpu depth 0..1), so the entity stays under the pointer at any angle.
+`Gizmo::new(mode, origin, axes, camera, size)`: the same size on screen
+whatever the distance (`unit`: world units per pixel at the origin's
+depth), drawn into the RGBA pixels on the CPU (over everything: no
+depth), the handle under the pointer or dragged in yellow, drawn last.
+
+- *translate*: three world-axis arrows, 80 px; hidden when shorter than
+  12 px on screen (pointing at the camera).
+- *rotate*: three rings, 70 px radius, around the world's axes (64
+  points each, perspective included, so a ring seen edge-on is a line).
+- *scale*: three handles along the entity's own axes, and a white box in
+  the middle (taken first).
+
+Hit: within 8 px of a segment or ring (the nearest wins). `along(direction,
+pointer)`: where on the line through the origin the pointer's ray
+(unprojected through the inverse view-projection, wgpu depth 0..1) passes
+nearest, so the entity stays under the pointer at any angle.
 
 ## Tests
 
 - Unit: the orbit camera (looking through a camera keeps it, turning
-  keeps the distance), the gizmo (centre, arrows hit at their tips, a
-  point on an axis found, colours drawn), `propagate_transforms`
+  keeps the distance), the gizmo (arrows hit at their tips, a point on an
+  axis found, rings and the middle box hit, colours drawn), `propagate_transforms`
   (hierarchy, groups, stale ones removed).
 - `crates/enso-examples/tests/editor.rs`: a `Session` on the
   `static_mesh` project: a scene from text drawn (frames until content
   has loaded it), only the editor's camera, Home at the scene's camera,
   the gizmo's X tip in its colour, a drag along X → `moving`, `moved`
-  with x > 0, a text with an unknown component refused (the last stays).
+  with x > 0 only; an eighth turn on the Z ring → `rotation_degrees`
+  ≈ [0, 0, ±45]; a drag out along the X scale handle → scale x > 1 only;
+  50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays).
 - By hand: `ENSO_EDITOR=scenes/main.scene.toml ENSO_VSCODE=off
   target/debug/examples/static_mesh`, JSON lines on stdin.

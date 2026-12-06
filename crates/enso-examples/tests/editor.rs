@@ -1,11 +1,11 @@
 //! The scene editor's helper (enso-editor) on a real project: a scene from
-//! text, drawn offscreen through the editor's camera, an entity moved with
-//! the gizmo, a text that doesn't load refused. A process of its own (the
+//! text, drawn offscreen through the editor's camera, an entity moved,
+//! turned and scaled with the gizmo, a text that doesn't load refused. A process of its own (the
 //! asset and component registries are global).
 
 use std::{path::PathBuf, thread, time::Duration};
 
-use enso_editor::{Gizmo, Image, Session};
+use enso_editor::{GizmoMode, Handle, Image, Session};
 use enso_protocol::scene::{Pointer, PointerButton, PointerKind, SceneEvent};
 use enso_visual::{Camera, glam::Vec2};
 
@@ -67,8 +67,17 @@ fn pointer(kind: PointerKind, at: Vec2) -> Pointer {
     Pointer { kind, x: at.x, y: at.y, button: PointerButton::Left, shift: false, delta: 0.0 }
 }
 
+/// A gizmo drag from `from` to `to`: moving, then what it changed.
+fn drag(session: &mut Session, from: Vec2, to: Vec2) -> Vec<SceneEvent> {
+    assert!(session.editor.pointer(pointer(PointerKind::Down, from)).is_empty());
+    let halfway = from.lerp(to, 0.5);
+    assert_eq!(session.editor.pointer(pointer(PointerKind::Move, halfway)), [SceneEvent::Moving { entity: 1 }]);
+    assert!(session.editor.pointer(pointer(PointerKind::Move, to)).is_empty());
+    session.editor.pointer(pointer(PointerKind::Up, to))
+}
+
 #[test]
-fn a_scene_from_text_is_drawn_and_its_entities_moved_with_the_gizmo() {
+fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_gizmo() {
     let mut session = session();
     assert!(enso_editor::components().iter().any(|c| c == "Orbit"), "the game's components are registered");
     assert_eq!(session.editor.scene(SCENE), Ok(2));
@@ -81,19 +90,48 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_with_the_gizmo() {
     // Selected: the gizmo is drawn on it.
     session.editor.select(Some(1));
     let image = session.render().unwrap();
-    let size = Vec2::new(WIDTH as f32, HEIGHT as f32);
-    let gizmo = Gizmo::new(enso_visual::glam::Vec3::ZERO, session.editor.orbit().view_proj(size), size);
-    let (_, tip) = gizmo.arrows()[0].expect("the X arrow is seen");
+    let gizmo = session.editor.gizmo().expect("a gizmo on the cube");
+    let (from, tip) = gizmo.line(0).expect("the X arrow is seen");
     assert_eq!(pixel(&image, tip), [230, 70, 70], "the X arrow's tip");
 
     // Dragged along X: moved there, then said where to.
-    let (from, to) = gizmo.arrows()[0].unwrap();
-    let further = tip + (to - from).normalize() * 30.0;
-    assert!(session.editor.pointer(pointer(PointerKind::Down, tip)).is_empty());
-    assert_eq!(session.editor.pointer(pointer(PointerKind::Move, further)), [SceneEvent::Moving { entity: 1 }]);
-    let events = session.editor.pointer(pointer(PointerKind::Up, further));
-    let [SceneEvent::Moved { entity: 1, translation: [x, y, z] }] = events[..] else { panic!("{events:?}") };
+    let further = tip + (tip - from).normalize() * 30.0;
+    let events = drag(&mut session, tip, further);
+    let [SceneEvent::Moved { entity: 1, translation: Some([x, y, z]), rotation_degrees: None, scale: None }] = events[..]
+    else {
+        panic!("{events:?}")
+    };
     assert!(x > 0.1 && y.abs() < 1e-4 && z.abs() < 1e-4, "moved along X: {:?}", [x, y, z]);
+
+    // Turned an eighth round the Z ring (Z points at the camera): around Z.
+    session.editor.set_mode(GizmoMode::Rotate);
+    let gizmo = session.editor.gizmo().unwrap();
+    let centre = gizmo.screen(gizmo.origin).unwrap();
+    let on_ring = *gizmo.ring(2).iter().find(|&&p| gizmo.hit(p) == Some(Handle::Axis(2))).expect("the Z ring is seen");
+    let turned = centre + Vec2::from_angle(std::f32::consts::FRAC_PI_4).rotate(on_ring - centre);
+    let events = drag(&mut session, on_ring, turned);
+    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: Some([x, y, z]), scale: None }] = events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert!(x.abs() < 0.1 && y.abs() < 0.1 && (z.abs() - 45.0).abs() < 2.0, "turned around Z: {:?}", [x, y, z]);
+
+    // Stretched along its own X, then scaled evenly from the middle box.
+    session.editor.set_mode(GizmoMode::Scale);
+    let gizmo = session.editor.gizmo().unwrap();
+    let (from, tip) = gizmo.line(0).expect("the X handle is seen");
+    let events = drag(&mut session, tip, tip + (tip - from).normalize() * 20.0);
+    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: None, scale: Some([x, y, z]) }] = events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert!(x > 1.1 && y == 1.0 && z == 1.0, "stretched along X: {:?}", [x, y, z]);
+    let centre = gizmo.screen(gizmo.origin).unwrap();
+    assert_eq!(gizmo.hit(centre), Some(Handle::Centre));
+    let events = drag(&mut session, centre, centre + Vec2::new(50.0, 0.0));
+    let [SceneEvent::Moved { scale: Some([sx, sy, sz]), .. }] = events[..] else { panic!("{events:?}") };
+    let even = 2f32.sqrt(); // 50 pixels: half of doubling
+    assert!((sx / x - even).abs() < 1e-3 && (sy - even).abs() < 1e-3 && (sz - even).abs() < 1e-3, "{:?}", [sx, sy, sz]);
 
     // A text that doesn't load: refused, the last one stays.
     let error = session.editor.scene("[[entity]]\n[entity.Nope]\n").unwrap_err();

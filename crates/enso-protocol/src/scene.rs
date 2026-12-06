@@ -21,6 +21,8 @@ pub enum SceneCommand {
         #[serde(default)]
         entity: Option<usize>,
     },
+    /// What the gizmo does: move, rotate or scale (`translate` to start).
+    Gizmo { mode: GizmoMode },
     /// The pointer over the viewport, in the frame's pixels.
     Pointer(Pointer),
     /// Draw frames this size (pixels).
@@ -35,6 +37,20 @@ pub enum SceneCommand {
     /// Anything this version doesn't know (ignored).
     #[serde(other)]
     Unknown,
+}
+
+/// The gizmo's three widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoMode {
+    /// Arrows along the world's axes: drag one to move along it.
+    #[default]
+    Translate,
+    /// Rings around the world's axes: drag one to turn around its axis.
+    Rotate,
+    /// Handles along the entity's own axes (drag one to stretch along it),
+    /// and a box in the middle (drag it to scale evenly).
+    Scale,
 }
 
 /// What the pointer did over the viewport.
@@ -91,9 +107,19 @@ pub enum SceneEvent {
     Error { message: String },
     /// The gizmo is moving `entity` (drawn moved; the file isn't yet).
     Moving { entity: usize },
-    /// The gizmo let go of `entity`: its `Transform.translation` is now
-    /// this (relative to its parent), for the editor to write.
-    Moved { entity: usize, translation: [f32; 3] },
+    /// The gizmo let go of `entity`: what of its `Transform` the drag
+    /// changed (relative to its parent; the others are absent), for the
+    /// editor to write. Rotation as the file writes it: Euler degrees, X
+    /// then Y then Z (`rotation_degrees`).
+    Moved {
+        entity: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translation: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation_degrees: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<[f32; 3]>,
+    },
 }
 
 #[cfg(test)]
@@ -119,7 +145,9 @@ mod tests {
         assert_eq!(select, SceneCommand::Select { entity: None });
         let unknown: SceneCommand = serde_json::from_str(r#"{"type":"later"}"#).unwrap();
         assert_eq!(unknown, SceneCommand::Unknown);
-        let moved = serde_json::to_string(&SceneEvent::Moved { entity: 2, translation: [1.0, 0.0, 0.5] }).unwrap();
-        assert_eq!(moved, r#"{"type":"moved","entity":2,"translation":[1.0,0.0,0.5]}"#);
+        let moved = SceneEvent::Moved { entity: 2, translation: Some([1.0, 0.0, 0.5]), rotation_degrees: None, scale: None };
+        assert_eq!(serde_json::to_string(&moved).unwrap(), r#"{"type":"moved","entity":2,"translation":[1.0,0.0,0.5]}"#);
+        let mode: SceneCommand = serde_json::from_str(r#"{"type":"gizmo","mode":"rotate"}"#).unwrap();
+        assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
     }
 }

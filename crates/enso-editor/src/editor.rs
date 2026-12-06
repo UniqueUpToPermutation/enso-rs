@@ -1,6 +1,6 @@
 //! [`Editor`]: the scene being edited, in a world of the editor's own,
 //! drawn offscreen by the real renderer through the editor's camera, the
-//! move gizmo drawn over it.
+//! gizmo (move, rotate, scale) drawn over it.
 //!
 //! The world is kept here, on the caller's thread (not in a sim
 //! workstream): the game is paused (scene-editor.md E6), and everything the
@@ -12,21 +12,21 @@ use std::sync::Arc;
 
 use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
 use enso_ecs::{Children, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform};
-use enso_protocol::scene::{Pointer, PointerButton, PointerKind, SceneEvent};
+use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent};
 use enso_visual::{
     Camera, Gpu, OffscreenTarget, Passes, RenderDelta, RenderSceneGlobals, Target, Transform,
     enso_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
     },
-    glam::{Mat4, Vec2, Vec3, Vec4},
+    glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4},
     runtime::FRAME_DELTA,
     wgpu,
 };
 
 use crate::{
     camera::OrbitCamera,
-    gizmo::{AXES, Gizmo},
+    gizmo::{AXES, Gizmo, Handle},
 };
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
@@ -35,18 +35,28 @@ pub type Image = enso_preview::Image;
 /// The largest frame drawn, a side (a bigger viewport is scaled).
 pub const MAX_SIZE: u32 = 4096;
 
-/// A gizmo arrow being dragged.
+/// A gizmo handle being dragged.
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     /// The entity's place in the file.
     entity: usize,
-    axis: usize,
+    handle: Handle,
     /// The gizmo when the drag began (the camera doesn't move meanwhile).
     gizmo: Gizmo,
-    /// Where along the axis the pointer was then.
-    start: f32,
-    /// World → the entity's parent's space.
+    /// The entity's transform then (relative to its parent).
+    start: Transform,
+    /// Where the pointer was then.
+    pointer: Vec2,
+    /// Where along the handle's axis the pointer was then (move, scale).
+    along: f32,
+    /// World → the entity's parent's space, and the parent's rotation.
     to_parent: Mat4,
+    parent_rotation: Quat,
+    /// Rotating: the pointer from the gizmo's centre at the last move, and
+    /// how far it has turned around it since the drag began (radians,
+    /// clockwise on screen; past a whole turn too).
+    last: Vec2,
+    turned: f32,
     /// Whether it has moved yet (`moving` said).
     moved: bool,
 }
@@ -83,8 +93,10 @@ pub struct Editor {
     /// Home once the scene is placed (it was loaded, or Home asked).
     home_pending: bool,
     selected: Option<usize>,
-    /// The gizmo arrow under the pointer.
-    hover: Option<usize>,
+    /// What the gizmo does.
+    mode: GizmoMode,
+    /// The gizmo handle under the pointer.
+    hover: Option<Handle>,
     drag: Option<Drag>,
     look: Option<Look>,
     pointer: Vec2,
@@ -141,6 +153,7 @@ impl Editor {
             scene_camera: None,
             orbit,
             home_pending: true,
+            mode: GizmoMode::Translate,
             selected: None,
             hover: None,
             drag: None,
@@ -237,9 +250,22 @@ impl Editor {
         self.selected
     }
 
-    /// The gizmo arrow under the pointer, or being dragged.
-    pub fn active_arrow(&self) -> Option<usize> {
-        self.drag.map(|d| d.axis).or(self.hover)
+    /// What the gizmo does from now on (a drag in progress ends).
+    pub fn set_mode(&mut self, mode: GizmoMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.drag = None;
+            self.hover = None;
+        }
+    }
+
+    pub fn mode(&self) -> GizmoMode {
+        self.mode
+    }
+
+    /// The gizmo handle under the pointer, or being dragged.
+    pub fn active_handle(&self) -> Option<Handle> {
+        self.drag.map(|d| d.handle).or(self.hover)
     }
 
     /// The pointer did something over the viewport: what the editor
@@ -251,9 +277,9 @@ impl Editor {
         let mut events = Vec::new();
         match pointer.kind {
             PointerKind::Down => {
-                let arrow = (pointer.button == PointerButton::Left).then(|| self.gizmo()).flatten();
-                if let Some((gizmo, axis)) = arrow.and_then(|g| g.hit(at).map(|axis| (g, axis))) {
-                    self.start_drag(gizmo, axis, at);
+                let gizmo = (pointer.button == PointerButton::Left).then(|| self.gizmo()).flatten();
+                if let Some((gizmo, handle)) = gizmo.and_then(|g| g.hit(at).map(|handle| (g, handle))) {
+                    self.start_drag(gizmo, handle, at);
                 } else {
                     self.look = Some(match (pointer.button, pointer.shift) {
                         (PointerButton::Middle, _) | (_, true) => Look::Pan,
@@ -280,8 +306,8 @@ impl Editor {
                     && drag.moved
                     && let Some(&entity) = self.entities.get(drag.entity)
                 {
-                    let translation = self.world.get::<Transform>(entity).map_or(Vec3::ZERO, |t| t.translation);
-                    events.push(SceneEvent::Moved { entity: drag.entity, translation: translation.to_array() });
+                    let now = self.world.get::<Transform>(entity).copied().unwrap_or_default();
+                    events.push(moved(drag.entity, drag.gizmo.mode, &now));
                 }
                 self.look = None;
                 if pointer.kind == PointerKind::Leave {
@@ -294,19 +320,26 @@ impl Editor {
     }
 
     /// The gizmo on the selected entity, if it's in the world.
-    fn gizmo(&self) -> Option<Gizmo> {
+    pub fn gizmo(&self) -> Option<Gizmo> {
         let entity = *self.entities.get(self.selected?)?;
-        let origin = self.world.get::<WorldTransform>(entity)?.matrix().w_axis.truncate();
-        let size = self.size_vec();
-        Some(Gizmo::new(origin, self.orbit.view_proj(size), size))
+        let (_, rotation, origin) = self.world.get::<WorldTransform>(entity)?.matrix().to_scale_rotation_translation();
+        // Scaling is along the entity's own axes; moving and turning, the world's.
+        let axes = match self.mode {
+            GizmoMode::Scale => AXES.map(|axis| (rotation * axis).normalize_or(axis)),
+            GizmoMode::Translate | GizmoMode::Rotate => AXES,
+        };
+        Some(Gizmo::new(self.mode, origin, axes, &self.orbit.camera(), self.size_vec()))
     }
 
-    fn start_drag(&mut self, gizmo: Gizmo, axis: usize, at: Vec2) {
-        let (Some(index), Some(start)) = (self.selected, gizmo.along(axis, at)) else {
-            return;
-        };
-        let Some(&entity) = self.entities.get(index) else {
-            return;
+    fn start_drag(&mut self, gizmo: Gizmo, handle: Handle, at: Vec2) {
+        let Some(index) = self.selected else { return };
+        let Some(&entity) = self.entities.get(index) else { return };
+        let along = match (gizmo.mode, handle) {
+            (GizmoMode::Translate | GizmoMode::Scale, Handle::Axis(axis)) => match gizmo.along(gizmo.axes[axis], at) {
+                Some(along) => along,
+                None => return,
+            },
+            _ => 0.0,
         };
         let parent = self.world.get::<Parent>(entity).map(|p| p.get());
         let parent_world =
@@ -315,16 +348,67 @@ impl Editor {
         if !to_parent.is_finite() {
             return; // a parent scaled to nothing: nowhere to move to
         }
-        self.drag = Some(Drag { entity: index, axis, gizmo, start, to_parent, moved: false });
+        let (_, parent_rotation, _) = parent_world.to_scale_rotation_translation();
+        let centre = gizmo.screen(gizmo.origin).unwrap_or(at);
+        self.drag = Some(Drag {
+            entity: index,
+            handle,
+            gizmo,
+            start: self.world.get::<Transform>(entity).copied().unwrap_or_default(),
+            pointer: at,
+            along,
+            to_parent,
+            parent_rotation,
+            last: at - centre,
+            turned: 0.0,
+            moved: false,
+        });
     }
 
-    /// The dragged entity moved to where the pointer is along the arrow.
+    /// The dragged entity as the pointer at `at` makes it: moved along the
+    /// arrow, turned around the ring's axis, or scaled.
     fn drag_to(&mut self, mut drag: Drag, at: Vec2) -> Option<SceneEvent> {
-        let along = drag.gizmo.along(drag.axis, at)?;
-        let world = drag.gizmo.origin + AXES[drag.axis] * (along - drag.start);
         let entity = *self.entities.get(drag.entity)?;
-        let mut transform = self.world.get::<Transform>(entity).copied().unwrap_or_default();
-        transform.translation = drag.to_parent.transform_point3(world);
+        let gizmo = drag.gizmo;
+        let mut transform = drag.start;
+        match (gizmo.mode, drag.handle) {
+            (GizmoMode::Translate, Handle::Axis(axis)) => {
+                let along = gizmo.along(gizmo.axes[axis], at)?;
+                let world = gizmo.origin + gizmo.axes[axis] * (along - drag.along);
+                transform.translation = drag.to_parent.transform_point3(world);
+            }
+            (GizmoMode::Rotate, Handle::Axis(axis)) => {
+                let now = at - gizmo.screen(gizmo.origin)?;
+                if now.length() < 2.0 || drag.last.length() < 2.0 {
+                    drag.last = now;
+                    self.drag = Some(drag);
+                    return None; // too near the centre to say which way
+                }
+                drag.turned += drag.last.perp_dot(now).atan2(drag.last.dot(now));
+                drag.last = now;
+                // On screen (y down) a positive turn is clockwise; turning
+                // around an axis pointing at the viewer, positive is
+                // anticlockwise.
+                let toward = gizmo.axes[axis].dot(gizmo.eye - gizmo.origin) > 0.0;
+                let angle = if toward { -drag.turned } else { drag.turned };
+                let turn = Quat::from_axis_angle(gizmo.axes[axis], angle);
+                transform.rotation =
+                    (drag.parent_rotation.inverse() * turn * drag.parent_rotation * drag.start.rotation).normalize();
+            }
+            (GizmoMode::Scale, Handle::Axis(axis)) => {
+                let along = gizmo.along(gizmo.axes[axis], at)?;
+                if drag.along.abs() < 1e-6 {
+                    return None;
+                }
+                transform.scale[axis] = drag.start.scale[axis] * (along / drag.along).max(0.01);
+            }
+            (GizmoMode::Scale, Handle::Centre) => {
+                let moved = at - drag.pointer;
+                // Right or up: bigger; doubled every 100 pixels.
+                transform.scale = drag.start.scale * ((moved.x - moved.y) / 100.0).exp2();
+            }
+            _ => return None,
+        }
         self.world.insert(entity, transform);
         let first = !drag.moved;
         drag.moved = true;
@@ -365,7 +449,7 @@ impl Editor {
             self.offscreen.read_pixels(&self.gpu).map_err(|err| format!("reading the frame back: {err}"))?;
         let (width, height) = self.size();
         if let Some(gizmo) = self.gizmo() {
-            gizmo.draw(&mut pixels, self.active_arrow());
+            gizmo.draw(&mut pixels, self.active_handle());
         }
         Ok(Image { width, height, pixels })
     }
@@ -400,6 +484,22 @@ impl Editor {
         let radius = points.iter().map(|p| p.distance(centre)).fold(0.0, f32::max) + 1.0;
         OrbitCamera::framing(centre, radius)
     }
+}
+
+/// What a drag in `mode` changed of `entity`'s transform (`now`), as the
+/// editor writes it: a moved entity's translation, a turned one's rotation
+/// (Euler degrees, X then Y then Z), a scaled one's scale.
+fn moved(entity: usize, mode: GizmoMode, now: &Transform) -> SceneEvent {
+    let (mut translation, mut rotation_degrees, mut scale) = (None, None, None);
+    match mode {
+        GizmoMode::Translate => translation = Some(now.translation.to_array()),
+        GizmoMode::Rotate => {
+            let (x, y, z) = now.rotation.to_euler(EulerRot::XYZ);
+            rotation_degrees = Some([x.to_degrees(), y.to_degrees(), z.to_degrees()]);
+        }
+        GizmoMode::Scale => scale = Some(now.scale.to_array()),
+    }
+    SceneEvent::Moved { entity, translation, rotation_degrees, scale }
 }
 
 /// Load assets of kind `T` through content's loader, if it has one.

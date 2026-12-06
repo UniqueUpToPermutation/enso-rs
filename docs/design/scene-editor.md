@@ -106,12 +106,16 @@ main thread (as enso-preview and the golden tests do); `network` and
   editor's world (the renderer looks through the first it finds); the
   entities stay.
 - **The gizmo** is the helper's: it knows the camera and the world
-  transforms. It draws three axis arrows on the selected entity into the
-  frame (on the CPU, over the read-back pixels) and hit-tests the
-  pointer events the viewport sends. Dragging an arrow moves the entity
-  along it in the helper's world at once (`moving` events), and letting
-  go reports the new local translation (`moved { entity, translation }`),
-  which the scene editor writes into the text: one undo step per drag.
+  transforms. It draws handles on the selected entity into the frame (on
+  the CPU, over the read-back pixels) and hit-tests the pointer events
+  the viewport sends, in three modes (`gizmo { mode }`; the tab's Move,
+  Rotate, Scale buttons, W/E/R): arrows along the world's axes to move,
+  rings around them to turn, handles along the entity's own axes to
+  scale (and a middle box to scale evenly). A drag changes the entity in
+  the helper's world at once (`moving` events), and letting go reports
+  what changed, relative to the parent (`moved { entity, translation |
+  rotation_degrees | scale }`), which the scene editor writes into the
+  text: one undo step per drag.
 - **Frames:** as enso-preview's (JPEG, at most two in flight, up to 60 a
   second), at the viewport's size (`resize { width, height }`:
   `OffscreenTarget::resize`, so the GPU's copies of assets survive it).
@@ -130,13 +134,15 @@ too (as despawn does).
 ## 4. Protocol (Proposal)
 
 View (scene editor) → helper, through the extension: `scene { text }`,
-`select { entity? }`, `pointer { kind, x, y, button, shift }` (down,
+`select { entity? }`, `gizmo { mode }` (translate, rotate, scale),
+`pointer { kind, x, y, button, shift }` (down,
 move, up, wheel with `delta`), `resize { width, height }`, `frame` (shown:
 the next), `home` (frame the scene again), `quit`.
 
 Helper → view: `ready { components }` (every registered component name),
 `loaded { entities }`, `frame { width, height, jpeg }`, `error { message
-}`, `moving { entity }`, `moved { entity, translation }`. (Selection is
+}`, `moving { entity }`, `moved { entity, translation?, rotation_degrees?,
+scale? }` (what the drag changed). (Selection is
 the view's: picking, later, would add `selected`.)
 
 The types are enso-protocol's (`scene` module), shared by both sides.
@@ -145,7 +151,8 @@ The types are enso-protocol's (`scene` module), shared by both sides.
 
 - **Play:** run the game from the edited scene, and back.
 - **Picking** entities by clicking them in the viewport.
-- **Rotate and scale gizmos;** snapping.
+- **Snapping;** a local-axes option for moving and turning; a plane
+  handle (move in two axes).
 - **Schemas for components** (docs, defaults, missing fields): the
   Properties tab edits the values the file has, plus whole components
   added with their defaults.
@@ -166,4 +173,4 @@ The types are enso-protocol's (`scene` module), shared by both sides.
    rename, delete, drag to reparent; the tree parsed from the document in
    the extension, not sent by a view, so it needs no helper) and the
    Properties tab (property edits, add/remove component: next).
-4. The move gizmo.
+4. The gizmo: **built**, move, rotate and scale (asked 2026-12-05).

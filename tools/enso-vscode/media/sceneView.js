@@ -40,6 +40,7 @@ window.addEventListener("message", (e) => {
     case "ready":
       showStatus("Loading the scene…");
       sendSize(true);
+      setMode(mode);
       return;
     case "frame":
       frame = { width: event.width, height: event.height };
@@ -135,6 +136,36 @@ viewport.addEventListener(
 );
 viewport.addEventListener("contextmenu", (e) => e.preventDefault());
 view.addEventListener("dragstart", (e) => e.preventDefault());
+
+// ---- the gizmo's mode -----------------------------------------------------------------
+
+const MODES = ["translate", "rotate", "scale"];
+/** What the gizmo does: kept across the page's reloads. */
+let mode = (vscode.getState() || {}).mode || "translate";
+/** @param {string} next */
+function setMode(next) {
+  if (!MODES.includes(next)) return;
+  mode = next;
+  vscode.setState({ ...(vscode.getState() || {}), mode });
+  for (const button of document.querySelectorAll("#modes button")) {
+    button.classList.toggle("on", /** @type {HTMLElement} */ (button).dataset.mode === mode);
+  }
+  send({ type: "gizmo", mode });
+}
+for (const button of document.querySelectorAll("#modes button")) {
+  button.addEventListener("click", () => setMode(/** @type {HTMLElement} */ (button).dataset.mode || ""));
+}
+// W, E, R as in most 3D editors (with no modifier: Ctrl/Cmd ones are VS Code's).
+const KEYS = /** @type {Record<string, string>} */ ({ w: "translate", e: "rotate", r: "scale" });
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const next = KEYS[e.key.toLowerCase()];
+  if (next) {
+    e.preventDefault();
+    setMode(next);
+  }
+});
+setMode(mode);
 
 home.addEventListener("click", () => send({ type: "home" }));
 restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));
