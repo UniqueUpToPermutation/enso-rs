@@ -28,8 +28,13 @@ const REACH: f32 = 10.0;
 /// the handle under the pointer or dragged.
 const THICKNESS: i32 = 2;
 const THICKNESS_ACTIVE: i32 = 3;
-/// An arrow's or scale handle's tip: half its side, in pixels.
+/// A scale handle's tip: half its side, in pixels.
 const TIP: i32 = 7;
+/// An arrow's head, in pixels: how far it reaches past the arrow's end,
+/// how far it starts before it, and half its width at the base.
+const HEAD_AHEAD: f32 = 12.0;
+const HEAD_BEHIND: f32 = 8.0;
+const HEAD_HALF_WIDTH: f32 = 8.0;
 /// The scale gizmo's middle box: half its side, in pixels.
 const CENTRE_BOX: i32 = 9;
 /// The dot in the middle of the other two: half its side, in pixels.
@@ -163,7 +168,15 @@ impl Gizmo {
         order.sort_by_key(|&axis| active == Some(Handle::Axis(axis)));
         for axis in order {
             match self.mode {
-                GizmoMode::Translate | GizmoMode::Scale => {
+                GizmoMode::Translate => {
+                    let Some((from, to)) = self.line(axis) else { continue };
+                    let along = (to - from).normalize();
+                    let base = to - along * HEAD_BEHIND;
+                    let side = along.perp() * HEAD_HALF_WIDTH;
+                    canvas.line(from, base, thickness(axis), color(axis));
+                    canvas.triangle([to + along * HEAD_AHEAD, base + side, base - side], color(axis));
+                }
+                GizmoMode::Scale => {
                     let Some((from, to)) = self.line(axis) else { continue };
                     canvas.line(from, to, thickness(axis), color(axis));
                     canvas.square(to, TIP, color(axis));
@@ -211,6 +224,29 @@ impl Canvas<'_> {
             for x in (cx - radius).max(0)..=(cx + radius).min(self.width - 1) {
                 let i = ((y * self.width + x) * 4) as usize;
                 if let Some(pixel) = self.pixels.get_mut(i..i + 4) {
+                    pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
+                }
+            }
+        }
+    }
+
+    /// A filled triangle: the pixels whose centres are inside it.
+    fn triangle(&mut self, corners: [Vec2; 3], color: [u8; 3]) {
+        let [a, b, c] = corners;
+        let edge = |p: Vec2, q: Vec2, r: Vec2| (q - p).perp_dot(r - p);
+        let area = edge(a, b, c);
+        if area.abs() < f32::EPSILON {
+            return;
+        }
+        let low = a.min(b).min(c).floor().max(Vec2::ZERO);
+        let high = a.max(b).max(c).ceil().min(Vec2::new((self.width - 1) as f32, (self.height - 1) as f32));
+        for y in low.y as i32..=high.y as i32 {
+            for x in low.x as i32..=high.x as i32 {
+                let p = Vec2::new(x as f32, y as f32);
+                // Inside: on the same side of every edge as the third corner.
+                let inside = [edge(a, b, p), edge(b, c, p), edge(c, a, p)].iter().all(|e| e * area.signum() >= 0.0);
+                let i = ((y * self.width + x) * 4) as usize;
+                if let Some(pixel) = self.pixels.get_mut(i..i + 4).filter(|_| inside) {
                     pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
                 }
             }

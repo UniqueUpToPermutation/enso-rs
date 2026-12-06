@@ -90,8 +90,10 @@ gizmo drawn over it.
 `Gizmo::new(mode, origin, axes, camera, size)`: the same size on screen
 whatever the distance (`unit`: world units per pixel at the origin's
 depth), drawn into the RGBA pixels on the CPU (over everything: no
-depth), lines 5 px wide and tips 15 px across (in the frame's device
-pixels), the handle under the pointer or dragged in yellow, 7 px wide,
+depth), lines 5 px wide (in the frame's device pixels; the translate
+arrows end in filled triangles, 20 px long and 17 wide, straddling the
+arrow's end so it stays the point that's hit; the scale handles in
+squares 15 px across), the handle under the pointer or dragged in yellow, 7 px wide,
 drawn last.
 
 - *translate*: three world-axis arrows, 80 px; hidden when shorter than
