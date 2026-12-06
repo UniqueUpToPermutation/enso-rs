@@ -1,0 +1,91 @@
+# enso-editor: the scene editor's helper
+
+Design: [design/scene-editor.md](../design/scene-editor.md). The helper
+is **the project's own program** in editor mode: a project's app calls
+`enso_editor::main(registry)` (the template does; `enso_examples::run`
+calls `run_project`), which runs the project as ever unless
+`ENSO_EDITOR` is set (to the scene's path, shown in VS Code), and then
+runs the helper. Being the project's program is what gives it the game's
+components (registered by the game's setup in the sim's `configure`).
+
+## Session (`lib.rs`)
+
+`Session::start(start, registry, out)`:
+
+- The project's config with only its `content` and `sim` modules
+  (`vscode` off: the helper says itself through its network workstream);
+  content always builds (into `out` if given), the sim's `scene` removed
+  (the scene is the editor's), its `clear_color` kept for the editor.
+- `Runtime::start` (not `startup`): the modules are configured, nothing
+  steps. The **sim's workstream is taken out and dropped**: its
+  `configure` ran the game's setup (components registered), and its
+  steps never run (the game is paused, E6). It warns once on stderr that
+  nothing provides its frame delta's tag: harmless.
+- `Editor::new` adds the render workstream (offscreen), then content
+  goes on a thread of its own (`Threads`, enso-preview's).
+
+`run_editor` adds enso-preview's network (`add_network::<SceneCommand>`),
+encode and stdin workstreams, says `ready { components }`, and loops as
+`enso-material-preview` does: commands drained, the engine published to
+VS Code when its revision changes, a frame drawn when due and fewer than
+two wait to be shown. **Paced by change:** 60 a second for 2 s after any
+command (what a text names may still be loading), then 2 a second.
+
+## Editor (`editor.rs`)
+
+A `World` of its own, **on the main thread** (not a sim workstream):
+loading a text, moving an entity and reading where things are are
+direct changes to it. Each `render`: scenes content loaded
+(`Loaded<Scene>`, listened to by tag: nested prefabs) into the asset
+section, `settle` (expand prefabs, remove every `Camera` but the
+editor's, `propagate_transforms`), Home if pending, the editor's camera
+written if it changed, `world.collect` → a `RenderDelta` mailed by
+`FRAME_DELTA`, the render workstream stepped, the frame read back, the
+gizmo drawn over it.
+
+- **A scene from text:** `SceneImporter::load` (the same reading as a
+  file; unsaved text never touches disk) through a `LoadContext` whose
+  ports are content's (`ContentPort::from_engine` per kind), then
+  `DynamicDelta::spawn_into`: the returned entities are in file order,
+  so `entities[i]` is the file's `[[entity]]` `i` (how the protocol
+  names entities). The roots get a fresh root entity as parent. The new
+  instance is made **before** the old one is despawned, so what both use
+  isn't released and loaded again. A text that doesn't load returns the
+  error; the last one stays drawn. The same text again changes nothing.
+- **Cameras:** the scene's are removed from the world (the renderer looks
+  through the first `Camera` it finds), so only the editor's
+  `OrbitCamera` is looked through. The first in the file is kept as
+  `scene_camera`: Home goes there, else frames every entity.
+- **Pointer** (frame pixels): left on a gizmo arrow drags it; otherwise
+  left or right turns, middle or Shift pans, the wheel zooms. A drag
+  moves the entity's `Transform.translation` in the world as it goes
+  (`moving` once), and on release says `moved { entity, translation }`
+  (relative to the parent: the world point through the parent's inverse
+  world matrix) for the scene editor to write into the text.
+- **`OffscreenTarget::resize`** (enso-visual): `resize` swaps in a
+  texture of another size behind a lock, so GPU backends survive a
+  viewport resize (a new render workstream wouldn't get the assets
+  already mailed). Compose remakes its depth buffer when the size
+  changes, as for a window.
+
+## Gizmo (`gizmo.rs`)
+
+Three world-axis arrows, 80 px long on screen whatever the distance,
+drawn into the RGBA pixels on the CPU (over everything: no depth). Hit:
+within 8 px of an arrow's segment. Dragging uses the point of the axis
+nearest the pointer's ray (unprojected through the inverse view-projection,
+wgpu depth 0..1), so the entity stays under the pointer at any angle.
+
+## Tests
+
+- Unit: the orbit camera (looking through a camera keeps it, turning
+  keeps the distance), the gizmo (centre, arrows hit at their tips, a
+  point on an axis found, colours drawn), `propagate_transforms`
+  (hierarchy, groups, stale ones removed).
+- `crates/enso-examples/tests/editor.rs`: a `Session` on the
+  `static_mesh` project: a scene from text drawn (frames until content
+  has loaded it), only the editor's camera, Home at the scene's camera,
+  the gizmo's X tip in its colour, a drag along X → `moving`, `moved`
+  with x > 0, a text with an unknown component refused (the last stays).
+- By hand: `ENSO_EDITOR=scenes/main.scene.toml ENSO_VSCODE=off
+  target/debug/examples/static_mesh`, JSON lines on stdin.

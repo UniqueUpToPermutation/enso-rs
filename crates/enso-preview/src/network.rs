@@ -18,6 +18,11 @@
 //!  vscode-reader    ReadVsCode (enso-vscode): connects, reads ──mail──▶ network
 //! ```
 //!
+//! Shared by the material preview and the scene editor's helper
+//! (enso-editor): what each reads from stdin is its own [`Commands`] type;
+//! what it writes goes through here as JSON lines already made
+//! ([`Traffic::event`]), so only the reader is generic.
+//!
 //! Everything comes in through **one inbox** ([`Traffic`]), because a
 //! block waits on one inbox at a time (`Io::wait`): lines read from stdin,
 //! events to write (frames from the encoder, the preview's own), engine
@@ -29,16 +34,33 @@
 
 use std::{
     io::{BufRead, Write},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use enso_block::{
     Phase, Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
-    Phased, Ports, Repeat, SHOULD_LOOP, Tag, Workstream, WorkstreamId,
+    Phased, Ports, Repeat, SHOULD_LOOP, Tag, Workstream, WorkstreamId, WorkstreamThread,
 };
 use enso_vscode::{ClientOptions, HOST, Host, ReadVsCode, Published, SNAPSHOT, WriteVsCode, Watch};
+use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Command, Event};
+/// What a program reads from stdin: one JSON object per line.
+pub trait Commands: DeserializeOwned + Clone + Send + std::fmt::Debug + 'static {
+    /// What to do when stdin closes: stop.
+    fn quit() -> Self;
+}
+
+impl Commands for crate::Command {
+    fn quit() -> Self {
+        Self::Quit
+    }
+}
+
+impl Commands for enso_protocol::scene::SceneCommand {
+    fn quit() -> Self {
+        Self::Quit
+    }
+}
 
 /// What goes through the network workstream.
 #[derive(Debug, Clone)]
@@ -47,12 +69,36 @@ pub enum Traffic {
     Line(String),
     /// Stdin closed: the inspector is gone.
     Closed,
-    /// An event to write to stdout.
-    Send(Event),
+    /// A line to write to stdout: an event, as JSON ([`Traffic::event`]).
+    Send(String),
     /// The engine's structure, to publish to VS Code.
     Publish(Arc<EngineSnapshot>),
     /// From the `vscode-reader` workstream.
     Host(Host),
+}
+
+impl Traffic {
+    /// `event` (one of the program's events), to be written as a line.
+    pub fn event(event: &impl Serialize) -> Self {
+        match serde_json::to_string(event) {
+            Ok(line) => Self::Send(line),
+            Err(err) => Self::error(format!("an event that can't be written: {err}")),
+        }
+    }
+
+    /// An `error` event: `{"type":"error","message":...}`, which every
+    /// program's events have.
+    pub fn error(message: impl Into<String>) -> Self {
+        Self::event(&ErrorEvent { message: message.into() })
+    }
+}
+
+/// `{"type":"error","message":...}` (a struct, not `json!`, so `type`
+/// comes first, as in the programs' own events).
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "error")]
+struct ErrorEvent {
+    message: String,
 }
 
 impl From<Host> for Traffic {
@@ -63,7 +109,7 @@ impl From<Host> for Traffic {
 
 const LINES: Tag<Vec<String>> = Tag::named("enso_preview::lines");
 const CLOSED: Tag<bool> = Tag::named("enso_preview::stdin_closed");
-const EVENTS: Tag<Vec<Event>> = Tag::named("enso_preview::events");
+const EVENTS: Tag<Vec<String>> = Tag::named("enso_preview::events");
 
 /// The preview's mail room: sleeps until something comes in (a line from
 /// the extension on stdin, an event to send back, a snapshot of the
@@ -81,8 +127,9 @@ pub struct AwaitTraffic {
     /// Once stdin has closed (and from then on).
     #[output(provides = CLOSED)]
     pub closed: Out<bool>,
+    /// Lines to write.
     #[output(provides = EVENTS)]
-    pub events: Out<Vec<Event>>,
+    pub events: Out<Vec<String>>,
     /// The newest snapshot this step, if one came.
     #[output(provides = SNAPSHOT)]
     pub snapshot: Out<Option<Published>>,
@@ -110,27 +157,33 @@ impl Block for AwaitTraffic {
     }
 }
 
-/// Understands what the material inspector asks the preview to do: show a
-/// material, change a parameter, resize, quit, ….
+/// Understands what the editor asks the program to do (the material
+/// preview: show a material, change a parameter, quit, …).
 ///
-/// Stdin's lines, read as [`Command`]s and mailed to the preview; a line
-/// it can't read is said as an error. Stdin closed: [`Command::Quit`].
-#[derive(Ports, Default)]
-pub struct ReadCommands {
+/// Stdin's lines, read as `C`s and mailed to the program; a line it can't
+/// read is said as an error. Stdin closed: [`Commands::quit`].
+#[derive(Ports)]
+pub struct ReadCommands<C: Commands> {
     #[input(take, requests = LINES)]
     pub lines: In<Vec<String>>,
     #[input(requests = CLOSED)]
     pub closed: In<bool>,
     #[outbox]
-    pub commands: Outbox<Command>,
+    pub commands: Outbox<C>,
     /// Lines it couldn't read, said (by [`WriteEvents`]).
     #[output]
-    pub errors: Out<Vec<Event>>,
+    pub errors: Out<Vec<String>>,
     /// Whether `Quit` was sent.
     quit: bool,
 }
 
-impl Block for ReadCommands {
+impl<C: Commands> Default for ReadCommands<C> {
+    fn default() -> Self {
+        Self { lines: In::default(), closed: In::default(), commands: Outbox::default(), errors: Out::default(), quit: false }
+    }
+}
+
+impl<C: Commands> Block for ReadCommands<C> {
     fn process(&mut self, io: &Io) {
         let mut errors = io.write(self.errors);
         errors.clear();
@@ -138,29 +191,32 @@ impl Block for ReadCommands {
             if line.trim().is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Command>(&line) {
+            match serde_json::from_str::<C>(&line) {
                 Ok(command) => io.send(self.commands, command),
-                Err(err) => errors.push(Event::Error { message: format!("a command the preview can't read: {err}") }),
+                Err(err) => {
+                    if let Traffic::Send(line) = Traffic::error(format!("a command that can't be read: {err}")) {
+                        errors.push(line);
+                    }
+                }
             }
         }
         if *io.read(self.closed) && !self.quit {
             self.quit = true;
-            io.send(self.commands, Command::Quit);
+            io.send(self.commands, C::quit());
         }
     }
 }
 
-/// Answers the material inspector: rendered frames, errors and status,
-/// as JSON lines on stdout (or the writer it's given), which the extension
-/// reads.
+/// Answers the editor: rendered frames, errors and status, as JSON lines
+/// on stdout (or the writer it's given), which the extension reads.
 #[derive(Ports)]
 pub struct WriteEvents {
     out: Box<dyn Write + Send>,
     #[input(take, requests = EVENTS)]
-    pub events: In<Vec<Event>>,
+    pub events: In<Vec<String>>,
     /// [`ReadCommands`]' errors (linked by [`Network`]).
     #[input(take)]
-    pub errors: In<Vec<Event>>,
+    pub errors: In<Vec<String>>,
 }
 
 impl WriteEvents {
@@ -175,34 +231,33 @@ impl Block for WriteEvents {
         if events.is_empty() && errors.is_empty() {
             return;
         }
-        for event in errors.iter().chain(&events) {
-            let Ok(line) = serde_json::to_string(event) else { continue };
-            // The inspector gone: nothing to tell.
+        for line in errors.iter().chain(&events) {
+            // The editor gone: nothing to tell.
             let _ = writeln!(self.out, "{line}");
         }
         let _ = self.out.flush();
     }
 }
 
-/// The preview's talk with the outside: commands in, frames and events
+/// The program's talk with the outside: commands in, frames and events
 /// out, and its own graph to VS Code's Workstreams view.
 ///
 /// The `network` workstream's Parallel phase: [`ReadCommands`],
 /// [`WriteEvents`] and [`WriteVsCode`], side by side.
 #[derive(Ports)]
-pub struct Network {
+pub struct Network<C: Commands> {
     out: Option<Box<dyn Write + Send>>,
     /// The name shown in VS Code.
     app: String,
     #[child(init = ReadCommands::default())]
-    pub commands: Child<ReadCommands>,
+    pub commands: Child<ReadCommands<C>>,
     #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
     pub events: Child<WriteEvents>,
     #[child(name = "vscode writer", init = WriteVsCode::new(std::mem::take(&mut self.app), Arc::default()))]
     pub vscode: Child<WriteVsCode>,
 }
 
-impl Block for Network {
+impl<C: Commands> Block for Network<C> {
     fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
         l.connect(l[self.commands].errors, l[self.events].errors)
     }
@@ -243,10 +298,10 @@ impl Block for ReadStdin {
     }
 }
 
-type Root = Phased<AwaitTraffic, Network, Repeat>;
+type Root<C> = Phased<AwaitTraffic, Network<C>, Repeat>;
 
 /// The network workstream, added to an engine: how to reach it.
-pub struct NetworkHandles {
+pub struct NetworkHandles<C: Commands> {
     pub id: WorkstreamId,
     /// The `vscode-reader` workstream, if it connects to VS Code.
     pub reader: Option<WorkstreamId>,
@@ -255,24 +310,30 @@ pub struct NetworkHandles {
     /// For the preview's main thread to post to it.
     pub traffic: MailSender<Traffic>,
     /// The commands it reads.
-    pub commands: MailReceiver<Command>,
+    pub commands: MailReceiver<C>,
 }
 
-/// Add the network workstream to `engine`: events written to `out`, the
-/// engine published to VS Code at `to` (address, name shown), through a
-/// `vscode-reader` workstream mailing it what it hears.
-pub fn add_network(
+/// Add the network workstream to `engine`: commands read as `C`s, events
+/// written to `out`, the engine published to VS Code at `to` (address,
+/// name shown), through a `vscode-reader` workstream mailing it what it
+/// hears.
+pub fn add_network<C: Commands>(
     engine: &mut Engine,
     out: Box<dyn Write + Send>,
     to: Option<(String, String)>,
-) -> Result<NetworkHandles, String> {
+) -> Result<NetworkHandles<C>, String> {
     let (address, app) = to.map_or((None, String::new()), |(address, app)| (Some(address), app));
-    let work =
-        Network { out: Some(out), app, commands: Child::default(), events: Child::default(), vscode: Child::default() };
+    let work = Network::<C> {
+        out: Some(out),
+        app,
+        commands: Child::default(),
+        events: Child::default(),
+        vscode: Child::default(),
+    };
     let root = Phased::new(AwaitTraffic::default(), work, Repeat::default()).named(Phase::Parallel, "handle traffic");
     let id = engine.add("network", Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "globe").map_err(|err| err.to_string())?;
-    let root = engine.root::<Root>(id).map_err(|err| err.to_string())?;
+    let root = engine.root::<Root<C>>(id).map_err(|err| err.to_string())?;
     let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.traffic;
     let read = engine.get(root.parallel).map_err(|err| err.to_string())?.commands;
     let outbox = engine.get(read).map_err(|err| err.to_string())?.commands;
@@ -304,6 +365,92 @@ pub fn add_stdin(engine: &mut Engine, inbox: Inbox<Traffic>) -> Result<Workstrea
     let lines = engine.root::<ReadStdin>(id).map_err(|err| err.to_string())?.lines;
     engine.connect_mail(lines, inbox).map_err(|err| err.to_string())?;
     Ok(id)
+}
+
+/// Workstreams stepped on threads of their own, as enso-engine's runtime
+/// does: step while asked, until stopped.
+#[derive(Default)]
+pub struct Threads {
+    /// Each with whether to wait for it when stopping.
+    threads: Vec<(WorkstreamThread, bool)>,
+}
+
+impl Threads {
+    /// Take `id` out of `engine` and step it on a thread of its own (named
+    /// `<program>:<label>`); `join`: wait for it to end when stopping (false
+    /// for one that may be stuck where an interrupt can't reach, reading
+    /// stdin: it ends with the process).
+    pub fn start(&mut self, engine: &mut Engine, program: &str, id: WorkstreamId, join: bool) {
+        let label = engine.workstreams().find(|(w, _)| *w == id).map_or("?", |(_, label)| label).to_owned();
+        let Some(workstream) = engine.take(id) else { return };
+        match WorkstreamThread::spawn(label.clone(), format!("{program}:{label}"), workstream) {
+            Ok(thread) => self.threads.push((thread, join)),
+            Err(err) => eprintln!("error: no thread for {label}: {err}"),
+        }
+    }
+
+    /// Halt them all (waking any waiting for mail, cancelling blocked
+    /// reads) and wait until those that can have.
+    pub fn stop(&mut self) {
+        for (thread, _) in &self.threads {
+            thread.halt();
+        }
+        for (thread, join) in self.threads.drain(..) {
+            if join {
+                let _ = thread.stop();
+            }
+        }
+    }
+}
+
+/// Errors logged (by the renderer: a shader that doesn't build), said as
+/// `error` events through the network workstream once [`ErrorLog::connect`]ed;
+/// warnings (and errors before then) to stderr, the extension's log.
+///
+/// ```ignore
+/// static ERRORS: ErrorLog = ErrorLog::new();
+/// log::set_logger(&ERRORS).ok();
+/// log::set_max_level(log::LevelFilter::Warn);
+/// // ... once the network is up:
+/// ERRORS.connect(network.traffic.clone());
+/// ```
+pub struct ErrorLog {
+    traffic: Mutex<Option<MailSender<Traffic>>>,
+}
+
+impl ErrorLog {
+    pub const fn new() -> Self {
+        Self { traffic: Mutex::new(None) }
+    }
+
+    pub fn connect(&self, traffic: MailSender<Traffic>) {
+        *self.traffic.lock().unwrap_or_else(|e| e.into_inner()) = Some(traffic);
+    }
+}
+
+impl Default for ErrorLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl log::Log for ErrorLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.level() == log::Level::Error {
+            let traffic = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(traffic) = traffic.as_ref() {
+                traffic.send(Traffic::error(record.args().to_string()));
+                return;
+            }
+        }
+        eprintln!("{}: {}", record.level(), record.args());
+    }
+
+    fn flush(&self) {}
 }
 
 /// A writer tests can read afterwards (what the network wrote).
@@ -338,20 +485,21 @@ mod tests {
     };
 
     use super::*;
+    use crate::{Command, Event};
 
     #[test]
     fn lines_become_commands_and_events_lines() {
         let out = Written::default();
         let mut engine = Engine::new();
-        let network = add_network(&mut engine, Box::new(out.clone()), None).unwrap();
+        let network = add_network::<Command>(&mut engine, Box::new(out.clone()), None).unwrap();
         network.traffic.send(Traffic::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
         network.traffic.send(Traffic::Line("nonsense".into()));
-        network.traffic.send(Traffic::Send(Event::Loaded { domain: "mesh".into() }));
+        network.traffic.send(Traffic::event(&Event::Loaded { domain: "mesh".into() }));
         engine.step_all();
         assert_eq!(network.commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
         let lines = out.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with(r#"{"type":"error","message":"a command the preview can't read"#), "{lines:?}");
+        assert!(lines[0].starts_with(r#"{"type":"error","message":"a command that can't be read"#), "{lines:?}");
         assert_eq!(lines[1], r#"{"type":"loaded","domain":"mesh"}"#);
 
         // Stdin closed: `quit`, once.
@@ -369,9 +517,9 @@ mod tests {
         let address = host.local_addr().unwrap().to_string();
         let mut engine = Engine::new();
         let to = Some((address, "material preview · test".to_owned()));
-        let network = add_network(&mut engine, Box::new(std::io::sink()), to).unwrap();
+        let network = add_network::<Command>(&mut engine, Box::new(std::io::sink()), to).unwrap();
         let reader = network.reader.expect("a reader workstream");
-        let vscode = engine.get(engine.root::<Root>(network.id).unwrap().parallel).unwrap().vscode;
+        let vscode = engine.get(engine.root::<Root<Command>>(network.id).unwrap().parallel).unwrap().vscode;
         // Each network step waits (without a time limit) for mail: only
         // step it when some is coming. A reader step connects, or reads one
         // line (blocked until it comes).

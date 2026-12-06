@@ -1,0 +1,25 @@
+[package]
+name = "enso-editor"
+description = "The scene editor's helper: a project's own program in editor mode, drawing the scene being edited in VS Code (offscreen, paused), with an orbit camera and a move gizmo."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The project's engine (its content and sim modules: the game's components).
+enso-engine.workspace = true
+enso-block.workspace = true
+enso-ecs.workspace = true
+enso-content.workspace = true
+enso-sim.workspace = true
+# The renderer, offscreen, stepped by hand.
+enso-visual.workspace = true
+# The scene editor's commands and events.
+enso-protocol.workspace = true
+# The network, encode and stdin workstreams, shared with the material preview.
+enso-preview.workspace = true
+enso-vscode.workspace = true
+glam.workspace = true
+log.workspace = true
+toml.workspace = true

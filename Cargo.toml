@@ -28,6 +28,8 @@ enso-engine = { path = "crates/enso-engine" }
 enso-content = { path = "crates/enso-content" }
 enso-sim = { path = "crates/enso-sim" }
 enso-ecs = { path = "crates/enso-ecs" }
+enso-preview = { path = "crates/enso-preview" }
+enso-editor = { path = "crates/enso-editor" }
 
 # Procedural macros (enso-block-derive). syn 2: already in the tree via
 # other dependencies; "full" parses arbitrary expressions in attributes.
@@ -108,6 +110,11 @@ opt-level = 3
 # its per-pixel work (RGBA to RGB for each frame's JPEG) takes 8 ms a frame
 # unoptimised, 40 times longer than optimised.
 [profile.dev.package.enso-preview]
+opt-level = 3
+
+# The scene editor's helper, likewise (its gizmo is drawn per pixel, its
+# frames encoded too). In a project, enso's crates are dependencies: `"*"`.
+[profile.dev.package.enso-editor]
 opt-level = 3
 
 [profile.release]

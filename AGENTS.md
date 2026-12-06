@@ -27,6 +27,7 @@ behind Rust/Cargo choices briefly when you make them.
 | `crates/enso-protocol`, `crates/enso-vscode` | Working: the inspection protocol (JSON lines over TCP) and the connection that sends `Engine::snapshot`s to VS Code, as blocks: `Inspection` adds a `vscode-writer` (writes) and a `vscode-reader` (connects, reads) workstream to the engine it publishes |
 | `crates/enso-webview`, `tools/enso-vscode` | Working: VS Code extension (plain JS): projects page + view (create/open/run), inspection sidebar, webviews (WebAssembly) running `GraphView`, the content browser (asset tiles with previews), a Properties view (the selected block's details, or the content TOML settings in a property inspector) and the material inspector (a material's graph, its compile blocks (the selected node's beside it, all in a Blocks tab), bindings, shader and errors, from `enso-content-builder --inspect`; a live Preview panel streamed from `enso-material-preview`, Bindings' values editable for it) |
 | `crates/enso-preview` | Working: the material preview, `enso-material-preview`: a material drawn by the real renderer offscreen on a stand-in scene for its domain (a material ball, a swaying tube, sprites, text, the sky), JPEG frames and commands as JSON lines through a `network` workstream (fed by `stdin` and `vscode-reader` reader workstreams; an `encode` one, its JPEG encoder a block; no thread outside a workstream but main), shown under Workstreams, hot reload (the material and its functions, another domain too), parameter values for the preview only |
+| `crates/enso-editor` | Working (step 1 of [scene-editor](docs/design/scene-editor.md)): the scene editor's helper: a project's app in editor mode (`enso_editor::main`, `ENSO_EDITOR`): its content and sim modules configured (the game's components), the sim never stepped (paused); the scene from text in a world of its own, drawn offscreen (`OffscreenTarget::resize`) through an orbit camera, a move gizmo drawn and dragged; JSON lines through enso-preview's network/encode workstreams (`enso_protocol::scene`). The VS Code side (scene editor tab, Scene panel, entity properties) is next |
 | ECS in the sim (blocks in its Parallel), `enso-plugin` (VST3) | Planned, not created yet. See [architecture](docs/agents/architecture.md), [design/engine.md](docs/design/engine.md) |
 | `third_party/` | The Codicons font. See its README |
 
@@ -47,6 +48,7 @@ cargo run -p enso-engine --bin enso-project -- new <dir> --name <name>   # creat
 cargo run -p enso-content --bin enso-content-builder -- <content> <out>   # compile content (no args: the project here)
 cargo run -p enso-content --bin enso-content-builder -- --describe       # the importers' settings as JSON (for editors)
 cargo run -p enso-preview --bin enso-material-preview -- <content> <material>   # the inspector's live preview (JSON lines)
+ENSO_EDITOR=scenes/main.scene.toml cargo run -p enso-examples --example static_mesh   # the scene editor's helper (JSON lines; a project: cargo run -p app)
 cargo xtask webview                                 # build the extension's WebAssembly graph viewer
 cargo run -p enso-webview --example screenshot -- material <inspection.json> <out.png>   # a graph view as a PNG (workflow.md)
 (cd tools/enso-vscode && npm test)                  # extension tests (Node, no dependencies)
@@ -123,6 +125,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [enso-examples.md](docs/agents/enso-examples.md): the example scenes as engine projects, game blocks, the headless golden harness
 - [enso-content.md](docs/agents/enso-content.md): importers, the build graph, culling by checksum, KTX2, the content workstream
 - [enso-preview.md](docs/agents/enso-preview.md): the material preview process: its scenes, protocol, hot reload, parameter values
+- [enso-editor.md](docs/agents/enso-editor.md): the scene editor's helper: editor mode, its world, camera, gizmo, pacing
 - [enso-vscode.md](docs/agents/enso-vscode.md): the VS Code extension: projects page, inspection protocol, client, snapshot, graph view, WebAssembly build
 - [dependency-notes.md](docs/agents/dependency-notes.md): API gotchas in wgpu 30 / glam 0.34 / winit 0.30
 - [workflow.md](docs/agents/workflow.md): verifying changes, Windows shell quirks, git conventions

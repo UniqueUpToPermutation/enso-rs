@@ -1335,6 +1335,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "enso-editor"
+version = "0.1.0"
+dependencies = [
+ "enso-block",
+ "enso-content",
+ "enso-ecs",
+ "enso-engine",
+ "enso-preview",
+ "enso-protocol",
+ "enso-sim",
+ "enso-visual",
+ "enso-vscode",
+ "glam 0.34.2",
+ "log",
+ "toml",
+]
+
+[[package]]
 name = "enso-engine"
 version = "0.1.0"
 dependencies = [
@@ -1361,7 +1379,9 @@ dependencies = [
  "enso-block",
  "enso-content",
  "enso-ecs",
+ "enso-editor",
  "enso-engine",
+ "enso-protocol",
  "enso-sim",
  "enso-ui",
  "enso-visual",
@@ -1393,6 +1413,7 @@ dependencies = [
  "base64",
  "enso-block",
  "enso-ecs",
+ "enso-protocol",
  "enso-visual",
  "enso-vscode",
  "glam 0.34.2",

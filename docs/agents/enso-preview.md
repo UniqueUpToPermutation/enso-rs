@@ -45,8 +45,8 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   thread of its own (`encode`), overlapping the next frame's drawing.
 - It runs until stdin closes. Warnings go to stderr (the extension's
   log); `log::error!`s (the renderer's: a shader that doesn't build) are
-  mailed to the network workstream as `error` events by the binary's
-  logger (to stderr before it's up).
+  mailed to the network workstream as `error` events by `ErrorLog`
+  (`network.rs`; to stderr before it's up).
 
 ## Workstreams
 
@@ -73,6 +73,14 @@ Every thread but the main one is a workstream's (owner, 2026-12-05:
 should be"; reader workstreams chosen over one thread waiting on
 everything, which stdin can't do portably).
 
+- **Shared with the scene editor's helper** (enso-editor, 2026-12-05):
+  the network, stdin and encode workstreams, `Threads` and `ErrorLog`.
+  Only the command reader is generic (`ReadCommands<C: Commands>`,
+  `add_network::<C>`; `Commands::quit` is what stdin closing says);
+  events travel as JSON lines already made (`Traffic::Send(String)`,
+  `Traffic::event(&e)`, `Traffic::error(message)`), and the encoder
+  writes `frame` events itself: both programs' `frame` and `error`
+  events have the same shape.
 - **network** (`src/network.rs`): everything to and from the outside.
   One inbox, `Traffic`: a block waits on one inbox at a time
   (`Io::wait`), so lines read from stdin, events to write (the
@@ -81,14 +89,14 @@ everything, which stdin can't do portably).
   waits for mail with no time limit, so the thread sleeps until there's
   work (owner, 2026-12-05: "I don't want the thread to idle"), and sorts
   it onto tagged outputs the Parallel blocks take.
-  `ReadCommands` mails `Command`s to the main thread (`engine.listen`);
+  `ReadCommands` mails commands to the main thread (`engine.listen`);
   a line it can't read goes to `WriteEvents` (linked by `Network`) as an
   `error`.
 - **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
   it reads the process's stdin): one line per step, blocked until it
   comes, mailed as `Traffic::Line`; at the end `Closed`, and it stops
   asking for steps. A read of stdin can't be cancelled portably, so
-  stopping doesn't wait for this thread (`Running::start(.., join:
+  stopping doesn't wait for this thread (`Threads::start(.., join:
   false)`): it ends with the process.
 - **encode** (`src/encode.rs`): `AwaitFrames` hands on **every** frame
   (not `AwaitMail`, which keeps only the newest: a frame skipped would
@@ -98,7 +106,7 @@ everything, which stdin can't do portably).
   as `unsent`, which the main thread counts as acknowledged.
 - **The main thread** owns the engine: adds the network (with its
   `vscode-reader`), encode and stdin workstreams, starts each on a
-  `WorkstreamThread` (`Running`), then lets
+  `WorkstreamThread` (`Threads`), then lets
   `Preview::new` add render. Its loop drains the commands, watches the
   files, mails the engine's snapshot when `revision()` changes, and
   draws when a frame is due and fewer than two are in flight (sleeping

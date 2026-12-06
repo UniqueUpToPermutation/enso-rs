@@ -39,14 +39,15 @@ pub fn project_dir(name: &str) -> PathBuf {
 }
 
 /// Run the project `name` in a window, with `game`'s blocks in its sim,
-/// until the window closes.
+/// until the window closes; or, started by VS Code's scene editor
+/// (`ENSO_EDITOR`), as its helper (enso-editor).
 pub fn run(name: &str, game: GameFn) -> ExitCode {
     let mut registry = enso_engine::Registry::builtin();
     enso_ui::register(&mut registry);
     enso_content::register(&mut registry);
     enso_visual::register(&mut registry);
     enso_sim::register_with_game(&mut registry, game);
-    enso_engine::run_project(&project_dir(name), registry)
+    enso_editor::run_project(&project_dir(name), registry)
 }
 
 /// A thing's place in a ring of them (`0..` the ring's size, which the

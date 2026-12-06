@@ -21,9 +21,19 @@ use enso_block::{
     WorkstreamId,
 };
 
-use crate::{Event, Image, network::Traffic};
+use crate::{Image, network::Traffic};
 
 const FRAMES: Tag<Vec<Image>> = Tag::named("enso_preview::frames");
+
+/// `{"type":"frame","width":..,"height":..,"jpeg":..}`: the same in every
+/// program's events.
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename = "frame")]
+struct FrameEvent {
+    width: u32,
+    height: u32,
+    jpeg: String,
+}
 
 /// Keeps the `encode` workstream asleep until the renderer has drawn a
 /// frame of the preview, then hands every frame that came on to
@@ -77,12 +87,11 @@ impl Block for JpegEncoder {
             match image.jpeg(self.quality) {
                 Ok(jpeg) => {
                     let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                    let frame = Event::Frame { width: image.width, height: image.height, jpeg };
-                    io.send(self.encoded, Traffic::Send(frame));
+                    let frame = FrameEvent { width: image.width, height: image.height, jpeg };
+                    io.send(self.encoded, Traffic::event(&frame));
                 }
                 Err(message) => {
-                    let error = Event::Error { message: format!("encoding a frame: {message}") };
-                    io.send(self.encoded, Traffic::Send(error));
+                    io.send(self.encoded, Traffic::error(format!("encoding a frame: {message}")));
                     io.send(self.unsent, ());
                 }
             }
@@ -124,7 +133,7 @@ mod tests {
     fn every_frame_is_encoded_and_written_by_the_network() {
         let out = Written::default();
         let mut engine = Engine::new();
-        let network = add_network(&mut engine, Box::new(out.clone()), None).unwrap();
+        let network = add_network::<crate::Command>(&mut engine, Box::new(out.clone()), None).unwrap();
         let encoder = add_encoder(&mut engine, 85, network.inbox).unwrap();
         let image = || Image { width: 4, height: 4, pixels: vec![200; 4 * 4 * 4] };
         encoder.frames.send(image());

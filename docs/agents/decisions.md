@@ -1591,3 +1591,28 @@ script, which forwards keys to the workbench's keybindings, never saw
 them. Agent's choice: let through only keys held with Ctrl or Cmd
 (`host_shortcut`), so shortcuts reach VS Code while plain keys (typing,
 arrows, Tab) stay in the view as before.
+
+**2026-12-05: the scene editor (owner: "start building a scene editor in
+vscode … an engine running in a helper process"; asked: the viewport a
+tab in VS Code, edits to the scene file, the game paused, first slice
+tree + properties + viewport, add/remove/reparent, move gizmo).** See
+design/scene-editor.md. Agent's choices for the helper:
+- **The project's own program in editor mode** (`enso_editor::main` in
+  the app, `ENSO_EDITOR`), not a separate binary: only it registers the
+  game's components, and those are in the scene files.
+- **A world on the helper's main thread**, not a sim workstream with an
+  editor block: paused, there are no sim steps to run, and loading,
+  moving and reading positions become direct changes. The sim module is
+  still configured (the game's setup registers its components), its
+  workstream dropped.
+- **The scene spawned straight from the text** (`spawn_into`, file
+  order = protocol index), not inserted as a generated `Scene` asset.
+- **The scene's cameras removed** in the editor's world rather than a
+  new "active camera" component in the renderer: the editor's need, kept
+  in the editor.
+- **`OffscreenTarget::resize`** rather than a new render workstream per
+  size: a new one wouldn't have the assets already mailed to the old.
+- **enso-preview's network and encode shared**, events as ready-made
+  JSON lines, so only the command reader is generic.
+- **The gizmo drawn on the CPU** over the read-back frame: no renderer
+  change, always on top, and the helper already has the pixels.

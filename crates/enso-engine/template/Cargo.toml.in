@@ -25,6 +25,9 @@ enso-content = { path = ".enso/crates/enso-content" }
 enso-visual = { path = ".enso/crates/enso-visual" }
 # The simulation, which feeds the renderer a world each frame (`sim` module).
 enso-sim = { path = ".enso/crates/enso-sim" }
+# The scene editor's helper: the app is it when VS Code's scene editor
+# starts it (`ENSO_EDITOR`).
+enso-editor = { path = ".enso/crates/enso-editor" }
 serde = { version = "1", features = ["derive"] }
 
 # Optimise dependencies even in debug builds (audio and graphics code is

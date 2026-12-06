@@ -8,7 +8,7 @@
 //! │   └── engine.toml    which modules to create, and their settings
 //! ├── content/           textures, sounds, fonts, ... (read by modules)
 //! └── crates/
-//!     ├── app/           the binary: enso_engine::main(registry)
+//!     ├── app/           the binary: enso_editor::main(registry) (the project, or the scene editor's helper)
 //!     └── ...            the project's own modules
 //! ```
 //!

@@ -129,8 +129,8 @@ impl Block for Target {
         let frame = match &mut self.output {
             None => None,
             Some(Output::Offscreen(texture)) => {
-                let (width, height) = texture.size();
-                Some(FrameTarget { view: texture.view.clone(), width, height, present: Mutex::new(None) })
+                let (view, width, height) = texture.current();
+                Some(FrameTarget { view, width, height, present: Mutex::new(None) })
             }
             Some(Output::Window { surface, config, window, gpu }) => next_surface_texture(surface, config, &**window, gpu),
         };
@@ -182,15 +182,41 @@ fn next_surface_texture(
 /// // ... step the render workstream ...
 /// let rgba = offscreen.read_pixels(&gpu)?;
 /// ```
+///
+/// [`resize`](Self::resize) swaps in a texture of another size: the next
+/// frame is drawn into it (the scene editor's viewport, resized with its
+/// tab). Shared with the render thread, so the texture is behind a lock,
+/// held only to look at it.
 #[derive(Debug)]
 pub struct OffscreenTarget {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    format: wgpu::TextureFormat,
+    texture: Mutex<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl OffscreenTarget {
     /// `format` must have a fixed pixel size (e.g. `Rgba8UnormSrgb`).
     pub fn new(gpu: &Gpu, width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
+        Self { format, texture: Mutex::new(Self::texture(gpu, width, height, format)) }
+    }
+
+    /// Draw the frames from now on `width` × `height` (from the next one).
+    pub fn resize(&self, gpu: &Gpu, width: u32, height: u32) {
+        if self.size() != (width, height) {
+            *self.lock() = Self::texture(gpu, width.max(1), height.max(1), self.format);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (wgpu::Texture, wgpu::TextureView)> {
+        self.texture.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The texture's view now, and its size.
+    fn current(&self) -> (wgpu::TextureView, u32, u32) {
+        let texture = self.lock();
+        (texture.1.clone(), texture.0.width(), texture.0.height())
+    }
+
+    fn texture(gpu: &Gpu, width: u32, height: u32, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("enso offscreen target"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -203,21 +229,24 @@ impl OffscreenTarget {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Self { texture, view }
+        (texture, view)
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
-        self.texture.format()
+        self.format
     }
 
     pub fn size(&self) -> (u32, u32) {
-        (self.texture.width(), self.texture.height())
+        let texture = self.lock();
+        (texture.0.width(), texture.0.height())
     }
 
     /// Copy the pixels back to the CPU as tightly packed rows. Blocks until
     /// the GPU has finished all submitted work.
     pub fn read_pixels(&self, gpu: &Gpu) -> Result<Vec<u8>, RenderError> {
-        let (width, height) = self.size();
+        // A clone (wgpu handles are shared): the lock isn't held while waiting.
+        let texture = self.lock().0.clone();
+        let (width, height) = (texture.width(), texture.height());
         let bytes_per_pixel = self
             .format()
             .block_copy_size(None)
@@ -238,7 +267,7 @@ impl OffscreenTarget {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enso readback") });
         encoder.copy_texture_to_buffer(
-            self.texture.as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -247,7 +276,7 @@ impl OffscreenTarget {
                     rows_per_image: Some(height),
                 },
             },
-            self.texture.size(),
+            texture.size(),
         );
         gpu.queue.submit([encoder.finish()]);
 

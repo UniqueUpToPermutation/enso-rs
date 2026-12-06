@@ -76,7 +76,7 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
   and stdout, as with `enso-material-preview`. It shows under
   Workstreams too.
 
-## 2. The helper (Proposal)
+## 2. The helper (built: [enso-editor](../agents/enso-editor.md))
 
 The project's `content` and `sim` modules as configured, but no window,
 no audio and no MIDI; `render` is an offscreen workstream stepped by the
@@ -85,19 +85,25 @@ main thread (as enso-preview and the golden tests do); `network` and
 
 - **The scene from text:** each `scene { text }` is read as the content
   importer reads a file (`SceneImporter`, from memory: unsaved edits are
-  never on disk), each entity tagged with its place in the file
-  (`EditorIndex`), and inserted as a generated `Scene` asset. An editor
-  block in the sim swaps the instance (a root entity with a `Prefab`) for
-  one of the new scene. Errors (a component that doesn't read) are
-  `error { message, entity }` events, shown on that entity; the last good
-  scene stays drawn.
-- **Paused:** the sim runs with `game = false` (a new setting: the game's
-  setup runs, so its components are registered, but its blocks aren't
-  added) and time stands still.
+  never on disk) and spawned into **a world of the editor's own, on the
+  main thread** (`DynamicDelta::spawn_into`, whose entities come in file
+  order: the file index is the entity's name in the protocol), the new
+  instance before the old one goes (what both use stays loaded). Built
+  so rather than as a generated `Scene` asset swapped by a block in the
+  sim: paused, the editor needs no sim steps, and everything it does
+  (load, move, read where things are) is then a direct change to its
+  world. A text that doesn't load is an `error { message }` (the message
+  names the entity; tying it to the entity in the views is open); the
+  last good scene stays drawn.
+- **Paused:** the sim module is configured (the game's setup runs, so
+  its components are registered) and its workstream dropped unstepped;
+  time stands still at 0. (No `game = false` setting was needed.)
 - **The camera** is the editor's, not the scene's: an orbit camera
   (drag with the middle or right button orbits, scroll zooms, shift pans),
-  framing the scene at first. The scene's own `Camera` entity is drawn as
-  an entity, not looked through.
+  framing the scene at first (Home: the scene's first camera, else every
+  entity in view). The scene's own `Camera` components are removed in the
+  editor's world (the renderer looks through the first it finds); the
+  entities stay.
 - **The gizmo** is the helper's: it knows the camera and the world
   transforms. It draws three axis arrows on the selected entity into the
   frame (on the CPU, over the read-back pixels) and hit-tests the
@@ -106,7 +112,10 @@ main thread (as enso-preview and the golden tests do); `network` and
   go reports the new local translation (`moved { entity, translation }`),
   which the scene editor writes into the text: one undo step per drag.
 - **Frames:** as enso-preview's (JPEG, at most two in flight, up to 60 a
-  second), at the viewport's size (`resize { width, height }`).
+  second), at the viewport's size (`resize { width, height }`:
+  `OffscreenTarget::resize`, so the GPU's copies of assets survive it).
+  Paused, nothing changes on its own: 60 a second for 2 s after a
+  command, then 2 a second.
 
 ## 3. Identity
 
@@ -125,9 +134,9 @@ move, up, wheel with `delta`), `resize { width, height }`, `frame` (shown:
 the next), `home` (frame the scene again), `quit`.
 
 Helper → view: `ready { components }` (every registered component name),
-`frame { width, height, jpeg }`, `error { message, entity? }`, `moving {
-entity }`, `moved { entity, translation }`, `selected { entity? }` (a
-click in the viewport on nothing deselects; picking comes later).
+`loaded { entities }`, `frame { width, height, jpeg }`, `error { message
+}`, `moving { entity }`, `moved { entity, translation }`. (Selection is
+the view's: picking, later, would add `selected`.)
 
 The types are enso-protocol's (`scene` module), shared by both sides.
 
@@ -142,10 +151,11 @@ The types are enso-protocol's (`scene` module), shared by both sides.
 
 ## 6. Build order
 
-1. Protocol types; enso-preview's network and encode generic; the sim's
-   `game = false`; the `enso-editor` crate: a helper that reads the
-   scene from text, draws it offscreen with an orbit camera and streams
-   frames. Tests: a scene from text drawn; an error named on its entity.
+1. **Built.** Protocol types; enso-preview's network and encode shared;
+   the `enso-editor` crate: a helper that reads the scene from text,
+   draws it offscreen with an orbit camera and streams frames; the move
+   gizmo in it (drawn, hit, dragged: step 4's helper side). Tests: a
+   scene from text drawn, a gizmo drag, a text refused.
 2. The scene editor tab (webview app + custom editor + running the
    helper), the text, undo, save.
 3. The Scene panel and the Properties tab: tree, selection, property
