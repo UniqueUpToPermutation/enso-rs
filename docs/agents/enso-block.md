@@ -322,7 +322,7 @@ even with no annotated fields, because `Ports` is a supertrait.
   Parallel block after the work, not `EcsParallel`. Named by hand: render
   (`prepare frame`, `draw frame`), sim (`pace step`, `simulate`),
   `add_paced` (`pace`), the VS Code writer (`await mail`, `write to vs
-  code`), the preview's network (`handle traffic`). Which phase a block is
+  code`). Which phase a block is
   in shows in the details (a `phase` row) and in the Workstreams sidebar
   (`Begin · RenderBegin`). Its `register` calls the
   crate-private `Registrar::mark_phases` (an error anywhere but the root),

@@ -7,11 +7,11 @@
 //!
 //! ```text
 //!  network (Phased)
-//!  ├── begin     AwaitTraffic: waits for traffic (one inbox), sorts it
-//!  ├── parallel  Network
-//!  │   ├── commands    ReadCommands: stdin's lines → commands, mailed to the preview
-//!  │   ├── inspection  WriteInspection: the engine's structure → lines, once asked
-//!  │   └── events      WriteEvents: events → JSON lines on stdout
+//!  ├── begin     AwaitMessages: waits for messages (one inbox), sorts them
+//!  ├── parallel  HandleMessages
+//!  │   ├── parse commands   ParseCommands: stdin's lines → commands, mailed to the program
+//!  │   ├── describe engine  DescribeEngine: the engine's structure → lines, once asked
+//!  │   └── write stdout     WriteStdout: events, errors and those lines → stdout
 //!  └── end       Repeat
 //!  stdin            ReadStdin: one line per step ──mail──▶ network
 //! ```
@@ -44,7 +44,7 @@ use std::{
 };
 
 use enso_block::{
-    Phase, Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
+    Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
     Phased, Ports, Repeat, SHOULD_LOOP, Tag, Workstream, WorkstreamId, WorkstreamThread,
 };
 use enso_vscode::protocol::{ClientMessage, PROTOCOL_VERSION};
@@ -116,37 +116,38 @@ const SNAPSHOT: Tag<Option<Arc<EngineSnapshot>>> = Tag::named("enso_preview::sna
 /// the blocks that handle each kind.
 ///
 /// The `network` workstream's Begin phase. Everything reaches it through
-/// its one `traffic` inbox, so a single wait covers them all.
+/// its one `messages` inbox, so a single wait covers them all.
 #[derive(Ports, Default)]
-pub struct AwaitTraffic {
+pub struct AwaitMessages {
     #[inbox]
-    pub traffic: Inbox<Traffic>,
+    pub messages: Inbox<Traffic>,
+    /// Lines read from stdin this step.
     #[output(provides = LINES)]
-    pub lines: Out<Vec<String>>,
+    pub received_lines: Out<Vec<String>>,
     /// Once stdin has closed (and from then on).
     #[output(provides = CLOSED)]
-    pub closed: Out<bool>,
-    /// Lines to write.
+    pub stdin_closed: Out<bool>,
+    /// Events to write (already JSON lines).
     #[output(provides = EVENTS)]
-    pub events: Out<Vec<String>>,
+    pub lines_to_write: Out<Vec<String>>,
     /// The newest snapshot this step, if one came.
     #[output(provides = SNAPSHOT)]
-    pub snapshot: Out<Option<Arc<EngineSnapshot>>>,
+    pub newest_snapshot: Out<Option<Arc<EngineSnapshot>>>,
 }
 
-impl Block for AwaitTraffic {
+impl Block for AwaitMessages {
     fn process(&mut self, io: &Io) {
-        if io.wait(self.traffic, None) == enso_block::Waited::Interrupted {
+        if io.wait(self.messages, None) == enso_block::Waited::Interrupted {
             return;
         }
         // The readers take what they read: these start empty.
-        let (mut lines, mut events) = (io.write(self.lines), io.write(self.events));
-        for traffic in io.receive(self.traffic) {
+        let (mut lines, mut events) = (io.write(self.received_lines), io.write(self.lines_to_write));
+        for traffic in io.receive(self.messages) {
             match traffic {
                 Traffic::Line(line) => lines.push(line),
-                Traffic::Closed => *io.write(self.closed) = true,
+                Traffic::Closed => *io.write(self.stdin_closed) = true,
                 Traffic::Send(event) => events.push(event),
-                Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(snapshot),
+                Traffic::Publish(snapshot) => *io.write(self.newest_snapshot) = Some(snapshot),
             }
         }
     }
@@ -157,46 +158,46 @@ impl Block for AwaitTraffic {
 ///
 /// Stdin's lines, read as `C`s and mailed to the program; a line it can't
 /// read is said as an error. Stdin closed: [`Commands::quit`]. VS Code's
-/// `request_snapshot` isn't a command: it goes to [`WriteInspection`].
+/// `request_snapshot` isn't a command: it goes to [`DescribeEngine`].
 
 #[derive(Ports)]
-pub struct ReadCommands<C: Commands> {
+pub struct ParseCommands<C: Commands> {
     #[input(take, requests = LINES)]
-    pub lines: In<Vec<String>>,
+    pub received_lines: In<Vec<String>>,
     #[input(requests = CLOSED)]
-    pub closed: In<bool>,
+    pub stdin_closed: In<bool>,
     #[outbox]
     pub commands: Outbox<C>,
-    /// Lines it couldn't read, said (by [`WriteEvents`]).
+    /// Lines it couldn't read, said (by [`WriteStdout`]).
     #[output]
-    pub errors: Out<Vec<String>>,
+    pub error_lines: Out<Vec<String>>,
     /// VS Code asked for the engine's structure this step.
     #[output]
-    pub asked: Out<bool>,
+    pub snapshot_requested: Out<bool>,
     /// Whether `Quit` was sent.
     quit: bool,
 }
 
-impl<C: Commands> Default for ReadCommands<C> {
+impl<C: Commands> Default for ParseCommands<C> {
     fn default() -> Self {
         Self {
-            lines: In::default(),
-            closed: In::default(),
+            received_lines: In::default(),
+            stdin_closed: In::default(),
             commands: Outbox::default(),
-            errors: Out::default(),
-            asked: Out::default(),
+            error_lines: Out::default(),
+            snapshot_requested: Out::default(),
             quit: false,
         }
     }
 }
 
-impl<C: Commands> Block for ReadCommands<C> {
+impl<C: Commands> Block for ParseCommands<C> {
     fn process(&mut self, io: &Io) {
-        let mut errors = io.write(self.errors);
+        let mut errors = io.write(self.error_lines);
         errors.clear();
-        let mut asked = io.write(self.asked);
+        let mut asked = io.write(self.snapshot_requested);
         *asked = false;
-        for line in io.take(self.lines) {
+        for line in io.take(self.received_lines) {
             if line.trim().is_empty() {
                 continue;
             }
@@ -213,7 +214,7 @@ impl<C: Commands> Block for ReadCommands<C> {
                 }
             }
         }
-        if *io.read(self.closed) && !self.quit {
+        if *io.read(self.stdin_closed) && !self.quit {
             self.quit = true;
             io.send(self.commands, C::quit());
         }
@@ -232,14 +233,14 @@ fn is_request_snapshot(line: &str) -> bool {
 
 /// Tells VS Code what this program's engine looks like, for its
 /// Workstreams view: the inspection protocol's `hello`, then `snapshot`s,
-/// as lines among the events ([`WriteEvents`] writes them).
+/// as lines among the events ([`WriteStdout`] writes them).
 ///
 /// Quiet until VS Code first asks (`request_snapshot` on stdin, which the
 /// extension writes when it starts the program), so a program run by hand
 /// prints no snapshots. Then: the newest snapshot whenever a new one comes
 /// and whenever asked again.
 #[derive(Ports)]
-pub struct WriteInspection {
+pub struct DescribeEngine {
     /// The name VS Code shows.
     app: String,
     /// The newest snapshot, as a line.
@@ -247,37 +248,38 @@ pub struct WriteInspection {
     /// Asked once: `hello` said.
     asked_once: bool,
     #[input(take, requests = SNAPSHOT)]
-    pub snapshot: In<Option<Arc<EngineSnapshot>>>,
-    /// From [`ReadCommands`] (linked by [`Network`]).
+    pub newest_snapshot: In<Option<Arc<EngineSnapshot>>>,
+    /// From [`ParseCommands`] (linked by [`HandleMessages`]).
     #[input]
-    pub asked: In<bool>,
+    pub snapshot_requested: In<bool>,
+    /// `hello` and `snapshot` lines, for [`WriteStdout`].
     #[output]
-    pub lines: Out<Vec<String>>,
+    pub protocol_lines: Out<Vec<String>>,
 }
 
-impl WriteInspection {
+impl DescribeEngine {
     pub fn new(app: impl Into<String>) -> Self {
         Self {
             app: app.into(),
             newest: None,
             asked_once: false,
-            snapshot: In::default(),
-            asked: In::default(),
-            lines: Out::default(),
+            newest_snapshot: In::default(),
+            snapshot_requested: In::default(),
+            protocol_lines: Out::default(),
         }
     }
 }
 
-impl Block for WriteInspection {
+impl Block for DescribeEngine {
     fn process(&mut self, io: &Io) {
-        let mut lines = io.write(self.lines);
+        let mut lines = io.write(self.protocol_lines);
         lines.clear();
         let mut send_newest = false;
-        if let Some(snapshot) = io.take(self.snapshot) {
+        if let Some(snapshot) = io.take(self.newest_snapshot) {
             self.newest = serde_json::to_string(&ClientMessage::Snapshot { engine: enso_vscode::graph(&snapshot) }).ok();
             send_newest = self.asked_once;
         }
-        if *io.read(self.asked) {
+        if *io.read(self.snapshot_requested) {
             if !self.asked_once {
                 self.asked_once = true;
                 let hello =
@@ -295,27 +297,29 @@ impl Block for WriteInspection {
 /// Answers the editor: rendered frames, errors and status, as JSON lines
 /// on stdout (or the writer it's given), which the extension reads.
 #[derive(Ports)]
-pub struct WriteEvents {
+pub struct WriteStdout {
     out: Box<dyn Write + Send>,
+    /// Events from the program and its encoder.
     #[input(take, requests = EVENTS)]
-    pub events: In<Vec<String>>,
-    /// [`ReadCommands`]' errors (linked by [`Network`]).
+    pub lines_to_write: In<Vec<String>>,
+    /// [`ParseCommands`]' errors (linked by [`HandleMessages`]).
     #[input(take)]
-    pub errors: In<Vec<String>>,
-    /// [`WriteInspection`]'s lines (linked by [`Network`]).
+    pub error_lines: In<Vec<String>>,
+    /// [`DescribeEngine`]'s lines (linked by [`HandleMessages`]).
     #[input(take)]
-    pub inspection: In<Vec<String>>,
+    pub protocol_lines: In<Vec<String>>,
 }
 
-impl WriteEvents {
+impl WriteStdout {
     pub fn new(out: Box<dyn Write + Send>) -> Self {
-        Self { out, events: In::default(), errors: In::default(), inspection: In::default() }
+        Self { out, lines_to_write: In::default(), error_lines: In::default(), protocol_lines: In::default() }
     }
 }
 
-impl Block for WriteEvents {
+impl Block for WriteStdout {
     fn process(&mut self, io: &Io) {
-        let (events, errors, inspection) = (io.take(self.events), io.take(self.errors), io.take(self.inspection));
+        let (events, errors, inspection) =
+            (io.take(self.lines_to_write), io.take(self.error_lines), io.take(self.protocol_lines));
         if events.is_empty() && errors.is_empty() && inspection.is_empty() {
             return;
         }
@@ -330,26 +334,26 @@ impl Block for WriteEvents {
 /// The program's talk with the outside: commands in, frames and events
 /// out, and its own graph to VS Code's Workstreams view.
 ///
-/// The `network` workstream's Parallel phase: [`ReadCommands`],
-/// [`WriteInspection`] and [`WriteEvents`].
+/// The `network` workstream's Parallel phase: [`ParseCommands`],
+/// [`DescribeEngine`] and [`WriteStdout`].
 #[derive(Ports)]
-pub struct Network<C: Commands> {
+pub struct HandleMessages<C: Commands> {
     out: Option<Box<dyn Write + Send>>,
     /// The name shown in VS Code.
     app: String,
-    #[child(init = ReadCommands::default())]
-    pub commands: Child<ReadCommands<C>>,
-    #[child(init = WriteInspection::new(std::mem::take(&mut self.app)))]
-    pub inspection: Child<WriteInspection>,
-    #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
-    pub events: Child<WriteEvents>,
+    #[child(name = "parse commands", init = ParseCommands::default())]
+    pub parse: Child<ParseCommands<C>>,
+    #[child(name = "describe engine", init = DescribeEngine::new(std::mem::take(&mut self.app)))]
+    pub describe: Child<DescribeEngine>,
+    #[child(name = "write stdout", init = WriteStdout::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
+    pub write: Child<WriteStdout>,
 }
 
-impl<C: Commands> Block for Network<C> {
+impl<C: Commands> Block for HandleMessages<C> {
     fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
-        l.connect(l[self.commands].errors, l[self.events].errors)?;
-        l.connect(l[self.commands].asked, l[self.inspection].asked)?;
-        l.connect(l[self.inspection].lines, l[self.events].inspection)
+        l.connect(l[self.parse].error_lines, l[self.write].error_lines)?;
+        l.connect(l[self.parse].snapshot_requested, l[self.describe].snapshot_requested)?;
+        l.connect(l[self.describe].protocol_lines, l[self.write].protocol_lines)
     }
 }
 
@@ -405,7 +409,7 @@ impl Block for ReadStdin {
     }
 }
 
-type Root<C> = Phased<AwaitTraffic, Network<C>, Repeat>;
+type Root<C> = Phased<AwaitMessages, HandleMessages<C>, Repeat>;
 
 /// The network workstream, added to an engine: how to reach it.
 pub struct NetworkHandles<C: Commands> {
@@ -436,19 +440,19 @@ pub fn add_network<C: Commands>(
     app: impl Into<String>,
 ) -> Result<NetworkHandles<C>, String> {
     let app = app.into();
-    let work = Network::<C> {
+    let work = HandleMessages::<C> {
         out: Some(out),
         app,
-        commands: Child::default(),
-        events: Child::default(),
-        inspection: Child::default(),
+        parse: Child::default(),
+        describe: Child::default(),
+        write: Child::default(),
     };
-    let root = Phased::new(AwaitTraffic::default(), work, Repeat::default()).named(Phase::Parallel, "handle traffic");
+    let root = Phased::new(AwaitMessages::default(), work, Repeat::default());
     let id = engine.add("network", Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "globe").map_err(|err| err.to_string())?;
     let root = engine.root::<Root<C>>(id).map_err(|err| err.to_string())?;
-    let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.traffic;
-    let read = engine.get(root.parallel).map_err(|err| err.to_string())?.commands;
+    let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.messages;
+    let read = engine.get(root.parallel).map_err(|err| err.to_string())?.parse;
     let commands = engine.get(read).map_err(|err| err.to_string())?.commands;
     let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
     Ok(NetworkHandles { id, inbox, traffic, commands })

@@ -1711,3 +1711,14 @@ an icon like the materials').** Agent's choices:
   sender); the sim **`paused`** setting rather than taking its
   workstream out after configure; stdin still not joined. `Session`
   stays as the same pieces stepped by hand, for the gizmo tests.
+- **The network's blocks say what they do** (owner, 2026-12-05: "some of
+  the block names in networking are not clear enough"): `AwaitTraffic` →
+  `AwaitMessages`, `Network` → `HandleMessages`, `ReadCommands` →
+  `ParseCommands` (it parses lines stdin's reader already read),
+  `WriteInspection` → `DescribeEngine` (the engine's structure for the
+  Workstreams view), `WriteEvents` → `WriteStdout` (it writes every
+  line, not only events); the children labelled `parse commands`,
+  `describe engine`, `write stdout`, and the ports after what they carry
+  (`received_lines`, `stdin_closed`, `lines_to_write`,
+  `newest_snapshot`, `error_lines`, `snapshot_requested`,
+  `protocol_lines`). The message type stays `Traffic`.

@@ -57,14 +57,18 @@ in its own workstream too"), all shown under VS Code's Workstreams:
 
 ```text
  render   (main thread, stepped once per frame by `Preview::render`)
- network  (its own thread)                    encode (its own thread)
- ├─ begin     AwaitTraffic                    ├─ begin     AwaitFrames
- ├─ parallel  Network                         ├─ parallel  JpegEncoder ──mail──▶ network
- │  ├─ commands    ReadCommands ──mail──▶ main  └─ end       Repeat
- │  ├─ inspection  WriteInspection (hello, snapshots, once asked)
- │  └─ events      WriteEvents  (stdout)
+ network  (its own thread)
+ ├─ begin     AwaitMessages: waits on its one inbox, sorts what came
+ ├─ parallel  HandleMessages
+ │  ├─ parse commands   ParseCommands ──mail──▶ main
+ │  ├─ describe engine  DescribeEngine (hello, snapshots, once asked)
+ │  └─ write stdout     WriteStdout (events, errors, those lines)
  └─ end       Repeat
- stdin          (its own thread)  ReadStdin ──mail──▶ network
+ encode   (its own thread)
+ ├─ begin     AwaitFrames
+ ├─ parallel  JpegEncoder ──mail──▶ network
+ └─ end       Repeat
+ stdin    (its own thread)  ReadStdin ──mail──▶ network
 ```
 
 Every thread but the main one is a workstream's (owner, 2026-12-05:
@@ -74,7 +78,7 @@ everything, which stdin can't do portably).
 
 - **Shared with the scene editor's helper** (enso-editor, 2026-12-05):
   the network, stdin and encode workstreams, `Threads` and `ErrorLog`.
-  Only the command reader is generic (`ReadCommands<C: Commands>`,
+  Only the command reader is generic (`ParseCommands<C: Commands>`,
   `add_network::<C>`; `Commands::quit` is what stdin closing says);
   events travel as JSON lines already made (`Traffic::Send(String)`,
   `Traffic::event(&e)`, `Traffic::error(message)`), and the encoder
@@ -88,12 +92,12 @@ everything, which stdin can't do portably).
   waits for mail with no time limit, so the thread sleeps until there's
   work (owner, 2026-12-05: "I don't want the thread to idle"), and sorts
   it onto tagged outputs the Parallel blocks take.
-  `ReadCommands` mails commands through its outbox, `NetworkHandles::commands`:
+  `ParseCommands` mails commands through its outbox, `NetworkHandles::commands`:
   the preview's main thread listens to it (`NetworkHandles::listen`),
   the scene editor's helper links it to its editor workstream;
-  a line it can't read goes to `WriteEvents` (linked by `Network`) as an
+  a line it can't read goes to `WriteStdout` (linked by `HandleMessages`) as an
   `error`; `request_snapshot` isn't a command: it sets `asked` for
-  `WriteInspection`.
+  `DescribeEngine`.
 - **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
   it reads the process's stdin; `ReadStdin::from(source)` and
   `add_reader` read any `BufRead` instead, as the helper's test does): one line per step, blocked until it
@@ -128,14 +132,14 @@ everything, which stdin can't do portably).
 - **VS Code, through the same pipes** (owner, 2026-12-05: "What about
   communication with vscode? That should also be handled in the network
   workstream"; then "Could we do stuff through stdin/stdout?", over a
-  socket of its own): **`WriteInspection`** in the network's Parallel
+  socket of its own): **`DescribeEngine`** in the network's Parallel
   phase. Quiet until the first `request_snapshot` on stdin (the
   extension writes it when it starts the program, so one run by hand
   prints no snapshots); then `hello` (enso-protocol's `ClientMessage`,
   app name from `add_network(.., app)`) and the newest snapshot
   (`enso_vscode::graph`), a new one whenever the main thread publishes
   one, and the newest again on each `request_snapshot`. Its lines go out
-  through `WriteEvents`, among the events. No socket, no reader
+  through `WriteStdout`, among the events. No socket, no reader
   workstream, no address: the extension routes these lines to a session
   of its own (enso-vscode.md, "Piped sessions").
 
@@ -144,7 +148,7 @@ everything, which stdin can't do portably).
 The binary publishes its block engine (all its workstreams) when it
 changes (owner, 2026-12-04: "have the engine of this helper process
 displayed under workstreams"), on its stdout once the extension asks
-(`WriteInspection`, above): no socket, so `ENSO_VSCODE` means nothing
+(`DescribeEngine`, above): no socket, so `ENSO_VSCODE` means nothing
 to it (the extension doesn't pass it on). Its app name is `material
 preview · <material>`; its session goes when it stops.
 

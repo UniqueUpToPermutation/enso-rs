@@ -73,7 +73,7 @@ const OVERLAY: Tag<Option<Overlay>> = Tag::named("enso_editor::overlay");
 #[derive(Ports)]
 pub struct AwaitEditor {
     quit: Arc<AtomicBool>,
-    /// From the network (its `ReadCommands`).
+    /// From the network (its `ParseCommands`).
     #[inbox]
     pub commands: Inbox<SceneCommand>,
     /// From the render workstream (its `Readback`).
