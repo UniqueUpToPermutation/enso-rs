@@ -75,6 +75,7 @@
 //! ```
 
 mod blocks;
+mod choices;
 mod delta;
 mod dynamic;
 mod entity;
@@ -87,6 +88,7 @@ mod store;
 mod world;
 
 pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
+pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
 pub use dynamic::DynamicDelta;
 pub use entity::Entity;

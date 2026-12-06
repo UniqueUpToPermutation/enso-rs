@@ -120,9 +120,11 @@ function attach(context, panel, document, dir, rel, file, log) {
   /** The gizmo's mode the viewport last chose (`gizmo` command), likewise. */
   /** @type {any} */
   let gizmo;
-  /** What the helper said: the component names it knows, its last load error. */
+  /** What the helper said: the component names it knows, the words its enum fields take, its last load error. */
   /** @type {string[]} */
   let components = [];
+  /** @type {Record<string, Record<string, string[]>>} */
+  let choices = {};
   /** @type {string | null} */
   let loadError = null;
   /**
@@ -210,7 +212,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     const state = {
       type: "entity",
       source: source.key,
-      model: model && { ...model, file: path.basename(file), available: components, error: loadError },
+      model: model && { ...withChoices(model, choices), file: path.basename(file), available: components, error: loadError },
     };
     properties.update(source, state);
   };
@@ -235,6 +237,7 @@ function attach(context, panel, document, dir, rel, file, log) {
           case "ready":
             ready = true;
             components = Array.isArray(event.components) ? event.components : [];
+            choices = event.choices && typeof event.choices === "object" ? event.choices : {};
             loadError = null;
             showEntity();
             if (size) handle.send(size);
@@ -440,6 +443,24 @@ const HOME_ICON = `<svg viewBox="0 0 16 16"><path d="M1.5 7.5L8 1.8l6.5 5.7M3.5 
  * The scene editor's page: the viewport, a toolbar, the status.
  * @param {vscode.Webview} webview @param {vscode.Uri} media
  */
+/**
+ * `model` with each field the helper gave words for (an enum's) carrying
+ * them as `choices`, for a drop-down.
+ * @template {{ components: { name: string, fields: { key: string }[] }[] }} M
+ * @param {M} model @param {Record<string, Record<string, string[]>>} choices @returns {M}
+ */
+function withChoices(model, choices) {
+  const components = model.components.map((component) => {
+    const words = choices[component.name];
+    if (!words) return component;
+    const fields = component.fields.map((field) =>
+      Array.isArray(words[field.key]) ? { ...field, choices: words[field.key] } : field,
+    );
+    return { ...component, fields };
+  });
+  return { ...model, components };
+}
+
 function pageHtml(webview, media) {
   const nonce = crypto.randomBytes(16).toString("base64");
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, "sceneView.js"));

@@ -80,6 +80,8 @@ fn drag(session: &mut Session, from: Vec2, to: Vec2) -> Vec<SceneEvent> {
 fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_gizmo() {
     let mut session = session();
     assert!(enso_editor::components().iter().any(|c| c == "Orbit"), "the game's components are registered");
+    let choices = enso_editor::choices();
+    assert_eq!(choices["SpriteDraw"]["billboard"], ["fixed", "camera", "upright"], "an enum field's words, as files write them");
     assert_eq!(session.editor.scene(SCENE), Ok(2));
     render_until_drawn(&mut session);
     let world = session.editor.world();

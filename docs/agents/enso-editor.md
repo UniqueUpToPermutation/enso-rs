@@ -25,7 +25,8 @@ components (registered by the game's setup in the sim's `configure`).
   goes on a thread of its own (`Threads`, enso-preview's).
 
 `run_editor` adds enso-preview's network (`add_network::<SceneCommand>`),
-encode and stdin workstreams, says `ready { components }`, and loops as
+encode and stdin workstreams, says `ready { components, choices }` (`choices`: per component, the
+words its enum fields take, `enso_ecs::field_choices`), and loops as
 `enso-material-preview` does: commands drained, the engine published to
 VS Code when its revision changes, a frame drawn when due and fewer than
 two wait to be shown. **Paced by change:** 60 a second for 2 s after any

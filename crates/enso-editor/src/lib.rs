@@ -28,6 +28,7 @@ mod editor;
 mod gizmo;
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex, MutexGuard},
@@ -131,7 +132,7 @@ pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
         session.threads.start(&mut engine, "enso-editor", stdin, false);
     }
     let say = |event: SceneEvent| network.traffic.send(Traffic::event(&event));
-    say(SceneEvent::Ready { components: components() });
+    say(SceneEvent::Ready { components: components(), choices: choices() });
 
     let mut published = None;
     let period = Duration::from_secs_f64(1.0 / FPS);
@@ -197,6 +198,18 @@ pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
 pub fn components() -> Vec<String> {
     let registry = enso_ecs::ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner());
     registry.names().into_iter().map(str::to_owned).collect()
+}
+
+/// For each component scene files can use, the words its enum fields take
+/// (`enso_ecs::field_choices`); components with none left out.
+pub fn choices() -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
+    let registry = enso_ecs::ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner());
+    registry
+        .names()
+        .into_iter()
+        .map(|name| (name.to_owned(), registry.choices(name)))
+        .filter(|(_, fields)| !fields.is_empty())
+        .collect()
 }
 
 /// The network (with its `vscode-reader`), encode and stdin workstreams.

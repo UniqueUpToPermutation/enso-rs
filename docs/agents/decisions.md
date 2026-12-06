@@ -1681,3 +1681,9 @@ an icon like the materials').** Agent's choices:
 - **The listing reaches the Properties view as its source's context**,
   sent when the scene is followed, not inside every entity message
   (which goes on each keystroke).
+- **A component's enum fields are found by reading it from a probe
+  deserializer** (`enso_ecs::field_choices`), not by a schema derive:
+  serde's derive already names the fields and the variants as files
+  write them (renames applied), so every registered component gets
+  drop-downs with nothing added to it. Owner asked for a drop-down for
+  a sprite's `billboard`, 2026-12-05.

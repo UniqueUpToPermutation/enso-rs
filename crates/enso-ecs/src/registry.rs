@@ -3,7 +3,7 @@
 
 use std::{
     any::TypeId,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{LazyLock, RwLock},
 };
 
@@ -27,6 +27,7 @@ struct Entry {
     component: TypeId,
     type_name: &'static str,
     set: SetFn,
+    choices: fn() -> BTreeMap<String, Vec<String>>,
 }
 
 /// What went wrong reading a component by name.
@@ -100,7 +101,12 @@ impl ComponentRegistry {
                 Err(ComponentError::NameTaken { name: name.into(), registered: entry.type_name })
             };
         }
-        let entry = Entry { component: TypeId::of::<T>(), type_name: std::any::type_name::<T>(), set: set::<T> };
+        let entry = Entry {
+            component: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
+            set: set::<T>,
+            choices: crate::field_choices::<T>,
+        };
         self.by_name.insert(name.into(), entry);
         Ok(())
     }
@@ -119,6 +125,12 @@ impl ComponentRegistry {
         let mut names: Vec<&str> = self.by_name.keys().map(String::as_str).collect();
         names.sort_unstable();
         names
+    }
+
+    /// The words a file may write for each of `name`'s enum fields
+    /// ([`field_choices`](crate::field_choices)); empty for an unknown name.
+    pub fn choices(&self, name: &str) -> BTreeMap<String, Vec<String>> {
+        self.by_name.get(name).map(|entry| (entry.choices)()).unwrap_or_default()
     }
 
     /// Read `value` as the type registered as `name` and give it to

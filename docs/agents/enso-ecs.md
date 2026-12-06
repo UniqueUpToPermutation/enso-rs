@@ -78,7 +78,16 @@ blocks, port marks, order edges and `MergeMode::Drain`
   + DeserializeOwned` read with `toml::Value::try_into`; `add` is
   idempotent for the same type, `NameTaken` for another;
   `global()` = `LazyLock<RwLock<_>>` with the builtins (`Transform`)),
-  `ComponentError { Unknown, Invalid { name, message }, NameTaken }`.
+  `ComponentError { Unknown, Invalid { name, message }, NameTaken }`;
+  `choices(name)`: the type's `field_choices`.
+- `choices.rs`: `field_choices::<T>()`, the words each enum field of a
+  struct takes in files, for editors' drop-downs. No reflection: `T` is
+  read from a probe deserializer holding no data, which notes the
+  field names serde's derive passes to `deserialize_struct`, then once
+  per field offers a map with only that field, whose value notes the
+  variants passed to `deserialize_enum` (through `Option`, newtypes and
+  `#[serde(from)]`) and stops with an error. A hand-written
+  `Deserialize` that doesn't ask for a struct gives nothing.
 - `scene.rs` (scenes.md §1–3): `Scene` (front end: `entities:
   Vec<SceneEntity { name, parent }>`, `find(name)`; `Asset` with data
   `DynamicDelta`, tags `enso_ecs::scene::*`), `SceneImporter`

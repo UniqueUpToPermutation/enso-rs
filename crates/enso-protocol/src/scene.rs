@@ -7,6 +7,8 @@
 //! Entities are named by **their place in the file**: the index of their
 //! `[[entity]]`, from 0.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// The scene editor → the helper.
@@ -96,8 +98,14 @@ pub enum PointerButton {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SceneEvent {
-    /// Up: every component name scene files can use in this program.
-    Ready { components: Vec<String> },
+    /// Up: every component name scene files can use in this program, and
+    /// for each its fields that take one of a list of words (an enum, like
+    /// a sprite's `billboard`): the words, as files write them.
+    Ready {
+        components: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        choices: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    },
     /// A scene text was taken: it's what's drawn now.
     Loaded { entities: usize },
     /// A frame: `jpeg`, base64.

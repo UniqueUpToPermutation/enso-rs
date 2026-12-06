@@ -1,7 +1,8 @@
 //! What the VS Code **Properties** view shows for a scene editor
 //! (docs/design/scene-editor.md): the selected entity, its name and its
-//! components, each value with an editor chosen by its value (the scene
-//! file has no schemas yet): a switch, a number, a row of numbers (a
+//! components, each value with an editor: a drop-down when the helper
+//! gave the words it takes (an enum's, [`Field::choices`]), else chosen
+//! by its value: a switch, a number, a row of numbers (a
 //! colour swatch too for a `color`), a text box, and for text naming a
 //! file in the content folder an asset field (a tile like the content
 //! browser's; clicked, a mini content browser to pick another of the same
@@ -72,6 +73,9 @@ pub struct Field {
     /// As written in the file.
     #[serde(default)]
     pub text: String,
+    /// The words it may take (an enum's, from the helper): a drop-down.
+    #[serde(default)]
+    pub choices: Vec<String>,
 }
 
 /// What the user changed.
@@ -308,8 +312,32 @@ impl EntityView {
     }
 }
 
+/// A drop-down of `field`'s words; one not in the list (a typo, or a word
+/// the helper doesn't know) is shown as written, marked.
+fn choice(ui: &mut Ui, field: &Field) -> Option<Value> {
+    let current = field.value.as_ref().and_then(Value::as_str);
+    let known = current.is_some_and(|word| field.choices.iter().any(|c| c == word));
+    let shown = match current {
+        Some(word) if known => RichText::new(humanize(word)),
+        Some(word) => RichText::new(format!("{} {word}", icons::WARNING)).color(ui.visuals().warn_fg_color),
+        None => RichText::new(&field.text).weak(),
+    };
+    let mut picked = None;
+    egui::ComboBox::from_id_salt("choice").selected_text(shown).width(ui.available_width().min(240.0)).show_ui(ui, |ui| {
+        for word in &field.choices {
+            if ui.selectable_label(current == Some(word.as_str()), humanize(word)).clicked() && current != Some(word.as_str()) {
+                picked = Some(Value::String(word.clone()));
+            }
+        }
+    });
+    picked
+}
+
 /// The editor for `field`'s value; the new value if the user changed it.
 fn editor(ui: &mut Ui, field: &Field) -> Option<Value> {
+    if !field.choices.is_empty() {
+        return choice(ui, field);
+    }
     match &field.value {
         Some(Value::Bool(on)) => {
             let mut on = *on;

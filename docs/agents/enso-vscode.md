@@ -1071,7 +1071,11 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   numbers, booleans and arrays of them; anything else, an inline table
   or a date, has no `value` and is shown as written, read-only) and sent.
   Selecting reveals the tab (`enso.properties.revealOnSelect`).
-  - The view picks an editor by value: a checkbox, a whole number
+  - A field the helper gave words for (`ready { choices }`: an enum's,
+    found by `enso_ecs::field_choices`) is a drop-down
+    (`sceneEditor.js` `withChoices` puts them on the field; a word not
+    in the list is shown marked; owner 2026-12-05: a sprite's
+    `billboard`). Otherwise the view picks an editor by value: a checkbox, a whole number
     (written whole: `index = 3`), a float, a text box, 1–4 numbers in a
     row (a colour swatch first when the key has `color`/`colour` and 3 or
     4 values; its numbers are 0 to 1: an edit clamps, a value out of
