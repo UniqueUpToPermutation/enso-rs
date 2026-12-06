@@ -1041,7 +1041,11 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   components (owner, 2026-12-05: those are in the Properties tab). Elements are file indices (adds go
   at the end, so indices hold but for deletes); item ids are
   `index:label`. Selecting one is `editor.select(index)`: the helper's
-  `select` (sent again when it's ready). Commands: Add Entity (title
+  `select` (sent again when it's ready). A rename from elsewhere (the
+  Properties tab, the text) replaces the selected item, and VS Code then
+  reports an empty selection: while the entity is still there it stays
+  selected (its new item revealed with `select`, no focus), so the
+  Properties tab keeps showing it; only a delete deselects. Commands: Add Entity (title
   bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
   taken or empty name, renames the `parent =` lines naming it), Delete
   (inline, Delete / Cmd+Backspace; asks when it has children, which go

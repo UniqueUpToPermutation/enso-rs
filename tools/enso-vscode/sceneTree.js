@@ -136,7 +136,25 @@ function register(context, log) {
     sceneEditor.onDidChange(refresh),
     view.onDidChangeSelection((event) => {
       const editor = sceneEditor.currentEditor();
-      if (editor) editor.select(event.selection.length ? event.selection[0].index : null);
+      if (!editor) return;
+      if (event.selection.length) {
+        editor.select(event.selection[0].index);
+        return;
+      }
+      // Nothing selected: the selected item went away, as when its entity
+      // is renamed (item ids include the name: from the Properties tab, the
+      // text). While the entity is still there, it stays selected (its new
+      // item selected again, not focused); deleting it deselects (`apply`).
+      const kept = editor.selected;
+      if (kept !== null && kept < list.length) {
+        if (view.visible) {
+          view.reveal(element(kept), { select: true, focus: false }).then(undefined, (err) => {
+            log.appendLine(`scene panel: ${String(err)}`);
+          });
+        }
+        return;
+      }
+      editor.select(null);
     }),
     vscode.commands.registerCommand("enso.sceneAddEntity", async () => {
       const now = text();
