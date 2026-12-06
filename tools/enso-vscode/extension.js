@@ -10,6 +10,7 @@
 
 const vscode = require("vscode");
 const { SessionServer } = require("./sessions");
+const inspection = require("./inspection");
 const { webviewHtml } = require("./webviewHtml");
 const properties = require("./propertiesView");
 
@@ -63,6 +64,7 @@ async function activate(context) {
   );
 
   server = new SessionServer();
+  inspection.setServer(server);
   server.on("warning", (text) => log.appendLine(`warning: ${text}`));
   server.on("changed", (session) => onChanged(context, session));
   server.on("message", (session, message) => {
@@ -102,6 +104,9 @@ async function restart() {
       server.on(event, /** @type {any} */ (listener));
     }
   }
+  // The panels' processes still run: their sessions carry over.
+  server.adopt(old);
+  inspection.setServer(server);
   tree.refresh();
   await listen();
 }

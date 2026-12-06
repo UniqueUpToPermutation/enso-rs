@@ -59,6 +59,8 @@ pub struct Project {
     root: PathBuf,
     name: String,
     engine: EngineConfig,
+    /// Never connect to VS Code ([`without_vscode`](Self::without_vscode)).
+    no_vscode: bool,
 }
 
 /// `config/engine.toml`, checked.
@@ -159,7 +161,7 @@ impl Project {
         let manifest: ManifestFile = read_toml(&root.join(MANIFEST))?;
         let engine = EngineConfig::parse(&read(&root.join(ENGINE_CONFIG))?)
             .map_err(|message| ProjectError::Invalid { path: root.join(ENGINE_CONFIG), message })?;
-        Ok(Self { root, name: manifest.project.name, engine })
+        Ok(Self { root, name: manifest.project.name, engine, no_vscode: false })
     }
 
     /// Load the project containing `start`: the nearest folder at or above
@@ -173,7 +175,15 @@ impl Project {
 
     /// A project from parts, without files (tests, tools).
     pub fn in_memory(root: impl Into<PathBuf>, name: &str, engine: EngineConfig) -> Self {
-        Self { root: root.into(), name: name.to_owned(), engine }
+        Self { root: root.into(), name: name.to_owned(), engine, no_vscode: false }
+    }
+
+    /// This project, never connecting to VS Code, whatever `ENSO_VSCODE`
+    /// or its config say: for a program that talks to VS Code its own way
+    /// (the scene editor's helper, through its stdin and stdout).
+    pub fn without_vscode(mut self) -> Self {
+        self.no_vscode = true;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -195,8 +205,12 @@ impl Project {
 
     /// Where this project's programs (its app, the content builder) find
     /// the VS Code extension: `ENSO_VSCODE` if set, else `[vscode] address`
-    /// in `config/engine.toml`. `None`: don't connect.
+    /// in `config/engine.toml`. `None`: don't connect (always, made
+    /// [`without_vscode`](Self::without_vscode)).
     pub fn vscode_address(&self) -> Option<String> {
+        if self.no_vscode {
+            return None;
+        }
         match std::env::var_os(enso_vscode::ADDRESS_VAR) {
             Some(_) => enso_vscode::address_from_env(),
             None => self.engine().vscode.clone(),
@@ -291,6 +305,14 @@ mod tests {
         assert_eq!(EngineConfig::parse("[vscode]\naddress = \"off\"").unwrap().vscode, None);
         assert!(EngineConfig::parse("").unwrap().modules.is_empty());
         assert!(EngineConfig::parse("[engine]\nworkers = 0").unwrap_err().contains("at least 1"));
+    }
+
+    #[test]
+    fn a_project_without_vscode_never_connects() {
+        let config = EngineConfig::parse("[vscode]\naddress = \"127.0.0.1:9\"").unwrap();
+        let project = Project::in_memory(".", "test", config);
+        // Whatever ENSO_VSCODE says where the tests run.
+        assert_eq!(project.without_vscode().vscode_address(), None);
     }
 
     #[test]

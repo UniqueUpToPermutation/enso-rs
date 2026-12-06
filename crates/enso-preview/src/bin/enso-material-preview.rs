@@ -3,14 +3,13 @@
 //! JSON lines: commands on stdin, events on stdout (frames, errors). Runs
 //! until stdin closes.
 //!
-//! One block engine, all shown under VS Code's Workstreams (at
-//! `ENSO_VSCODE`, else the default address; `ENSO_VSCODE=off` doesn't
-//! connect):
+//! One block engine, all shown under VS Code's Workstreams (its structure
+//! sent on stdout too, once the extension asks on stdin):
 //! - **render**, stepped here, on the main thread, once per frame;
 //! - **network** (its own thread): commands in, events out, the engine's
 //!   structure to VS Code;
-//! - **stdin** and **vscode-reader** (each its own thread): read stdin, and
-//!   VS Code's socket, and mail what they read to the network;
+//! - **stdin** (its own thread): reads stdin and mails each line to the
+//!   network;
 //! - **encode** (its own thread): the frames as JPEG, mailed to the
 //!   network.
 //!
@@ -59,8 +58,8 @@ fn main() {
     let mut engine = Engine::new();
     // Named by the material, so a restarted preview replaces its
     // predecessor in VS Code's list.
-    let vscode = enso_vscode::address_from_env().map(|address| (address, format!("material preview · {material}")));
-    let (network, encoder, stdin) = match add_workstreams(&mut engine, vscode) {
+    let app = format!("material preview · {material}");
+    let (network, encoder, stdin) = match add_workstreams(&mut engine, app) {
         Ok(handles) => handles,
         Err(message) => {
             // Nothing to say it with but stderr (the extension's log).
@@ -70,7 +69,7 @@ fn main() {
     };
     ERRORS.connect(network.traffic.clone());
     let mut running = Threads::default();
-    for id in [network.id, encoder.id].into_iter().chain(network.reader) {
+    for id in [network.id, encoder.id] {
         running.start(&mut engine, "enso-preview", id, true);
     }
     // Reading stdin can't be interrupted everywhere: not waited for.
@@ -152,13 +151,13 @@ fn main() {
     }
 }
 
-/// The network (with its `vscode-reader`), encode and stdin workstreams,
-/// added to `engine` and linked.
+/// The network, encode and stdin workstreams, added to `engine` and
+/// linked (`app`: the name VS Code shows).
 fn add_workstreams(
     engine: &mut Engine,
-    vscode: Option<(String, String)>,
+    app: String,
 ) -> Result<(NetworkHandles<Command>, EncodeHandles, WorkstreamId), String> {
-    let network = add_network(engine, Box::new(std::io::stdout()), vscode)?;
+    let network = add_network(engine, Box::new(std::io::stdout()), app)?;
     let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
     let stdin = add_stdin(engine, network.inbox)?;
     Ok((network, encoder, stdin))

@@ -1,8 +1,10 @@
 // @ts-check
 // The inspection server: enso processes connect here and stream their
 // engine's structure (protocol: docs/agents/enso-vscode.md, Rust types in
-// crates/enso-protocol). No `vscode` import, so it's testable with plain
-// Node (`npm test`).
+// crates/enso-protocol). The processes a panel starts (the material
+// preview, the scene editor's helper) send the same lines on their stdout
+// instead (`pipe`). No `vscode` import, so it's testable with plain Node
+// (`npm test`).
 "use strict";
 
 const net = require("net");
@@ -12,19 +14,27 @@ const { EventEmitter } = require("events");
 const MAX_LINE = 64 * 1024 * 1024;
 
 /**
+ * How a session reaches its process: write a line to it, close it, and
+ * where it is (for tooltips).
+ * @typedef {{ write: (line: string) => void, close: () => void, remote: string }} Link
+ */
+
+/**
  * One connected (or recently disconnected) enso process.
  */
 class Session {
-  /** @param {number} id @param {net.Socket} socket */
-  constructor(id, socket) {
+  /** @param {number} id @param {Link} link */
+  constructor(id, link) {
     this.id = id;
-    this.socket = socket;
+    this.link = link;
     /** @type {{app: string, pid: number, protocol: number} | null} */
     this.hello = null;
     /** The latest `engine` from a snapshot message (EngineGraph). @type {any} */
     this.graph = null;
     this.connected = true;
-    this.remote = `${socket.remoteAddress}:${socket.remotePort}`;
+    this.remote = link.remote;
+    /** A piped session's server (`SessionServer.pipe`); null for a socket's. @type {SessionServer | null} */
+    this.owner = null;
   }
 
   /** The app's name (its process ID is in `details`, to keep lists calm). */
@@ -40,7 +50,7 @@ class Session {
   /** Send a message to enso (e.g. `{type: "request_snapshot"}`). */
   send(message) {
     if (this.connected) {
-      this.socket.write(JSON.stringify(message) + "\n");
+      this.link.write(JSON.stringify(message) + "\n");
     }
   }
 }
@@ -83,7 +93,7 @@ class SessionServer extends EventEmitter {
 
   stop() {
     for (const session of this.sessions.values()) {
-      session.socket.destroy();
+      session.link.close();
     }
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve(undefined)) : resolve(undefined)));
   }
@@ -98,9 +108,54 @@ class SessionServer extends EventEmitter {
     this.emit("changed", null);
   }
 
+  /**
+   * A session for a process a panel started, talking on its pipes: give
+   * each line of its stdout that's the inspection protocol's (`hello`,
+   * `snapshot`) to `line`; `write` writes to its stdin. It's asked for a
+   * snapshot at once (such a process stays quiet until asked). `end` when
+   * the process is gone: the session goes (it isn't kept as disconnected:
+   * its panel starts a new one).
+   * @param {(line: string) => void} write @param {string} [remote] shown in tooltips
+   * @returns {{ session: Session, line: (line: string) => void, end: () => void }}
+   */
+  pipe(write, remote = "a panel's process") {
+    const session = new Session(this.nextId++, { write, close: () => {}, remote });
+    session.owner = this;
+    this.sessions.set(session.id, session);
+    this.emit("changed", session);
+    session.send({ type: "request_snapshot" });
+    return {
+      session,
+      line: (line) => session.connected && session.owner.handle(session, line),
+      end: () => {
+        if (!session.connected) return;
+        session.connected = false;
+        session.owner.sessions.delete(session.id);
+        session.owner.emit("changed", null);
+      },
+    };
+  }
+
+  /**
+   * Take over `old`'s piped sessions (the server restarted: their
+   * processes still run).
+   * @param {SessionServer} old
+   */
+  adopt(old) {
+    for (const [id, session] of old.sessions) {
+      if (!session.owner || !session.connected) continue;
+      old.sessions.delete(id);
+      session.owner = this;
+      this.sessions.set(session.id, session);
+      this.nextId = Math.max(this.nextId, session.id + 1);
+    }
+    this.emit("changed", null);
+  }
+
   /** @param {net.Socket} socket */
   accept(socket) {
-    const session = new Session(this.nextId++, socket);
+    const remote = `${socket.remoteAddress}:${socket.remotePort}`;
+    const session = new Session(this.nextId++, { write: (line) => socket.write(line), close: () => socket.destroy(), remote });
     this.sessions.set(session.id, session);
     socket.setEncoding("utf8");
     socket.setNoDelay(true);

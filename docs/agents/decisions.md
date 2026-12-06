@@ -1687,3 +1687,13 @@ an icon like the materials').** Agent's choices:
   write them (renames applied), so every registered component gets
   drop-downs with nothing added to it. Owner asked for a drop-down for
   a sprite's `billboard`, 2026-12-05.
+- **The processes a panel starts talk to the Workstreams view on their
+  pipes, not a socket** (owner, 2026-12-05: "Could we do stuff through
+  stdin/stdout?"). The helper had connected twice (its network's
+  `vscode-reader`, and its runtime's `Inspection`, because
+  `ENSO_VSCODE` beat `config.vscode = None`). Now: `hello`/`snapshot`
+  lines on stdout once asked (`WriteInspection`), a piped session in
+  the extension, no `ENSO_VSCODE` passed, and `Project::without_vscode`
+  for the helper. One channel per process, no reader workstream, and a
+  session that can't outlive its panel. A game run on its own still
+  connects over TCP (`Inspection`).

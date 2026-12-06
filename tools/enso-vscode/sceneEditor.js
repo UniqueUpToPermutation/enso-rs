@@ -84,12 +84,6 @@ function notInProject(file) {
 <p>To see its TOML: <b>Reopen Editor With… → Text Editor</b> (the editor's <b>⋯</b> menu).</p></body></html>`;
 }
 
-/** Where this window's inspection server listens (as extension.js's `config`). */
-function inspectionAddress() {
-  const c = vscode.workspace.getConfiguration("enso");
-  return `${c.get("host", "127.0.0.1")}:${c.get("port", 7878)}`;
-}
-
 /** @param {vscode.TextDocument} document: its text with `\n` line ends. */
 function textOf(document) {
   return document.getText().replace(/\r\n/g, "\n");
@@ -228,9 +222,9 @@ function attach(context, panel, document, dir, rel, file, log) {
     const handle = materialPreview.startPreview({
       ...run,
       label: "scene editor helper",
-      // Editor mode (the scene's path, its name in VS Code); its engine
-      // under Workstreams, where this window listens.
-      env: { ENSO_EDITOR: file, ENSO_VSCODE: inspectionAddress() },
+      // Editor mode (the scene's path); its engine shows under
+      // Workstreams through its pipes.
+      env: { ENSO_EDITOR: file },
       onEvent: (event) => {
         if (helper !== handle || disposed || !event) return;
         switch (event.type) {

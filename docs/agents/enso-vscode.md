@@ -64,6 +64,22 @@ client retries every 2 s. Several enso processes can connect at once
 (sessions). Loopback by default: the engine's structure isn't offered to
 the network.
 
+**Piped sessions** (owner, 2026-12-05: "Could we do stuff through
+stdin/stdout?"). The processes a panel starts, the material preview and
+the scene editor's helper, don't connect: they speak the same protocol
+on the pipes the panel already has. `materialPreview.startPreview` asks
+`inspection.pipe(write)` (inspection.js: the window's current server,
+set by extension.js, again on restart) for a session:
+`SessionServer.pipe` makes one whose link writes to the process's stdin
+and sends `request_snapshot` at once; stdout lines of type `hello` and
+`snapshot` go to it (`line`), not to the panel; the process ending ends
+it (`end`), and it's removed, not kept as disconnected (its panel starts
+a new one). A server restart carries piped sessions over (`adopt`).
+`startPreview` removes `ENSO_VSCODE` from the child's environment, and
+the helper's project is `without_vscode()`, so neither process's
+runtime connects as well (before, the helper had a second
+`vscode-reader` and a `vscode-writer` that way).
+
 ## Protocol (version 1)
 
 Newline-delimited JSON over TCP: one UTF-8 object per line, each with a
@@ -154,10 +170,10 @@ main is not part of the blocks system, but everything else should be").
   `Host::Connected`, then the newest snapshot; again on a new snapshot or
   `request_snapshot`. Write timeout 2 s: a write that fails shuts the
   socket, so the reader reads an error, mails `Host::Lost` and reconnects.
-- **`ReadVsCode<M: From<Host>>`** is generic over what it mails, so a
-  program with its own workstream for the outside (the material
-  preview's `network`, whose inbox takes its `Traffic`) puts `WriteVsCode`
-  there and links the reader to it (decisions 2026-12-05).
+- **`ReadVsCode<M: From<Host>>`** is generic over what it mails (a
+  program could put `WriteVsCode` in a workstream of its own and link
+  the reader to it). The processes a panel starts don't use either: they
+  talk on their pipes (Piped sessions, below).
 - **Status:** `Watch` (shared by both blocks): `Status`, the newest
   generation published and the newest written, under a mutex + condvar.
   `flush(timeout)`: for short-lived programs (the content builder): waits
@@ -646,9 +662,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   (on by default; the header's *Hide preview* or the window's × posts `preview_stop`, *Show preview* `preview_start` again,
   and a function never has one). The panel runs `cargo run --quiet
   --manifest-path <.enso's> -p enso-preview --bin enso-material-preview
-  -- <content folder> <file>` in the project, with `ENSO_VSCODE` set to
-  this window's `enso.host`:`enso.port` so its engine shows under
-  Workstreams as `material preview · <file>` (`startPreview`: JSON lines
+  -- <content folder> <file>` in the project; its engine shows under
+  Workstreams as `material preview · <file>` through its pipes (a piped
+  session, below) (`startPreview`: JSON lines
   each way, `Lines` splitting chunks) while the view wants it **and the
   tab is visible** (`onDidChangeViewState`: hidden, it's stopped; shown,
   started again), and kills it with the panel. Its events go to the view
@@ -1004,8 +1020,8 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   `sceneText.helperRun(dir)` is `cargo run --quiet -p app` in the project,
   or for `crates/enso-examples/projects/<name>` that example
   (`--manifest-path` to the enso workspace); env `ENSO_EDITOR=<the
-  scene's content path>`, `ENSO_VSCODE` (this window's inspection
-  address: it shows under Workstreams). On `ready` the extension sends
+  scene's content path>` (it shows under Workstreams through its pipes:
+  a piped session). On `ready` the extension sends
   the last viewport size, the document's text and the selection; after
   that the text whenever the document changes (40 ms after the last
   change). It dies with the tab (stdin closed; killed 2 s later if stuck).

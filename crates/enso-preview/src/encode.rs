@@ -133,7 +133,7 @@ mod tests {
     fn every_frame_is_encoded_and_written_by_the_network() {
         let out = Written::default();
         let mut engine = Engine::new();
-        let network = add_network::<crate::Command>(&mut engine, Box::new(out.clone()), None).unwrap();
+        let network = add_network::<crate::Command>(&mut engine, Box::new(out.clone()), "test").unwrap();
         let encoder = add_encoder(&mut engine, 85, network.inbox).unwrap();
         let image = || Image { width: 4, height: 4, pixels: vec![200; 4 * 4 * 4] };
         encoder.frames.send(image());

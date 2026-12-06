@@ -19,7 +19,6 @@
 //!  content         the project's (its own thread)
 //!  network         commands in, events out, the engine to VS Code (enso-preview's)
 //!  stdin           reads stdin, mails the network
-//!  vscode-reader   VS Code's socket (with ENSO_VSCODE)
 //!  encode          frames as JPEG, mailed to the network
 //! ```
 
@@ -112,7 +111,7 @@ pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
     let name = format!("{} · scene editor · {scene}", session.project);
     let io = {
         let mut engine = session.engine();
-        add_io(&mut engine, enso_vscode::address_from_env().map(|address| (address, name)))
+        add_io(&mut engine, name)
     };
     let (network, encoder, stdin) = match io {
         Ok(handles) => handles,
@@ -125,7 +124,7 @@ pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
     ERRORS.connect(network.traffic.clone());
     {
         let mut engine = session.engine.lock().unwrap_or_else(|p| p.into_inner());
-        for id in [network.id, encoder.id].into_iter().chain(network.reader) {
+        for id in [network.id, encoder.id] {
             session.threads.start(&mut engine, "enso-editor", id, true);
         }
         // Reading stdin can't be interrupted everywhere: not waited for.
@@ -212,12 +211,13 @@ pub fn choices() -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
         .collect()
 }
 
-/// The network (with its `vscode-reader`), encode and stdin workstreams.
+/// The network, encode and stdin workstreams (`app`: the name VS Code
+/// shows).
 fn add_io(
     engine: &mut Engine,
-    vscode: Option<(String, String)>,
+    app: String,
 ) -> Result<(NetworkHandles<SceneCommand>, EncodeHandles, enso_block::WorkstreamId), String> {
-    let network = add_network::<SceneCommand>(engine, Box::new(std::io::stdout()), vscode)?;
+    let network = add_network::<SceneCommand>(engine, Box::new(std::io::stdout()), app)?;
     let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
     let stdin = add_stdin(engine, network.inbox)?;
     Ok((network, encoder, stdin))
@@ -243,8 +243,8 @@ impl Session {
     pub fn start(start: &Path, registry: &Registry, out: Option<&Path>) -> Result<Self, String> {
         let project = Project::find(start).map_err(|err| err.to_string())?;
         let mut config = project.engine().clone();
-        // The helper says itself to VS Code (its network workstream).
-        config.vscode = None;
+        // The helper tells VS Code about itself on stdout (its network
+        // workstream): the runtime doesn't connect (`without_vscode`).
         config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
         let mut clear_color = [0.0; 3];
         for module in &mut config.modules {
@@ -264,7 +264,7 @@ impl Session {
             module.settings = Settings::new(table);
         }
         let name = project.name().to_owned();
-        let project = Project::in_memory(project.root(), project.name(), config);
+        let project = Project::in_memory(project.root(), project.name(), config).without_vscode();
         let mut runtime = Runtime::start(project, registry);
         if let Some(failure) = runtime.failed().first() {
             let message = failure.to_string();

@@ -5,7 +5,7 @@ runtime and its threads, the project template.
 
 ## Files
 
-- `project.rs`: `Project` (`load(root)`, `vscode_address()` (`ENSO_VSCODE`, else `[vscode] address`; shared by the runtime and the content builder), `find(start)` walks up to
+- `project.rs`: `Project` (`load(root)`, `vscode_address()` (`ENSO_VSCODE`, else `[vscode] address`; shared by the runtime and the content builder; `None` always after `without_vscode()`, which the scene editor's helper uses: it talks to VS Code on its pipes), `find(start)` walks up to
   `enso.toml`, `in_memory` for tests), `EngineConfig::parse` (checks
   `engine.toml`; `deny_unknown_fields` on enso's own sections), `Settings`
   (a module's table minus `kind`; `parse::<T>()` via serde).

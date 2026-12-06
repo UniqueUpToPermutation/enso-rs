@@ -136,5 +136,6 @@ nearest, so the entity stays under the pointer at any angle.
   pointer; an eighth turn on the Z ring → `rotation_degrees`
   ≈ [0, 0, ±45]; a drag out along the X scale handle → scale x > 1 only;
   50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays).
-- By hand: `ENSO_EDITOR=scenes/main.scene.toml ENSO_VSCODE=off
-  target/debug/examples/static_mesh`, JSON lines on stdin.
+- By hand: `ENSO_EDITOR=scenes/main.scene.toml
+  target/debug/examples/static_mesh`, JSON lines on stdin
+  (`{"type":"request_snapshot"}` for its engine, as VS Code asks).

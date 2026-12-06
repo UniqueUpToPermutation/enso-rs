@@ -10,6 +10,10 @@
 
 const { spawn } = require("child_process");
 const { cargoManifest } = require("./projects");
+const inspection = require("./inspection");
+
+/** What it says for VS Code's Workstreams view (the inspection protocol), not for its panel. */
+const INSPECTION = new Set(["hello", "snapshot"]);
 
 /** How many of the last stderr lines to show when the preview stops (cargo's error). */
 const STDERR_LINES = 12;
@@ -50,11 +54,19 @@ class Lines {
  * send it a command and how to stop it.
  * `env`: more environment variables for it; `label`: what it's called in
  * the log (the scene editor's helper runs through here too).
- * @param {{ command: string, args: string[], cwd: string, env?: Record<string, string>, onEvent: (event: any) => void, log?: (line: string) => void, label?: string }} options
+ * Its engine shows under Workstreams through the same pipes: a session of
+ * `pipe`'s (this window's server's, by default) gets its `hello` and
+ * `snapshot` lines, and writes `request_snapshot` to it.
+ * @param {{ command: string, args: string[], cwd: string, env?: Record<string, string>, onEvent: (event: any) => void, log?: (line: string) => void, label?: string,
+ *   pipe?: (write: (line: string) => void, remote?: string) => { line: (line: string) => void, end: () => void } | null }} options
  * @returns {{ send: (command: any) => void, stop: () => void }}
  */
-function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, label = "material preview" }) {
-  const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, label = "material preview", pipe = inspection.pipe }) {
+  // Not ENSO_VSCODE: it talks to VS Code on its pipes only (one the
+  // extension host has would make the project's runtime connect too).
+  const environment = { ...process.env, ...env };
+  delete environment.ENSO_VSCODE;
+  const child = spawn(command, args, { cwd, env: environment, stdio: ["pipe", "pipe", "pipe"] });
   let stopped = false;
   let ended = false;
   /** @type {string[]} */
@@ -72,7 +84,9 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, l
         log(`${label}: ${line}`);
         continue;
       }
-      if (!ended) onEvent(event);
+      if (event && INSPECTION.has(event.type)) {
+        if (piped) piped.line(line);
+      } else if (!ended) onEvent(event);
     }
   });
   child.stderr.on("data", (/** @type {string} */ chunk) => {
@@ -84,9 +98,13 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, l
   });
   // Writing to a process that's gone: its exit says why.
   child.stdin.on("error", () => {});
+  const piped = pipe((line) => {
+    if (!ended && child.stdin.writable) child.stdin.write(line);
+  }, label);
   const end = (/** @type {string | undefined} */ message) => {
     if (ended) return;
     ended = true;
+    if (piped) piped.end();
     onEvent(message ? { type: "stopped", message } : { type: "stopped" });
   };
   child.on("error", (e) => end(`couldn't run ${command}: ${e.message}`));

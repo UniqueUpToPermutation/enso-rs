@@ -1,22 +1,28 @@
 //! The **network** workstream (owner, 2026-12-05: "move everything related
 //! to networking into a networking workstream with blocks"): everything
 //! the preview says to and hears from the outside, as blocks, so it shows
-//! under VS Code's Workstreams. And the two **reader** workstreams that
-//! feed it (owner, 2026-12-05: "everything else should be" part of the
-//! blocks system; reader workstreams chosen over one thread waiting on
-//! everything, which stdin can't do portably).
+//! under VS Code's Workstreams. And the **stdin** workstream that feeds it
+//! (owner, 2026-12-05: "everything else should be" part of the blocks
+//! system).
 //!
 //! ```text
 //!  network (Phased)
 //!  ├── begin     AwaitTraffic: waits for traffic (one inbox), sorts it
 //!  ├── parallel  Network
-//!  │   ├── commands  ReadCommands: stdin's lines → commands, mailed to the preview
-//!  │   ├── events    WriteEvents: events → JSON lines on stdout
-//!  │   └── vscode writer  WriteVsCode (enso-vscode): the engine's structure → VS Code
+//!  │   ├── commands    ReadCommands: stdin's lines → commands, mailed to the preview
+//!  │   ├── inspection  WriteInspection: the engine's structure → lines, once asked
+//!  │   └── events      WriteEvents: events → JSON lines on stdout
 //!  └── end       Repeat
 //!  stdin            ReadStdin: one line per step ──mail──▶ network
-//!  vscode-reader    ReadVsCode (enso-vscode): connects, reads ──mail──▶ network
 //! ```
+//!
+//! **VS Code's Workstreams view is fed through the same pipes** (owner,
+//! 2026-12-05, over a socket of its own): the extension started this
+//! process, so it writes `request_snapshot` to its stdin, and the network
+//! answers on stdout with the inspection protocol's `hello` and
+//! `snapshot` lines (enso-protocol's `ClientMessage`), among the events,
+//! then a snapshot whenever the engine changes. Not asked (run by hand),
+//! it writes none.
 //!
 //! Shared by the material preview and the scene editor's helper
 //! (enso-editor): what each reads from stdin is its own [`Commands`] type;
@@ -41,7 +47,7 @@ use enso_block::{
     Phase, Block, Child, Engine, EngineSnapshot, In, Inbox, Io, LinkError, Linker, MailReceiver, MailSender, Out, Outbox,
     Phased, Ports, Repeat, SHOULD_LOOP, Tag, Workstream, WorkstreamId, WorkstreamThread,
 };
-use enso_vscode::{ClientOptions, HOST, Host, ReadVsCode, Published, SNAPSHOT, WriteVsCode, Watch};
+use enso_vscode::protocol::{ClientMessage, PROTOCOL_VERSION};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// What a program reads from stdin: one JSON object per line.
@@ -71,10 +77,8 @@ pub enum Traffic {
     Closed,
     /// A line to write to stdout: an event, as JSON ([`Traffic::event`]).
     Send(String),
-    /// The engine's structure, to publish to VS Code.
+    /// The engine's structure, for VS Code (written once it has asked).
     Publish(Arc<EngineSnapshot>),
-    /// From the `vscode-reader` workstream.
-    Host(Host),
 }
 
 impl Traffic {
@@ -101,19 +105,14 @@ struct ErrorEvent {
     message: String,
 }
 
-impl From<Host> for Traffic {
-    fn from(host: Host) -> Self {
-        Self::Host(host)
-    }
-}
-
 const LINES: Tag<Vec<String>> = Tag::named("enso_preview::lines");
 const CLOSED: Tag<bool> = Tag::named("enso_preview::stdin_closed");
 const EVENTS: Tag<Vec<String>> = Tag::named("enso_preview::events");
+const SNAPSHOT: Tag<Option<Arc<EngineSnapshot>>> = Tag::named("enso_preview::snapshot");
 
 /// The preview's mail room: sleeps until something comes in (a line from
 /// the extension on stdin, an event to send back, a snapshot of the
-/// preview's engine, news from the VS Code connection), then sorts it for
+/// preview's engine), then sorts it for
 /// the blocks that handle each kind.
 ///
 /// The `network` workstream's Begin phase. Everything reaches it through
@@ -132,9 +131,7 @@ pub struct AwaitTraffic {
     pub events: Out<Vec<String>>,
     /// The newest snapshot this step, if one came.
     #[output(provides = SNAPSHOT)]
-    pub snapshot: Out<Option<Published>>,
-    #[output(provides = HOST)]
-    pub host: Out<Vec<Host>>,
+    pub snapshot: Out<Option<Arc<EngineSnapshot>>>,
 }
 
 impl Block for AwaitTraffic {
@@ -143,15 +140,13 @@ impl Block for AwaitTraffic {
             return;
         }
         // The readers take what they read: these start empty.
-        let (mut lines, mut events, mut host) = (io.write(self.lines), io.write(self.events), io.write(self.host));
+        let (mut lines, mut events) = (io.write(self.lines), io.write(self.events));
         for traffic in io.receive(self.traffic) {
             match traffic {
                 Traffic::Line(line) => lines.push(line),
                 Traffic::Closed => *io.write(self.closed) = true,
                 Traffic::Send(event) => events.push(event),
-                // Nobody waits for it to be out (generation 0).
-                Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(Published { snapshot, generation: 0 }),
-                Traffic::Host(heard) => host.push(heard),
+                Traffic::Publish(snapshot) => *io.write(self.snapshot) = Some(snapshot),
             }
         }
     }
@@ -161,7 +156,9 @@ impl Block for AwaitTraffic {
 /// preview: show a material, change a parameter, quit, …).
 ///
 /// Stdin's lines, read as `C`s and mailed to the program; a line it can't
-/// read is said as an error. Stdin closed: [`Commands::quit`].
+/// read is said as an error. Stdin closed: [`Commands::quit`]. VS Code's
+/// `request_snapshot` isn't a command: it goes to [`WriteInspection`].
+
 #[derive(Ports)]
 pub struct ReadCommands<C: Commands> {
     #[input(take, requests = LINES)]
@@ -173,13 +170,23 @@ pub struct ReadCommands<C: Commands> {
     /// Lines it couldn't read, said (by [`WriteEvents`]).
     #[output]
     pub errors: Out<Vec<String>>,
+    /// VS Code asked for the engine's structure this step.
+    #[output]
+    pub asked: Out<bool>,
     /// Whether `Quit` was sent.
     quit: bool,
 }
 
 impl<C: Commands> Default for ReadCommands<C> {
     fn default() -> Self {
-        Self { lines: In::default(), closed: In::default(), commands: Outbox::default(), errors: Out::default(), quit: false }
+        Self {
+            lines: In::default(),
+            closed: In::default(),
+            commands: Outbox::default(),
+            errors: Out::default(),
+            asked: Out::default(),
+            quit: false,
+        }
     }
 }
 
@@ -187,8 +194,14 @@ impl<C: Commands> Block for ReadCommands<C> {
     fn process(&mut self, io: &Io) {
         let mut errors = io.write(self.errors);
         errors.clear();
+        let mut asked = io.write(self.asked);
+        *asked = false;
         for line in io.take(self.lines) {
             if line.trim().is_empty() {
+                continue;
+            }
+            if is_request_snapshot(&line) {
+                *asked = true;
                 continue;
             }
             match serde_json::from_str::<C>(&line) {
@@ -207,6 +220,78 @@ impl<C: Commands> Block for ReadCommands<C> {
     }
 }
 
+/// Whether `line` is the inspection protocol's `request_snapshot`.
+fn is_request_snapshot(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Typed<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: std::borrow::Cow<'a, str>,
+    }
+    serde_json::from_str::<Typed>(line).is_ok_and(|typed| typed.kind == "request_snapshot")
+}
+
+/// Tells VS Code what this program's engine looks like, for its
+/// Workstreams view: the inspection protocol's `hello`, then `snapshot`s,
+/// as lines among the events ([`WriteEvents`] writes them).
+///
+/// Quiet until VS Code first asks (`request_snapshot` on stdin, which the
+/// extension writes when it starts the program), so a program run by hand
+/// prints no snapshots. Then: the newest snapshot whenever a new one comes
+/// and whenever asked again.
+#[derive(Ports)]
+pub struct WriteInspection {
+    /// The name VS Code shows.
+    app: String,
+    /// The newest snapshot, as a line.
+    newest: Option<String>,
+    /// Asked once: `hello` said.
+    asked_once: bool,
+    #[input(take, requests = SNAPSHOT)]
+    pub snapshot: In<Option<Arc<EngineSnapshot>>>,
+    /// From [`ReadCommands`] (linked by [`Network`]).
+    #[input]
+    pub asked: In<bool>,
+    #[output]
+    pub lines: Out<Vec<String>>,
+}
+
+impl WriteInspection {
+    pub fn new(app: impl Into<String>) -> Self {
+        Self {
+            app: app.into(),
+            newest: None,
+            asked_once: false,
+            snapshot: In::default(),
+            asked: In::default(),
+            lines: Out::default(),
+        }
+    }
+}
+
+impl Block for WriteInspection {
+    fn process(&mut self, io: &Io) {
+        let mut lines = io.write(self.lines);
+        lines.clear();
+        let mut send_newest = false;
+        if let Some(snapshot) = io.take(self.snapshot) {
+            self.newest = serde_json::to_string(&ClientMessage::Snapshot { engine: enso_vscode::graph(&snapshot) }).ok();
+            send_newest = self.asked_once;
+        }
+        if *io.read(self.asked) {
+            if !self.asked_once {
+                self.asked_once = true;
+                let hello =
+                    ClientMessage::Hello { protocol: PROTOCOL_VERSION, app: self.app.clone(), pid: std::process::id() };
+                lines.extend(serde_json::to_string(&hello).ok());
+            }
+            send_newest = true;
+        }
+        if send_newest && let Some(newest) = &self.newest {
+            lines.push(newest.clone());
+        }
+    }
+}
+
 /// Answers the editor: rendered frames, errors and status, as JSON lines
 /// on stdout (or the writer it's given), which the extension reads.
 #[derive(Ports)]
@@ -217,21 +302,24 @@ pub struct WriteEvents {
     /// [`ReadCommands`]' errors (linked by [`Network`]).
     #[input(take)]
     pub errors: In<Vec<String>>,
+    /// [`WriteInspection`]'s lines (linked by [`Network`]).
+    #[input(take)]
+    pub inspection: In<Vec<String>>,
 }
 
 impl WriteEvents {
     pub fn new(out: Box<dyn Write + Send>) -> Self {
-        Self { out, events: In::default(), errors: In::default() }
+        Self { out, events: In::default(), errors: In::default(), inspection: In::default() }
     }
 }
 
 impl Block for WriteEvents {
     fn process(&mut self, io: &Io) {
-        let (events, errors) = (io.take(self.events), io.take(self.errors));
-        if events.is_empty() && errors.is_empty() {
+        let (events, errors, inspection) = (io.take(self.events), io.take(self.errors), io.take(self.inspection));
+        if events.is_empty() && errors.is_empty() && inspection.is_empty() {
             return;
         }
-        for line in errors.iter().chain(&events) {
+        for line in errors.iter().chain(&inspection).chain(&events) {
             // The editor gone: nothing to tell.
             let _ = writeln!(self.out, "{line}");
         }
@@ -243,7 +331,7 @@ impl Block for WriteEvents {
 /// out, and its own graph to VS Code's Workstreams view.
 ///
 /// The `network` workstream's Parallel phase: [`ReadCommands`],
-/// [`WriteEvents`] and [`WriteVsCode`], side by side.
+/// [`WriteInspection`] and [`WriteEvents`].
 #[derive(Ports)]
 pub struct Network<C: Commands> {
     out: Option<Box<dyn Write + Send>>,
@@ -251,15 +339,17 @@ pub struct Network<C: Commands> {
     app: String,
     #[child(init = ReadCommands::default())]
     pub commands: Child<ReadCommands<C>>,
+    #[child(init = WriteInspection::new(std::mem::take(&mut self.app)))]
+    pub inspection: Child<WriteInspection>,
     #[child(init = WriteEvents::new(self.out.take().unwrap_or_else(|| Box::new(std::io::stdout()))))]
     pub events: Child<WriteEvents>,
-    #[child(name = "vscode writer", init = WriteVsCode::new(std::mem::take(&mut self.app), Arc::default()))]
-    pub vscode: Child<WriteVsCode>,
 }
 
 impl<C: Commands> Block for Network<C> {
     fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
-        l.connect(l[self.commands].errors, l[self.events].errors)
+        l.connect(l[self.commands].errors, l[self.events].errors)?;
+        l.connect(l[self.commands].asked, l[self.inspection].asked)?;
+        l.connect(l[self.inspection].lines, l[self.events].inspection)
     }
 }
 
@@ -303,8 +393,6 @@ type Root<C> = Phased<AwaitTraffic, Network<C>, Repeat>;
 /// The network workstream, added to an engine: how to reach it.
 pub struct NetworkHandles<C: Commands> {
     pub id: WorkstreamId,
-    /// The `vscode-reader` workstream, if it connects to VS Code.
-    pub reader: Option<WorkstreamId>,
     /// Its one inbox.
     pub inbox: Inbox<Traffic>,
     /// For the preview's main thread to post to it.
@@ -314,21 +402,20 @@ pub struct NetworkHandles<C: Commands> {
 }
 
 /// Add the network workstream to `engine`: commands read as `C`s, events
-/// written to `out`, the engine published to VS Code at `to` (address,
-/// name shown), through a `vscode-reader` workstream mailing it what it
-/// hears.
+/// written to `out`, and once VS Code asks, the engine's structure too
+/// (shown there as `app`).
 pub fn add_network<C: Commands>(
     engine: &mut Engine,
     out: Box<dyn Write + Send>,
-    to: Option<(String, String)>,
+    app: impl Into<String>,
 ) -> Result<NetworkHandles<C>, String> {
-    let (address, app) = to.map_or((None, String::new()), |(address, app)| (Some(address), app));
+    let app = app.into();
     let work = Network::<C> {
         out: Some(out),
         app,
         commands: Child::default(),
         events: Child::default(),
-        vscode: Child::default(),
+        inspection: Child::default(),
     };
     let root = Phased::new(AwaitTraffic::default(), work, Repeat::default()).named(Phase::Parallel, "handle traffic");
     let id = engine.add("network", Workstream::build(root).map_err(|err| err.to_string())?);
@@ -339,22 +426,7 @@ pub fn add_network<C: Commands>(
     let outbox = engine.get(read).map_err(|err| err.to_string())?.commands;
     let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
     let commands = engine.listen(outbox, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
-    let reader = match address {
-        Some(address) => Some(add_link(engine, address, inbox)?),
-        None => None,
-    };
-    Ok(NetworkHandles { id, reader, inbox, traffic, commands })
-}
-
-/// The `vscode-reader` workstream, mailing the network (`inbox`).
-fn add_link(engine: &mut Engine, address: String, inbox: Inbox<Traffic>) -> Result<WorkstreamId, String> {
-    // The status is the writer's business here: nobody reads it.
-    let reader = ReadVsCode::<Traffic>::new(address, ClientOptions::default(), Arc::new(Watch::default()));
-    let id = engine.add("vscode-reader", Workstream::build(reader).map_err(|err| err.to_string())?);
-    engine.set_icon(id, "plug").map_err(|err| err.to_string())?;
-    let heard = engine.root::<ReadVsCode<Traffic>>(id).map_err(|err| err.to_string())?.heard;
-    engine.connect_mail(heard, inbox).map_err(|err| err.to_string())?;
-    Ok(id)
+    Ok(NetworkHandles { id, inbox, traffic, commands })
 }
 
 /// Add the `stdin` workstream (see [`ReadStdin`]), mailing the network
@@ -478,12 +550,6 @@ impl Write for Written {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::BufReader,
-        net::TcpListener,
-        time::Duration,
-    };
-
     use super::*;
     use crate::{Command, Event};
 
@@ -491,7 +557,7 @@ mod tests {
     fn lines_become_commands_and_events_lines() {
         let out = Written::default();
         let mut engine = Engine::new();
-        let network = add_network::<Command>(&mut engine, Box::new(out.clone()), None).unwrap();
+        let network = add_network::<Command>(&mut engine, Box::new(out.clone()), "test").unwrap();
         network.traffic.send(Traffic::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
         network.traffic.send(Traffic::Line("nonsense".into()));
         network.traffic.send(Traffic::event(&Event::Loaded { domain: "mesh".into() }));
@@ -512,51 +578,38 @@ mod tests {
     }
 
     #[test]
-    fn says_hello_sends_snapshots_when_asked_and_notices_the_host_going() {
-        let host = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = host.local_addr().unwrap().to_string();
+    fn the_engine_goes_out_on_stdout_once_vscode_asks() {
+        let out = Written::default();
         let mut engine = Engine::new();
-        let to = Some((address, "material preview · test".to_owned()));
-        let network = add_network::<Command>(&mut engine, Box::new(std::io::sink()), to).unwrap();
-        let reader = network.reader.expect("a reader workstream");
-        let vscode = engine.get(engine.root::<Root<Command>>(network.id).unwrap().parallel).unwrap().vscode;
-        // Each network step waits (without a time limit) for mail: only
-        // step it when some is coming. A reader step connects, or reads one
-        // line (blocked until it comes).
-        let step = |engine: &mut Engine, id| engine.workstream_mut(id).unwrap().step();
+        let network = add_network::<Command>(&mut engine, Box::new(out.clone()), "material preview · test").unwrap();
+        let parsed = |out: &Written| -> Vec<serde_json::Value> {
+            out.lines().iter().map(|line| serde_json::from_str(line).unwrap()).collect()
+        };
 
+        // Not asked (run by hand): no snapshots.
         network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
-        step(&mut engine, network.id);
-        step(&mut engine, reader); // connects, mails `Connected`
-        let (stream, _) = host.accept().unwrap();
-        step(&mut engine, network.id);
-        assert!(engine.get(vscode).unwrap().is_connected());
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-        let mut next = move || serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap();
-        let hello = next();
-        assert_eq!((hello["type"].as_str(), hello["app"].as_str()), (Some("hello"), Some("material preview · test")));
-        let snapshot = next();
-        assert_eq!(snapshot["type"], "snapshot");
+        engine.step_all();
+        assert!(out.lines().is_empty(), "{:?}", out.lines());
+
+        // Asked: hello, then the newest snapshot; not a command.
+        network.traffic.send(Traffic::Line(r#"{"type":"request_snapshot"}"#.into()));
+        engine.step_all();
+        let lines = parsed(&out);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!((lines[0]["type"].as_str(), lines[0]["app"].as_str()), (Some("hello"), Some("material preview · test")));
+        assert_eq!(lines[1]["type"], "snapshot");
         let labels: Vec<&str> =
-            snapshot["engine"]["workstreams"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect();
-        assert_eq!(labels, ["network", "vscode-reader"]);
+            lines[1]["engine"]["workstreams"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["network"], "no reader workstream");
+        assert!(network.commands.drain().next().is_none(), "request_snapshot isn't a command");
 
-        // Asked again: again.
-        (&stream).write_all(b"{\"type\":\"request_snapshot\"}\n").unwrap();
-        step(&mut engine, reader);
-        step(&mut engine, network.id);
-        assert_eq!(next()["type"], "snapshot");
-
-        // The host gone (both ends of its socket): noticed (and it
-        // connects again later).
-        drop(next);
-        drop(stream);
-        step(&mut engine, reader);
-        step(&mut engine, network.id);
-        assert!(!engine.get(vscode).unwrap().is_connected());
-        for id in [network.id, reader] {
-            assert!(engine.workstream(id).unwrap().failures().is_empty());
-        }
+        // A new snapshot: out at once; asked again: again (no second hello).
+        network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+        engine.step_all();
+        network.traffic.send(Traffic::Line(r#"{"type":"request_snapshot"}"#.into()));
+        engine.step_all();
+        let types: Vec<String> = parsed(&out).iter().map(|l| l["type"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(types, ["hello", "snapshot", "snapshot", "snapshot"]);
+        assert!(engine.workstream(network.id).unwrap().failures().is_empty());
     }
 }

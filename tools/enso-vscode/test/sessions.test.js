@@ -82,3 +82,29 @@ test("the port in use is reported, not thrown later", async () => {
   await assert.rejects(b.start("127.0.0.1", a.port), /EADDRINUSE/);
   await a.stop();
 });
+
+test("a panel's process: a session over its pipes, asked at once, gone when it ends", () => {
+  const server = new SessionServer();
+  /** @type {string[]} */
+  const written = [];
+  const piped = server.pipe((line) => written.push(line), "scene editor helper");
+  assert.deepStrictEqual(written, ['{"type":"request_snapshot"}\n'], "asked for a snapshot at once");
+  piped.line(JSON.stringify({ ...hello, app: "game · scene editor" }));
+  piped.line(JSON.stringify(snapshot));
+  const session = server.sessions.get(piped.session.id);
+  assert.ok(session);
+  assert.strictEqual(session.title, "game · scene editor");
+  assert.deepStrictEqual(session.graph, snapshot.engine);
+  assert.strictEqual(session.remote, "scene editor helper");
+
+  // The server restarted: the session carries over and still hears it.
+  const restarted = new SessionServer();
+  restarted.adopt(server);
+  assert.strictEqual(server.sessions.size, 0);
+  piped.line(JSON.stringify({ ...snapshot, engine: { ...snapshot.engine, revision: 2 } }));
+  assert.strictEqual(restarted.sessions.get(piped.session.id)?.graph.revision, 2);
+
+  // The process ended: no session left behind.
+  piped.end();
+  assert.strictEqual(restarted.sessions.size, 0);
+});

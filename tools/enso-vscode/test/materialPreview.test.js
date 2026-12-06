@@ -73,16 +73,16 @@ test("it gets the environment it's given", async () => {
   await new Promise((resolve) => {
     preview.startPreview({
       command: process.execPath,
-      args: ["-e", 'console.log(JSON.stringify({ type: "loaded", domain: process.env.ENSO_VSCODE }))'],
+      args: ["-e", 'console.log(JSON.stringify({ type: "loaded", domain: process.env.ENSO_EDITOR }))'],
       cwd: process.cwd(),
-      env: { ENSO_VSCODE: "127.0.0.1:7999" },
+      env: { ENSO_EDITOR: "scenes/main.scene.toml" },
       onEvent: (event) => {
         events.push(event);
         if (event.type === "stopped") resolve(undefined);
       },
     });
   });
-  assert.deepStrictEqual(events[0], { type: "loaded", domain: "127.0.0.1:7999" });
+  assert.deepStrictEqual(events[0], { type: "loaded", domain: "scenes/main.scene.toml" });
 });
 
 test("a failed start says why, from stderr", async () => {
@@ -91,4 +91,48 @@ test("a failed start says why, from stderr", async () => {
   );
   await finished;
   assert.deepStrictEqual(events, [{ type: "stopped", message: "error: could not compile" }]);
+});
+
+// A stand-in that answers `request_snapshot` as enso does (hello, then a
+// snapshot) and says whether it was given ENSO_VSCODE.
+const INSPECTED = `
+process.stdout.write(JSON.stringify({ type: "loaded", vscode: process.env.ENSO_VSCODE ?? null }) + "\\n");
+let rest = "";
+process.stdin.on("data", (d) => {
+  const parts = (rest + d).split("\\n");
+  rest = parts.pop();
+  for (const p of parts) {
+    if (JSON.parse(p).type !== "request_snapshot") continue;
+    process.stdout.write(JSON.stringify({ type: "hello", protocol: 1, app: "stand-in", pid: 1 }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "snapshot", engine: { revision: 1, workstreams: [] } }) + "\\n");
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("its engine goes to a piped session, not the panel, and it isn't told a socket", async () => {
+  /** @type {any[]} */
+  const events = [];
+  /** @type {string[]} */
+  const inspected = [];
+  let ended = false;
+  process.env.ENSO_VSCODE = "127.0.0.1:1";
+  const handle = preview.startPreview({
+    command: process.execPath,
+    args: ["-e", INSPECTED],
+    cwd: process.cwd(),
+    onEvent: (event) => events.push(event),
+    pipe: (write) => {
+      write('{"type":"request_snapshot"}\n');
+      return { line: (line) => inspected.push(JSON.parse(line).type), end: () => (ended = true) };
+    },
+  });
+  delete process.env.ENSO_VSCODE;
+  for (let i = 0; i < 100 && inspected.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  handle.stop();
+  for (let i = 0; i < 100 && !ended; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepStrictEqual(inspected, ["hello", "snapshot"]);
+  assert.deepStrictEqual(events.map((e) => e.type), ["loaded", "stopped"]);
+  assert.strictEqual(events[0].vscode, null, "ENSO_VSCODE not passed on");
+  assert.ok(ended, "the session ended with it");
 });

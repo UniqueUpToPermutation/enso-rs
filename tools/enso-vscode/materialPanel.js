@@ -100,12 +100,6 @@ function tell(type) {
   }
 }
 
-/** Where this window's inspection server listens (as extension.js's `config`). */
-function inspectionAddress() {
-  const c = vscode.workspace.getConfiguration("enso");
-  return `${c.get("host", "127.0.0.1")}:${c.get("port", 7878)}`;
-}
-
 /**
  * The page shown for a material or function outside every content folder.
  * @param {string} file
@@ -204,8 +198,6 @@ function attach(context, panel, document, dir, rel, file, log) {
       command: "cargo",
       args: materialPreview.previewArgs(file, root, dir),
       cwd: dir,
-      // Its engine under Workstreams: where this window listens (`enso.host`, `enso.port`).
-      env: { ENSO_VSCODE: inspectionAddress() },
       // Only the running one's (a stopped one's last words come late).
       onEvent: (event) => {
         if (previewing !== handle || disposed) return;
