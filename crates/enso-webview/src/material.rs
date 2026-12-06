@@ -1656,7 +1656,7 @@ impl Textures for PreviewTextures<'_> {
 
 fn legend(ui: &mut Ui) {
     ui.weak(format!(
-        "{} expands a function in place, {} opens it (or a for_each) on its own · hover an icon for its type · drag to pan, scroll to zoom",
+        "{} expands a function in place, {} opens it (or a for_each) on its own · hover an icon for its type",
         enso_ui::icons::CHEVRON_RIGHT,
         enso_ui::icons::LINK_EXTERNAL,
     ));
