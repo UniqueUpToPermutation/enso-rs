@@ -250,6 +250,30 @@ function attach(context, panel, document, dir, file, log) {
   panel.webview.html = pageHtml(panel.webview, media);
 }
 
+/** The gizmo modes' toolbar icons (16 × 16, drawn in the text colour): mode, tooltip, SVG. */
+const ICONS = [
+  [
+    "translate",
+    "Move along an axis (W)",
+    // Four arrows out from the middle.
+    `<svg viewBox="0 0 16 16"><path d="M8 1.5v13M1.5 8h13M6 3.5l2-2 2 2M6 12.5l2 2 2-2M3.5 6l-2 2 2 2M12.5 6l2 2-2 2"/></svg>`,
+  ],
+  [
+    "rotate",
+    "Turn around an axis (E)",
+    // Most of a circle, an arrowhead at its end.
+    `<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.4 1.6v2.9H9.5"/></svg>`,
+  ],
+  [
+    "scale",
+    "Scale along its axes, or evenly from the middle (R)",
+    // A small box in a corner, an arrow out to the opposite corner.
+    `<svg viewBox="0 0 16 16"><rect x="1.5" y="8.5" width="6" height="6"/><path d="M7.5 8.5l7-7M10 1.5h4.5V6"/></svg>`,
+  ],
+];
+/** The Home button's icon: a house. */
+const HOME_ICON = `<svg viewBox="0 0 16 16"><path d="M1.5 7.5L8 1.8l6.5 5.7M3.5 6v8.5h3.5v-4h2v4h3.5V6"/></svg>`;
+
 /**
  * The scene editor's page: the viewport, a toolbar, the status.
  * @param {vscode.Webview} webview @param {vscode.Uri} media
@@ -277,6 +301,9 @@ function pageHtml(webview, media) {
   #toolbar { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
            border: none; padding: 3px 9px; border-radius: 2px; cursor: pointer; font: inherit; }
+  #toolbar button { width: 26px; height: 26px; padding: 0; display: flex; align-items: center; justify-content: center; }
+  #toolbar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4;
+                 stroke-linecap: round; stroke-linejoin: round; }
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   button.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   #modes { display: flex; gap: 1px; margin-right: 6px; }
@@ -293,7 +320,7 @@ function pageHtml(webview, media) {
 <body>
 <div id="viewport"><img id="view" alt=""></div>
 <div id="hint">drag: turn · Shift/middle drag: pan · wheel: zoom · W/E/R: move/rotate/scale</div>
-<div id="toolbar"><div id="modes"><button data-mode="translate" title="Move along an axis (W)">Move</button><button data-mode="rotate" title="Turn around an axis (E)">Rotate</button><button data-mode="scale" title="Scale along its axes, or evenly from the middle (R)">Scale</button></div><button id="home" title="The camera back where it started">Home</button></div>
+<div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
 <script nonce="${nonce}" src="${script}"></script>

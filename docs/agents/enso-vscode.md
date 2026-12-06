@@ -986,7 +986,9 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   on arrival (`frame`); a `ResizeObserver` sends the size in device
   pixels; pointer events in frame pixels (moves coalesced per animation
   frame, pointer capture during a drag, the wheel in lines: pixels / 100);
-  Move / Rotate / Scale (also W / E / R with no modifier; the mode kept in
+  Move / Rotate / Scale and Home as icon buttons (inline SVG in
+  `currentColor`, so no font in the page's CSP; tooltips name them; also
+  W / E / R with no modifier; the mode kept in
   the webview's state and sent as `gizmo { mode }` again when a helper is
   `ready`, and remembered by the extension for a restart); Home; a status while the helper builds and starts, and *Restart the
   helper* if it stops (cargo's last stderr lines shown); a load error as
