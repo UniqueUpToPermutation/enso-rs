@@ -13,7 +13,8 @@
 //! `material` takes what `enso-content-builder --inspect` prints; `graph`
 //! an `EngineGraph` as JSON (what the extension's snapshot carries);
 //! `properties` a message for the Properties view (`{"type":"entity",
-//! "model":{…}}`, what the extension sends it), in a narrower window.
+//! "model":{…}}`, what the extension sends it), or a list of them, in a
+//! narrower window.
 
 use std::path::PathBuf;
 
@@ -61,6 +62,9 @@ impl eframe::App for Shot {
             View::Properties(app) => app.ui(ui),
         });
         self.frames += 1;
+        // About 60 frames a second, as a real view runs: a frame count is
+        // then a time too, so animations (a popup fading in) have finished.
+        std::thread::sleep(std::time::Duration::from_millis(16));
         let ctx = ui.ctx().clone();
         // Let the layout settle (sizes as drawn, the fit), then take a
         // screenshot of the next frame; the callback saves it and closes.
@@ -97,7 +101,11 @@ fn main() {
         }
         "properties" => {
             let mut app = PropertiesApp::new();
-            app.receive(&json);
+            // One message, or a list of them (e.g. `assets`, then `entity`).
+            match serde_json::from_str::<Vec<serde_json::Value>>(&json) {
+                Ok(messages) => messages.iter().for_each(|m| app.receive(&m.to_string())),
+                Err(_) => app.receive(&json),
+            }
             View::Properties(Box::new(app))
         }
         _ => {

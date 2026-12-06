@@ -47,12 +47,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Ui, Vec2, vec2};
+use egui::{Rect, RichText, Sense, Ui, vec2};
 use enso_protocol::content::{ContentKind, ContentSchema, PropertyValue};
 use enso_ui::{PropertyChange, icons};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    assets,
     history::{self, FileRequest, HistoryLabels, HistoryRequest},
     inspect::{InspectChange, InspectModel, Notice, PreviewRef, Row, Section},
     preview::{Preview, Previews, has_preview},
@@ -360,6 +361,8 @@ struct State {
     /// Where things can be dropped, from the last frame: folder tiles first,
     /// then the assets pane (→ the current folder).
     drop_zones: Vec<(Rect, String)>,
+    /// The file tiles as of the last frame: where a drag out can start.
+    drag_sources: Vec<(Rect, String)>,
     /// Where a drag is (from the page), for highlighting the target.
     drag_hover: Option<egui::Pos2>,
     now: f64,
@@ -390,6 +393,7 @@ impl Default for ContentBrowser {
                 history: HistoryLabels::default(),
                 renaming: None,
                 drop_zones: Vec::new(),
+                drag_sources: Vec::new(),
                 drag_hover: None,
                 now: 0.0,
                 tile: 112.0,
@@ -543,6 +547,12 @@ impl ContentBrowser {
     }
 
     /// Where things can be dropped (for the page, which asks between frames).
+    /// The file tiles as last drawn: where a drag out of the browser (to
+    /// an asset field in the Properties view) starts.
+    pub fn drag_sources(&self) -> Vec<(Rect, String)> {
+        self.state.drag_sources.clone()
+    }
+
     pub fn drop_zones(&self) -> Vec<(Rect, String)> {
         self.state.drop_zones.clone()
     }
@@ -595,6 +605,7 @@ impl ContentBrowser {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(WRITE_DELAY));
         }
         self.state.drop_zones.clear();
+        self.state.drag_sources.clear();
         self.state.shortcuts(ui.ctx());
 
         // One line on top (the folder's path, then the tools), then the tiles.
@@ -942,16 +953,7 @@ impl State {
     /// What's in `dir`: its folders, then its files (settings files left
     /// out), filtered.
     fn entries(&self, dir: &str) -> (Vec<String>, Vec<String>) {
-        let filter = self.filter.to_lowercase();
-        let keep = |path: &str| filter.is_empty() || file_name(path).to_lowercase().contains(&filter);
-        let dirs = self.dirs.iter().filter(|d| parent(d) == dir && keep(d)).cloned().collect();
-        let files = self
-            .files
-            .keys()
-            .filter(|f| parent(f) == dir && keep(f) && !self.is_settings_file(f))
-            .cloned()
-            .collect();
-        (dirs, files)
+        assets::entries(&self.dirs, &self.files, dir, &self.filter, |f| !self.is_settings_file(f))
     }
 }
 
@@ -959,21 +961,8 @@ fn assets(ui: &mut Ui, s: &mut State) {
     // One line: the folder's path on the left; undo/redo, build, state,
     // tile size, filter, import and new folder on the right.
     ui.horizontal(|ui| {
-        let up = ui.add_enabled(!s.folder.is_empty(), egui::Button::new(icons::ARROW_UP.to_string()).frame(false));
-        if history::named(up, "Up", "the folder above").clicked() {
-            let up = parent(&s.folder).to_owned();
-            s.open_folder(&up);
-        }
-        let top = ui.add(egui::Button::new(icons::HOME.to_string()).frame(false));
-        if history::named(top, "Top", "the content folder itself").clicked() {
-            s.open_folder("");
-        }
-        let folders: Vec<String> = folders_down_to(&s.folder).iter().skip(1).map(|f| (*f).to_owned()).collect();
-        for dir in folders {
-            ui.weak("›");
-            if ui.add(egui::Button::new(file_name(&dir)).frame(false)).clicked() {
-                s.open_folder(&dir);
-            }
+        if let Some(folder) = assets::breadcrumb(ui, &s.folder.clone()) {
+            s.open_folder(&folder);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (undo, redo) = history::icon_buttons(ui, &s.history.clone());
@@ -1206,83 +1195,25 @@ fn new_folder_row(ui: &mut Ui, s: &mut State) {
     }
 }
 
-/// One tile: a preview square and the name under it.
+/// One tile ([`assets::tile`]): its preview asked for, selected, a
+/// folder a drag would drop into highlighted, the dot for its own settings.
+/// File tiles are recorded as drag sources (a drag out to the Properties
+/// view sets an asset field).
 fn tile(ui: &mut Ui, s: &mut State, path: &str, is_dir: bool) -> egui::Response {
-    let side = s.tile;
-    let text_height = 34.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(side, side + text_height), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return response;
+    let look = assets::TileLook {
+        side: s.tile,
+        is_dir,
+        kind: if is_dir { "folder".to_owned() } else { s.kind_of(path).map_or_else(String::new, |k| k.kind.clone()) },
+        selected: !is_dir && s.selected.as_deref() == Some(path),
+        drag_hover: s.drag_hover,
+        has_settings: !is_dir && s.exists(&format!("{path}.toml")),
+    };
+    let preview = if is_dir { None } else { s.preview(path).cloned() };
+    let response = assets::tile(ui, path, &look, preview.as_ref());
+    if !is_dir {
+        s.drag_sources.push((response.rect, path.to_owned()));
     }
-    let visuals = ui.visuals().clone();
-    let selected = !is_dir && s.selected.as_deref() == Some(path);
-    let drop_here = is_dir && s.drag_hover.is_some_and(|p| rect.contains(p));
-    let fill = if selected || drop_here {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, fill);
-    let art = Rect::from_min_size(rect.min + vec2(6.0, 6.0), Vec2::splat(side - 12.0));
-    painter.rect_filled(art, 4.0, visuals.extreme_bg_color);
-
-    let icon = |painter: &egui::Painter, glyph: char, color: Color32| {
-        painter.text(art.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(side * 0.4), color);
-    };
-    if is_dir {
-        icon(&painter, icons::FOLDER, visuals.weak_text_color());
-    } else {
-        match s.preview(path) {
-            Some(Preview::Image { texture, size }) => {
-                let fit = Vec2::new(size[0] as f32, size[1] as f32);
-                let scale = (art.width() / fit.x).min(art.height() / fit.y);
-                let image = Rect::from_center_size(art.center(), fit * scale);
-                painter.image(texture.id(), image, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            Some(Preview::Font { family }) => {
-                let font = FontId::new(side * 0.34, family.clone());
-                painter.text(art.center(), Align2::CENTER_CENTER, "Aa", font, visuals.strong_text_color());
-            }
-            Some(Preview::Failed(_)) => icon(&painter, icons::WARNING, visuals.warn_fg_color),
-            Some(Preview::Requested) => icon(&painter, icons::FILE_MEDIA, visuals.weak_text_color()),
-            None => icon(&painter, icons::FILE_BINARY, visuals.weak_text_color()),
-        }
-        // A dot: this file has settings of its own.
-        if s.exists(&format!("{path}.toml")) {
-            let accent = visuals.selection.stroke.color;
-            painter.circle_filled(art.right_top() + vec2(-8.0, 8.0), 4.0, accent);
-        }
-    }
-
-    let name = file_name(path).to_owned();
-    let galley = ui.painter().layout(
-        name.clone(),
-        FontId::proportional(12.0),
-        if selected { visuals.selection.stroke.color } else { visuals.text_color() },
-        side - 8.0,
-    );
-    // One line, elided: re-layout with truncation if it wrapped.
-    let galley = if galley.rows.len() > 1 {
-        let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(12.0), visuals.text_color());
-        job.wrap = egui::text::TextWrapping::truncate_at_width(side - 8.0);
-        ui.painter().layout_job(job)
-    } else {
-        galley
-    };
-    let text_pos = egui::pos2(rect.center().x - galley.size().x / 2.0, art.bottom() + 6.0);
-    painter.galley(text_pos, galley, visuals.text_color());
-    let kind = if is_dir { "folder".to_owned() } else { s.kind_of(path).map_or_else(String::new, |k| k.kind.clone()) };
-    painter.text(
-        egui::pos2(rect.center().x, art.bottom() + 22.0),
-        Align2::CENTER_TOP,
-        kind,
-        FontId::proportional(10.0),
-        visuals.weak_text_color(),
-    );
-    response.on_hover_text(path)
+    response
 }
 
 impl State {

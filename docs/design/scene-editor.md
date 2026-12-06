@@ -69,7 +69,10 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
   can't hold shown as written), *Add component* (the names the helper's
   registry knows) and remove. Changes go back to the scene editor, which
   writes them into the text: a value drawn at once and written when you
-  pause (one undo step per drag). The model is read from the text by the
+  pause (one undo step per drag). Asset paths show as tiles like the
+  content browser's; clicked, a mini content browser drops down (the
+  same tiles and listing) to pick another of the kind; a file dragged
+  from the content browser onto one sets it. The model is read from the text by the
   extension, as the tree is, not sent by the helper: no schemas yet, so
   only the values the file has are shown.
 - **The helper** is the project's own program (it registers the game's

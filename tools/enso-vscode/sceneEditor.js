@@ -18,6 +18,7 @@ const materialPreview = require("./materialPreview");
 const projects = require("./projects");
 const sceneText = require("./sceneText");
 const properties = require("./propertiesView");
+const content = require("./content");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "enso.sceneEditor";
@@ -64,7 +65,7 @@ function register(context, log) {
             panel.webview.html = notInProject(document.uri.fsPath);
             return;
           }
-          attach(context, panel, document, at.dir, at.file, log);
+          attach(context, panel, document, at.dir, at.rel, at.file, log);
         },
       },
       // Its frames and camera kept while the tab is hidden.
@@ -96,11 +97,13 @@ function textOf(document) {
 
 /**
  * Run the scene editor in `panel` for `document`, the scene `file` (its
- * path in project `dir`'s content folder).
+ * path in project `dir`'s content folder `rel`).
  * @param {vscode.ExtensionContext} context @param {vscode.WebviewPanel} panel
- * @param {vscode.TextDocument} document @param {string} dir @param {string} file @param {vscode.OutputChannel} log
+ * @param {vscode.TextDocument} document @param {string} dir @param {string} rel @param {string} file
+ * @param {vscode.OutputChannel} log
  */
-function attach(context, panel, document, dir, file, log) {
+function attach(context, panel, document, dir, rel, file, log) {
+  const contentRoot = path.join(dir, ...rel.split("/"));
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
   /** @param {any} message */
@@ -137,6 +140,8 @@ function attach(context, panel, document, dir, file, log) {
     state: null,
     handle: (message) => {
       if (message && message.type === "entity_change") change(message.entity, message.change);
+      // An asset field's preview (the scene's content folder).
+      if (message && message.type === "read") properties.send(content.readPreview(contentRoot, message.path));
     },
     undo: () => history("undo"),
     redo: () => history("redo"),
@@ -169,6 +174,25 @@ function attach(context, panel, document, dir, file, log) {
   editors.add(editor);
   current = editor;
   changed.fire(undefined);
+  // The content folder, for asset fields and their pickers: listed now and
+  // again a little after it changes (the key matches the content
+  // browser's, which its drags carry).
+  const sendAssets = () => {
+    const { dirs, files } = content.scanContent(contentRoot);
+    const listing = { root: projects.pathKey(contentRoot), dirs, files: files.map(({ path: p, size, mtime }) => ({ path: p, size, mtime })) };
+    properties.setContext(source, { type: "assets", listing });
+  };
+  sendAssets();
+  /** @type {NodeJS.Timeout | undefined} */
+  let assetsTimer;
+  const assetsSoon = () => {
+    clearTimeout(assetsTimer);
+    assetsTimer = setTimeout(sendAssets, 300);
+  };
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(contentRoot), "**/*"));
+  watcher.onDidCreate(assetsSoon);
+  watcher.onDidDelete(assetsSoon);
+  watcher.onDidChange(assetsSoon);
   properties.track(source);
   properties.follow(source);
   panel.onDidChangeViewState(() => {
@@ -361,6 +385,8 @@ function attach(context, panel, document, dir, file, log) {
     clearTimeout(sendTimer);
     // Values still waiting are written (the document outlives the tab).
     commit();
+    clearTimeout(assetsTimer);
+    watcher.dispose();
     properties.forget(source);
     stop();
   });

@@ -14,7 +14,8 @@ pub const THUMB_SIDE: u32 = 256;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
 const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
 
-/// A file's preview.
+/// A file's preview (cheap to clone: a texture handle is counted).
+#[derive(Clone)]
 pub enum Preview {
     /// Asked for its bytes.
     Requested,

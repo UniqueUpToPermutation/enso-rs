@@ -527,6 +527,25 @@ in a project. Builds go to `target/<rel>` of the enso folder
   `import { target, files: [{path, data | dir}] }`. Taken top-level names
   get ` (2)` (`uniqueName`, before the extension). The extension answers
   `imported { paths }`, which the view records as `Created`.
+- **Dragging a file out** (to an asset field in the Properties view;
+  `media/main.js` `offerDrags`): egui's drags can't leave the canvas, so
+  it's a native HTML drag. On `pointerdown` (capture) over a file tile
+  (`drag_source(x, y)`: last frame's file tile rects, `drag_sources`)
+  the canvas is made `draggable`; `dragstart` puts `{ root, path }` under
+  `application/x-enso-asset` (and the path as text), the file's name as
+  the drag image; `root` is the browser's key, told to the page by
+  `drag_root { root }` on `ready`. On `dragend` the canvas stops being
+  draggable and gets a `pointerup` and `mouseleave` far off the canvas:
+  the native drag took the pointer mid-press, and egui would otherwise
+  think the button still down (off the canvas: no click). Its own drags
+  over itself don't import (`isAssetDrag`). VS Code's webview host only
+  takes over drags of files, so a drag with just these types reaches the
+  other webview (not tried in VS Code by the agent yet).
+- **Tiles are shared** (`assets.rs`): `assets::tile` (a `TileLook`:
+  side, folder, kind, selected, the drag's position for a folder's drop
+  highlight, the settings dot) and `art` (the preview square),
+  `entries` (a folder's listing, filtered) and `breadcrumb` (Up, Top,
+  the folders down) are the browser's and the asset picker's.
   **VS Code opens files dropped on any editor tab, webviews included,
   unless Shift is held**, and webviews can't opt out. So there are two
   Shift-free ways in: the **Import** menu (Files… / Folders…:
@@ -572,8 +591,9 @@ Code keeps one per file and reveals it). `resolveCustomTextEditor` finds
 the file's project and content folder with `projects.locateContent` (the
 nearest folder up that is a project or the enso source, then its
 innermost content folder holding the file); outside any → a page saying
-so. **Icons:** two languages, `enso-material` and `enso-function`
-(`filenamePatterns`), each with an `icon` (`media/icons/*.svg`), which
+so. **Icons:** three languages, `enso-material`, `enso-function` and
+`enso-scene` (`*.scene.toml`: a cube and a ball on the ground, green;
+asked 2026-12-05) (`filenamePatterns`), each with an `icon` (`media/icons/*.svg`), which
 file icon themes show for a language they don't know. Their grammars
 (`syntaxes/`) just include `source.toml`, so a TOML extension's colours
 still apply, but TOML extensions' checking and formatting no longer do
@@ -1017,7 +1037,8 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   **parsed from the document's text** in JS (`sceneText.entities`: name,
   parent, component tables, in file order; `hierarchy` by parent name,
   an unknown parent shown at the top), so it is right before any helper
-  is up and can't drift from the file. Elements are file indices (adds go
+  is up and can't drift from the file. Items show names only, not their
+  components (owner, 2026-12-05: those are in the Properties tab). Elements are file indices (adds go
   at the end, so indices hold but for deletes); item ids are
   `index:label`. Selecting one is `editor.select(index)`: the helper's
   `select` (sent again when it's ready). Commands: Add Entity (title
@@ -1065,6 +1086,26 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   - Undo/Redo in the Properties tab: what's pending is written, the
     scene editor tab is shown (VS Code's `undo` acts on the active
     editor) and `undo`/`redo` run there.
+  - **Asset fields** (owner, 2026-12-05): the source's `context` (sent
+    before its state whenever it's followed: `propertiesView.setContext`)
+    is `assets { listing: { root, dirs, files } }`, the scene's content
+    folder (`content.scanContent`, without the TOML texts), sent again
+    300 ms after a change there (a file watcher); its `read { path }` is
+    answered with `content.readPreview` from that folder. A text value
+    that names a file in it, or looks like a path (a folder and an
+    extension, no spaces: missing → a warning), is drawn as
+    `assets::asset_field`: a 40 px tile (preview, name, kind · folder,
+    a chevron). Clicked, an egui `Popup` drops down an `AssetPicker` (its
+    folder and filter kept in egui's memory per field; opened at the
+    current file's folder): the breadcrumb, a filter, the folders that
+    hold files of the field's kind (`assets::kind_of`, by name: `mesh`,
+    `material`, `texture`, `font`, …) and those files as tiles; a click
+    sets the value (`set`). Each field is a drop zone (`zone`:
+    component and key); the page (`acceptAssetDrops`) takes only
+    `application/x-enso-asset` drags, over a zone, and hands the drop to
+    the app as `asset_drop { zone, path, root }`: set if the root is the
+    scene's content folder and the file is of the field's kind, else an
+    error shown above.
 
 ## The WebAssembly build
 

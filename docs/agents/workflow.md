@@ -42,7 +42,10 @@ available.
 
    `properties` takes one message for the Properties view, as the
    extension sends it (e.g. `{"type":"entity","source":"s","model":{…}}`,
-   a model from `sceneText.entityModel`), in a 420 × 520 window.
+   a model from `sceneText.entityModel`), or a list of them (`assets`
+   first, for asset fields), in a 420 × 520 window. Frames are paced at
+   about 60 a second, so a popup opened by a click has faded in by the
+   shot (unpaced, it came out half transparent).
 
    `x,y` (logical pixels, half a Retina PNG's) are clicked first, one
    every ten frames (expand a call, open a lane). `engine.json` is an

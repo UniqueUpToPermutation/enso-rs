@@ -1661,3 +1661,23 @@ choices:
   undo step, and the viewport follows it.
 - **Undo in the Properties tab is the scene file's** while a scene is
   followed, not the shared history (which is the content browsers').
+
+**2026-12-05: asset fields, the scene icon (owner: asset links shown "like
+the display in the content browser", clicking "should bring up a
+mini-content browser drop-down (based on the same code please)", drag and
+drop from the content browser; no components in the Scene panel; scenes
+an icon like the materials').** Agent's choices:
+- **The content browser's tile, listing and breadcrumb moved to
+  `assets.rs`**, used by both it and the picker, rather than the picker
+  embedding a whole `ContentBrowser` (which carries settings, undo,
+  imports, renames).
+- **What's an asset, by value:** a text naming a file in the content
+  folder (or shaped like a path); the picker offers files of the same
+  kind by name (`kind_of`), as there are no component schemas yet.
+- **A native HTML drag** out of the content browser (the canvas made
+  draggable while the pointer is down on a file tile): the only way a
+  drag crosses from one webview to another. It carries the browser's
+  root, so a file from another project's content is refused.
+- **The listing reaches the Properties view as its source's context**,
+  sent when the scene is followed, not inside every entity message
+  (which goes on each keystroke).

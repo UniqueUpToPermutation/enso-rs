@@ -61,7 +61,6 @@ function register(context, log) {
       );
       // By place and name: a rename or a new order makes a new item.
       item.id = `${index}:${label}`;
-      item.description = entity ? entity.components.join(", ") : "";
       item.tooltip = entity?.name === null ? `entity ${index + 1} (no name)` : label;
       item.iconPath = new vscode.ThemeIcon(entity?.components.includes("Camera") ? "device-camera"
         : entity?.components.includes("Light") ? "lightbulb"

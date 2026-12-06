@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- A cube and a ball on the ground: a scene (things placed in a world). -->
+  <defs>
+    <radialGradient id="ball" cx="0.35" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#c8f5dc"/>
+      <stop offset="0.5" stop-color="#4cbf86"/>
+      <stop offset="1" stop-color="#1d6b45"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="8" cy="13.2" rx="7.2" ry="2.1" fill="#4cbf86" opacity="0.35"/>
+  <polygon points="4.5,4.2 8.5,5.9 4.5,7.6 0.5,5.9" fill="#9be8bf"/>
+  <polygon points="0.5,5.9 4.5,7.6 4.5,13 0.5,11.3" fill="#3fae7a"/>
+  <polygon points="4.5,7.6 8.5,5.9 8.5,11.3 4.5,13" fill="#23784f"/>
+  <circle cx="11.6" cy="9.6" r="3.6" fill="url(#ball)"/>
+</svg>

@@ -289,6 +289,9 @@ function attach(view, t) {
       case "ready":
         ready = true;
         posters.set(key, post);
+        // Carried by drags out of it (media/main.js), so an asset field
+        // can tell another project's file apart.
+        post({ type: "drag_root", root: key });
         sendListing();
         post({ type: "history", ...undoHub.labels() });
         if (folder || select) post({ type: "navigate", folder, select });

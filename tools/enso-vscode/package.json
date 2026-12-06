@@ -553,6 +553,21 @@
           "light": "./media/icons/function.svg",
           "dark": "./media/icons/function.svg"
         }
+      },
+      {
+        "id": "enso-scene",
+        "aliases": [
+          "enso Scene",
+          "enso-scene"
+        ],
+        "filenamePatterns": [
+          "*.scene.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/scene.svg",
+          "dark": "./media/icons/scene.svg"
+        }
       }
     ],
     "grammars": [
@@ -565,6 +580,11 @@
         "language": "enso-function",
         "scopeName": "source.enso-function",
         "path": "./syntaxes/enso-function.tmLanguage.json"
+      },
+      {
+        "language": "enso-scene",
+        "scopeName": "source.enso-scene",
+        "path": "./syntaxes/enso-scene.tmLanguage.json"
       }
     ],
     "customEditors": [

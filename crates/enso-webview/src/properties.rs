@@ -12,6 +12,10 @@
 //!                    block { engine, block? }        (a graph and its selected block)
 //!                    entity { model?, source }       (a scene editor's selected entity;
 //!                                                     `source` names that editor)
+//!                    assets { listing }              (its content folder: root, dirs, files;
+//!                                                     for asset fields and their pickers)
+//! page → view        asset_drop { zone, path, root } (a file from a content browser dropped
+//!                                                     on an asset field: media/main.js)
 //!                    clear                           (nothing to show)
 //!                    bytes { path, mtime, data?, error? }   (answers `read`, for the preview)
 //!                    error { message }               (e.g. the browser was closed)
@@ -36,7 +40,8 @@ use enso_ui::{GraphView, PropertyInspector, icons};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    entity::{EntityChange, EntityModel, EntityView},
+    assets::Listing,
+    entity::{AssetsAt, EntityChange, EntityModel, EntityView},
     history::{self, HistoryLabels, HistoryRequest},
     inspect::{InspectChange, InspectModel, Section},
     preview::{Preview, Previews},
@@ -62,6 +67,18 @@ pub enum PropertiesMessage {
         /// The scene editor it's from (the extension's name for it).
         #[serde(default)]
         source: String,
+    },
+    /// The content folder of the scene editor followed.
+    Assets {
+        listing: Listing,
+    },
+    /// A file dragged from a content browser (whose folder is `root`) was
+    /// dropped on the asset field `zone`.
+    AssetDrop {
+        zone: String,
+        path: String,
+        #[serde(default)]
+        root: String,
     },
     Clear,
     Error {
@@ -115,6 +132,8 @@ enum Shown {
 /// The Properties view's app: see the [module docs](self).
 pub struct PropertiesApp {
     shown: Shown,
+    /// The content folder asset fields show and pick from.
+    assets: Option<Listing>,
     history: HistoryLabels,
     previews: Previews,
     outgoing: Vec<String>,
@@ -125,6 +144,7 @@ impl Default for PropertiesApp {
     fn default() -> Self {
         Self {
             shown: Shown::Nothing,
+            assets: None,
             history: HistoryLabels::default(),
             previews: Previews::default(),
             outgoing: Vec::new(),
@@ -159,6 +179,22 @@ impl PropertiesApp {
                 Shown::Entity(view, shown) if *shown == source => view.set_model(model),
                 _ => self.shown = Shown::Entity(Box::new(EntityView::new(model)), source),
             },
+            Ok(PropertiesMessage::Assets { listing }) => {
+                if self.assets.as_ref().is_none_or(|a| a.root != listing.root) {
+                    // Another folder: the same path is another file.
+                    self.previews = Previews::default();
+                }
+                self.assets = Some(listing);
+            }
+            Ok(PropertiesMessage::AssetDrop { zone, path, root }) => {
+                let here = self.assets.as_ref().map(|a| a.root.as_str());
+                let result = match &mut self.shown {
+                    Shown::Entity(view, _) if here == Some(root.as_str()) => view.drop_asset(&zone, &path),
+                    Shown::Entity(..) => Err(format!("{path} is in another content folder than this scene's")),
+                    _ => Ok(()),
+                };
+                self.error = result.err();
+            }
             Ok(PropertiesMessage::Clear) => self.shown = Shown::Nothing,
             Ok(PropertiesMessage::Error { message }) => self.error = Some(message),
             Ok(PropertiesMessage::History { labels }) => self.history = labels,
@@ -170,6 +206,20 @@ impl PropertiesApp {
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
         std::mem::take(&mut self.outgoing)
+    }
+
+    /// Where a dragged file can drop (an entity's asset fields).
+    pub fn drop_zones(&self) -> Vec<(egui::Rect, String)> {
+        match &self.shown {
+            Shown::Entity(view, _) => view.drop_zones().to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn set_drag_hover(&mut self, pos: Option<egui::Pos2>) {
+        if let Shown::Entity(view, _) = &mut self.shown {
+            view.set_drag_hover(pos);
+        }
     }
 
     fn post(&mut self, request: &PropertiesRequest) {
@@ -212,7 +262,7 @@ impl PropertiesApp {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
-            let (mut jump, mut open_type) = (None, None);
+            let (mut jump, mut open_type, mut reads) = (None, None, Vec::new());
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
                     ui.weak("Select a file or folder in an enso content browser, a block in a compute graph, or an entity in a scene.");
@@ -223,8 +273,16 @@ impl PropertiesApp {
                     open_type = view.take_open_type();
                 }
                 Shown::Content(..) => self.content(ui),
-                Shown::Entity(view, _) => view.ui(ui),
+                Shown::Entity(view, _) => {
+                    let mut assets =
+                        AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new() };
+                    view.ui(ui, &mut assets);
+                    reads = assets.reads;
+                }
             });
+            for path in reads {
+                self.post(&PropertiesRequest::Read { path });
+            }
             if let Shown::Entity(view, source) = &mut self.shown
                 && let Some((entity, changes)) = view.take_changes()
             {

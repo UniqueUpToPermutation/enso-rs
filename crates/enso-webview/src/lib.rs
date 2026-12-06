@@ -24,6 +24,7 @@
 //! tested natively. The `web` module (WebAssembly only) wraps one in an
 //! eframe web app and exposes it to JavaScript as `EnsoView`.
 
+pub mod assets;
 pub mod content;
 pub mod entity;
 pub mod history;
@@ -57,6 +58,11 @@ pub trait WebApp {
     }
     /// A drag from outside is at this point (`None`: it left or dropped).
     fn set_drag_hover(&mut self, _pos: Option<egui::Pos2>) {}
+    /// Where a drag out of the view can start (rect in points → the file
+    /// dragged), from the last frame: the content browser's file tiles.
+    fn drag_sources(&self) -> Vec<(egui::Rect, String)> {
+        Vec::new()
+    }
 }
 
 impl WebApp for Inspector {
@@ -87,6 +93,9 @@ impl WebApp for ContentBrowser {
     fn set_drag_hover(&mut self, pos: Option<egui::Pos2>) {
         ContentBrowser::set_drag_hover(self, pos);
     }
+    fn drag_sources(&self) -> Vec<(egui::Rect, String)> {
+        ContentBrowser::drag_sources(self)
+    }
 }
 
 impl WebApp for MaterialInspector {
@@ -110,6 +119,12 @@ impl WebApp for PropertiesApp {
     }
     fn ui(&mut self, ui: &mut egui::Ui) {
         PropertiesApp::ui(self, ui);
+    }
+    fn drop_zones(&self) -> Vec<(egui::Rect, String)> {
+        PropertiesApp::drop_zones(self)
+    }
+    fn set_drag_hover(&mut self, pos: Option<egui::Pos2>) {
+        PropertiesApp::set_drag_hover(self, pos);
     }
 }
 

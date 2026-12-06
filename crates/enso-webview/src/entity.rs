@@ -2,7 +2,11 @@
 //! (docs/design/scene-editor.md): the selected entity, its name and its
 //! components, each value with an editor chosen by its value (the scene
 //! file has no schemas yet): a switch, a number, a row of numbers (a
-//! colour swatch too for a `color`), a text box. Values the editors can't
+//! colour swatch too for a `color`), a text box, and for text naming a
+//! file in the content folder an asset field (a tile like the content
+//! browser's; clicked, a mini content browser to pick another of the same
+//! kind; a drop target for files dragged from the content browser,
+//! [`EntityView::drop_asset`]). Values the editors can't
 //! hold (an inline table, a list of names) are shown as written, edited in
 //! the text. The scene editor reads the model from the file's text and
 //! writes the changes back into it.
@@ -16,8 +20,13 @@
 //! follows the pointer); the scene editor sends the model again once the
 //! text has it.
 
-use egui::{RichText, Ui};
+use egui::{Pos2, Rect, RichText, Ui};
 use enso_ui::{humanize, icons};
+
+use crate::{
+    assets::{self, Listing},
+    preview::Previews,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,6 +95,25 @@ pub struct EntityView {
     /// The name being typed (renamed on Enter or leaving the box).
     name: Option<String>,
     changes: Vec<EntityChange>,
+    /// The asset fields as last drawn (where a dragged file can drop), by
+    /// [`zone`] key.
+    zones: Vec<(Rect, String)>,
+    /// Where a drag from outside is (highlights the field under it).
+    drag_hover: Option<Pos2>,
+}
+
+/// What the view needs to show assets: the content folder's listing (none
+/// yet: asset paths are text boxes), the previews, and the files whose
+/// bytes to ask for (filled while drawing).
+pub struct AssetsAt<'a> {
+    pub listing: Option<&'a Listing>,
+    pub previews: &'a mut Previews,
+    pub reads: Vec<String>,
+}
+
+/// A drop zone's key: the component and the key of the field.
+fn zone(component: &str, key: &str) -> String {
+    format!("{component}\u{1f}{key}")
 }
 
 impl EntityView {
@@ -105,6 +133,36 @@ impl EntityView {
             self.name = None;
         }
         self.model = model;
+    }
+
+    /// Where asset fields can take a dropped file (rect → zone key).
+    pub fn drop_zones(&self) -> &[(Rect, String)] {
+        &self.zones
+    }
+
+    pub fn set_drag_hover(&mut self, pos: Option<Pos2>) {
+        self.drag_hover = pos;
+    }
+
+    /// `path` (in the content folder) was dropped on the asset field
+    /// `zone`: set it, if it's the same kind of asset.
+    pub fn drop_asset(&mut self, zone_key: &str, path: &str) -> Result<(), String> {
+        let Some((component, key)) = zone_key.split_once('\u{1f}') else { return Err("not an asset field".into()) };
+        let current = self
+            .model
+            .as_ref()
+            .and_then(|m| m.components.iter().find(|c| c.name == component))
+            .and_then(|c| c.fields.iter().find(|f| f.key == key))
+            .and_then(|f| f.value.as_ref())
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let (want, got) = (assets::kind_of(current), assets::kind_of(path));
+        if want != got {
+            return Err(format!("{key} takes a {want}, and {path} is a {}", if got.is_empty() { "file" } else { &got }));
+        }
+        let value = Value::String(path.to_owned());
+        self.change(EntityChange::Set { component: component.to_owned(), key: key.to_owned(), value });
+        Ok(())
     }
 
     /// The changes made since last asked, and the entity they're for.
@@ -134,7 +192,8 @@ impl EntityView {
         self.changes.push(change);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui, assets: &mut AssetsAt<'_>) {
+        self.zones.clear();
         let Some(model) = self.model.clone() else {
             ui.weak("Select an entity in the Scene panel.");
             return;
@@ -154,7 +213,7 @@ impl EntityView {
             ui.weak("No components.");
         }
         for component in &model.components {
-            self.component(ui, component);
+            self.component(ui, component, assets);
         }
         ui.add_space(6.0);
         self.add_component(ui, &model);
@@ -180,7 +239,7 @@ impl EntityView {
         }
     }
 
-    fn component(&mut self, ui: &mut Ui, component: &ComponentModel) {
+    fn component(&mut self, ui: &mut Ui, component: &ComponentModel, assets: &mut AssetsAt<'_>) {
         let id = ui.make_persistent_id(("component", &component.name));
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
             .show_header(ui, |ui| {
@@ -200,7 +259,27 @@ impl EntityView {
                     for field in &component.fields {
                         ui.label(humanize(&field.key)).on_hover_text(RichText::new(&field.key).monospace());
                         ui.push_id(&field.key, |ui| {
-                            if let Some(value) = editor(ui, field) {
+                            let asset = match (&field.value, assets.listing) {
+                                (Some(Value::String(path)), Some(listing)) if assets::is_asset_path(path, listing) => {
+                                    Some((path.clone(), listing))
+                                }
+                                _ => None,
+                            };
+                            let changed = if let Some((path, listing)) = asset {
+                                let (response, chosen) = assets::asset_field(
+                                    ui,
+                                    &path,
+                                    listing,
+                                    assets.previews,
+                                    &mut assets.reads,
+                                    self.drag_hover,
+                                );
+                                self.zones.push((response.rect, zone(&component.name, &field.key)));
+                                chosen.map(Value::String)
+                            } else {
+                                editor(ui, field)
+                            };
+                            if let Some(value) = changed {
                                 let (component, key) = (component.name.clone(), field.key.clone());
                                 self.change(EntityChange::Set { component, key, value });
                             }
@@ -340,22 +419,51 @@ mod tests {
         serde_json::from_str(MODEL).unwrap()
     }
 
-    /// Every editor draws, and nothing changes without input.
-    #[test]
-    fn draws_an_entity_and_changes_nothing_by_itself() {
-        let mut view = EntityView::new(Some(model()));
+    fn listing() -> Listing {
+        serde_json::from_str(
+            r#"{"root":"/p/content","dirs":["meshes","textures"],"files":[
+                {"path":"meshes/cube.mesh.toml"},{"path":"meshes/ball.mesh.toml"},{"path":"textures/logo.png"}]}"#,
+        )
+        .unwrap()
+    }
+
+    fn draw(view: &mut EntityView, listing: Option<&Listing>) {
         let ctx = egui::Context::default();
+        let mut previews = Previews::default();
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icons::install(ui.ctx());
-                view.ui(ui);
+                view.ui(ui, &mut AssetsAt { listing, previews: &mut previews, reads: Vec::new() });
             });
             output.textures_delta.clear();
         }
+    }
+
+    /// Every editor draws, and nothing changes without input; with the
+    /// content folder's listing, the mesh is an asset field (a drop zone).
+    #[test]
+    fn draws_an_entity_and_changes_nothing_by_itself() {
+        let mut view = EntityView::new(Some(model()));
+        draw(&mut view, None);
+        assert!(view.drop_zones().is_empty(), "no listing: text boxes");
+        let listing = listing();
+        draw(&mut view, Some(&listing));
+        let zones: Vec<&str> = view.drop_zones().iter().map(|(_, z)| z.as_str()).collect();
+        assert_eq!(zones, [zone("MeshDraw", "mesh").as_str()]);
         assert_eq!(view.take_changes(), None);
-        let mut nothing = EntityView::new(None);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| nothing.ui(ui));
-        output.textures_delta.clear();
+        draw(&mut EntityView::new(None), Some(&listing));
+    }
+
+    /// A file dropped on an asset field sets it, if it's the same kind.
+    #[test]
+    fn drops_set_assets_of_the_same_kind() {
+        let mut view = EntityView::new(Some(model()));
+        let mesh = zone("MeshDraw", "mesh");
+        assert!(view.drop_asset(&mesh, "textures/logo.png").unwrap_err().contains("takes a mesh"));
+        view.drop_asset(&mesh, "meshes/ball.mesh.toml").unwrap();
+        let value = Value::String("meshes/ball.mesh.toml".into());
+        let set = EntityChange::Set { component: "MeshDraw".into(), key: "mesh".into(), value };
+        assert_eq!(view.take_changes(), Some((1, vec![set])));
     }
 
     /// A set value shows at once; a value dragged sends only its latest.

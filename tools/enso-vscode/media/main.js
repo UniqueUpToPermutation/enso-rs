@@ -14,7 +14,11 @@ const queue = [];
 /** @type {EnsoView | null} */
 let view = null;
 
+/** The content folder this content browser shows (the extension's key for it): carried by drags out of it. */
+let dragRoot = "";
+
 window.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "drag_root") dragRoot = String(event.data.root || "");
   const json = JSON.stringify(event.data);
   if (view) {
     view.receive(json);
@@ -43,7 +47,11 @@ try {
     viewer.receive(json);
   }
   vscode.postMessage({ type: "ready" });
-  if (app === "content") acceptDrops(viewer, canvas);
+  if (app === "content") {
+    acceptDrops(viewer, canvas);
+    offerDrags(viewer, canvas);
+  }
+  if (app === "properties") acceptAssetDrops(viewer, canvas);
   // eframe catches panics in the app; surface them.
   setInterval(() => {
     const panic = viewer.panic_message();
@@ -63,6 +71,112 @@ try {
 // drags from the OS are read here and sent as base64. VS Code only lets
 // drops into a webview through while Shift is held.
 
+/** A content browser's file, dragged out: JSON `{ root, path }`. */
+const ASSET_MIME = "application/x-enso-asset";
+
+/** @param {HTMLCanvasElement} canvas @param {MouseEvent} e @returns {[number, number]} */
+function canvasPoint(canvas, e) {
+  const r = canvas.getBoundingClientRect();
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+
+/** Whether a drag carries a content browser's file. @param {DragEvent} e */
+const isAssetDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(ASSET_MIME);
+
+// ---- drags out of the content browser -------------------------------------------------
+//
+// A file tile can be dragged onto an asset field in the Properties view (a
+// scene's entity). egui's own drags can't leave the canvas, so this is a
+// native drag: while the pointer is down on a file tile (the app's
+// `drag_source`), the canvas is draggable, and the drag carries the file.
+
+/** @param {EnsoView} viewer @param {HTMLCanvasElement} canvas */
+function offerDrags(viewer, canvas) {
+  /** @type {string | undefined} */
+  let source;
+  canvas.addEventListener(
+    "pointerdown",
+    (e) => {
+      source = e.button === 0 ? viewer.drag_source(...canvasPoint(canvas, e)) : undefined;
+      canvas.draggable = source !== undefined;
+    },
+    true,
+  );
+  canvas.addEventListener("dragstart", (e) => {
+    if (source === undefined || !e.dataTransfer) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer.setData(ASSET_MIME, JSON.stringify({ root: dragRoot, path: source }));
+    e.dataTransfer.setData("text/plain", source);
+    e.dataTransfer.effectAllowed = "copy";
+    // The file's name by the pointer, not a picture of the whole canvas.
+    const label = document.createElement("div");
+    label.textContent = source.split("/").pop() || source;
+    label.style.cssText =
+      "position:fixed;top:-100px;left:0;padding:3px 8px;border-radius:3px;font:12px sans-serif;" +
+      "background:var(--vscode-editorWidget-background,#333);color:var(--vscode-foreground,#eee);" +
+      "border:1px solid var(--vscode-focusBorder,#07f)";
+    document.body.appendChild(label);
+    e.dataTransfer.setDragImage(label, 10, 10);
+    setTimeout(() => label.remove(), 0);
+  });
+  canvas.addEventListener("dragend", () => {
+    canvas.draggable = false;
+    source = undefined;
+    // The drag took the pointer away from egui mid-press: let go, off the
+    // canvas (no click), and say it left.
+    const away = { bubbles: true, clientX: -10000, clientY: -10000, button: 0, buttons: 0 };
+    canvas.dispatchEvent(new PointerEvent("pointerup", { ...away, pointerType: "mouse", isPrimary: true }));
+    canvas.dispatchEvent(new MouseEvent("mouseleave", away));
+  });
+}
+
+// ---- drops on the Properties view's asset fields --------------------------------------
+
+/** @param {EnsoView} viewer @param {HTMLCanvasElement} canvas */
+function acceptAssetDrops(viewer, canvas) {
+  // Capture: before eframe's own canvas handlers (which would take it as a file drop).
+  window.addEventListener(
+    "dragover",
+    (e) => {
+      if (!isAssetDrag(e)) return;
+      e.stopPropagation();
+      const at = canvasPoint(canvas, e);
+      viewer.drag_hover(...at);
+      const onField = viewer.drop_target(...at) !== undefined;
+      if (onField) e.preventDefault(); // allows the drop
+      if (e.dataTransfer) e.dataTransfer.dropEffect = onField ? "copy" : "none";
+    },
+    true,
+  );
+  window.addEventListener(
+    "dragleave",
+    (e) => {
+      if (!e.relatedTarget) viewer.drag_end();
+    },
+    true,
+  );
+  window.addEventListener(
+    "drop",
+    (e) => {
+      if (!isAssetDrag(e) || !e.dataTransfer) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const zone = viewer.drop_target(...canvasPoint(canvas, e));
+      viewer.drag_end();
+      if (zone === undefined) return;
+      try {
+        const { root, path } = JSON.parse(e.dataTransfer.getData(ASSET_MIME));
+        viewer.receive(JSON.stringify({ type: "asset_drop", zone, path: String(path), root: String(root) }));
+      } catch (err) {
+        vscode.postMessage({ type: "error", message: `drop: ${err}` });
+      }
+    },
+    true,
+  );
+}
+
 /** Dropped files from the OS are sent through postMessage: keep it sane. */
 const MAX_DROP_BYTES = 512 * 1024 * 1024;
 
@@ -79,6 +193,11 @@ function acceptDrops(viewer, canvas) {
     (e) => {
       e.preventDefault();
       e.stopPropagation();
+      // Its own files dragged (to an asset field elsewhere) don't import here.
+      if (isAssetDrag(e)) {
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+        return;
+      }
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       viewer.drag_hover(...at(e));
     },
@@ -99,7 +218,7 @@ function acceptDrops(viewer, canvas) {
       e.stopPropagation();
       const target = viewer.drop_target(...at(e));
       viewer.drag_end();
-      if (target === undefined || !e.dataTransfer) return;
+      if (target === undefined || !e.dataTransfer || isAssetDrag(e)) return;
       // From VS Code's Explorer (or anything else that gives file URIs).
       const uriList = e.dataTransfer.getData("application/vnd.code.uri-list") || e.dataTransfer.getData("text/uri-list");
       const uris = uriList

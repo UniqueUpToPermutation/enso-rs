@@ -27,7 +27,10 @@ const { openType } = require("./typeSource");
  * content browser or scene editor also has a `key`, which its messages
  * carry, so a change goes to the one it was made for. A source with
  * `undo`/`redo` takes the view's Undo/Redo instead of the shared history.
- * @typedef {{ key?: string, state: any, handle: (message: any) => void, undo?: () => void, redo?: () => void }} Source
+ * `context`: a message sent before `state` whenever the source is followed
+ * (a scene editor's content folder listing: `assets { listing }`).
+ * @typedef {{ key?: string, state: any, context?: any, handle: (message: any) => void,
+ *   undo?: () => void, redo?: () => void }} Source
  */
 
 /** The Properties tab, while open. @type {vscode.WebviewPanel | null} */
@@ -73,6 +76,7 @@ function create() {
   panel.webview.onDidReceiveMessage((message) => {
     if (message.type === "ready") {
       ready = true;
+      if (active && active.context) post(active.context);
       post(active && active.state ? active.state : { type: "clear" });
       postHistory();
     } else if (message.type === "undo") {
@@ -123,6 +127,7 @@ function track(source) {
 function follow(source) {
   if (active === source) return;
   active = source;
+  if (source.context) post(source.context);
   post(source.state || { type: "clear" });
   postHistory();
 }
@@ -131,6 +136,12 @@ function follow(source) {
 function update(source, state) {
   source.state = state;
   if (active === source) post(state);
+}
+
+/** `source`'s context changed (sent if it's the one followed). @param {Source} source @param {any} context */
+function setContext(source, context) {
+  source.context = context;
+  if (active === source) post(context);
 }
 
 /** `source` is gone (its tab closed). @param {Source} source */
@@ -159,4 +170,4 @@ function send(message) {
   post(message);
 }
 
-module.exports = { register, track, follow, update, forget, send, reveal };
+module.exports = { register, track, follow, update, setContext, forget, send, reveal };

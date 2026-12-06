@@ -28,6 +28,8 @@ struct Shared {
     drag_hover: Option<egui::Pos2>,
     /// The app's drop zones as of its last frame, for `drop_target`.
     drop_zones: Vec<(egui::Rect, String)>,
+    /// Where drags out can start, as of its last frame, for `drag_source`.
+    drag_sources: Vec<(egui::Rect, String)>,
 }
 
 #[wasm_bindgen]
@@ -103,11 +105,19 @@ impl EnsoView {
         }
     }
 
-    /// The folder (relative to the content folder) a drop at (`x`, `y`)
-    /// goes into; `undefined` where nothing can be dropped (or in the
-    /// graph view).
+    /// Where a drop at (`x`, `y`) goes: the content browser's folder
+    /// (relative to the content folder), the Properties view's asset field;
+    /// `undefined` where nothing can be dropped (or in the graph view).
     pub fn drop_target(&self, x: f32, y: f32) -> Option<String> {
         crate::content::drop_target(&self.shared.borrow().drop_zones, egui::pos2(x, y))
+    }
+
+    /// The file a drag starting at (`x`, `y`) carries out of the view (a
+    /// content browser's file tile); `undefined` elsewhere. The page makes
+    /// the canvas draggable while the pointer is down on one.
+    pub fn drag_source(&self, x: f32, y: f32) -> Option<String> {
+        let pos = egui::pos2(x, y);
+        self.shared.borrow().drag_sources.iter().find(|(rect, _)| rect.contains(pos)).map(|(_, path)| path.clone())
     }
 
     /// If the app panicked, why (for the webview to show).
@@ -133,7 +143,11 @@ impl eframe::App for App {
         }
         self.app.set_drag_hover(hover);
         self.app.ui(ui);
-        self.shared.borrow_mut().drop_zones = self.app.drop_zones();
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.drop_zones = self.app.drop_zones();
+            shared.drag_sources = self.app.drag_sources();
+        }
         for message in self.app.take_outgoing() {
             if let Err(err) = self.post.call1(&JsValue::NULL, &JsValue::from_str(&message)) {
                 log::warn!("posting to the extension failed: {err:?}");
