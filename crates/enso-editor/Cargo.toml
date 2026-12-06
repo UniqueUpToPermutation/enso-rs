@@ -13,7 +13,7 @@ enso-block.workspace = true
 enso-ecs.workspace = true
 enso-content.workspace = true
 enso-sim.workspace = true
-# The renderer, offscreen, stepped by hand.
+# The renderer, offscreen: a render workstream ending in the editor's Readback.
 enso-visual.workspace = true
 # The scene editor's commands and events.
 enso-protocol.workspace = true

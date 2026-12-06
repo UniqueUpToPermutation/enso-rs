@@ -1,0 +1,142 @@
+//! The scene editor's helper as it runs for VS Code: `run_helper` on a
+//! real project, its commands written to a pipe and what it says read
+//! back, its workstreams (content, network, encode, render, editor, stdin)
+//! on threads of their own. A process of its own (the asset and component
+//! registries are global).
+
+use std::{
+    io::{BufReader, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// A camera and a cube (with the game's component).
+const SCENE: &str = r#"
+[[entity]]
+name = "camera"
+[entity.Camera]
+eye = [0, 1.5, 4]
+
+[[entity]]
+name = "cube"
+[entity.Transform]
+translation = [0, 0, 0]
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+material = "materials/cube.material.toml"
+[entity.Orbit]
+index = 0
+"#;
+
+/// What the helper wrote, shared with the test.
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Output {
+    /// The whole lines written so far, as JSON.
+    fn lines(&self) -> Vec<serde_json::Value> {
+        let bytes = self.0.lock().unwrap().clone();
+        let text = String::from_utf8_lossy(&bytes);
+        let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+        complete.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect()
+    }
+
+    /// Wait (at most a minute) for a line `found` accepts, saying each
+    /// frame was shown as VS Code does (the helper sends two at most until
+    /// it hears that).
+    fn wait_for(&self, shown: &mut Shown, what: &str, found: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            let lines = self.lines();
+            let frames = lines.iter().filter(|line| is(line, "frame")).count();
+            for _ in shown.frames..frames {
+                shown.say(serde_json::json!({"type": "frame"}));
+            }
+            shown.frames = frames;
+            if let Some(line) = lines.into_iter().find(|line| found(line)) {
+                return line;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the helper never said {what}: {:#?}", self.lines().iter().map(|l| l["type"].clone()).collect::<Vec<_>>());
+    }
+}
+
+/// The helper's stdin, and how many of its frames were acknowledged.
+struct Shown {
+    commands: std::io::PipeWriter,
+    frames: usize,
+}
+
+impl Shown {
+    fn say(&mut self, line: serde_json::Value) {
+        writeln!(self.commands, "{line}").expect("the helper reads");
+    }
+}
+
+fn is(line: &serde_json::Value, kind: &str) -> bool {
+    line["type"] == kind
+}
+
+#[test]
+fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
+    let (input, commands) = std::io::pipe().expect("a pipe");
+    let output = Output::default();
+    let written = output.clone();
+    let helper = thread::spawn(move || {
+        // The registry isn't `Send`: made on the helper's thread.
+        let mut registry = enso_engine::Registry::new();
+        enso_content::register(&mut registry);
+        enso_visual::register(&mut registry);
+        enso_sim::register_with_game(&mut registry, enso_examples::static_mesh::game);
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("content").join("editor_helper");
+        let code = enso_editor::run_helper(
+            &enso_examples::project_dir("static_mesh"),
+            registry,
+            "scenes/main.scene.toml",
+            Some(&out),
+            Some(Box::new(BufReader::new(input))),
+            Box::new(written),
+        );
+        code == ExitCode::SUCCESS
+    });
+
+    let shown = &mut Shown { commands, frames: 0 };
+    output.wait_for(shown, "ready", |l| is(l, "ready"));
+    shown.say(serde_json::json!({"type": "request_snapshot"}));
+    shown.say(serde_json::json!({"type": "resize", "width": 160, "height": 120}));
+    shown.say(serde_json::json!({"type": "scene", "text": SCENE}));
+    shown.say(serde_json::json!({"type": "select", "entity": 1}));
+
+    // Its structure, under Workstreams in VS Code.
+    output.wait_for(shown, "hello", |l| is(l, "hello"));
+    let snapshot = output.wait_for(shown, "a snapshot", |l| is(l, "snapshot"));
+    let names: Vec<&str> =
+        snapshot["engine"]["workstreams"].as_array().expect("workstreams").iter().filter_map(|w| w["label"].as_str()).collect();
+    for name in ["content", "network", "encode", "render", "editor"] {
+        assert!(names.contains(&name), "no {name} in {names:?}");
+    }
+    assert!(!names.contains(&"sim"), "the sim is paused: {names:?}");
+
+    output.wait_for(shown, "the scene loaded", |l| is(l, "loaded") && l["entities"] == 2);
+    output.wait_for(shown, "a frame the new size", |l| is(l, "frame") && l["width"] == 160 && l["height"] == 120);
+    let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+
+    shown.say(serde_json::json!({"type": "quit"}));
+    assert!(helper.join().expect("the helper doesn't panic"), "the helper failed");
+}

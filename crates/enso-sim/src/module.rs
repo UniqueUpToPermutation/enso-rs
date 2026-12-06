@@ -36,11 +36,16 @@ pub struct SimSettings {
     /// which must come before the sim in `engine.modules`) and
     /// instantiated once it's here. The scene's time starts then.
     pub scene: Option<String>,
+    /// Configured, never run: the game's setup runs (its components are
+    /// registered, so scene files can name them) but no sim workstream is
+    /// added. The scene editor's helper (enso-editor) runs the project so:
+    /// the game is paused while its scenes are edited.
+    pub paused: bool,
 }
 
 impl Default for SimSettings {
     fn default() -> Self {
-        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None }
+        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None, paused: false }
     }
 }
 
@@ -125,6 +130,9 @@ impl Module for SimModule {
         let mut game = Game { cx, blocks: Vec::new() };
         if let Some(make) = &self.game {
             make(&mut game)?;
+        }
+        if self.settings.paused {
+            return Ok(()); // the game's blocks are never stepped
         }
         let parallel = SimParallel::default().with_scene(scene).with_game(game.blocks);
         let workstream = crate::workstream_with_parallel(&self.settings, &enso_ecs::Ecs::new(), parallel)?;

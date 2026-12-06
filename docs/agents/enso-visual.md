@@ -114,7 +114,9 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
   to log (wgpu's default panics), configures the surface (sRGB
   preferred), and mails it through an outbox requesting `SURFACE`.
 - **The workstream** (`runtime::workstream()`, `workstream_with(&ecs)`,
-  or `root(&ecs, target, passes)` for examples and tests) is
+  or `root(&ecs, target, passes)` for examples and tests;
+  `root_with_end(.., end)` with another End block than `Repeat`: the
+  scene editor's `Readback`) is
   `enso_ecs::phased(ecs, RenderBegin, RenderParallel, Repeat)`: **the
   scene and the backends live in the workstream's ECS** (the scene a
   mirror of the sim's; the backends in its asset section, by key).

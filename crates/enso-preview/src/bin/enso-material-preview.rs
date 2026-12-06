@@ -22,10 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enso_block::{Engine, WorkstreamId};
+use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
 use enso_preview::{
-    Command, Event, Preview, domain_name,
-    encode::{EncodeHandles, add_encoder},
+    Command, Event, Image, Preview, domain_name,
+    encode::add_encoder,
     network::{ErrorLog, NetworkHandles, Threads, Traffic, add_network, add_stdin},
 };
 
@@ -59,21 +59,22 @@ fn main() {
     // Named by the material, so a restarted preview replaces its
     // predecessor in VS Code's list.
     let app = format!("material preview · {material}");
-    let (network, encoder, stdin) = match add_workstreams(&mut engine, app) {
-        Ok(handles) => handles,
+    let io = match add_workstreams(&mut engine, app) {
+        Ok(io) => io,
         Err(message) => {
             // Nothing to say it with but stderr (the extension's log).
             eprintln!("error: the preview's workstreams: {message}");
             std::process::exit(1);
         }
     };
+    let network = &io.network;
     ERRORS.connect(network.traffic.clone());
     let mut running = Threads::default();
-    for id in [network.id, encoder.id] {
+    for id in [network.id, io.encoder] {
         running.start(&mut engine, "enso-preview", id, true);
     }
     // Reading stdin can't be interrupted everywhere: not waited for.
-    running.start(&mut engine, "enso-preview", stdin, false);
+    running.start(&mut engine, "enso-preview", io.stdin, false);
     let say = |event: Event| network.traffic.send(Traffic::event(&event));
     // The engine as it is, to VS Code (again whenever it changes).
     let mut published = None;
@@ -90,7 +91,7 @@ fn main() {
             say(Event::Error { message });
             publish(&engine);
             // Keep the error on screen until the inspector closes us.
-            while !network.commands.drain().any(|c| c == Command::Quit) {
+            while !io.commands.drain().any(|c| c == Command::Quit) {
                 thread::sleep(WATCH);
             }
             running.stop();
@@ -108,7 +109,7 @@ fn main() {
     // Frames drawn and not yet shown (the inspector says `frame` for each).
     let mut in_flight = 0u32;
     loop {
-        for command in network.commands.drain() {
+        for command in io.commands.drain() {
             match command {
                 Command::Frame => in_flight = in_flight.saturating_sub(1),
                 Command::Quit => {
@@ -119,7 +120,7 @@ fn main() {
             }
         }
         // A frame that failed to encode won't be shown: as good as shown.
-        in_flight = in_flight.saturating_sub(encoder.unsent.drain().count() as u32);
+        in_flight = in_flight.saturating_sub(io.unsent.drain().count() as u32);
         if last_watch.elapsed() >= WATCH {
             last_watch = Instant::now();
             match preview.reload_if_changed() {
@@ -144,23 +145,33 @@ fn main() {
         match preview.render(&mut engine, start.elapsed().as_secs_f64()) {
             Ok(image) => {
                 in_flight += 1;
-                encoder.frames.send(image);
+                io.frames.send(image);
             }
             Err(message) => say(Event::Error { message }),
         }
     }
 }
 
+/// The network, encode and stdin workstreams, and what this thread takes
+/// from them and gives them.
+struct Io {
+    network: NetworkHandles<Command>,
+    encoder: WorkstreamId,
+    stdin: WorkstreamId,
+    commands: MailReceiver<Command>,
+    frames: MailSender<Image>,
+    unsent: MailReceiver<()>,
+}
+
 /// The network, encode and stdin workstreams, added to `engine` and
 /// linked (`app`: the name VS Code shows).
-fn add_workstreams(
-    engine: &mut Engine,
-    app: String,
-) -> Result<(NetworkHandles<Command>, EncodeHandles, WorkstreamId), String> {
+fn add_workstreams(engine: &mut Engine, app: String) -> Result<Io, String> {
     let network = add_network(engine, Box::new(std::io::stdout()), app)?;
     let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
     let stdin = add_stdin(engine, network.inbox)?;
-    Ok((network, encoder, stdin))
+    let commands = network.listen(engine)?;
+    let (frames, unsent) = (encoder.sender(engine)?, encoder.listen_unsent(engine)?);
+    Ok(Io { network, encoder: encoder.id, stdin, commands, frames, unsent })
 }
 
 /// Errors logged (by the renderer) go to the inspector.

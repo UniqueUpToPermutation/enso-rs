@@ -101,6 +101,11 @@ impl Gizmo {
         Self { mode, origin, axes, eye: camera.eye, forward, view_proj, size, unit }
     }
 
+    /// The frame it's drawn on, in pixels.
+    pub fn size(&self) -> Vec2 {
+        self.size
+    }
+
     /// `point` in the frame's pixels (`None`: behind the camera).
     pub fn screen(&self, point: Vec3) -> Option<Vec2> {
         let clip = self.view_proj * point.extend(1.0);

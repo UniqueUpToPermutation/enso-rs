@@ -41,7 +41,7 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
  Scene panel (TreeView)  ◀── tree ───┐                          the project's app, editor mode
  Properties tab (webview) ◀─ entity ─┤                          (ENSO_EDITOR=<scene>)
                                      │                          ├─ content   (the project's)
- scene editor tab (webview: viewport,├── scene { text } ──────▶ ├─ sim       (game blocks off)
+ scene editor tab (webview: viewport,├── scene { text } ──────▶ ├─ editor    (the scene, gizmo)
    the file's text, undo, gizmo      │◀── frame, error ───────  ├─ render    (offscreen)
    input)                            │   pointer, camera ─────▶ ├─ network   (stdin/stdout,
  sceneEditor.js (custom editor of    │                          │             VS Code)
@@ -86,15 +86,19 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
 
 ## 2. The helper (built: [enso-editor](../agents/enso-editor.md))
 
-The project's `content` and `sim` modules as configured, but no window,
-no audio and no MIDI; `render` is an offscreen workstream stepped by the
-main thread (as enso-preview and the golden tests do); `network` and
-`encode` are enso-preview's, made generic over the commands.
+The project's `content` and `sim` modules as configured (the sim
+`paused`: its game's components registered, no workstream), but no
+window, no audio and no MIDI, run by `Runtime` with an `editor` module:
+an `editor` workstream (the commands, the scene, the gizmo, the
+pacing) and `render`, offscreen, each on a thread of its own, fed by
+deltas as a game's renderer is; `network` and `encode` are
+enso-preview's, made generic over the commands (owner, 2026-12-05:
+"Isn't there a way to bring this into blocks?").
 
 - **The scene from text:** each `scene { text }` is read as the content
   importer reads a file (`SceneImporter`, from memory: unsaved edits are
-  never on disk) and spawned into **a world of the editor's own, on the
-  main thread** (`DynamicDelta::spawn_into`, whose entities come in file
+  never on disk) and spawned into **a world of the editor's own, in the
+  editor workstream** (`DynamicDelta::spawn_into`, whose entities come in file
   order: the file index is the entity's name in the protocol), the new
   instance before the old one goes (what both use stays loaded). Built
   so rather than as a generated `Scene` asset swapped by a block in the

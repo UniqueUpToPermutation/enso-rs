@@ -175,3 +175,64 @@ fn sleeping_is_interrupted() {
     let root = ws.root::<Phased<Nap, Nothing, Nothing>>().unwrap();
     assert_eq!(ws.get(root.begin).unwrap().result, Some(Waited::Interrupted));
 }
+
+const WORDS: Tag<String> = Tag::named("words");
+
+/// Begin waking for either of two inboxes (`Io::wait_any`), with a
+/// timeout: what it took, step by step.
+#[derive(Ports)]
+struct EitherBegin {
+    #[inbox(provides = NUMBERS)]
+    numbers: enso_block::Inbox<u64>,
+    #[inbox(provides = WORDS)]
+    words: enso_block::Inbox<String>,
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+    timeout: Option<Duration>,
+}
+
+impl Block for EitherBegin {
+    fn process(&mut self, io: &Io) {
+        let waited = io.wait_any(&[self.numbers.into(), self.words.into()], self.timeout);
+        let mut taken: Vec<String> = io.receive(self.numbers).map(|n| n.to_string()).collect();
+        taken.extend(io.receive(self.words));
+        let entry = match waited {
+            Waited::Ready => taken.join(","),
+            Waited::TimedOut => "timed out".to_owned(),
+            Waited::Interrupted => "interrupted".to_owned(),
+        };
+        self.log.lock().unwrap().push(entry);
+    }
+}
+
+#[test]
+fn wait_any_wakes_for_either_inbox_and_times_out() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let begin = EitherBegin {
+        numbers: Default::default(),
+        words: Default::default(),
+        log: log.clone(),
+        timeout: Some(Duration::from_millis(200)),
+    };
+    let mut engine = Engine::new();
+    let id = engine.add("either", Workstream::build(Phased::new(begin, Nothing, Repeat::default())).unwrap());
+    let (numbers, words) = (engine.sender_tag(NUMBERS).unwrap(), engine.sender_tag(WORDS).unwrap());
+    let mut ws = engine.take(id).unwrap();
+    let stop = ws.interrupter();
+    let stopping = stop.clone();
+    let thread = thread::spawn(move || {
+        while !stopping.is_interrupted() {
+            ws.step();
+        }
+    });
+    let entries = |n: usize| {
+        wait_until("an entry", || log.lock().unwrap().len() >= n);
+        log.lock().unwrap()[n - 1].clone()
+    };
+    words.send("hello".into());
+    assert_eq!(entries(1), "hello", "woken by the second inbox");
+    numbers.send(5);
+    assert_eq!(entries(2), "5", "and by the first");
+    assert_eq!(entries(3), "timed out", "nothing came within the timeout");
+    stop.interrupt();
+    thread.join().unwrap();
+}

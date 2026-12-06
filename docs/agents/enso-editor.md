@@ -8,41 +8,82 @@ calls `run_project`), which runs the project as ever unless
 runs the helper. Being the project's program is what gives it the game's
 components (registered by the game's setup in the sim's `configure`).
 
-## Session (`lib.rs`)
+## The helper as workstreams (`lib.rs`, `module.rs`)
 
-`Session::start(start, registry, out)`:
+`run_helper(start, registry, scene, out, input, output)` (`run_editor`
+passes stdin and stdout) runs the project **through `Runtime`, as a game
+runs** (owner, 2026-12-05: "Isn't there a way to bring this into
+blocks?"):
 
-- The project's config with only its `content` and `sim` modules
-  (`vscode` off: the helper says itself through its network workstream);
-  content always builds (into `out` if given), the sim's `scene` removed
-  (the scene is the editor's), its `clear_color` kept for the editor.
-- `Runtime::start` (not `startup`): the modules are configured, nothing
-  steps. The **sim's workstream is taken out and dropped**: its
-  `configure` ran the game's setup (components registered), and its
-  steps never run (the game is paused, E6). It warns once on stderr that
-  nothing provides its frame delta's tag: harmless.
-- `Editor::new` adds the render workstream (offscreen), then content
-  goes on a thread of its own (`Threads`, enso-preview's).
+- `editor_project`: the project's config with only its `content` and
+  `sim` modules (`without_vscode()`: the helper speaks through its
+  pipes); content always builds (into `out` if given), the sim's `scene`
+  removed (the scene is the editor's) and **`paused = true`**: the sim's
+  `configure` runs the game's setup (its components registered) and adds
+  no workstream (the game is paused, E6). Its `clear_color` is kept for
+  the editor.
+- The `editor` module (`EditorModule`, `module::KIND`) is registered and
+  appended to the config. Its `configure` adds the workstreams below and
+  links them; the runtime runs each on a thread of its own
+  (`Configure::schedule`). Its `update` (the main thread) publishes the
+  engine to VS Code through the network when its revision changes.
+- The main thread loops `runtime.update()` until `quit` (an `AtomicBool`
+  set by `AwaitEditor`) or the runtime finishes, then `shut_down`.
 
-`run_editor` adds enso-preview's network (`add_network::<SceneCommand>`),
-encode and stdin workstreams, says `ready { components, choices }` (`choices`: per component, the
-words its enum fields take, `enso_ecs::field_choices`), and loops as
-`enso-material-preview` does: commands drained, the engine published to
-VS Code when its revision changes, a frame drawn when due and fewer than
-two wait to be shown. **Paced by change:** 60 a second for 2 s after any
-command (what a text names may still be loading), then 2 a second.
+```text
+ stdin    ReadStdin: a line per step ──mail──▶ network   (started by the module, not joined)
+ network  commands ──▶ AwaitEditor; events, frames, snapshots ──▶ stdout (enso-preview's)
+ editor   AwaitEditor → EditScene + DrawGizmo → Repeat (blocks.rs)
+ render   the renderer (offscreen), its End Readback: the frame ──▶ AwaitEditor (viewport.rs)
+ encode   DrawGizmo's frames as JPEG ──▶ network; unsent ──▶ AwaitEditor (enso-preview's)
+ content  the project's
+```
+
+Reading stdin can't be interrupted on every platform, so the `stdin`
+workstream isn't the runtime's (it joins its threads): the module starts
+it with enso-preview's `Threads` (`join = false`) and it ends with the
+process or with stdin.
+
+**The editor workstream** (`blocks.rs`):
+
+- `AwaitEditor` (Begin) sleeps on its three inboxes at once
+  (`Io::wait_any`: commands, frames back from Readback, frames the
+  encoder couldn't send) until the next frame is due, and hands the
+  commands on and says whether a frame is due. **Paced by change:** 60
+  a second for 2 s after any command (what a text names may still be
+  loading), then 2 a second; never more than two waiting to be shown
+  (the scene editor says `frame` for each). **One frame in the renderer
+  at a time**: a frame is asked for only once the last came back (or 2 s
+  passed: it couldn't be read), so each frame that returns answers the
+  last delta. The render workstream's first step draws a frame nobody
+  asked for: dropped.
+- `EditScene` (Parallel) owns the `Editor`: says `ready { components,
+  choices }` on its first step (`choices`: per component, the words its
+  enum fields take, `enso_ecs::field_choices`), applies the commands
+  (events mailed to the network), takes the scenes content loaded
+  (`Loaded<Scene>`/`Release<Scene>` by tag: nested prefabs), and when a
+  frame is due fills a returned delta (`DRAWN`) and mails it to render
+  (`FRAME_DELTA`), handing `DrawGizmo` the overlay recorded with it.
+- `DrawGizmo` (Parallel, after it) draws the overlay of the frame asked
+  for over the frame that came back, and mails it to the encoder.
+
+**`Session`** is the same pieces **stepped by hand**, for tests:
+`Session::start` runs the editor project's modules (`Runtime::start`,
+not `startup`), adds the render workstream (`viewport::add_render`) and
+puts content on a thread; `render()` gives the editor the loaded scenes,
+makes its frame (`Editor::frame` → delta + `Overlay`), steps render
+once, takes the frame back and draws the overlay.
 
 ## Editor (`editor.rs`)
 
-A `World` of its own, **on the main thread** (not a sim workstream):
+A `World` of its own, owned by `EditScene` (not a sim workstream):
 loading a text, moving an entity and reading where things are are
-direct changes to it. Each `render`: scenes content loaded
-(`Loaded<Scene>`, listened to by tag: nested prefabs) into the asset
-section, `settle` (expand prefabs, remove every `Camera` but the
-editor's, `propagate_transforms`), Home if pending, the editor's camera
-written if it changed, `world.collect` → a `RenderDelta` mailed by
-`FRAME_DELTA`, the render workstream stepped, the frame read back, the
-gizmo drawn over it.
+direct changes to it. Each `frame(delta)`: a pending resize applied
+(between frames: the renderer isn't drawing), `settle` (expand
+prefabs, remove every `Camera` but the editor's, `propagate_transforms`),
+Home if pending, the editor's camera written if it changed,
+`world.collect` into the delta; returns the `Overlay` (the gizmo as
+drawn, and the handle held).
 
 - **A scene from text:** `SceneImporter::load` (the same reading as a
   file; unsaved text never touches disk) through a `LoadContext` whose
@@ -84,7 +125,9 @@ gizmo drawn over it.
   texture of another size behind a lock, so GPU backends survive a
   viewport resize (a new render workstream wouldn't get the assets
   already mailed). Compose remakes its depth buffer when the size
-  changes, as for a window.
+  changes, as for a window. The `Viewport` (GPU + target, `viewport.rs`)
+  is shared by the editor (resizes it between frames), the renderer and
+  `Readback`.
 
 ## Gizmo (`gizmo.rs`)
 
@@ -136,6 +179,12 @@ nearest, so the entity stays under the pointer at any angle.
   pointer; an eighth turn on the Z ring → `rotation_degrees`
   ≈ [0, 0, ±45]; a drag out along the X scale handle → scale x > 1 only;
   50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays).
+- `crates/enso-examples/tests/editor_helper.rs`: `run_helper` on a
+  thread, its stdin a `std::io::pipe`, its stdout a shared buffer,
+  acknowledging frames as VS Code does: `ready`, `hello` and a snapshot
+  with content, network, encode, render and editor (no sim), `loaded`
+  with 2 entities, a frame the size asked for, no errors, `quit` →
+  success.
 - By hand: `ENSO_EDITOR=scenes/main.scene.toml
   target/debug/examples/static_mesh`, JSON lines on stdin
   (`{"type":"request_snapshot"}` for its engine, as VS Code asks).

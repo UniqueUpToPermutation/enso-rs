@@ -363,18 +363,35 @@ impl<C: Commands> Block for Network<C> {
 /// Reading stdin can't be interrupted on every platform, so stopping the
 /// preview doesn't wait for this one: it ends with the process (or
 /// sooner, with stdin).
-#[derive(Ports, Default)]
+///
+/// It reads the process's stdin, or any other source of lines it's given
+/// ([`ReadStdin::from`]: tests).
+#[derive(Ports)]
 pub struct ReadStdin {
+    source: Box<dyn BufRead + Send>,
     #[outbox]
     pub lines: Outbox<Traffic>,
     #[output(provides = SHOULD_LOOP)]
     pub again: Out<bool>,
 }
 
+impl Default for ReadStdin {
+    fn default() -> Self {
+        Self::from(Box::new(std::io::BufReader::new(std::io::stdin())))
+    }
+}
+
+impl ReadStdin {
+    /// Reading `source` in stdin's place.
+    pub fn from(source: Box<dyn BufRead + Send>) -> Self {
+        Self { source, lines: Outbox::default(), again: Out::default() }
+    }
+}
+
 impl Block for ReadStdin {
     fn process(&mut self, io: &Io) {
         let mut line = String::new();
-        match std::io::stdin().lock().read_line(&mut line) {
+        match self.source.read_line(&mut line) {
             Ok(0) | Err(_) => {
                 io.send(self.lines, Traffic::Closed);
                 *io.write(self.again) = false;
@@ -397,8 +414,17 @@ pub struct NetworkHandles<C: Commands> {
     pub inbox: Inbox<Traffic>,
     /// For the preview's main thread to post to it.
     pub traffic: MailSender<Traffic>,
-    /// The commands it reads.
-    pub commands: MailReceiver<C>,
+    /// The outbox the commands it reads go out of: link it to a block's
+    /// inbox, or [`listen`](Self::listen) from outside the engine.
+    pub commands: Outbox<C>,
+}
+
+impl<C: Commands> NetworkHandles<C> {
+    /// The commands it reads, for a program's main thread (drain them, or
+    /// they pile up).
+    pub fn listen(&self, engine: &mut Engine) -> Result<MailReceiver<C>, String> {
+        engine.listen(self.commands, enso_block::Delivery::default()).map_err(|err| err.to_string())
+    }
 }
 
 /// Add the network workstream to `engine`: commands read as `C`s, events
@@ -423,16 +449,20 @@ pub fn add_network<C: Commands>(
     let root = engine.root::<Root<C>>(id).map_err(|err| err.to_string())?;
     let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.traffic;
     let read = engine.get(root.parallel).map_err(|err| err.to_string())?.commands;
-    let outbox = engine.get(read).map_err(|err| err.to_string())?.commands;
+    let commands = engine.get(read).map_err(|err| err.to_string())?.commands;
     let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
-    let commands = engine.listen(outbox, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
     Ok(NetworkHandles { id, inbox, traffic, commands })
 }
 
 /// Add the `stdin` workstream (see [`ReadStdin`]), mailing the network
 /// (`inbox`). Only for the binary: stepping it reads the process's stdin.
 pub fn add_stdin(engine: &mut Engine, inbox: Inbox<Traffic>) -> Result<WorkstreamId, String> {
-    let id = engine.add("stdin", Workstream::build(ReadStdin::default()).map_err(|err| err.to_string())?);
+    add_reader(engine, inbox, ReadStdin::default())
+}
+
+/// [`add_stdin`] with a reader of the caller's ([`ReadStdin::from`]).
+pub fn add_reader(engine: &mut Engine, inbox: Inbox<Traffic>, reader: ReadStdin) -> Result<WorkstreamId, String> {
+    let id = engine.add("stdin", Workstream::build(reader).map_err(|err| err.to_string())?);
     engine.set_icon(id, "terminal").map_err(|err| err.to_string())?;
     let lines = engine.root::<ReadStdin>(id).map_err(|err| err.to_string())?.lines;
     engine.connect_mail(lines, inbox).map_err(|err| err.to_string())?;
@@ -558,11 +588,12 @@ mod tests {
         let out = Written::default();
         let mut engine = Engine::new();
         let network = add_network::<Command>(&mut engine, Box::new(out.clone()), "test").unwrap();
+        let commands = network.listen(&mut engine).unwrap();
         network.traffic.send(Traffic::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
         network.traffic.send(Traffic::Line("nonsense".into()));
         network.traffic.send(Traffic::event(&Event::Loaded { domain: "mesh".into() }));
         engine.step_all();
-        assert_eq!(network.commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
+        assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
         let lines = out.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with(r#"{"type":"error","message":"a command that can't be read"#), "{lines:?}");
@@ -573,7 +604,7 @@ mod tests {
         engine.step_all();
         network.traffic.send(Traffic::Line(r#"{"type":"home"}"#.into()));
         engine.step_all();
-        assert_eq!(network.commands.drain().collect::<Vec<_>>(), [Command::Quit, Command::Home]);
+        assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Quit, Command::Home]);
         assert!(engine.workstream(network.id).unwrap().failures().is_empty());
     }
 
@@ -582,6 +613,7 @@ mod tests {
         let out = Written::default();
         let mut engine = Engine::new();
         let network = add_network::<Command>(&mut engine, Box::new(out.clone()), "material preview · test").unwrap();
+        let commands = network.listen(&mut engine).unwrap();
         let parsed = |out: &Written| -> Vec<serde_json::Value> {
             out.lines().iter().map(|line| serde_json::from_str(line).unwrap()).collect()
         };
@@ -601,7 +633,7 @@ mod tests {
         let labels: Vec<&str> =
             lines[1]["engine"]["workstreams"].as_array().unwrap().iter().map(|w| w["label"].as_str().unwrap()).collect();
         assert_eq!(labels, ["network"], "no reader workstream");
-        assert!(network.commands.drain().next().is_none(), "request_snapshot isn't a command");
+        assert!(commands.drain().next().is_none(), "request_snapshot isn't a command");
 
         // A new snapshot: out at once; asked again: again (no second hello).
         network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));

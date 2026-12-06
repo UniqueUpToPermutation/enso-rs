@@ -1,0 +1,335 @@
+//! The **editor** workstream: the scene editor's commands applied to its
+//! scene, frames asked of the renderer when due, the gizmo put over each.
+//!
+//! ```text
+//!  network ──SceneCommand──▶ editor (Phased)
+//!                            ├─ begin     AwaitEditor: sleeps until a command, a frame drawn,
+//!                            │            or a frame due; paces frames
+//!                            ├─ parallel  EditorParallel
+//!                            │  ├─ edit scene  EditScene: the Editor (the world, camera, gizmo);
+//!                            │  │              events ──▶ network; RenderDelta ──FRAME_DELTA──▶ render
+//!                            │  └─ draw gizmo  DrawGizmo: the frame drawn + its overlay ──▶ encode
+//!                            └─ end       Repeat
+//!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene
+//!  encode ──unsent──▶ AwaitEditor
+//! ```
+//!
+//! **One frame is drawn at a time:** a delta goes to the renderer only once
+//! the last frame came back, so each frame that comes back is the answer to
+//! the last delta, and the gizmo drawn over it is the one recorded with it.
+//! (The renderer's first step draws a frame nobody asked for: dropped.)
+//! **Paced by change:** 60 frames a second for 2 s after any command (what
+//! a text names may still be loading), then 2 a second; never more than two
+//! waiting to be shown (the scene editor says `frame` for each it showed).
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Registrar, Tag, Waited};
+use enso_ecs::Scene;
+use enso_preview::network::Traffic;
+use enso_protocol::scene::{SceneCommand, SceneEvent};
+use enso_visual::{
+    RenderDelta,
+    enso_asset::{Asset, Loaded, Release},
+    runtime::{DRAWN, FRAME_DELTA},
+};
+
+use crate::{Image, editor::{Editor, Overlay}};
+
+/// At most this many frames a second (and only while fewer than
+/// [`IN_FLIGHT`] wait to be shown).
+const FPS: f64 = 60.0;
+/// Frames drawn and not yet shown, at most.
+const IN_FLIGHT: u32 = 2;
+/// After a change, frames keep coming this long (what it named may still
+/// be loading); then only every [`IDLE`].
+const SETTLE: Duration = Duration::from_secs(2);
+const IDLE: Duration = Duration::from_millis(500);
+/// A frame that hasn't come back by then won't (it couldn't be read):
+/// ask for the next.
+const RENDER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// [`AwaitEditor`] → the Parallel blocks.
+const COMMANDS: Tag<Vec<SceneCommand>> = Tag::named("enso_editor::commands");
+const FRAME_DUE: Tag<bool> = Tag::named("enso_editor::frame_due");
+const DRAWN_FRAME: Tag<Option<Image>> = Tag::named("enso_editor::drawn_frame");
+/// [`EditScene`] → [`DrawGizmo`].
+const OVERLAY: Tag<Option<Overlay>> = Tag::named("enso_editor::overlay");
+
+/// Keeps the editor asleep until there's something to do: a command from
+/// the scene editor, a frame back from the renderer, or the next frame
+/// due. Decides when a frame is due (see the [module docs](self)).
+///
+/// The editor workstream's Begin: waits on its inboxes
+/// ([`Io::wait_any`]), until the next frame is due if one may be asked
+/// for. `quit` (or stdin closing) sets the flag the helper's main thread
+/// watches, and stops the frames.
+#[derive(Ports)]
+pub struct AwaitEditor {
+    quit: Arc<AtomicBool>,
+    /// From the network (its `ReadCommands`).
+    #[inbox]
+    pub commands: Inbox<SceneCommand>,
+    /// From the render workstream (its `Readback`).
+    #[inbox]
+    pub frames: Inbox<Image>,
+    /// From the encoder: frames it couldn't encode (as good as shown).
+    #[inbox]
+    pub unsent: Inbox<()>,
+    /// This step's commands, for [`EditScene`] (not `frame` or `quit`).
+    #[output(provides = COMMANDS)]
+    pub received: Out<Vec<SceneCommand>>,
+    /// Ask the renderer for a frame this step.
+    #[output(provides = FRAME_DUE)]
+    pub frame_due: Out<bool>,
+    /// The frame that came back, for [`DrawGizmo`].
+    #[output(provides = DRAWN_FRAME)]
+    pub drawn: Out<Option<Image>>,
+    next_frame: Instant,
+    busy_until: Instant,
+    /// Frames sent to be shown, not yet shown.
+    in_flight: u32,
+    /// When the frame being drawn was asked for, if one is.
+    rendering: Option<Instant>,
+    quitting: bool,
+}
+
+impl AwaitEditor {
+    /// `quit`: set when the scene editor says `quit` (or stdin closes).
+    pub fn new(quit: Arc<AtomicBool>) -> Self {
+        let now = Instant::now();
+        Self {
+            quit,
+            commands: Inbox::default(),
+            frames: Inbox::default(),
+            unsent: Inbox::default(),
+            received: Out::default(),
+            frame_due: Out::default(),
+            drawn: Out::default(),
+            next_frame: now,
+            busy_until: now + SETTLE,
+            in_flight: 0,
+            rendering: None,
+            quitting: false,
+        }
+    }
+}
+
+impl Block for AwaitEditor {
+    fn process(&mut self, io: &Io) {
+        *io.write(self.frame_due) = false;
+        let now = Instant::now();
+        let timeout = match self.rendering {
+            Some(asked) => Some((asked + RENDER_TIMEOUT).saturating_duration_since(now)),
+            None if self.in_flight < IN_FLIGHT && !self.quitting => Some(self.next_frame.saturating_duration_since(now)),
+            None => None, // nothing to do until something comes
+        };
+        if io.wait_any(&[self.commands.into(), self.frames.into(), self.unsent.into()], timeout) == Waited::Interrupted {
+            return; // shutting down
+        }
+        let now = Instant::now();
+        {
+            let mut received = io.write(self.received);
+            for command in io.receive(self.commands) {
+                match command {
+                    SceneCommand::Frame => self.in_flight = self.in_flight.saturating_sub(1),
+                    SceneCommand::Quit => {
+                        self.quitting = true;
+                        self.quit.store(true, Ordering::SeqCst);
+                    }
+                    SceneCommand::Unknown => {}
+                    command => {
+                        self.busy_until = now + SETTLE;
+                        received.push(command);
+                    }
+                }
+            }
+        }
+        for () in io.receive(self.unsent) {
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
+        for frame in io.receive(self.frames) {
+            // Only the answer to the frame asked for.
+            if self.rendering.take().is_some() {
+                self.in_flight += 1;
+                *io.write(self.drawn) = Some(frame);
+            }
+        }
+        if self.rendering.is_some_and(|asked| now >= asked + RENDER_TIMEOUT) {
+            self.rendering = None;
+        }
+        let due = self.rendering.is_none() && self.in_flight < IN_FLIGHT && !self.quitting && now >= self.next_frame;
+        if due {
+            self.rendering = Some(now);
+            let period = if now < self.busy_until { Duration::from_secs_f64(1.0 / FPS) } else { IDLE };
+            // A frame behind: from now, not a burst.
+            self.next_frame = (self.next_frame + period).max(now);
+        }
+        *io.write(self.frame_due) = due;
+    }
+}
+
+/// The scene being edited ([`Editor`]): applies the scene editor's
+/// commands (a new text, the selection, the gizmo's mode, the pointer,
+/// the viewport's size, Home), says what came of them (`loaded`,
+/// `moving`, `moved`, errors; `ready` first), and when a frame is due,
+/// mails the renderer what changed (a `RenderDelta`, tagged
+/// `FRAME_DELTA`) and hands [`DrawGizmo`] what goes over that frame.
+///
+/// The scenes content loads for it (nested ones: prefabs) come by mail;
+/// the deltas the renderer is done with come back here to be filled again.
+#[derive(Ports)]
+pub struct EditScene {
+    editor: Editor,
+    /// Deltas back from the renderer, emptied.
+    pool: Vec<RenderDelta>,
+    greeted: bool,
+    #[input(take, requests = COMMANDS)]
+    pub commands: In<Vec<SceneCommand>>,
+    #[input(requests = FRAME_DUE)]
+    pub frame_due: In<bool>,
+    #[inbox(capacity = 64, requests = Scene::LOADED)]
+    pub loaded: Inbox<Loaded<Scene>>,
+    #[inbox(capacity = 64, requests = Scene::RELEASE)]
+    pub released: Inbox<Release<Scene>>,
+    #[inbox(provides = DRAWN)]
+    pub returned: Inbox<RenderDelta>,
+    /// To the network: events for the scene editor.
+    #[outbox]
+    pub events: Outbox<Traffic>,
+    #[outbox(requests = FRAME_DELTA)]
+    pub delta: Outbox<RenderDelta>,
+    #[output(provides = OVERLAY)]
+    pub overlay: Out<Option<Overlay>>,
+}
+
+impl EditScene {
+    pub fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            pool: Vec::new(),
+            greeted: false,
+            commands: In::default(),
+            frame_due: In::default(),
+            loaded: Inbox::default(),
+            released: Inbox::default(),
+            returned: Inbox::default(),
+            events: Outbox::default(),
+            delta: Outbox::default(),
+            overlay: Out::default(),
+        }
+    }
+}
+
+impl Block for EditScene {
+    fn process(&mut self, io: &Io) {
+        let say = |event: SceneEvent| io.send(self.events, Traffic::event(&event));
+        if !std::mem::replace(&mut self.greeted, true) {
+            say(SceneEvent::Ready { components: crate::components(), choices: crate::choices() });
+        }
+        for loaded in io.receive(self.loaded) {
+            self.editor.scene_loaded(loaded);
+        }
+        for release in io.receive(self.released) {
+            self.editor.scene_released(release);
+        }
+        self.pool.extend(io.receive(self.returned));
+        for command in io.take(self.commands) {
+            match command {
+                SceneCommand::Scene { text } => match self.editor.scene(&text) {
+                    Ok(entities) => say(SceneEvent::Loaded { entities }),
+                    Err(message) => say(SceneEvent::Error { message }),
+                },
+                SceneCommand::Select { entity } => self.editor.select(entity),
+                SceneCommand::Gizmo { mode } => self.editor.set_mode(mode),
+                SceneCommand::Pointer(pointer) => {
+                    for event in self.editor.pointer(pointer) {
+                        say(event);
+                    }
+                }
+                SceneCommand::Resize { width, height } => self.editor.resize(width, height),
+                SceneCommand::Home => self.editor.home(),
+                // AwaitEditor's.
+                SceneCommand::Frame | SceneCommand::Quit | SceneCommand::Unknown => {}
+            }
+        }
+        if *io.read(self.frame_due) {
+            let mut delta = self.pool.pop().unwrap_or_default();
+            let overlay = self.editor.frame(&mut delta);
+            io.send(self.delta, delta);
+            *io.write(self.overlay) = Some(overlay);
+        }
+    }
+}
+
+/// Puts the gizmo over each frame the renderer drew, as it was when that
+/// frame was asked for (so it sits where the frame shows the entity), and
+/// sends the frame to be encoded.
+#[derive(Ports, Default)]
+pub struct DrawGizmo {
+    /// The overlay of the frame being drawn.
+    held: Option<Overlay>,
+    #[input(take, requests = DRAWN_FRAME)]
+    pub frame: In<Option<Image>>,
+    #[input(take, requests = OVERLAY)]
+    pub overlay: In<Option<Overlay>>,
+    /// To the encoder.
+    #[outbox]
+    pub frames: Outbox<Image>,
+}
+
+impl Block for DrawGizmo {
+    fn process(&mut self, io: &Io) {
+        // The frame back is the last one asked for; this step may ask the next.
+        if let Some(mut frame) = io.take(self.frame) {
+            if let Some(overlay) = self.held.take() {
+                overlay.draw(&mut frame);
+            }
+            io.send(self.frames, frame);
+        }
+        if let Some(overlay) = io.take(self.overlay) {
+            self.held = Some(overlay);
+        }
+    }
+}
+
+/// The editor workstream's Parallel phase: [`EditScene`], then
+/// [`DrawGizmo`].
+#[derive(enso_block::BlockDoc)]
+pub struct EditorParallel {
+    editor: Option<Editor>,
+    pub edit: enso_block::Child<EditScene>,
+    pub gizmo: enso_block::Child<DrawGizmo>,
+}
+
+impl EditorParallel {
+    pub fn new(editor: Editor) -> Self {
+        Self { editor: Some(editor), edit: Default::default(), gizmo: Default::default() }
+    }
+}
+
+impl Ports for EditorParallel {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
+}
+
+impl Block for EditorParallel {
+    fn register(&mut self, r: &mut Registrar) {
+        // Registered once per build (the editor moves into its block).
+        let Some(editor) = self.editor.take() else { return };
+        self.edit = r.child("edit scene", EditScene::new(editor));
+        self.gizmo = r.child("draw gizmo", DrawGizmo::default());
+    }
+}
+
+/// The editor workstream's root.
+pub type EditorRoot = enso_block::Phased<AwaitEditor, EditorParallel, enso_block::Repeat>;

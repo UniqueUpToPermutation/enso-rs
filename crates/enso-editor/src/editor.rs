@@ -2,38 +2,53 @@
 //! drawn offscreen by the real renderer through the editor's camera, the
 //! gizmo (move, rotate, scale) drawn over it.
 //!
-//! The world is kept here, on the caller's thread (not in a sim
-//! workstream): the game is paused (scene-editor.md E6), and everything the
-//! editor does (load a text, move an entity, read where things are) is a
-//! direct change to it. Each frame, what changed is mailed to the render
-//! workstream as a `RenderDelta`, as the sim does.
+//! The world is kept here (not in a sim workstream): the game is paused
+//! (scene-editor.md E6), and everything the editor does (load a text, move
+//! an entity, read where things are) is a direct change to it. The
+//! editor workstream's `EditScene` block owns it (crate::blocks); tests
+//! drive it by hand. Each frame, what changed goes to the render
+//! workstream as a `RenderDelta` ([`Editor::frame`]), as the sim's does.
 
-use std::sync::Arc;
-
-use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
+use enso_block::Engine;
 use enso_ecs::{Children, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform};
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent};
 use enso_visual::{
-    Camera, Gpu, OffscreenTarget, Passes, RenderDelta, RenderSceneGlobals, Target, Transform,
+    Camera, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
     },
     glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4},
-    runtime::FRAME_DELTA,
-    wgpu,
 };
 
 use crate::{
     camera::OrbitCamera,
     gizmo::{AXES, Gizmo, Handle},
+    viewport::{MAX_SIZE, Viewport},
 };
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
 pub type Image = enso_preview::Image;
 
-/// The largest frame drawn, a side (a bigger viewport is scaled).
-pub const MAX_SIZE: u32 = 4096;
+/// What goes over a frame: the gizmo as it was when the frame was asked
+/// for ([`Editor::frame`]), and its handle under the pointer or dragged.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overlay {
+    pub gizmo: Option<Gizmo>,
+    pub active: Option<Handle>,
+}
+
+impl Overlay {
+    /// Draw it over `image` (unless the image is another size: drawn
+    /// before a resize).
+    pub fn draw(&self, image: &mut Image) {
+        if let Some(gizmo) = &self.gizmo
+            && gizmo.size() == Vec2::new(image.width as f32, image.height as f32)
+        {
+            gizmo.draw(&mut image.pixels, self.active);
+        }
+    }
+}
 
 /// A gizmo handle being dragged.
 #[derive(Debug, Clone, Copy)]
@@ -72,15 +87,11 @@ enum Look {
 
 /// The scene editor's scene: see the [module docs](self).
 pub struct Editor {
-    render: WorkstreamId,
-    frames: MailSender<RenderDelta>,
-    /// Scenes content loaded (nested in the edited one: prefabs).
-    scenes: MailReceiver<Loaded<Scene>>,
-    released: MailReceiver<Release<Scene>>,
     /// Loads what the scene text names, through content.
     load: LoadContext,
-    gpu: Gpu,
-    offscreen: Arc<OffscreenTarget>,
+    viewport: Viewport,
+    /// Asked for (`resize`): the size from the next frame on.
+    resize: Option<(u32, u32)>,
     world: World,
     /// The editor's camera.
     camera: Entity,
@@ -105,24 +116,10 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// A scene editor drawing `width` × `height`, with a render workstream
-    /// added to `engine` (stepped by [`Self::render`]), loading what scene
-    /// texts name through `engine`'s content (added already), its scenes'
+    /// A scene editor drawing into `viewport`, loading what scene texts
+    /// name through `engine`'s content (added already), its scenes'
     /// background `clear_color` (linear RGB).
-    pub fn new(engine: &mut Engine, (width, height): (u32, u32), clear_color: [f32; 3]) -> Result<Self, String> {
-        let gpu = Gpu::new_blocking(Gpu::create_instance(), None).map_err(|err| format!("no GPU adapter: {err}"))?;
-        let size = (width.clamp(1, MAX_SIZE), height.clamp(1, MAX_SIZE));
-        let offscreen = Arc::new(OffscreenTarget::new(&gpu, size.0, size.1, wgpu::TextureFormat::Rgba8UnormSrgb));
-        let scene = enso_ecs::Ecs::new();
-        let root = enso_visual::runtime::root(&scene, Target::offscreen(gpu.clone(), offscreen.clone()), Passes::ALL);
-        let workstream = enso_block::Workstream::build(root).map_err(|err| err.to_string())?;
-        let render = engine.add("render", workstream);
-        engine.set_icon(render, "device-camera").map_err(|err| err.to_string())?;
-        let frames = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
-        let delivery = enso_block::Delivery::default();
-        let scenes = engine.listen_tag(Scene::LOADED, delivery).map_err(|err| err.to_string())?;
-        let released = engine.listen_tag(Scene::RELEASE, delivery).map_err(|err| err.to_string())?;
-
+    pub fn new(engine: &Engine, viewport: Viewport, clear_color: [f32; 3]) -> Self {
         let load = LoadContext::new(enso_visual::enso_asset::registry().clone());
         port::<Texture>(engine, &load);
         port::<Font>(engine, &load);
@@ -139,14 +136,10 @@ impl Editor {
         let camera = world.spawn();
         let orbit = OrbitCamera::default();
         world.insert(camera, orbit.camera());
-        Ok(Self {
-            render,
-            frames,
-            scenes,
-            released,
+        Self {
             load,
-            gpu,
-            offscreen,
+            viewport,
+            resize: None,
             world,
             camera,
             text: None,
@@ -161,11 +154,12 @@ impl Editor {
             drag: None,
             look: None,
             pointer: Vec2::ZERO,
-        })
+        }
     }
 
+    /// The frames' size now (a resize asked for counts from the next).
     pub fn size(&self) -> (u32, u32) {
-        self.offscreen.size()
+        self.viewport.size()
     }
 
     fn size_vec(&self) -> Vec2 {
@@ -173,9 +167,10 @@ impl Editor {
         Vec2::new(width as f32, height as f32)
     }
 
-    /// Draw frames `width` × `height` from now on.
+    /// Draw frames `width` × `height` from the next one on (a frame being
+    /// drawn keeps its size).
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.offscreen.resize(&self.gpu, width.clamp(1, MAX_SIZE), height.clamp(1, MAX_SIZE));
+        self.resize = Some((width.clamp(1, MAX_SIZE), height.clamp(1, MAX_SIZE)));
     }
 
     /// The camera back home: the scene's camera, else the scene in view.
@@ -430,18 +425,26 @@ impl Editor {
         first.then_some(SceneEvent::Moving { entity: drag.entity })
     }
 
-    /// Draw the scene and read it back (the gizmo drawn over it): one step
-    /// of the render workstream in `engine` (the one it was made with).
-    pub fn render(&mut self, engine: &mut Engine) -> Result<Image, String> {
-        for loaded in self.scenes.drain() {
-            let backend = match loaded.result {
-                Ok(contents) => SceneBackend::Loaded(contents.data),
-                Err(err) => SceneBackend::Failed(err),
-            };
-            self.world.set_asset(loaded.key, backend);
-        }
-        for release in self.released.drain() {
-            self.world.remove_asset::<SceneBackend>(release.key);
+    /// A scene content loaded (one the edited scene nests: a prefab).
+    pub fn scene_loaded(&mut self, loaded: Loaded<Scene>) {
+        let backend = match loaded.result {
+            Ok(contents) => SceneBackend::Loaded(contents.data),
+            Err(err) => SceneBackend::Failed(err),
+        };
+        self.world.set_asset(loaded.key, backend);
+    }
+
+    /// A scene content let go of.
+    pub fn scene_released(&mut self, release: Release<Scene>) {
+        self.world.remove_asset::<SceneBackend>(release.key);
+    }
+
+    /// The next frame: what changed since the last one into `delta` (for
+    /// the render workstream), and what goes over it once drawn. Call it
+    /// only while no frame is being drawn (the size may change here).
+    pub fn frame(&mut self, delta: &mut RenderDelta) -> Overlay {
+        if let Some((width, height)) = self.resize.take() {
+            self.viewport.resize(width, height);
         }
         self.settle();
         if std::mem::take(&mut self.home_pending) {
@@ -454,18 +457,8 @@ impl Editor {
         if self.world.get::<Camera>(self.camera) != Some(&camera) {
             self.world.insert(self.camera, camera);
         }
-        let mut delta = RenderDelta::default();
-        self.world.collect(&mut delta);
-        self.frames.send(delta);
-        engine.workstream_mut(self.render).ok_or("the render workstream was taken out of the engine")?.step();
-        engine.collect_garbage();
-        let mut pixels =
-            self.offscreen.read_pixels(&self.gpu).map_err(|err| format!("reading the frame back: {err}"))?;
-        let (width, height) = self.size();
-        if let Some(gizmo) = self.gizmo() {
-            gizmo.draw(&mut pixels, self.active_handle());
-        }
-        Ok(Image { width, height, pixels })
+        self.world.collect(delta);
+        Overlay { gizmo: self.gizmo(), active: self.active_handle() }
     }
 
     /// The world as it should be drawn: nested scenes in, only the

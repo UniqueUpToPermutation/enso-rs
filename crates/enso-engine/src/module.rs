@@ -139,6 +139,13 @@ impl<'a> Configure<'a> {
         Ok(id)
     }
 
+    /// Schedule `id`, a workstream added to the engine some other way (a
+    /// helper that adds and links several, like enso-preview's
+    /// `add_network`), as [`add_workstream`](Self::add_workstream) would.
+    pub fn schedule(&mut self, label: &str, id: WorkstreamId, schedule: Schedule) {
+        self.scheduled.push(Scheduled { module: self.context.name.to_owned(), label: label.to_owned(), id, schedule });
+    }
+
     /// The common case: a workstream on its own thread, stepping `parallel`
     /// `rate` times a second until the engine shuts down. Built as
     /// `Phased(Every(rate), work, Repeat)`: [`Every`](crate::Every) paces

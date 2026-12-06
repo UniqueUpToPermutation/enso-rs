@@ -10,7 +10,9 @@ runtime and its threads, the project template.
   `engine.toml`; `deny_unknown_fields` on enso's own sections), `Settings`
   (a module's table minus `kind`; `parse::<T>()` via serde).
 - `module.rs`: `Module`, `Configure` (derefs to `Context`;
-  `add_workstream`, `add_startup`, `add_shutdown`), `Context` (`name`,
+  `add_workstream`, `add_startup`, `add_shutdown`, `schedule(label, id,
+  schedule)` for a workstream a module added to the engine itself, as
+  the scene editor's `editor` module does with enso-preview's), `Context` (`name`,
   `project`, `content_dir`, `clock`, `engine()` lock guard,
   `shared_engine()`), `Schedule`, `Registry`.
 - `window.rs`: the window between modules: `NativeWindow`

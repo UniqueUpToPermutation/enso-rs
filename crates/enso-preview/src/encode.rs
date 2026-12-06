@@ -102,10 +102,24 @@ impl Block for JpegEncoder {
 /// The encode workstream, added to an engine: how to reach it.
 pub struct EncodeHandles {
     pub id: WorkstreamId,
-    /// Frames to encode.
-    pub frames: MailSender<Image>,
-    /// Frames that failed to encode.
-    pub unsent: MailReceiver<()>,
+    /// Its inbox: frames to encode (link a block's outbox to it, or post
+    /// with [`sender`](Self::sender)).
+    pub frames: Inbox<Image>,
+    /// What says a frame failed to encode (link it, or
+    /// [`listen_unsent`](Self::listen_unsent)).
+    pub unsent: Outbox<()>,
+}
+
+impl EncodeHandles {
+    /// To post frames from outside the engine.
+    pub fn sender(&self, engine: &Engine) -> Result<MailSender<Image>, String> {
+        engine.sender(self.frames).map_err(|err| err.to_string())
+    }
+
+    /// Frames that failed to encode, for a program's main thread.
+    pub fn listen_unsent(&self, engine: &mut Engine) -> Result<MailReceiver<()>, String> {
+        engine.listen(self.unsent, enso_block::Delivery::default()).map_err(|err| err.to_string())
+    }
 }
 
 /// Add the encode workstream to `engine`, its frames mailed to `network`
@@ -119,9 +133,7 @@ pub fn add_encoder(engine: &mut Engine, quality: u8, network: Inbox<Traffic>) ->
     let encoder = engine.get(root.parallel).map_err(|err| err.to_string())?;
     let (encoded, unsent) = (encoder.encoded, encoder.unsent);
     engine.connect_mail(encoded, network).map_err(|err| err.to_string())?;
-    let frames = engine.sender(inbox).map_err(|err| err.to_string())?;
-    let unsent = engine.listen(unsent, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
-    Ok(EncodeHandles { id, frames, unsent })
+    Ok(EncodeHandles { id, frames: inbox, unsent })
 }
 
 #[cfg(test)]
@@ -135,9 +147,10 @@ mod tests {
         let mut engine = Engine::new();
         let network = add_network::<crate::Command>(&mut engine, Box::new(out.clone()), "test").unwrap();
         let encoder = add_encoder(&mut engine, 85, network.inbox).unwrap();
+        let (frames, unsent) = (encoder.sender(&engine).unwrap(), encoder.listen_unsent(&mut engine).unwrap());
         let image = || Image { width: 4, height: 4, pixels: vec![200; 4 * 4 * 4] };
-        encoder.frames.send(image());
-        encoder.frames.send(image());
+        frames.send(image());
+        frames.send(image());
         // Each stepped once it has mail (Begin waits for it, with no time
         // limit): the encoder, then the network it mailed.
         engine.workstream_mut(encoder.id).unwrap().step();
@@ -145,7 +158,7 @@ mod tests {
         let lines = out.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines.iter().all(|l| l.starts_with(r#"{"type":"frame","width":4,"height":4,"jpeg":""#)));
-        assert!(encoder.unsent.try_recv().is_none());
+        assert!(unsent.try_recv().is_none());
         for id in [network.id, encoder.id] {
             assert!(engine.workstream(id).unwrap().failures().is_empty());
         }

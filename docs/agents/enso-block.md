@@ -351,7 +351,13 @@ even with no annotated fields, because `Ports` is a supertrait.
   registers, fences, re-checks, then parks, so no wake-up is lost (the
   2000-message ping-pong in `tests/wait.rs` would hang otherwise). When
   mail arrives during `wait`, the inbox's budget is raised to what's
-  there, so this step can take it. `Workstream::interrupter()` →
+  there, so this step can take it. `Io::wait_any(&[AnyInbox], timeout)`
+  waits on several inboxes at once (the scene editor's `AwaitEditor`:
+  commands, frames back, frames unsent): `AnyInbox::from(inbox)` erases
+  the message type (a fn pointer that downcasts the mailbox to the
+  crate-private `Pending` trait: its count and its `Waiter`); it
+  registers with every inbox's waiter, then parks once; `Ready` if any
+  has mail. `Workstream::interrupter()` →
   `Interrupter::interrupt()` (sticky: later waits return at once).
 - `AwaitMail<M>` (`phases.rs`): Begin block; inbox `mail` (provides the
   inbox tag), output `latest: Option<M>` (provides the latest tag),

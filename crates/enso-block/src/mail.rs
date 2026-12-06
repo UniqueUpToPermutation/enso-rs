@@ -145,6 +145,37 @@ impl<M> Mailbox<M> {
 /// A type-erased mailbox, as the workstream stores it.
 pub(crate) type AnyMailbox = Arc<dyn Any + Send + Sync>;
 
+/// What a wait needs of a mailbox of any message type.
+pub(crate) trait Pending {
+    fn pending(&self) -> usize;
+    fn waiter(&self) -> &crate::wake::Waiter;
+}
+
+impl<M> Pending for Mailbox<M> {
+    fn pending(&self) -> usize {
+        Mailbox::pending(self)
+    }
+
+    fn waiter(&self) -> &crate::wake::Waiter {
+        &self.waiter
+    }
+}
+
+/// An inbox of any message type, for [`Io::wait_any`](crate::Io::wait_any):
+/// `inbox.into()`.
+#[derive(Clone, Copy)]
+pub struct AnyInbox {
+    pub(crate) index: u32,
+    /// Its mailbox, from the workstream's type-erased one.
+    pub(crate) mailbox: fn(&(dyn Any + Send + Sync)) -> Option<&dyn Pending>,
+}
+
+impl<M: 'static> From<crate::Inbox<M>> for AnyInbox {
+    fn from(inbox: crate::Inbox<M>) -> Self {
+        Self { index: inbox.index, mailbox: |any| any.downcast_ref::<Mailbox<M>>().map(|m| m as &dyn Pending) }
+    }
+}
+
 /// Type-specific operations, captured when a mailbox interface is
 /// registered (generic code, stored as plain function pointers).
 #[derive(Clone, Copy)]

@@ -1697,3 +1697,17 @@ an icon like the materials').** Agent's choices:
   for the helper. One channel per process, no reader workstream, and a
   session that can't outlive its panel. A game run on its own still
   connects over TCP (`Inspection`).
+- **The helper is blocks, run by `Runtime`** (owner, 2026-12-05: "Isn't
+  there a way to bring this into blocks?", then "Do both."). Its main
+  thread had drained the commands, stepped render by hand and drawn the
+  gizmo, so the graph showed `commands → host`. Now an `editor` module
+  adds an `editor` workstream (`AwaitEditor` → `EditScene` +
+  `DrawGizmo`) and a `render` workstream ending in `Readback`, each on a
+  runtime thread; the main thread only publishes snapshots. Agent's
+  choices: **one frame in the renderer at a time** (so the overlay drawn
+  over a frame is the one recorded with its delta, and a resize happens
+  between frames); `Io::wait_any` rather than funnelling the three
+  inboxes into one `Traffic`-like enum (each keeps its own type and
+  sender); the sim **`paused`** setting rather than taking its
+  workstream out after configure; stdin still not joined. `Session`
+  stays as the same pieces stepped by hand, for the gizmo tests.

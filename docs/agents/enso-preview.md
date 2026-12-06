@@ -88,12 +88,15 @@ everything, which stdin can't do portably).
   waits for mail with no time limit, so the thread sleeps until there's
   work (owner, 2026-12-05: "I don't want the thread to idle"), and sorts
   it onto tagged outputs the Parallel blocks take.
-  `ReadCommands` mails commands to the main thread (`engine.listen`);
+  `ReadCommands` mails commands through its outbox, `NetworkHandles::commands`:
+  the preview's main thread listens to it (`NetworkHandles::listen`),
+  the scene editor's helper links it to its editor workstream;
   a line it can't read goes to `WriteEvents` (linked by `Network`) as an
   `error`; `request_snapshot` isn't a command: it sets `asked` for
   `WriteInspection`.
 - **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
-  it reads the process's stdin): one line per step, blocked until it
+  it reads the process's stdin; `ReadStdin::from(source)` and
+  `add_reader` read any `BufRead` instead, as the helper's test does): one line per step, blocked until it
   comes, mailed as `Traffic::Line`; at the end `Closed`, and it stops
   asking for steps. A read of stdin can't be cancelled portably, so
   stopping doesn't wait for this thread (`Threads::start(.., join:
@@ -104,6 +107,9 @@ everything, which stdin can't do portably).
   `JpegEncoder` mails each as a `frame` event to the network's inbox
   (`engine.connect_mail`); one that fails is an `error` and goes back
   as `unsent`, which the main thread counts as acknowledged.
+  `EncodeHandles` gives its `frames` inbox and `unsent` outbox, to link
+  to blocks (the helper does) or to post and listen from a main thread
+  (`sender`, `listen_unsent`: the preview does).
 - **The main thread** owns the engine: adds the network, encode and
   stdin workstreams, starts each on a
   `WorkstreamThread` (`Threads`), then lets

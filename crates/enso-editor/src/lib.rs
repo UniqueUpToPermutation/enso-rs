@@ -15,37 +15,51 @@
 //! events and frames (JPEG) on stdout ([`enso_protocol::scene`]).
 //!
 //! ```text
-//!  main thread     the Editor: commands → the world; a frame when due: render (stepped here), gizmo
-//!  content         the project's (its own thread)
-//!  network         commands in, events out, the engine to VS Code (enso-preview's)
-//!  stdin           reads stdin, mails the network
-//!  encode          frames as JPEG, mailed to the network
+//!  main thread  the runtime's host loop: module updates (the engine to VS Code), until `quit`
+//!  content      the project's (its own thread)
+//!  editor       commands → the scene; frames asked for when due, the gizmo over each (blocks)
+//!  render       the renderer, offscreen; each frame read back (viewport)
+//!  network      commands in, events out, the engine to VS Code (enso-preview's)
+//!  encode       frames as JPEG, mailed to the network
+//!  stdin        reads stdin, mails the network
 //! ```
+//!
+//! Everything but the main thread is a workstream (the `editor` module,
+//! [`EditorModule`]), run by enso-engine's `Runtime` as a game's are.
+//! [`Session`] is the same scene, renderer and editor, stepped by hand
+//! (tests).
 
+mod blocks;
 mod camera;
 mod editor;
 mod gizmo;
+mod module;
+mod viewport;
 
 use std::{
     collections::BTreeMap,
+    io::{BufRead, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-use enso_block::Engine;
-use enso_engine::{Project, Registry, Runtime, Settings};
-use enso_preview::{
-    encode::{EncodeHandles, add_encoder},
-    network::{ErrorLog, NetworkHandles, Threads, Traffic, add_network, add_stdin},
-};
-use enso_protocol::scene::{SceneCommand, SceneEvent};
+use enso_block::{Engine, MailReceiver, MailSender};
+use enso_engine::{EngineConfig, ModuleConfig, Project, Registry, Runtime, Settings};
+use enso_preview::network::{ErrorLog, Threads};
+use enso_visual::{RenderDelta, enso_asset::Asset, runtime::FRAME_DELTA};
 
+pub use blocks::{AwaitEditor, DrawGizmo, EditScene, EditorParallel};
 pub use camera::OrbitCamera;
-pub use editor::{Editor, Image, MAX_SIZE, propagate_transforms};
+pub use editor::{Editor, Image, Overlay, propagate_transforms};
 pub use gizmo::{Gizmo, Handle};
+pub use module::{EditorIo, EditorModule, SIZE};
+pub use viewport::{MAX_SIZE, Readback, Viewport};
 pub use enso_protocol::scene::GizmoMode;
 
 /// Set (to the scene's path, shown in VS Code): run as the scene editor's
@@ -77,120 +91,91 @@ pub fn run_project(start: &Path, registry: Registry) -> ExitCode {
     }
 }
 
-/// The first frame's size, until the editor says its own.
-const SIZE: (u32, u32) = (640, 400);
-/// At most this many frames a second (and only while fewer than
-/// [`IN_FLIGHT`] wait to be shown).
-const FPS: f64 = 60.0;
-/// Frames drawn and not yet shown, at most.
-const IN_FLIGHT: u32 = 2;
-const JPEG_QUALITY: u8 = 85;
-/// After a change, frames keep coming this long (what it named may still
-/// be loading); then only every [`IDLE`].
-const SETTLE: Duration = Duration::from_secs(2);
-const IDLE: Duration = Duration::from_millis(500);
-/// Waiting for a frame to be shown, or for something to do: look again
-/// this soon.
-const POLL: Duration = Duration::from_millis(2);
-
 /// Errors logged (by the renderer) go to the editor.
 static ERRORS: ErrorLog = ErrorLog::new();
 
-/// The helper, until stdin closes or the editor says `quit`.
+/// The helper, on stdin and stdout, until stdin closes or the editor says
+/// `quit`.
 pub fn run_editor(start: &Path, registry: Registry, scene: &str) -> ExitCode {
     log::set_logger(&ERRORS).ok();
     log::set_max_level(log::LevelFilter::Warn);
+    let input = Box::new(std::io::BufReader::new(std::io::stdin()));
+    run_helper(start, registry, scene, None, Some(input), Box::new(std::io::stdout()))
+}
 
-    let mut session = match Session::start(start, &registry, None) {
-        Ok(session) => session,
+/// The helper with commands read from `input` (`None`: nothing reads)
+/// and everything said written to `output`, until `quit` (or `input`
+/// ends); content built into `out` if given (tests), else where its
+/// settings say. Runs the project's `content`, its `sim` paused (the
+/// game's components registered) and the [`EditorModule`] in a `Runtime`.
+pub fn run_helper(
+    start: &Path,
+    mut registry: Registry,
+    scene: &str,
+    out: Option<&Path>,
+    input: Option<Box<dyn BufRead + Send>>,
+    output: Box<dyn Write + Send>,
+) -> ExitCode {
+    let (project, clear_color) = match editor_project(start, out) {
+        Ok(found) => found,
         Err(message) => {
             eprintln!("error: the scene editor's helper didn't start: {message}");
             return ExitCode::FAILURE;
         }
     };
-    let name = format!("{} · scene editor · {scene}", session.project);
-    let io = {
-        let mut engine = session.engine();
-        add_io(&mut engine, name)
-    };
-    let (network, encoder, stdin) = match io {
-        Ok(handles) => handles,
-        Err(message) => {
-            eprintln!("error: the helper's workstreams: {message}");
-            session.stop();
-            return ExitCode::FAILURE;
-        }
-    };
-    ERRORS.connect(network.traffic.clone());
-    {
-        let mut engine = session.engine.lock().unwrap_or_else(|p| p.into_inner());
-        for id in [network.id, encoder.id] {
-            session.threads.start(&mut engine, "enso-editor", id, true);
-        }
-        // Reading stdin can't be interrupted everywhere: not waited for.
-        session.threads.start(&mut engine, "enso-editor", stdin, false);
-    }
-    let say = |event: SceneEvent| network.traffic.send(Traffic::event(&event));
-    say(SceneEvent::Ready { components: components(), choices: choices() });
+    let quit = Arc::new(AtomicBool::new(false));
+    let app = format!("{} · scene editor · {scene}", project.name());
+    let io = EditorIo { input, output, app, clear_color, quit: quit.clone() };
+    registry.add(module::KIND, EditorModule::factory(io));
+    let mut config = project.engine().clone();
+    config.modules.push(ModuleConfig { name: module::KIND.into(), kind: module::KIND.into(), settings: Settings::default() });
+    let project = Project::in_memory(project.root(), project.name(), config).without_vscode();
 
-    let mut published = None;
-    let period = Duration::from_secs_f64(1.0 / FPS);
-    let mut next_frame = Instant::now();
-    let mut busy_until = Instant::now() + SETTLE;
-    let mut in_flight = 0u32;
-    loop {
-        for command in network.commands.drain() {
-            if command != SceneCommand::Frame {
-                busy_until = Instant::now() + SETTLE;
-            }
-            match command {
-                SceneCommand::Frame => in_flight = in_flight.saturating_sub(1),
-                SceneCommand::Quit => {
-                    session.stop();
-                    return ExitCode::SUCCESS;
-                }
-                SceneCommand::Scene { text } => match session.editor.scene(&text) {
-                    Ok(entities) => say(SceneEvent::Loaded { entities }),
-                    Err(message) => say(SceneEvent::Error { message }),
-                },
-                SceneCommand::Select { entity } => session.editor.select(entity),
-                SceneCommand::Gizmo { mode } => session.editor.set_mode(mode),
-                SceneCommand::Pointer(pointer) => {
-                    for event in session.editor.pointer(pointer) {
-                        say(event);
-                    }
-                }
-                SceneCommand::Resize { width, height } => session.editor.resize(width, height),
-                SceneCommand::Home => session.editor.home(),
-                SceneCommand::Unknown => {}
-            }
-        }
-        in_flight = in_flight.saturating_sub(encoder.unsent.drain().count() as u32);
-        {
-            let engine = session.engine();
-            if published != Some(engine.revision()) {
-                published = Some(engine.revision());
-                network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
-            }
-        }
-        let now = Instant::now();
-        if in_flight >= IN_FLIGHT || now < next_frame {
-            thread::sleep(POLL);
-            continue;
-        }
-        next_frame = (next_frame + if now < busy_until { period } else { IDLE }).max(now);
-        let frame = {
-            let mut engine = session.engine.lock().unwrap_or_else(|p| p.into_inner());
-            session.editor.render(&mut engine)
-        };
-        match frame {
-            Ok(image) => {
-                in_flight += 1;
-                encoder.frames.send(image);
-            }
-            Err(message) => say(SceneEvent::Error { message }),
+    let mut runtime = Runtime::start(project, &registry);
+    if runtime.failed().is_empty() && runtime.startup() {
+        let period = runtime.update_period();
+        while !quit.load(Ordering::SeqCst) && !runtime.finished() {
+            let began = Instant::now();
+            runtime.update();
+            thread::sleep(period.saturating_sub(began.elapsed()));
         }
     }
+    runtime.shut_down();
+    let failures = runtime.failed();
+    for failure in failures {
+        eprintln!("error: the scene editor's helper: {failure}");
+    }
+    if failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The project containing `start` in editor mode: its `content` (built
+/// first, into `out` if given) and its `sim`, paused (configured, so the
+/// game registers its components, but never run), the sim's scene
+/// left out (the scene is the editor's); never connecting to VS Code
+/// itself (the helper speaks through its pipes). And the sim's
+/// `clear_color`, for the editor.
+fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3]), String> {
+    let project = Project::find(start).map_err(|err| err.to_string())?;
+    let mut config: EngineConfig = project.engine().clone();
+    config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
+    let mut clear_color = [0.0; 3];
+    for module in &mut config.modules {
+        let mut table = module.settings.table().clone();
+        if module.kind == "content" {
+            table.insert("build".into(), true.into());
+            if let Some(out) = out {
+                table.insert("out".into(), out.to_string_lossy().into_owned().into());
+            }
+        } else {
+            table.remove("scene");
+            table.insert("paused".into(), true.into());
+            if let Ok(settings) = Settings::new(table.clone()).parse::<enso_sim::SimSettings>() {
+                clear_color = settings.clear_color;
+            }
+        }
+        module.settings = Settings::new(table);
+    }
+    Ok((Project::in_memory(project.root(), project.name(), config).without_vscode(), clear_color))
 }
 
 /// Every component name scene files can use in this program, sorted.
@@ -211,60 +196,32 @@ pub fn choices() -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
         .collect()
 }
 
-/// The network, encode and stdin workstreams (`app`: the name VS Code
-/// shows).
-fn add_io(
-    engine: &mut Engine,
-    app: String,
-) -> Result<(NetworkHandles<SceneCommand>, EncodeHandles, enso_block::WorkstreamId), String> {
-    let network = add_network::<SceneCommand>(engine, Box::new(std::io::stdout()), app)?;
-    let encoder = add_encoder(engine, JPEG_QUALITY, network.inbox)?;
-    let stdin = add_stdin(engine, network.inbox)?;
-    Ok((network, encoder, stdin))
-}
-
-/// The project's engine in editor mode, and the [`Editor`] drawing in it:
-/// what [`run_editor`] runs, and tests drive by hand.
+/// The helper's scene, renderer and [`Editor`], **stepped by hand**: the
+/// project's content on a thread of its own, the render workstream
+/// stepped by [`render`](Self::render). What tests drive (the helper
+/// itself runs the same pieces as blocks: [`run_helper`]).
 pub struct Session {
     pub project: String,
     runtime: Runtime,
     engine: Arc<Mutex<Engine>>,
     pub editor: Editor,
-    /// Content's thread, and those added later.
+    render: enso_block::WorkstreamId,
+    deltas: MailSender<RenderDelta>,
+    frames: MailReceiver<Image>,
+    scenes: MailReceiver<enso_visual::enso_asset::Loaded<enso_ecs::Scene>>,
+    released: MailReceiver<enso_visual::enso_asset::Release<enso_ecs::Scene>>,
+    /// Content's thread.
     pub threads: Threads,
     stopped: bool,
 }
 
 impl Session {
-    /// The project containing `start`, in editor mode: its `content` (built
-    /// first, into `out` if given, else where its settings say) on a thread
-    /// of its own, its `sim` configured (the game's components registered)
-    /// but never stepped, and an [`Editor`] with its render workstream.
+    /// The project containing `start`, in editor mode (its content built
+    /// into `out` if given, else where its settings say), with a render
+    /// workstream and an [`Editor`].
     pub fn start(start: &Path, registry: &Registry, out: Option<&Path>) -> Result<Self, String> {
-        let project = Project::find(start).map_err(|err| err.to_string())?;
-        let mut config = project.engine().clone();
-        // The helper tells VS Code about itself on stdout (its network
-        // workstream): the runtime doesn't connect (`without_vscode`).
-        config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
-        let mut clear_color = [0.0; 3];
-        for module in &mut config.modules {
-            let mut table = module.settings.table().clone();
-            if module.kind == "content" {
-                table.insert("build".into(), true.into());
-                if let Some(out) = out {
-                    table.insert("out".into(), out.to_string_lossy().into_owned().into());
-                }
-            } else {
-                // The scene is the editor's.
-                table.remove("scene");
-                if let Ok(settings) = Settings::new(table.clone()).parse::<enso_sim::SimSettings>() {
-                    clear_color = settings.clear_color;
-                }
-            }
-            module.settings = Settings::new(table);
-        }
+        let (project, clear_color) = editor_project(start, out)?;
         let name = project.name().to_owned();
-        let project = Project::in_memory(project.root(), project.name(), config).without_vscode();
         let mut runtime = Runtime::start(project, registry);
         if let Some(failure) = runtime.failed().first() {
             let message = failure.to_string();
@@ -273,22 +230,37 @@ impl Session {
         }
         let engine = runtime.engine().clone();
         let mut threads = Threads::default();
-        let editor = {
+        let parts = (|| {
             let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
-            let find = |engine: &Engine, label: &str| engine.workstreams().find(|(_, l)| *l == label).map(|(id, _)| id);
-            // Paused: the sim's steps never run (its workstream only made
-            // the game register its components).
-            if let Some(sim) = find(&engine, enso_sim::WORKSTREAM) {
-                drop(engine.take(sim));
-            }
-            let editor = Editor::new(&mut engine, SIZE, clear_color);
-            if let Some(content) = find(&engine, enso_content::runtime::WORKSTREAM) {
+            let viewport = Viewport::new(SIZE)?;
+            let (render, readback) = viewport::add_render(&mut engine, &viewport)?;
+            let delivery = enso_block::Delivery::default();
+            let err = |err: enso_block::EngineError| err.to_string();
+            let deltas = engine.sender_tag(FRAME_DELTA).map_err(err)?;
+            let frames = engine.listen(readback, delivery).map_err(err)?;
+            let scenes = engine.listen_tag(enso_ecs::Scene::LOADED, delivery).map_err(err)?;
+            let released = engine.listen_tag(enso_ecs::Scene::RELEASE, delivery).map_err(err)?;
+            let editor = Editor::new(&engine, viewport, clear_color);
+            let content = engine.workstreams().find(|(_, l)| *l == enso_content::runtime::WORKSTREAM).map(|(id, _)| id);
+            if let Some(content) = content {
                 threads.start(&mut engine, "enso-editor", content, true);
             }
-            editor
-        };
-        match editor {
-            Ok(editor) => Ok(Self { project: name, runtime, engine, editor, threads, stopped: false }),
+            Ok::<_, String>((editor, render, deltas, frames, scenes, released))
+        })();
+        match parts {
+            Ok((editor, render, deltas, frames, scenes, released)) => Ok(Self {
+                project: name,
+                runtime,
+                engine,
+                editor,
+                render,
+                deltas,
+                frames,
+                scenes,
+                released,
+                threads,
+                stopped: false,
+            }),
             Err(message) => {
                 threads.stop();
                 runtime.shut_down();
@@ -297,15 +269,32 @@ impl Session {
         }
     }
 
-    /// The engine (locked): to render, or add workstreams.
+    /// The engine (locked).
     pub fn engine(&self) -> MutexGuard<'_, Engine> {
         self.engine.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// [`Editor::render`] in this session's engine.
+    /// A frame, as the helper's blocks make one: the scenes content loaded
+    /// given to the editor, its delta drawn (one render step, here), the
+    /// frame read back and the gizmo drawn over it.
     pub fn render(&mut self) -> Result<Image, String> {
-        let mut engine = self.engine.lock().unwrap_or_else(|p| p.into_inner());
-        self.editor.render(&mut engine)
+        for loaded in self.scenes.drain() {
+            self.editor.scene_loaded(loaded);
+        }
+        for release in self.released.drain() {
+            self.editor.scene_released(release);
+        }
+        let mut delta = RenderDelta::default();
+        let overlay = self.editor.frame(&mut delta);
+        self.deltas.send(delta);
+        {
+            let mut engine = self.engine.lock().unwrap_or_else(|p| p.into_inner());
+            engine.workstream_mut(self.render).ok_or("the render workstream was taken out of the engine")?.step();
+            engine.collect_garbage();
+        }
+        let mut frame = self.frames.drain().last().ok_or("no frame came back (see the log)")?;
+        overlay.draw(&mut frame);
+        Ok(frame)
     }
 
     /// Stop its threads and shut the engine down.

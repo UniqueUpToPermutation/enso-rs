@@ -844,6 +844,62 @@ impl Io<'_> {
         }
     }
 
+    /// [`wait`](Self::wait) for any of `inboxes` (`inbox.into()`): returns
+    /// once one has mail to take (each that has can be taken from in this
+    /// step), `timeout` passes, or the workstream is interrupted. For a
+    /// Begin block that wakes for several kinds of mail, and a deadline
+    /// of its own (the scene editor's: commands, frames drawn, a frame
+    /// due).
+    pub fn wait_any(&self, inboxes: &[crate::AnyInbox], timeout: Option<std::time::Duration>) -> Waited {
+        self.may_block("wait");
+        let boxes: Vec<(&dyn crate::mail::Pending, &AtomicUsize)> = inboxes
+            .iter()
+            .filter_map(|inbox| {
+                let port = self.own(inbox.index);
+                let mailbox = (inbox.mailbox)(self.mailbox[port].as_deref()?)?;
+                Some((mailbox, &self.budget[port]))
+            })
+            .collect();
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        loop {
+            let mut ready = false;
+            for (mailbox, budget) in &boxes {
+                if budget.load(Ordering::Relaxed) > 0 {
+                    ready = true;
+                    continue;
+                }
+                let pending = mailbox.pending();
+                if pending > 0 {
+                    // Arrived since the step began: let this step take it.
+                    budget.store(pending, Ordering::Relaxed);
+                    ready = true;
+                }
+            }
+            if ready {
+                return Waited::Ready;
+            }
+            if self.interrupt.is_set() {
+                return Waited::Interrupted;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Waited::TimedOut;
+            }
+            for (mailbox, _) in &boxes {
+                mailbox.waiter().register();
+            }
+            self.interrupt.waiter.register();
+            // Look again after registering: a sender that came in between
+            // saw nobody waiting.
+            if boxes.iter().all(|(mailbox, _)| mailbox.pending() == 0) && !self.interrupt.is_set() {
+                Interrupt::park(deadline);
+            }
+            for (mailbox, _) in &boxes {
+                mailbox.waiter().unregister();
+            }
+            self.interrupt.waiter.unregister();
+        }
+    }
+
     /// Sleep for `duration`, unless the workstream is interrupted first
     /// ([`Waited::Interrupted`]). For pacing in the Begin phase (see
     /// [`wait`](Self::wait)).

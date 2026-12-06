@@ -40,7 +40,9 @@ values) and every later one only the time.
   its clear colour. The three blocks.
 - `module.rs`: `SimSettings` (`deltas`, serde alias `worlds` for old
   configs; `max_dt`, `fixed_dt: Option<f32>`, `clear_color`, `scene:
-  Option<String>`; `check()`: `deltas` ≥ 2, positive `max_dt`/`fixed_dt`,
+  Option<String>`, `paused` (configure runs the game's setup, so its
+  components are registered, and adds no workstream: the scene editor's
+  helper); `check()`: `deltas` ≥ 2, positive `max_dt`/`fixed_dt`,
   `scene` a content path), `SimModule` (`with_game(GameFn)`; configure
   loads the scene through `ContentPort::<Scene>::from_engine`, so
   **content must come before the sim**, an error otherwise; calls the

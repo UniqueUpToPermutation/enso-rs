@@ -348,7 +348,20 @@ pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
 /// A render workstream's root, on `scene`, drawing into `target` with
 /// `passes`: for examples and tests (an offscreen target, one pass).
 pub fn root(scene: &Ecs, target: Target, passes: Passes) -> RenderRoot {
-    enso_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), Repeat::default())
+    root_with_end(scene, target, passes, Repeat::default())
+}
+
+/// [`root`] with an End phase of the caller's: a block that runs on the
+/// render thread once each frame has been submitted (the scene editor's
+/// helper reads the frame back there). It must keep the workstream
+/// looping, as [`Repeat`] does (`SHOULD_LOOP`).
+pub fn root_with_end<E: Block>(
+    scene: &Ecs,
+    target: Target,
+    passes: Passes,
+    end: E,
+) -> Phased<RenderBegin, EcsParallel<RenderParallel>, E> {
+    enso_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), end)
         .named(Phase::Begin, "prepare frame")
         .named(Phase::Parallel, "draw frame")
 }

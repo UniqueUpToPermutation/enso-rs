@@ -71,7 +71,7 @@ pub use block::{Block, BlockError, Child, In, Inbox, Out, Outbox, PortHandle, Po
 pub use engine::{Engine, EngineError};
 pub use forward::{Forwarder, WorkstreamThread};
 pub use ids::{BlockId, InterfaceId, Key, Spec, Tag, TagId, WorkstreamId};
-pub use mail::{Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
+pub use mail::{AnyInbox, Delivery, MailReceiver, MailSender, Message, RealtimeMessage};
 /// `#[derive(Ports)]`; see the [`Ports`](trait@Ports) trait. A derive macro
 /// and a trait may share a name: they live in different namespaces (like
 /// serde's `Serialize`).
