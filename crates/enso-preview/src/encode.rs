@@ -21,7 +21,7 @@ use enso_block::{
     WorkstreamId,
 };
 
-use crate::{Image, network::Traffic};
+use crate::{Image, network::NetworkMail};
 
 const FRAMES: Tag<Vec<Image>> = Tag::named("enso_preview::frames");
 
@@ -69,7 +69,7 @@ pub struct JpegEncoder {
     pub frames: In<Vec<Image>>,
     /// Events for the network workstream.
     #[outbox]
-    pub encoded: Outbox<Traffic>,
+    pub encoded: Outbox<NetworkMail>,
     /// A frame that won't be sent (it failed to encode).
     #[outbox]
     pub unsent: Outbox<()>,
@@ -88,10 +88,10 @@ impl Block for JpegEncoder {
                 Ok(jpeg) => {
                     let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
                     let frame = FrameEvent { width: image.width, height: image.height, jpeg };
-                    io.send(self.encoded, Traffic::event(&frame));
+                    io.send(self.encoded, NetworkMail::event(&frame));
                 }
                 Err(message) => {
-                    io.send(self.encoded, Traffic::error(format!("encoding a frame: {message}")));
+                    io.send(self.encoded, NetworkMail::error(format!("encoding a frame: {message}")));
                     io.send(self.unsent, ());
                 }
             }
@@ -124,7 +124,7 @@ impl EncodeHandles {
 
 /// Add the encode workstream to `engine`, its frames mailed to `network`
 /// (the network workstream's inbox).
-pub fn add_encoder(engine: &mut Engine, quality: u8, network: Inbox<Traffic>) -> Result<EncodeHandles, String> {
+pub fn add_encoder(engine: &mut Engine, quality: u8, network: Inbox<NetworkMail>) -> Result<EncodeHandles, String> {
     let root = Phased::new(AwaitFrames::default(), JpegEncoder::new(quality), Repeat::default());
     let id = engine.add("encode", Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "file-media").map_err(|err| err.to_string())?;

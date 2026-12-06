@@ -32,7 +32,7 @@ use std::{
 
 use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Registrar, Tag, Waited};
 use enso_ecs::Scene;
-use enso_preview::network::Traffic;
+use enso_preview::network::NetworkMail;
 use enso_protocol::scene::{SceneCommand, SceneEvent};
 use enso_visual::{
     RenderDelta,
@@ -202,7 +202,7 @@ pub struct EditScene {
     pub returned: Inbox<RenderDelta>,
     /// To the network: events for the scene editor.
     #[outbox]
-    pub events: Outbox<Traffic>,
+    pub events: Outbox<NetworkMail>,
     #[outbox(requests = FRAME_DELTA)]
     pub delta: Outbox<RenderDelta>,
     #[output(provides = OVERLAY)]
@@ -229,7 +229,7 @@ impl EditScene {
 
 impl Block for EditScene {
     fn process(&mut self, io: &Io) {
-        let say = |event: SceneEvent| io.send(self.events, Traffic::event(&event));
+        let say = |event: SceneEvent| io.send(self.events, NetworkMail::event(&event));
         if !std::mem::replace(&mut self.greeted, true) {
             say(SceneEvent::Ready { components: crate::components(), choices: crate::choices() });
         }

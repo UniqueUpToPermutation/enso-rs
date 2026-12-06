@@ -26,7 +26,7 @@ use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
 use enso_preview::{
     Command, Event, Image, Preview, domain_name,
     encode::add_encoder,
-    network::{ErrorLog, NetworkHandles, Threads, Traffic, add_network, add_stdin},
+    network::{ErrorLog, NetworkHandles, Threads, NetworkMail, add_network, add_stdin},
 };
 
 /// Pixels on a side (the inspector scales the frame to fit).
@@ -68,20 +68,20 @@ fn main() {
         }
     };
     let network = &io.network;
-    ERRORS.connect(network.traffic.clone());
+    ERRORS.connect(network.mail.clone());
     let mut running = Threads::default();
     for id in [network.id, io.encoder] {
         running.start(&mut engine, "enso-preview", id, true);
     }
     // Reading stdin can't be interrupted everywhere: not waited for.
     running.start(&mut engine, "enso-preview", io.stdin, false);
-    let say = |event: Event| network.traffic.send(Traffic::event(&event));
+    let say = |event: Event| network.mail.send(NetworkMail::event(&event));
     // The engine as it is, to VS Code (again whenever it changes).
     let mut published = None;
     let mut publish = |engine: &Engine| {
         if published != Some(engine.revision()) {
             published = Some(engine.revision());
-            network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+            network.mail.send(NetworkMail::Publish(Arc::new(engine.snapshot())));
         }
     };
 

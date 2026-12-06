@@ -1721,4 +1721,5 @@ an icon like the materials').** Agent's choices:
   `describe engine`, `write stdout`, and the ports after what they carry
   (`received_lines`, `stdin_closed`, `lines_to_write`,
   `newest_snapshot`, `error_lines`, `snapshot_requested`,
-  `protocol_lines`). The message type stays `Traffic`.
+  `protocol_lines`). The message type `Traffic` → `NetworkMail` (owner:
+  "Message is too generic"; the workstream keeps the name `network`).

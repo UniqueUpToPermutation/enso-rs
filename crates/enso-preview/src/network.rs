@@ -27,9 +27,9 @@
 //! Shared by the material preview and the scene editor's helper
 //! (enso-editor): what each reads from stdin is its own [`Commands`] type;
 //! what it writes goes through here as JSON lines already made
-//! ([`Traffic::event`]), so only the reader is generic.
+//! ([`NetworkMail::event`]), so only the reader is generic.
 //!
-//! Everything comes in through **one inbox** ([`Traffic`]), because a
+//! Everything comes in through **one inbox** ([`NetworkMail`]), because a
 //! block waits on one inbox at a time (`Io::wait`): lines read from stdin,
 //! events to write (frames from the encoder, the preview's own), engine
 //! snapshots to publish, and what VS Code said. Reading stdin or the VS
@@ -70,18 +70,18 @@ impl Commands for enso_protocol::scene::SceneCommand {
 
 /// What goes through the network workstream.
 #[derive(Debug, Clone)]
-pub enum Traffic {
+pub enum NetworkMail {
     /// A line read from stdin (a command, as JSON).
     Line(String),
     /// Stdin closed: the inspector is gone.
     Closed,
-    /// A line to write to stdout: an event, as JSON ([`Traffic::event`]).
+    /// A line to write to stdout: an event, as JSON ([`NetworkMail::event`]).
     Send(String),
     /// The engine's structure, for VS Code (written once it has asked).
     Publish(Arc<EngineSnapshot>),
 }
 
-impl Traffic {
+impl NetworkMail {
     /// `event` (one of the program's events), to be written as a line.
     pub fn event(event: &impl Serialize) -> Self {
         match serde_json::to_string(event) {
@@ -120,7 +120,7 @@ const SNAPSHOT: Tag<Option<Arc<EngineSnapshot>>> = Tag::named("enso_preview::sna
 #[derive(Ports, Default)]
 pub struct AwaitMessages {
     #[inbox]
-    pub messages: Inbox<Traffic>,
+    pub messages: Inbox<NetworkMail>,
     /// Lines read from stdin this step.
     #[output(provides = LINES)]
     pub received_lines: Out<Vec<String>>,
@@ -142,12 +142,12 @@ impl Block for AwaitMessages {
         }
         // The readers take what they read: these start empty.
         let (mut lines, mut events) = (io.write(self.received_lines), io.write(self.lines_to_write));
-        for traffic in io.receive(self.messages) {
-            match traffic {
-                Traffic::Line(line) => lines.push(line),
-                Traffic::Closed => *io.write(self.stdin_closed) = true,
-                Traffic::Send(event) => events.push(event),
-                Traffic::Publish(snapshot) => *io.write(self.newest_snapshot) = Some(snapshot),
+        for mail in io.receive(self.messages) {
+            match mail {
+                NetworkMail::Line(line) => lines.push(line),
+                NetworkMail::Closed => *io.write(self.stdin_closed) = true,
+                NetworkMail::Send(event) => events.push(event),
+                NetworkMail::Publish(snapshot) => *io.write(self.newest_snapshot) = Some(snapshot),
             }
         }
     }
@@ -208,7 +208,7 @@ impl<C: Commands> Block for ParseCommands<C> {
             match serde_json::from_str::<C>(&line) {
                 Ok(command) => io.send(self.commands, command),
                 Err(err) => {
-                    if let Traffic::Send(line) = Traffic::error(format!("a command that can't be read: {err}")) {
+                    if let NetworkMail::Send(line) = NetworkMail::error(format!("a command that can't be read: {err}")) {
                         errors.push(line);
                     }
                 }
@@ -362,7 +362,7 @@ impl<C: Commands> Block for HandleMessages<C> {
 ///
 /// The `stdin` workstream's root: reads one line per step (blocked until
 /// it comes) and mails it to the network; once stdin closes, mails
-/// [`Traffic::Closed`] and stops asking for steps.
+/// [`NetworkMail::Closed`] and stops asking for steps.
 ///
 /// Reading stdin can't be interrupted on every platform, so stopping the
 /// preview doesn't wait for this one: it ends with the process (or
@@ -374,7 +374,7 @@ impl<C: Commands> Block for HandleMessages<C> {
 pub struct ReadStdin {
     source: Box<dyn BufRead + Send>,
     #[outbox]
-    pub lines: Outbox<Traffic>,
+    pub lines: Outbox<NetworkMail>,
     #[output(provides = SHOULD_LOOP)]
     pub again: Out<bool>,
 }
@@ -397,12 +397,12 @@ impl Block for ReadStdin {
         let mut line = String::new();
         match self.source.read_line(&mut line) {
             Ok(0) | Err(_) => {
-                io.send(self.lines, Traffic::Closed);
+                io.send(self.lines, NetworkMail::Closed);
                 *io.write(self.again) = false;
             }
             Ok(_) => {
                 let line = line.trim_end_matches(['\n', '\r']).to_owned();
-                io.send(self.lines, Traffic::Line(line));
+                io.send(self.lines, NetworkMail::Line(line));
                 *io.write(self.again) = true;
             }
         }
@@ -415,9 +415,9 @@ type Root<C> = Phased<AwaitMessages, HandleMessages<C>, Repeat>;
 pub struct NetworkHandles<C: Commands> {
     pub id: WorkstreamId,
     /// Its one inbox.
-    pub inbox: Inbox<Traffic>,
+    pub inbox: Inbox<NetworkMail>,
     /// For the preview's main thread to post to it.
-    pub traffic: MailSender<Traffic>,
+    pub mail: MailSender<NetworkMail>,
     /// The outbox the commands it reads go out of: link it to a block's
     /// inbox, or [`listen`](Self::listen) from outside the engine.
     pub commands: Outbox<C>,
@@ -454,18 +454,18 @@ pub fn add_network<C: Commands>(
     let inbox = engine.get(root.begin).map_err(|err| err.to_string())?.messages;
     let read = engine.get(root.parallel).map_err(|err| err.to_string())?.parse;
     let commands = engine.get(read).map_err(|err| err.to_string())?.commands;
-    let traffic = engine.sender(inbox).map_err(|err| err.to_string())?;
-    Ok(NetworkHandles { id, inbox, traffic, commands })
+    let mail = engine.sender(inbox).map_err(|err| err.to_string())?;
+    Ok(NetworkHandles { id, inbox, mail, commands })
 }
 
 /// Add the `stdin` workstream (see [`ReadStdin`]), mailing the network
 /// (`inbox`). Only for the binary: stepping it reads the process's stdin.
-pub fn add_stdin(engine: &mut Engine, inbox: Inbox<Traffic>) -> Result<WorkstreamId, String> {
+pub fn add_stdin(engine: &mut Engine, inbox: Inbox<NetworkMail>) -> Result<WorkstreamId, String> {
     add_reader(engine, inbox, ReadStdin::default())
 }
 
 /// [`add_stdin`] with a reader of the caller's ([`ReadStdin::from`]).
-pub fn add_reader(engine: &mut Engine, inbox: Inbox<Traffic>, reader: ReadStdin) -> Result<WorkstreamId, String> {
+pub fn add_reader(engine: &mut Engine, inbox: Inbox<NetworkMail>, reader: ReadStdin) -> Result<WorkstreamId, String> {
     let id = engine.add("stdin", Workstream::build(reader).map_err(|err| err.to_string())?);
     engine.set_icon(id, "terminal").map_err(|err| err.to_string())?;
     let lines = engine.root::<ReadStdin>(id).map_err(|err| err.to_string())?.lines;
@@ -518,19 +518,19 @@ impl Threads {
 /// log::set_logger(&ERRORS).ok();
 /// log::set_max_level(log::LevelFilter::Warn);
 /// // ... once the network is up:
-/// ERRORS.connect(network.traffic.clone());
+/// ERRORS.connect(network.mail.clone());
 /// ```
 pub struct ErrorLog {
-    traffic: Mutex<Option<MailSender<Traffic>>>,
+    mail: Mutex<Option<MailSender<NetworkMail>>>,
 }
 
 impl ErrorLog {
     pub const fn new() -> Self {
-        Self { traffic: Mutex::new(None) }
+        Self { mail: Mutex::new(None) }
     }
 
-    pub fn connect(&self, traffic: MailSender<Traffic>) {
-        *self.traffic.lock().unwrap_or_else(|e| e.into_inner()) = Some(traffic);
+    pub fn connect(&self, mail: MailSender<NetworkMail>) {
+        *self.mail.lock().unwrap_or_else(|e| e.into_inner()) = Some(mail);
     }
 }
 
@@ -547,9 +547,9 @@ impl log::Log for ErrorLog {
 
     fn log(&self, record: &log::Record) {
         if record.level() == log::Level::Error {
-            let traffic = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(traffic) = traffic.as_ref() {
-                traffic.send(Traffic::error(record.args().to_string()));
+            let mail = self.mail.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mail) = mail.as_ref() {
+                mail.send(NetworkMail::error(record.args().to_string()));
                 return;
             }
         }
@@ -593,9 +593,9 @@ mod tests {
         let mut engine = Engine::new();
         let network = add_network::<Command>(&mut engine, Box::new(out.clone()), "test").unwrap();
         let commands = network.listen(&mut engine).unwrap();
-        network.traffic.send(Traffic::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
-        network.traffic.send(Traffic::Line("nonsense".into()));
-        network.traffic.send(Traffic::event(&Event::Loaded { domain: "mesh".into() }));
+        network.mail.send(NetworkMail::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
+        network.mail.send(NetworkMail::Line("nonsense".into()));
+        network.mail.send(NetworkMail::event(&Event::Loaded { domain: "mesh".into() }));
         engine.step_all();
         assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
         let lines = out.lines();
@@ -604,9 +604,9 @@ mod tests {
         assert_eq!(lines[1], r#"{"type":"loaded","domain":"mesh"}"#);
 
         // Stdin closed: `quit`, once.
-        network.traffic.send(Traffic::Closed);
+        network.mail.send(NetworkMail::Closed);
         engine.step_all();
-        network.traffic.send(Traffic::Line(r#"{"type":"home"}"#.into()));
+        network.mail.send(NetworkMail::Line(r#"{"type":"home"}"#.into()));
         engine.step_all();
         assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Quit, Command::Home]);
         assert!(engine.workstream(network.id).unwrap().failures().is_empty());
@@ -623,12 +623,12 @@ mod tests {
         };
 
         // Not asked (run by hand): no snapshots.
-        network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+        network.mail.send(NetworkMail::Publish(Arc::new(engine.snapshot())));
         engine.step_all();
         assert!(out.lines().is_empty(), "{:?}", out.lines());
 
         // Asked: hello, then the newest snapshot; not a command.
-        network.traffic.send(Traffic::Line(r#"{"type":"request_snapshot"}"#.into()));
+        network.mail.send(NetworkMail::Line(r#"{"type":"request_snapshot"}"#.into()));
         engine.step_all();
         let lines = parsed(&out);
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -640,9 +640,9 @@ mod tests {
         assert!(commands.drain().next().is_none(), "request_snapshot isn't a command");
 
         // A new snapshot: out at once; asked again: again (no second hello).
-        network.traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+        network.mail.send(NetworkMail::Publish(Arc::new(engine.snapshot())));
         engine.step_all();
-        network.traffic.send(Traffic::Line(r#"{"type":"request_snapshot"}"#.into()));
+        network.mail.send(NetworkMail::Line(r#"{"type":"request_snapshot"}"#.into()));
         engine.step_all();
         let types: Vec<String> = parsed(&out).iter().map(|l| l["type"].as_str().unwrap().to_owned()).collect();
         assert_eq!(types, ["hello", "snapshot", "snapshot", "snapshot"]);

@@ -30,7 +30,7 @@ use enso_block::{Phase, Phased, Repeat, Workstream, WorkstreamId};
 use enso_engine::{Configure, Context, Module, ModuleError, Schedule};
 use enso_preview::{
     encode::add_encoder,
-    network::{ReadStdin, Threads, Traffic, add_network, add_reader},
+    network::{ReadStdin, Threads, NetworkMail, add_network, add_reader},
 };
 use enso_protocol::scene::SceneCommand;
 
@@ -66,7 +66,7 @@ pub struct EditorIo {
 pub struct EditorModule {
     io: Option<EditorIo>,
     /// The network's inbox, for snapshots and logged errors.
-    traffic: Option<enso_block::MailSender<Traffic>>,
+    mail: Option<enso_block::MailSender<NetworkMail>>,
     published: Option<u64>,
     stdin: Option<WorkstreamId>,
     threads: Threads,
@@ -74,7 +74,7 @@ pub struct EditorModule {
 
 impl EditorModule {
     pub fn new(io: EditorIo) -> Self {
-        Self { io: Some(io), traffic: None, published: None, stdin: None, threads: Threads::default() }
+        Self { io: Some(io), mail: None, published: None, stdin: None, threads: Threads::default() }
     }
 
     /// A registry factory for it: `io` is taken by the one module made.
@@ -119,8 +119,8 @@ impl Module for EditorModule {
         engine.connect_mail(events, network.inbox)?;
         engine.connect_mail(drawn, encoder.frames)?;
 
-        crate::ERRORS.connect(network.traffic.clone());
-        self.traffic = Some(network.traffic);
+        crate::ERRORS.connect(network.mail.clone());
+        self.mail = Some(network.mail);
         let (network, encoder) = (network.id, encoder.id);
         drop(engine);
         for (label, id) in [("network", network), ("encode", encoder), ("render", render), ("editor", id)] {
@@ -139,11 +139,11 @@ impl Module for EditorModule {
 
     fn update(&mut self, cx: &mut Context<'_>) {
         let engine = cx.engine();
-        if let Some(traffic) = &self.traffic
+        if let Some(mail) = &self.mail
             && self.published != Some(engine.revision())
         {
             self.published = Some(engine.revision());
-            traffic.send(Traffic::Publish(Arc::new(engine.snapshot())));
+            mail.send(NetworkMail::Publish(Arc::new(engine.snapshot())));
         }
     }
 

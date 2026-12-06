@@ -80,12 +80,12 @@ everything, which stdin can't do portably).
   the network, stdin and encode workstreams, `Threads` and `ErrorLog`.
   Only the command reader is generic (`ParseCommands<C: Commands>`,
   `add_network::<C>`; `Commands::quit` is what stdin closing says);
-  events travel as JSON lines already made (`Traffic::Send(String)`,
-  `Traffic::event(&e)`, `Traffic::error(message)`), and the encoder
+  events travel as JSON lines already made (`NetworkMail::Send(String)`,
+  `NetworkMail::event(&e)`, `NetworkMail::error(message)`), and the encoder
   writes `frame` events itself: both programs' `frame` and `error`
   events have the same shape.
 - **network** (`src/network.rs`): everything to and from the outside.
-  One inbox, `Traffic`: a block waits on one inbox at a time
+  One inbox, `NetworkMail`: a block waits on one inbox at a time
   (`Io::wait`), so lines read from stdin, events to write (the
   encoder's frames, the main thread's `loaded` and errors) and engine
   snapshots to publish, all come in there. Begin
@@ -101,7 +101,7 @@ everything, which stdin can't do portably).
 - **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
   it reads the process's stdin; `ReadStdin::from(source)` and
   `add_reader` read any `BufRead` instead, as the helper's test does): one line per step, blocked until it
-  comes, mailed as `Traffic::Line`; at the end `Closed`, and it stops
+  comes, mailed as `NetworkMail::Line`; at the end `Closed`, and it stops
   asking for steps. A read of stdin can't be cancelled portably, so
   stopping doesn't wait for this thread (`Threads::start(.., join:
   false)`): it ends with the process.
