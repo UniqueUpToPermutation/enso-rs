@@ -49,12 +49,13 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
 ```
 
 - **The scene editor tab** is the default editor of `*.scene.toml` (a
-  custom editor, `enso.sceneEditor`), as the material inspector is of
-  materials. Its webview (enso-webview's `SceneEditor`) holds the file's
-  text, parses it (`toml_edit`), and is where every edit is made: a
-  property set, an entity added, removed, renamed or reparented, a gizmo
-  move. Each edit is one step of its undo history and an unsaved change
-  of the document (Ctrl+S saves), exactly as in the material inspector.
+  custom text editor, `enso.sceneEditor`), as the material inspector is
+  of materials. The extension side (`sceneEditor.js`) makes every edit
+  as a `WorkspaceEdit` of the document: a gizmo move, and later a
+  property set, an entity added, removed, renamed or reparented. Each is
+  one step of the document's own undo, unsaved until Ctrl+S. Its page is
+  plain HTML: the viewport, nothing else (built: see
+  [enso-vscode.md](../agents/enso-vscode.md#the-scene-editor-sceneeditorjs-scenetextjs-mediasceneviewjs)).
 - **The Scene panel** is a native tree view in the enso sidebar
   (`enso.scene`), showing the entities of the scene editor tab last
   active: the webview sends the tree (`tree { entities }`) whenever the
@@ -156,8 +157,11 @@ The types are enso-protocol's (`scene` module), shared by both sides.
    draws it offscreen with an orbit camera and streams frames; the move
    gizmo in it (drawn, hit, dragged: step 4's helper side). Tests: a
    scene from text drawn, a gizmo drag, a text refused.
-2. The scene editor tab (webview app + custom editor + running the
-   helper), the text, undo, save.
+2. **Built.** The scene editor tab (custom text editor, a plain HTML page
+   for the viewport, running the helper), the text, gizmo moves written
+   to it. Undo and save are VS Code's own: the scene file is the only one
+   the editor changes (the material inspector needed its own history
+   because its edits reach function files too).
 3. The Scene panel and the Properties tab: tree, selection, property
    edits, add/remove/rename/reparent.
 4. The move gizmo.

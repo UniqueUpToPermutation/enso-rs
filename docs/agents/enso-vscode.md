@@ -961,6 +961,43 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   `runBuilder` with a fake cargo). Not automated: how it looks (nothing
   renders egui to an image here).
 
+## The scene editor (`sceneEditor.js`, `sceneText.js`, `media/sceneView.js`)
+
+Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
+[enso-editor.md](enso-editor.md).
+
+- **The default editor of `*.scene.toml`** (custom text editor
+  `enso.sceneEditor`; *Reopen Editor With… → Text Editor* for the TOML).
+  `projects.locateContent` finds the project (an example project inside
+  the enso source counts as one).
+- **The helper** runs per tab, from opening to closing (kept while
+  hidden, like the tab's state: `retainContextWhenHidden`), through
+  `materialPreview.startPreview` (`label`: its name in the log):
+  `sceneText.helperRun(dir)` is `cargo run --quiet -p app` in the project,
+  or for `crates/enso-examples/projects/<name>` that example
+  (`--manifest-path` to the enso workspace); env `ENSO_EDITOR=<the
+  scene's content path>`, `ENSO_VSCODE` (this window's inspection
+  address: it shows under Workstreams). On `ready` the extension sends
+  the last viewport size, the document's text and the selection; after
+  that the text whenever the document changes (40 ms after the last
+  change). It dies with the tab (stdin closed; killed 2 s later if stuck).
+- **The page is plain HTML** (no WebAssembly: the tree and properties
+  are VS Code views): the frame in an `<img>` filling the tab, acknowledged
+  on arrival (`frame`); a `ResizeObserver` sends the size in device
+  pixels; pointer events in frame pixels (moves coalesced per animation
+  frame, pointer capture during a drag, the wheel in lines: pixels / 100);
+  Home; a status while the helper builds and starts, and *Restart the
+  helper* if it stops (cargo's last stderr lines shown); a load error as
+  a banner until the next good text.
+- **Undo and save are VS Code's own:** the document is the one file the
+  editor changes, so a gizmo drag (`moved`) is one `WorkspaceEdit` of the
+  document (`sceneText.setTranslation`: the entity's `translation =` line
+  replaced, its comment kept, or added to its `[entity.Transform]`, or that
+  table added at the entity's end), unsaved until Ctrl+S, one Ctrl+Z.
+  The page doesn't stop key events, so VS Code's keys work in it.
+- Tests: `test/sceneText.test.js` (translations written, the helper's
+  command for a project and an example).
+
 ## The WebAssembly build
 
 `cargo xtask webview`:

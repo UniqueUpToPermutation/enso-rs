@@ -495,6 +495,16 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "enso.sceneEditor",
+        "displayName": "enso Scene Editor",
+        "selector": [
+          {
+            "filenamePattern": "*.scene.toml"
+          }
+        ],
+        "priority": "default"
       }
     ]
   }

@@ -347,6 +347,7 @@ module.exports = {
   CONTENT_DIR,
   ENSO_LINK,
   ensoSourceOf,
+  enclosingEnso,
   locateContent,
   linkEnso,
   MANIFEST,

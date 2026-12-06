@@ -48,11 +48,12 @@ class Lines {
  * prints goes to `onEvent`; when it ends, `onEvent({ type: "stopped",
  * message })` (`message`: the last of stderr, if it failed). Returns how to
  * send it a command and how to stop it.
- * `env`: more environment variables for it.
- * @param {{ command: string, args: string[], cwd: string, env?: Record<string, string>, onEvent: (event: any) => void, log?: (line: string) => void }} options
+ * `env`: more environment variables for it; `label`: what it's called in
+ * the log (the scene editor's helper runs through here too).
+ * @param {{ command: string, args: string[], cwd: string, env?: Record<string, string>, onEvent: (event: any) => void, log?: (line: string) => void, label?: string }} options
  * @returns {{ send: (command: any) => void, stop: () => void }}
  */
-function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {} }) {
+function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, label = "material preview" }) {
   const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
   let stopped = false;
   let ended = false;
@@ -68,7 +69,7 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {} })
       try {
         event = JSON.parse(line);
       } catch {
-        log(`material preview: ${line}`);
+        log(`${label}: ${line}`);
         continue;
       }
       if (!ended) onEvent(event);
@@ -76,7 +77,7 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {} })
   });
   child.stderr.on("data", (/** @type {string} */ chunk) => {
     for (const line of err.push(chunk)) {
-      log(`material preview: ${line}`);
+      log(`${label}: ${line}`);
       stderr.push(line);
       if (stderr.length > STDERR_LINES) stderr.shift();
     }
@@ -92,7 +93,7 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {} })
   // "close", not "exit": after its last output.
   child.on("close", (code, signal) => {
     if (stopped || code === 0) end(undefined);
-    else end(stderr.join("\n") || `the preview stopped (${signal || `exit code ${code}`})`);
+    else end(stderr.join("\n") || `the ${label} stopped (${signal || `exit code ${code}`})`);
   });
   return {
     send(message) {

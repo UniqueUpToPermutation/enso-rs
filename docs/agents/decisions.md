@@ -1616,3 +1616,15 @@ design/scene-editor.md. Agent's choices for the helper:
   JSON lines, so only the command reader is generic.
 - **The gizmo drawn on the CPU** over the read-back frame: no renderer
   change, always on top, and the helper already has the pixels.
+
+**2026-12-05: the scene editor tab (step 2).** Agent's choices:
+- **VS Code's own undo and save** (edits as `WorkspaceEdit`s of the
+  document), not a history of the view's own as in the material
+  inspector: the scene file is the only file the scene editor changes.
+- **A plain HTML page**, not the WebAssembly app: the tab only shows
+  frames and sends the pointer; the tree and the properties are VS Code
+  views (steps 3–4).
+- **The helper runs while the tab is open, hidden or not**, unlike the
+  material preview (stopped while hidden): starting it again means
+  loading the whole scene, and idle it sends two frames a second.
+

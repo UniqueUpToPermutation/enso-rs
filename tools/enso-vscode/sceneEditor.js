@@ -1,0 +1,239 @@
+// @ts-check
+// The scene editor (docs/design/scene-editor.md): the default editor of
+// `*.scene.toml` (a custom text editor, `enso.sceneEditor`; *Reopen Editor
+// With… → Text Editor* shows the TOML). The document is the truth: its
+// text, saved or not, goes to the project's **helper** (its own program in
+// editor mode, crates/enso-editor, run with `ENSO_EDITOR`), which draws it
+// offscreen and streams frames into the tab (media/sceneView.js). Edits made
+// here (a gizmo drag) change the document: unsaved until Ctrl+S, undone
+// with Ctrl+Z, as any text edit (VS Code's own, the file being one).
+"use strict";
+
+const vscode = require("vscode");
+const path = require("path");
+const crypto = require("crypto");
+const materialPreview = require("./materialPreview");
+const projects = require("./projects");
+const sceneText = require("./sceneText");
+
+/** The custom editor's view type (package.json `customEditors`). */
+const VIEW_TYPE = "enso.sceneEditor";
+/** Typing in the text editor beside it: send the text once it pauses this long. */
+const SEND_MS = 40;
+
+/**
+ * Register the scene editor (at activation).
+ * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
+ */
+function register(context, log) {
+  context.subscriptions.push(
+    vscode.window.registerCustomEditorProvider(
+      VIEW_TYPE,
+      {
+        resolveCustomTextEditor(document, panel) {
+          const at = projects.locateContent(document.uri.fsPath);
+          if (!at) {
+            panel.webview.html = notInProject(document.uri.fsPath);
+            return;
+          }
+          attach(context, panel, document, at.dir, at.file, log);
+        },
+      },
+      // Its frames and camera kept while the tab is hidden.
+      { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false },
+    ),
+  );
+}
+
+/** @param {string} s */
+const escape = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** @param {string} file */
+function notInProject(file) {
+  return `<!doctype html><html><body style="font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 1em">
+<p>${escape(path.basename(file))} isn't in a content folder of an enso project, so it can't be shown.</p>
+<p>To see its TOML: <b>Reopen Editor With… → Text Editor</b> (the editor's <b>⋯</b> menu).</p></body></html>`;
+}
+
+/** Where this window's inspection server listens (as extension.js's `config`). */
+function inspectionAddress() {
+  const c = vscode.workspace.getConfiguration("enso");
+  return `${c.get("host", "127.0.0.1")}:${c.get("port", 7878)}`;
+}
+
+/** @param {vscode.TextDocument} document: its text with `\n` line ends. */
+function textOf(document) {
+  return document.getText().replace(/\r\n/g, "\n");
+}
+
+/**
+ * Run the scene editor in `panel` for `document`, the scene `file` (its
+ * path in project `dir`'s content folder).
+ * @param {vscode.ExtensionContext} context @param {vscode.WebviewPanel} panel
+ * @param {vscode.TextDocument} document @param {string} dir @param {string} file @param {vscode.OutputChannel} log
+ */
+function attach(context, panel, document, dir, file, log) {
+  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
+  /** @param {any} message */
+  const post = (message) => panel.webview.postMessage(message);
+  let disposed = false;
+
+  /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
+  let helper;
+  /** The helper said `ready`: it takes the scene. */
+  let ready = false;
+  /** The viewport's last size, for a helper (re)started after it was said. */
+  /** @type {any} */
+  let size;
+  /** The entity the gizmo is on (the Scene panel's selection, later). */
+  /** @type {number | null} */
+  let selected = null;
+
+  const sendScene = () => {
+    if (helper && ready) helper.send({ type: "scene", text: textOf(document) });
+  };
+  const start = () => {
+    if (helper || disposed) return;
+    ready = false;
+    post({ type: "event", event: { type: "starting" } });
+    const run = sceneText.helperRun(dir);
+    const handle = materialPreview.startPreview({
+      ...run,
+      label: "scene editor helper",
+      // Editor mode (the scene's path, its name in VS Code); its engine
+      // under Workstreams, where this window listens.
+      env: { ENSO_EDITOR: file, ENSO_VSCODE: inspectionAddress() },
+      onEvent: (event) => {
+        if (helper !== handle || disposed || !event) return;
+        switch (event.type) {
+          case "ready":
+            ready = true;
+            if (size) handle.send(size);
+            sendScene();
+            handle.send({ type: "select", entity: selected });
+            break;
+          case "moved":
+            moved(event.entity, event.translation);
+            break;
+          case "stopped":
+            helper = undefined;
+            ready = false;
+            break;
+        }
+        post({ type: "event", event });
+      },
+      log: (line) => log.appendLine(line),
+    });
+    helper = handle;
+  };
+  const stop = () => {
+    const handle = helper;
+    helper = undefined;
+    ready = false;
+    if (handle) handle.stop();
+  };
+
+  /**
+   * The gizmo let go of entity `index`: its translation into the text, as
+   * one edit (one Ctrl+Z).
+   * @param {number} index @param {number[]} translation
+   */
+  const moved = async (index, translation) => {
+    if (!Number.isInteger(index) || !Array.isArray(translation) || translation.length !== 3) return;
+    const after = sceneText.setTranslation(textOf(document), index, translation);
+    if (after === null) {
+      log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
+      return;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)), after);
+    if (!(await vscode.workspace.applyEdit(edit))) log.appendLine(`scene editor: ${file}: couldn't change the file`);
+  };
+
+  // The text changed (an edit here, an undo, the text editor): drawn as it is.
+  /** @type {NodeJS.Timeout | undefined} */
+  let sendTimer;
+  const onChange = vscode.workspace.onDidChangeTextDocument((event) => {
+    if (event.document !== document || disposed) return;
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(sendScene, SEND_MS);
+  });
+
+  panel.onDidDispose(() => {
+    disposed = true;
+    onChange.dispose();
+    clearTimeout(sendTimer);
+    stop();
+  });
+  panel.webview.onDidReceiveMessage((message) => {
+    switch (message && message.type) {
+      case "ready":
+        start();
+        return;
+      case "restart":
+        stop();
+        start();
+        return;
+      case "command": {
+        const command = message.command;
+        if (!command || typeof command.type !== "string") return;
+        if (command.type === "resize") size = command;
+        if (helper) helper.send(command);
+        return;
+      }
+    }
+  });
+  panel.webview.html = pageHtml(panel.webview, media);
+}
+
+/**
+ * The scene editor's page: the viewport, a toolbar, the status.
+ * @param {vscode.Webview} webview @param {vscode.Uri} media
+ */
+function pageHtml(webview, media) {
+  const nonce = crypto.randomBytes(16).toString("base64");
+  const script = webview.asWebviewUri(vscode.Uri.joinPath(media, "sceneView.js"));
+  const csp = [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}' ${webview.cspSource}`,
+    `style-src 'unsafe-inline'`,
+    `img-src ${webview.cspSource} data:`,
+  ].join("; ");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1b1b;
+               font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); }
+  #viewport { position: absolute; inset: 0; touch-action: none; cursor: default; }
+  #view { width: 100%; height: 100%; display: block; user-select: none; }
+  #toolbar { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
+  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
+           border: none; padding: 3px 9px; border-radius: 2px; cursor: pointer; font: inherit; }
+  button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+  #status { position: absolute; left: 0; right: 0; top: 40%; text-align: center; white-space: pre-wrap; padding: 0 2em;
+            color: var(--vscode-descriptionForeground); }
+  #status-box { position: absolute; inset: 0; pointer-events: none; }
+  #status-box button { pointer-events: auto; }
+  #restart { display: none; margin: 1em auto; }
+  #error { display: none; position: absolute; left: 6px; right: 6px; bottom: 6px; padding: 6px 9px; white-space: pre-wrap;
+           background: var(--vscode-inputValidation-errorBackground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
+  #hint { position: absolute; left: 8px; top: 8px; color: var(--vscode-descriptionForeground); opacity: 0.7; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="viewport"><img id="view" alt=""></div>
+<div id="hint">drag: turn · Shift/middle drag: pan · wheel: zoom</div>
+<div id="toolbar"><button id="home" title="The camera back where it started">Home</button></div>
+<div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
+<div id="error"></div>
+<script nonce="${nonce}" src="${script}"></script>
+</body>
+</html>`;
+}
+
+module.exports = { register, VIEW_TYPE };
