@@ -80,7 +80,7 @@ function setTransform(text, index, change) {
   }
   let lines = text.split("\n");
   for (const [key, value, replaces] of writes) {
-    const next = setKey(lines, index, key, value, replaces);
+    const next = setKey(lines, index, "Transform", key, value, replaces);
     if (!next) return null;
     lines = next;
   }
@@ -93,39 +93,34 @@ function setTranslation(/** @type {string} */ text, /** @type {number} */ index,
 }
 
 /**
- * `key = value` in entity `index`'s `[entity.Transform]` (replacing the
+ * `key = value` in entity `index`'s `[entity.<table>]` (replacing the
  * line, an array running over several lines too, keeping its comment;
  * else first in the table; else the table added at the entity's end), any
  * `replaces` keys removed.
- * @param {string[]} lines @param {number} index @param {string} key @param {string} value
- * @param {string[]} replaces @returns {string[] | null}
+ * @param {string[]} lines @param {number} index @param {string} table @param {string} key
+ * @param {string} value @param {string[]} replaces @returns {string[] | null}
  */
-function setKey(lines, index, key, value, replaces) {
+function setKey(lines, index, table, key, value, replaces) {
   lines = lines.slice();
   const range = entityRanges(lines)[index];
   if (!range) return null;
   const [start, end] = range;
   const line = `${key} = ${value}`;
-  const header = lines.slice(start + 1, end).findIndex((l) => /^\s*\[\s*entity\s*\.\s*Transform\s*\]/.test(l));
-  if (header < 0) {
+  const found = tableRange(lines, range, table);
+  if (!found) {
     // At the end of the entity, before the blank lines that part it from the next.
     let at = end;
     while (at > start + 1 && lines[at - 1].trim() === "") at--;
-    lines.splice(at, 0, "[entity.Transform]", line);
+    lines.splice(at, 0, `[entity.${table}]`, line);
     return lines;
   }
-  const tableStart = start + 1 + header + 1;
-  let tableEnd = tableStart;
-  while (tableEnd < end && !HEADER.test(lines[tableEnd])) tableEnd++;
+  const tableStart = found[0] + 1;
+  let tableEnd = found[1];
   /** The line holding `name =` in the table, and the last line of its value. */
   const find = (/** @type {string} */ name) => {
-    const pattern = new RegExp(`^\\s*${name}\\s*=`);
     for (let i = tableStart; i < tableEnd; i++) {
-      if (!pattern.test(lines[i])) continue;
-      // An array may run over several lines: to the one that closes it.
-      let last = i;
-      if (/=\s*\[/.test(lines[i])) while (last < tableEnd - 1 && !lines[last].includes("]")) last++;
-      return [i, last];
+      if (keyOf(lines[i]) !== name) continue;
+      return [i, i + valueLines(lines.slice(i, tableEnd)) - 1];
     }
     return null;
   };
@@ -136,16 +131,269 @@ function setKey(lines, index, key, value, replaces) {
       tableEnd -= found[1] - found[0] + 1;
     }
   }
-  const found = find(key);
-  if (found) {
-    const [i, last] = found;
-    const rest = lines[last].includes("]") ? lines[last].slice(lines[last].indexOf("]") + 1) : lines[last];
-    const comment = rest.match(/\s*#.*$/);
+  const at = find(key);
+  if (at) {
+    const [i, last] = at;
+    // The comment after the value (not a `#` in a string), kept.
+    const written = lines.slice(i, last + 1).join("\n");
+    const source = written.slice(written.indexOf("=") + 1);
+    const comment = source.slice(stripComment(source).length).match(/\s*#.*$/);
     lines.splice(i, last - i + 1, line + (comment ? comment[0] : ""));
   } else {
     lines.splice(tableStart, 0, line);
   }
   return lines;
+}
+
+// ---- components ----------------------------------------------------------------------
+
+/**
+ * Entity `range`'s `[entity.<table>]`: `[header, end)`, the header's line
+ * to the next table's (or the entity's end). Null if it has none.
+ * @param {string[]} lines @param {[number, number]} range @param {string} table
+ * @returns {[number, number] | null}
+ */
+function tableRange(lines, [start, end], table) {
+  for (let i = start + 1; i < end; i++) {
+    if (tableName(lines[i]) !== table) continue;
+    let last = i + 1;
+    while (last < end && !HEADER.test(lines[last])) last++;
+    return [i, last];
+  }
+  return null;
+}
+
+/** `Transform` for a line `[entity.Transform]`, else null. @param {string} line */
+function tableName(line) {
+  const table = line.match(/^\s*\[\s*entity\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]\s*(#.*)?$/);
+  return table ? table[1] : null;
+}
+
+/** The key of a line `key = ...` (bare or quoted), else null. @param {string} line */
+function keyOf(line) {
+  const bare = line.match(/^\s*([A-Za-z0-9_-]+)\s*=/);
+  if (bare) return bare[1];
+  const quoted = line.match(/^\s*"((?:[^"\\]|\\.)*)"\s*=/);
+  return quoted ? quoted[1] : null;
+}
+
+/**
+ * How many of `lines` the value starting on the first takes (an array or
+ * inline table may run over several): to where its brackets close, outside
+ * strings and comments. At least 1.
+ * @param {string[]} lines
+ */
+function valueLines(lines) {
+  let depth = 0;
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    let quote = "";
+    for (let i = n === 0 ? line.indexOf("=") + 1 : 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote) {
+        if (c === "\\" && quote === '"') i++;
+        else if (c === quote) quote = "";
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === "#") break;
+      else if (c === "[" || c === "{") depth++;
+      else if (c === "]" || c === "}") depth--;
+    }
+    if (depth <= 0) return n + 1;
+  }
+  return lines.length || 1;
+}
+
+/**
+ * A TOML value from `source` (what follows `=`, comments allowed):
+ * strings, numbers, booleans and arrays of them, as JSON values;
+ * `undefined` for anything else (an inline table, a date, a multi-line
+ * string: shown, not edited).
+ * @param {string} source @returns {any}
+ */
+function parseValue(source) {
+  let i = 0;
+  const space = () => {
+    for (;;) {
+      while (i < source.length && /\s/.test(source[i])) i++;
+      if (source[i] !== "#") return;
+      while (i < source.length && source[i] !== "\n") i++;
+    }
+  };
+  /** @returns {any} */
+  const value = () => {
+    space();
+    const rest = source.slice(i);
+    if (rest.startsWith('"'.repeat(3)) || rest.startsWith("'".repeat(3))) return undefined;
+    if (source[i] === '"') {
+      const m = rest.match(/^"((?:[^"\\\n]|\\.)*)"/);
+      if (!m) return undefined;
+      i += m[0].length;
+      try {
+        return JSON.parse(`"${m[1]}"`);
+      } catch {
+        return undefined;
+      }
+    }
+    if (source[i] === "'") {
+      const m = rest.match(/^'([^'\n]*)'/);
+      if (!m) return undefined;
+      i += m[0].length;
+      return m[1];
+    }
+    if (source[i] === "[") {
+      i++;
+      const items = [];
+      for (;;) {
+        space();
+        if (source[i] === "]") {
+          i++;
+          return items;
+        }
+        const item = value();
+        if (item === undefined) return undefined;
+        items.push(item);
+        space();
+        if (source[i] === ",") i++;
+        else if (source[i] !== "]") return undefined;
+      }
+    }
+    const word = rest.match(/^[^\s,\]#]+/);
+    if (!word) return undefined;
+    i += word[0].length;
+    if (word[0] === "true") return true;
+    if (word[0] === "false") return false;
+    const digits = word[0].replace(/_/g, "");
+    return /^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(digits) ? Number(digits) : undefined;
+  };
+  const result = value();
+  space();
+  return i >= source.length ? result : undefined;
+}
+
+/** A value's text without the comment after it (outside strings). @param {string} source */
+function stripComment(source) {
+  let quote = "";
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "#") return source.slice(0, i).replace(/\s+$/, "");
+  }
+  return source;
+}
+
+/**
+ * One of an entity's values, as the Properties view gets it: `value` a
+ * JSON value (undefined: only the text editor edits it), `text` as written.
+ * @typedef {{ key: string, value?: any, text: string }} Field
+ */
+
+/**
+ * Entity `index` as the Properties view shows it: its name, parent and
+ * components, each with its values as the file has them. Null if there is
+ * no such entity.
+ * @param {string} text @param {number} index
+ * @returns {{ entity: number, name: string | null, parent: string | null,
+ *   components: { name: string, fields: Field[] }[] } | null}
+ */
+function entityModel(text, index) {
+  const lines = text.split("\n");
+  const range = entityRanges(lines)[index];
+  const entity = entities(text)[index];
+  if (!range || !entity) return null;
+  const components = entity.components.map((name) => {
+    const found = tableRange(lines, range, name);
+    /** @type {Field[]} */
+    const fields = [];
+    if (found) {
+      for (let i = found[0] + 1; i < found[1]; ) {
+        const key = keyOf(lines[i]);
+        const count = key === null ? 1 : valueLines(lines.slice(i, found[1]));
+        if (key !== null) {
+          const written = lines.slice(i, i + count).join("\n");
+          const source = written.slice(written.indexOf("=") + 1);
+          // As written, without comments (an array's lines each keep their own place).
+          const shown = source.split("\n").map(stripComment).join("\n").trim();
+          fields.push({ key, value: parseValue(source), text: shown });
+        }
+        i += count;
+      }
+    }
+    return { name, fields };
+  });
+  return { entity: index, name: entity.name, parent: entity.parent, components };
+}
+
+/**
+ * A JSON value as TOML text, written the way `like` (the text it replaces)
+ * was: numbers written with a decimal point stay floats (`1.0`), whole
+ * numbers stay whole. Null for what TOML can't hold here.
+ * @param {any} value @param {string} [like] @returns {string | null}
+ */
+function formatValue(value, like = "") {
+  const floats = /[.eE]/.test(like.replace(/"[^"]*"|'[^']*'/g, ""));
+  /** @returns {string | null} */
+  const format = (/** @type {any} */ v) => {
+    if (typeof v === "boolean") return String(v);
+    if (typeof v === "string") return JSON.stringify(v);
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) return null;
+      const n = number(v);
+      return floats && !/[.e]/.test(n) ? `${n}.0` : n;
+    }
+    if (Array.isArray(v)) {
+      const items = v.map(format);
+      return items.includes(null) ? null : `[${items.join(", ")}]`;
+    }
+    return null;
+  };
+  return format(value);
+}
+
+/**
+ * `text` with `key = value` (TOML text) in entity `index`'s component
+ * `component` (the table added if it has none). Null if no such entity.
+ * @param {string} text @param {number} index @param {string} component @param {string} key
+ * @param {string} value @returns {string | null}
+ */
+function setComponentKey(text, index, component, key, value) {
+  const lines = setKey(text.split("\n"), index, component, key, value, []);
+  return lines ? lines.join("\n") : null;
+}
+
+/**
+ * `text` with an empty `[entity.<component>]` added to entity `index`, at
+ * its end. Null if no such entity, or it has one.
+ * @param {string} text @param {number} index @param {string} component @returns {string | null}
+ */
+function addComponent(text, index, component) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(component)) return null;
+  const lines = text.split("\n");
+  const range = entityRanges(lines)[index];
+  if (!range || tableRange(lines, range, component)) return null;
+  let at = range[1];
+  while (at > range[0] + 1 && lines[at - 1].trim() === "") at--;
+  lines.splice(at, 0, `[entity.${component}]`);
+  return lines.join("\n");
+}
+
+/**
+ * `text` without entity `index`'s component `component` (its table: the
+ * header to the next one). Null if it has none.
+ * @param {string} text @param {number} index @param {string} component @returns {string | null}
+ */
+function removeComponent(text, index, component) {
+  const lines = text.split("\n");
+  const range = entityRanges(lines)[index];
+  const found = range && tableRange(lines, range, component);
+  if (!found) return null;
+  let [from, to] = found;
+  // Its blank lines at the end stay (they part this entity from the next).
+  while (to > from + 1 && lines[to - 1].trim() === "") to--;
+  lines.splice(from, to - from);
+  return lines.join("\n");
 }
 
 // ---- entities -------------------------------------------------------------------------
@@ -371,6 +619,12 @@ module.exports = {
   helperRun,
   setTranslation,
   setTransform,
+  entityModel,
+  parseValue,
+  formatValue,
+  setComponentKey,
+  addComponent,
+  removeComponent,
   entityRanges,
   entities,
   hierarchy,

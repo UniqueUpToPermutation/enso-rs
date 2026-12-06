@@ -5,8 +5,10 @@
 // text, saved or not, goes to the project's **helper** (its own program in
 // editor mode, crates/enso-editor, run with `ENSO_EDITOR`), which draws it
 // offscreen and streams frames into the tab (media/sceneView.js). Edits made
-// here (a gizmo drag) change the document: unsaved until Ctrl+S, undone
-// with Ctrl+Z, as any text edit (VS Code's own, the file being one).
+// here (a gizmo drag, a value in the Properties tab) change the document:
+// unsaved until Ctrl+S, undone with Ctrl+Z, as any text edit (VS Code's own,
+// the file being one). The selected entity is shown in the Properties tab
+// (propertiesView.js; a source of it, as a content browser is).
 "use strict";
 
 const vscode = require("vscode");
@@ -15,11 +17,14 @@ const crypto = require("crypto");
 const materialPreview = require("./materialPreview");
 const projects = require("./projects");
 const sceneText = require("./sceneText");
+const properties = require("./propertiesView");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "enso.sceneEditor";
 /** Typing in the text editor beside it: send the text once it pauses this long. */
 const SEND_MS = 40;
+/** A value changed in the Properties tab: drawn at once, written to the file once changes pause this long (one undo step per drag). */
+const COMMIT_MS = 400;
 
 /**
  * An open scene editor, as the Scene panel (sceneTree.js) sees it.
@@ -112,6 +117,30 @@ function attach(context, panel, document, dir, file, log) {
   /** The gizmo's mode the viewport last chose (`gizmo` command), likewise. */
   /** @type {any} */
   let gizmo;
+  /** What the helper said: the component names it knows, its last load error. */
+  /** @type {string[]} */
+  let components = [];
+  /** @type {string | null} */
+  let loadError = null;
+  /**
+   * Values changed in the Properties tab and not yet in the document: the
+   * text with them (sent to the helper, written after COMMIT_MS).
+   * @type {string | null}
+   */
+  let pending = null;
+  /** @type {NodeJS.Timeout | undefined} */
+  let commitTimer;
+  /** This tab's Properties source (propertiesView.js). */
+  /** @type {{ key: string, state: any, handle: (message: any) => void, undo: () => void, redo: () => void }} */
+  const source = {
+    key: `scene:${document.uri.toString()}`,
+    state: null,
+    handle: (message) => {
+      if (message && message.type === "entity_change") change(message.entity, message.change);
+    },
+    undo: () => history("undo"),
+    redo: () => history("redo"),
+  };
   /** @type {SceneEditor} */
   const editor = {
     document,
@@ -122,6 +151,10 @@ function attach(context, panel, document, dir, file, log) {
       if (editor.selected === index) return;
       editor.selected = index;
       if (helper && ready) helper.send({ type: "select", entity: index });
+      showEntity();
+      if (index !== null && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) {
+        properties.reveal();
+      }
     },
     // The whole text replaced, as one edit (one Ctrl+Z), unsaved.
     async edit(after) {
@@ -136,12 +169,27 @@ function attach(context, panel, document, dir, file, log) {
   editors.add(editor);
   current = editor;
   changed.fire(undefined);
+  properties.track(source);
+  properties.follow(source);
   panel.onDidChangeViewState(() => {
+    if (panel.active) properties.follow(source);
     if (panel.active && current !== editor) {
       current = editor;
       changed.fire(undefined);
     }
   });
+
+  /** The selected entity, as the text has it (changes not yet written included), to the Properties tab. */
+  const showEntity = () => {
+    const text = pending ?? textOf(document);
+    const model = editor.selected === null ? null : sceneText.entityModel(text, editor.selected);
+    const state = {
+      type: "entity",
+      source: source.key,
+      model: model && { ...model, file: path.basename(file), available: components, error: loadError },
+    };
+    properties.update(source, state);
+  };
 
   const sendScene = () => {
     if (helper && ready) helper.send({ type: "scene", text: textOf(document) });
@@ -162,6 +210,9 @@ function attach(context, panel, document, dir, file, log) {
         switch (event.type) {
           case "ready":
             ready = true;
+            components = Array.isArray(event.components) ? event.components : [];
+            loadError = null;
+            showEntity();
             if (size) handle.send(size);
             if (gizmo) handle.send(gizmo);
             sendScene();
@@ -169,6 +220,16 @@ function attach(context, panel, document, dir, file, log) {
             break;
           case "moved":
             moved(event.entity, event);
+            break;
+          case "error":
+            loadError = typeof event.message === "string" ? event.message : null;
+            showEntity();
+            break;
+          case "loaded":
+            if (loadError !== null) {
+              loadError = null;
+              showEntity();
+            }
             break;
           case "stopped":
             helper = undefined;
@@ -199,6 +260,7 @@ function attach(context, panel, document, dir, file, log) {
     const change = {};
     for (const key of ["translation", "rotation_degrees", "scale"]) if (vector(event[key])) change[key] = event[key];
     if (!Number.isInteger(index) || Object.keys(change).length === 0) return;
+    await commit(); // values from the Properties tab first
     const after = sceneText.setTransform(textOf(document), index, change);
     if (after === null) {
       log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
@@ -207,14 +269,85 @@ function attach(context, panel, document, dir, file, log) {
     await editor.edit(after);
   };
 
+  /** Write the changes waiting in `pending` into the document (one edit). */
+  const commit = async () => {
+    clearTimeout(commitTimer);
+    const text = pending;
+    pending = null;
+    if (text !== null) await editor.edit(text);
+  };
+
+  /**
+   * A change made in the Properties tab to entity `index` (crates/enso-webview/src/entity.rs,
+   * `EntityChange`): a value is drawn at once and written once changes pause; the rest are
+   * written at once.
+   * @param {number} index @param {any} change
+   */
+  const change = async (index, change) => {
+    if (!Number.isInteger(index) || !change || typeof change.kind !== "string") return;
+    const text = pending ?? textOf(document);
+    /** @type {string | null} */
+    let after = null;
+    switch (change.kind) {
+      case "set": {
+        const model = sceneText.entityModel(text, index);
+        const component = model && model.components.find((c) => c.name === change.component);
+        const field = component && component.fields.find((f) => f.key === change.key);
+        const value = sceneText.formatValue(change.value, field ? field.text : "");
+        if (value === null || typeof change.key !== "string") break;
+        after = sceneText.setComponentKey(text, index, change.component, change.key, value);
+        if (after !== null) {
+          pending = after;
+          if (helper && ready) helper.send({ type: "scene", text: after });
+          clearTimeout(commitTimer);
+          commitTimer = setTimeout(commit, COMMIT_MS);
+        }
+        return;
+      }
+      case "rename":
+        after = typeof change.name === "string" ? sceneText.renameEntity(text, index, change.name.trim()) : null;
+        if (after === null) vscode.window.showWarningMessage(`"${change.name}" is empty or another entity's name.`);
+        break;
+      case "add_component":
+        after = sceneText.addComponent(text, index, String(change.component));
+        break;
+      case "remove_component":
+        after = sceneText.removeComponent(text, index, String(change.component));
+        break;
+    }
+    if (after === null) {
+      showEntity(); // the view's own copy back to the text's
+      return;
+    }
+    pending = after;
+    await commit();
+  };
+
+  /**
+   * Undo or redo in the Properties tab: the document's (VS Code runs it on
+   * the active editor, so this tab is shown first).
+   * @param {"undo" | "redo"} command
+   */
+  const history = async (command) => {
+    await commit();
+    panel.reveal(panel.viewColumn, false);
+    await vscode.commands.executeCommand(command);
+  };
+
   // The text changed (an edit here, an undo, the text editor): drawn as it is.
   /** @type {NodeJS.Timeout | undefined} */
   let sendTimer;
   const onChange = vscode.workspace.onDidChangeTextDocument((event) => {
     if (event.document !== document || disposed) return;
+    if (pending !== null && textOf(document) !== pending) {
+      // Edited elsewhere meanwhile (the text, the Scene panel): that wins.
+      clearTimeout(commitTimer);
+      pending = null;
+    }
     clearTimeout(sendTimer);
     sendTimer = setTimeout(sendScene, SEND_MS);
     if (current === editor) changed.fire(undefined);
+    showEntity();
   });
 
   panel.onDidDispose(() => {
@@ -226,6 +359,9 @@ function attach(context, panel, document, dir, file, log) {
     }
     onChange.dispose();
     clearTimeout(sendTimer);
+    // Values still waiting are written (the document outlives the tab).
+    commit();
+    properties.forget(source);
     stop();
   });
   panel.webview.onDidReceiveMessage((message) => {

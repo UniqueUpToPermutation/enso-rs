@@ -7,18 +7,22 @@
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png
 //! cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids to open…]
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png 847,353   # click first
+//! cargo run -p enso-webview --example screenshot -- properties message.json shot.png
 //! ```
 //!
 //! `material` takes what `enso-content-builder --inspect` prints; `graph`
-//! an `EngineGraph` as JSON (what the extension's snapshot carries).
+//! an `EngineGraph` as JSON (what the extension's snapshot carries);
+//! `properties` a message for the Properties view (`{"type":"entity",
+//! "model":{…}}`, what the extension sends it), in a narrower window.
 
 use std::path::PathBuf;
 
-use enso_webview::{Inspector, MaterialInspector};
+use enso_webview::{Inspector, MaterialInspector, PropertiesApp};
 
 enum View {
     Material(Box<MaterialInspector>),
     Graph(Box<Inspector>),
+    Properties(Box<PropertiesApp>),
 }
 
 struct Shot {
@@ -54,6 +58,7 @@ impl eframe::App for Shot {
         egui::CentralPanel::default().show(ui, |ui| match &mut self.view {
             View::Material(app) => app.ui(ui),
             View::Graph(app) => app.ui(ui),
+            View::Properties(app) => app.ui(ui),
         });
         self.frames += 1;
         let ctx = ui.ctx().clone();
@@ -80,7 +85,7 @@ impl eframe::App for Shot {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [kind, input, out, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: screenshot (material|graph) <json> <out.png> [workstream ids]");
+        eprintln!("usage: screenshot (material|graph|properties) <json> <out.png> [workstream ids]");
         std::process::exit(2);
     };
     let json = std::fs::read_to_string(input).expect("reads the input");
@@ -89,6 +94,11 @@ fn main() {
             let mut app = MaterialInspector::new();
             app.receive(&format!(r#"{{"type":"inspection","inspection":{json}}}"#));
             View::Material(Box::new(app))
+        }
+        "properties" => {
+            let mut app = PropertiesApp::new();
+            app.receive(&json);
+            View::Properties(Box::new(app))
         }
         _ => {
             let mut app = Inspector::new();
@@ -99,8 +109,9 @@ fn main() {
             View::Graph(Box::new(app))
         }
     };
+    let size = if kind == "properties" { [420.0, 520.0] } else { [1400.0, 800.0] };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 800.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size(size),
         ..Default::default()
     };
     // `x,y` arguments: points to click first.

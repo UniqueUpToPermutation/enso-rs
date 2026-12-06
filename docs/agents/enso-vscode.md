@@ -354,7 +354,15 @@ and handles the view's messages:
   `show_details`. Clicked types come out as `open_type { name }`, handled by
   `propertiesView.js` itself (any source), opening the source
   (`typeSource.js`).
-
+- **scene editor:** `entity { model?, source }` (`entity.rs`
+  `EntityModel`: the selected entity's file index, name, parent,
+  components with their fields (`key`, `value` as JSON when the editors
+  hold it, `text` as written), the helper's component names
+  (`available`) and its last load `error`; no model: nothing selected).
+  See "The entity's properties" under the scene editor below. Its source
+  has its own `undo`/`redo` (the document's), so the view's Undo/Redo go
+  there and the shared history's labels aren't shown while it's
+  followed (`postHistory`).
 Previews (`preview.rs`, `Previews`: request once per mtime, decode one
 per frame) are shared by the browser's tiles and the view's header.
 `retainContextWhenHidden` keeps the view's state while it's hidden.
@@ -1024,8 +1032,39 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
 - Tests: `test/sceneText.test.js` (translations written, the helper's
   command for a project and an example; entities parsed, the hierarchy,
   add, delete with descendants, rename with children following, reparent
-  refusing cycles). `sceneTree.js` was exercised against a stand-in
-  `vscode` module (not kept: no harness for it in the repo yet).
+  refusing cycles; transforms written; an entity's model, TOML values read
+  and written, component values set, components added and removed).
+  `sceneTree.js` and the Properties source were exercised against a
+  stand-in `vscode` module (not kept: no harness for it in the repo yet).
+- **The entity's properties** (the Properties tab, while a scene editor
+  is the source followed: `sceneEditor.js`'s `source`, `showEntity`;
+  the view `crates/enso-webview/src/entity.rs`): on every selection,
+  text change, `ready` (the helper's component names), `error` or
+  `loaded`, the selected entity is read from the text
+  (`sceneText.entityModel`: each `[entity.X]` table's `key = value`
+  lines, arrays over several lines too; `parseValue` reads strings,
+  numbers, booleans and arrays of them; anything else, an inline table
+  or a date, has no `value` and is shown as written, read-only) and sent.
+  Selecting reveals the tab (`enso.properties.revealOnSelect`).
+  - The view picks an editor by value: a checkbox, a whole number
+    (written whole: `index = 3`), a float, a text box, 1–4 numbers in a
+    row (a colour swatch first when the key has `color`/`colour` and 3 or
+    4 values; shown clamped, the numbers hold any value). It applies a
+    change to its own copy at once and sends `entity_change { entity,
+    change: { kind: set | rename | add_component | remove_component, … },
+    source }`; consecutive sets of one value send only the latest.
+  - `set`: the text with the value (`formatValue`: written as the old
+    text was, floats keeping a decimal point, `sceneText.setComponentKey`
+    keeping its comment) goes to the helper at once (`pending`), and into
+    the document after 400 ms without changes: one undo step per drag. A
+    gizmo `moved` writes what's pending first; an edit from elsewhere
+    meanwhile drops it. Rename (`renameEntity`: a taken or empty name is
+    refused with a warning), add (an empty `[entity.X]` at the entity's
+    end: the helper then says what it lacks, shown in the view) and
+    remove (the table) are written at once.
+  - Undo/Redo in the Properties tab: what's pending is written, the
+    scene editor tab is shown (VS Code's `undo` acts on the active
+    editor) and `undo`/`redo` run there.
 
 ## The WebAssembly build
 

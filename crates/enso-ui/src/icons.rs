@@ -136,6 +136,10 @@ pub const SYMBOL_PARAMETER: char = '\u{EA92}';
 pub const LINK_EXTERNAL: char = '\u{EB14}';
 /// A note for people (`comment`).
 pub const COMMENT: char = '\u{EA6B}';
+/// Add (`add`): a plus.
+pub const ADD: char = '\u{EA60}';
+/// Remove, close (`close`): a cross.
+pub const CLOSE: char = '\u{EA76}';
 
 #[cfg(test)]
 mod tests {
@@ -187,6 +191,8 @@ mod tests {
             SYMBOL_PARAMETER,
             LINK_EXTERNAL,
             COMMENT,
+            ADD,
+            CLOSE,
         ] {
             let has = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), icon));
             assert!(has, "no glyph for U+{:04X}", icon as u32);

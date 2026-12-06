@@ -1645,3 +1645,19 @@ rotate, and translate widgets").** Agent's choices:
 - **A drag works from the transform at its start**, not by increments:
   no drift, and a turn past 360° comes out right (the swept angle is
   summed).
+
+**2026-12-05: entities in the Properties view (owner: "when I select an
+object, I get a property window view of its components").** Agent's
+choices:
+- **The model read from the text by the extension** (`entityModel`), as
+  the Scene panel's tree is, not sent by the helper: it's right before
+  the helper is up, and the file is the truth.
+- **An entity view of its own** (`entity.rs`), not the content
+  inspector's `PropertyInspector`: that one is for layered settings (a
+  value inherited until its pencil is clicked); an entity's values are
+  all simply in the file. Editors are picked by value, as there are no
+  schemas yet; vectors and colours are new here.
+- **Values drawn at once, written on a pause** (400 ms): a drag is one
+  undo step, and the viewport follows it.
+- **Undo in the Properties tab is the scene file's** while a scene is
+  followed, not the shared history (which is the content browsers').

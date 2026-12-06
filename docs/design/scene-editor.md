@@ -63,11 +63,15 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
   round). Its context menu adds a child, an entity at the top, deletes;
   dragging an entity onto another reparents it (onto the panel's empty
   space: to the top).
-- **The Properties tab** shows the selected entity: its name, each
-  component (a section per component, a field editor per value: numbers,
-  vectors, colours, text, asset paths, booleans), *Add component* (the
-  names the helper's registry knows) and remove. Changes go back to the
-  scene editor, which writes them into the text.
+- **The Properties tab** shows the selected entity (built): its name,
+  each component (a section per component, a field editor per value:
+  numbers, vectors, colours, text, asset paths, booleans; what those
+  can't hold shown as written), *Add component* (the names the helper's
+  registry knows) and remove. Changes go back to the scene editor, which
+  writes them into the text: a value drawn at once and written when you
+  pause (one undo step per drag). The model is read from the text by the
+  extension, as the tree is, not sent by the helper: no schemas yet, so
+  only the values the file has are shown.
 - **The helper** is the project's own program (it registers the game's
   components) started in editor mode: `enso_editor::main(registry)`
   replaces `enso_engine::main(registry)` in the app, and runs the editor
@@ -154,8 +158,10 @@ The types are enso-protocol's (`scene` module), shared by both sides.
 - **Snapping;** a local-axes option for moving and turning; a plane
   handle (move in two axes).
 - **Schemas for components** (docs, defaults, missing fields): the
-  Properties tab edits the values the file has, plus whole components
-  added with their defaults.
+  Properties tab edits the values the file has; a component added is an
+  empty table, and the helper's error says what it lacks. With schemas
+  from the helper (each component's fields and defaults), the tab could
+  show every field and add components filled in.
 
 ## 6. Build order
 
@@ -169,8 +175,9 @@ The types are enso-protocol's (`scene` module), shared by both sides.
    to it. Undo and save are VS Code's own: the scene file is the only one
    the editor changes (the material inspector needed its own history
    because its edits reach function files too).
-3. The Scene panel (**built**: tree, selection → gizmo, add, add child,
+3. **Built.** The Scene panel (tree, selection → gizmo, add, add child,
    rename, delete, drag to reparent; the tree parsed from the document in
    the extension, not sent by a view, so it needs no helper) and the
-   Properties tab (property edits, add/remove component: next).
+   Properties tab (the selected entity's values edited, rename,
+   add/remove component; asked 2026-12-05).
 4. The gizmo: **built**, move, rotate and scale (asked 2026-12-05).

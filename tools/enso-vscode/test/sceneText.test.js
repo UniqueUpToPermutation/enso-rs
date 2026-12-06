@@ -5,7 +5,17 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
-const { helperRun, setTransform, setTranslation } = require("../sceneText");
+const {
+  helperRun,
+  setTransform,
+  setTranslation,
+  entityModel,
+  parseValue,
+  formatValue,
+  setComponentKey,
+  addComponent,
+  removeComponent,
+} = require("../sceneText");
 
 const SCENE = `# a scene
 [[entity]]
@@ -65,6 +75,59 @@ test("a rotation in degrees replaces a quaternion; an even scale is one number",
   );
   assert.match(setTransform(SCENE, 0, { scale: [2, 2, 2] }) || "", /\[entity\.Camera\]\n\[entity\.Transform\]\nscale = 2\n\n/);
   assert.equal(setTransform(SCENE, 9, { scale: [2, 2, 2] }), null);
+});
+
+test("an entity's components and values, as the Properties tab shows them", () => {
+  const model = entityModel(SCENE, 1);
+  assert.deepEqual(model, {
+    entity: 1,
+    name: "cube",
+    parent: null,
+    components: [
+      {
+        name: "Transform",
+        fields: [
+          { key: "scale", value: [2, 2, 2], text: "[2, 2, 2]" },
+          { key: "translation", value: [0, 0, 0], text: "[0, 0, 0]" },
+        ],
+      },
+      { name: "MeshDraw", fields: [{ key: "mesh", value: "meshes/cube.mesh.toml", text: '"meshes/cube.mesh.toml"' }] },
+    ],
+  });
+  assert.equal(entityModel(SCENE, 7), null);
+  const multi = entityModel("[[entity]]\n[entity.A]\nv = [\n  1.5, # x\n  2,\n]\nt = { a = 1 }\ns = 'lit # not a comment'\n", 0);
+  assert.deepEqual(multi && multi.components[0].fields, [
+    { key: "v", value: [1.5, 2], text: "[\n  1.5,\n  2,\n]" },
+    { key: "t", value: undefined, text: "{ a = 1 }" },
+    { key: "s", value: "lit # not a comment", text: "'lit # not a comment'" },
+  ]);
+});
+
+test("TOML values read and written", () => {
+  assert.deepEqual(parseValue(' [1, -2.5e1, true, "a\\"b"] # c'), [1, -25, true, 'a"b']);
+  assert.equal(parseValue(" 1_000"), 1000);
+  assert.equal(parseValue(" 1979-05-27"), undefined);
+  assert.equal(parseValue(' "a" extra'), undefined);
+  assert.equal(formatValue([1, 2.5], "[1.0, 2.0]"), "[1.0, 2.5]");
+  assert.equal(formatValue(3, "2"), "3");
+  assert.equal(formatValue(3, "2.5"), "3.0");
+  assert.equal(formatValue(0.123456), "0.1235");
+  assert.equal(formatValue('say "hi"'), '"say \\"hi\\""');
+  assert.equal(formatValue({ a: 1 }), null);
+});
+
+test("a component's value set, a component added and removed", () => {
+  const text = setComponentKey(SCENE, 1, "MeshDraw", "mesh", '"meshes/ball.mesh.toml"');
+  assert.match(text || "", /\[entity\.MeshDraw\]\nmesh = "meshes\/ball\.mesh\.toml"\n/);
+  const added = setComponentKey(SCENE, 0, "Camera", "fov_y_degrees", "50");
+  assert.match(added || "", /\[entity\.Camera\]\nfov_y_degrees = 50\n\n/);
+  const orbit = addComponent(SCENE, 2, "Orbit");
+  assert.match(orbit || "", /scale = \[1, 1, 1\]\n\[entity\.Orbit\]\n$/);
+  assert.equal(addComponent(SCENE, 1, "MeshDraw"), null, "it has one");
+  const removed = removeComponent(SCENE, 1, "Transform");
+  assert.match(removed || "", /name = "cube"\n\[entity\.MeshDraw\]/);
+  assert.match(removeComponent(SCENE, 1, "MeshDraw") || "", /# the start\n\n\[\[entity\]\]\nname = "ball"/);
+  assert.equal(removeComponent(SCENE, 1, "Nope"), null);
 });
 
 test("the helper: a project's app, or an example in the enso source", () => {

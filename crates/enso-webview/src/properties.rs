@@ -2,17 +2,22 @@
 //! active last. For a content browser, its inspector ([`crate::inspect`]):
 //! the selected file's or folder's settings, edited here and applied there.
 //! For a compute graph, the selected block's details
-//! ([`enso_ui::GraphView::show_details`], on a copy of the graph).
+//! ([`enso_ui::GraphView::show_details`], on a copy of the graph). For a
+//! scene editor, the selected entity's components ([`crate::entity`]),
+//! edited here and written into the scene file there.
 //!
 //! ```text
 //! extension → view   inspect { model, source }       (a content browser's inspector; `source`
 //!                                                     names that browser)
 //!                    block { engine, block? }        (a graph and its selected block)
+//!                    entity { model?, source }       (a scene editor's selected entity;
+//!                                                     `source` names that editor)
 //!                    clear                           (nothing to show)
 //!                    bytes { path, mtime, data?, error? }   (answers `read`, for the preview)
 //!                    error { message }               (e.g. the browser was closed)
 //!                    history { undo?, redo? }        (the shared undo history's labels)
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
+//!                    entity_change { entity, change, source }  (for the scene editor `source`)
 //!                    undo  ·  redo
 //!                    select { block }                (the other end of a link was clicked in a
 //!                                                     block's details: select that block in the
@@ -31,6 +36,7 @@ use enso_ui::{GraphView, PropertyInspector, icons};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    entity::{EntityChange, EntityModel, EntityView},
     history::{self, HistoryLabels, HistoryRequest},
     inspect::{InspectChange, InspectModel, Section},
     preview::{Preview, Previews},
@@ -49,6 +55,13 @@ pub enum PropertiesMessage {
         engine: EngineGraph,
         #[serde(default)]
         block: Option<String>,
+    },
+    Entity {
+        #[serde(default)]
+        model: Option<EntityModel>,
+        /// The scene editor it's from (the extension's name for it).
+        #[serde(default)]
+        source: String,
     },
     Clear,
     Error {
@@ -75,6 +88,8 @@ pub enum PropertiesMessage {
 pub enum PropertiesRequest {
     /// For the content browser `source`.
     InspectChange { change: InspectChange, source: String },
+    /// For the scene editor `source`: a change to its entity `entity`.
+    EntityChange { entity: usize, change: EntityChange, source: String },
     Read { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
@@ -93,6 +108,8 @@ enum Shown {
     Content(InspectModel, String),
     /// A details-only copy of the graph, its selection following the graph tab's.
     Block(Box<GraphView>),
+    /// A scene editor's selected entity, and that editor's name.
+    Entity(Box<EntityView>, String),
 }
 
 /// The Properties view's app: see the [module docs](self).
@@ -137,6 +154,11 @@ impl PropertiesApp {
                     view.set_selected(block.as_deref());
                 }
             }
+            Ok(PropertiesMessage::Entity { model, source }) => match &mut self.shown {
+                // The same editor's entity again: what's being typed stays.
+                Shown::Entity(view, shown) if *shown == source => view.set_model(model),
+                _ => self.shown = Shown::Entity(Box::new(EntityView::new(model)), source),
+            },
             Ok(PropertiesMessage::Clear) => self.shown = Shown::Nothing,
             Ok(PropertiesMessage::Error { message }) => self.error = Some(message),
             Ok(PropertiesMessage::History { labels }) => self.history = labels,
@@ -193,7 +215,7 @@ impl PropertiesApp {
             let (mut jump, mut open_type) = (None, None);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
-                    ui.weak("Select a file or folder in an enso content browser, or a block in a compute graph.");
+                    ui.weak("Select a file or folder in an enso content browser, a block in a compute graph, or an entity in a scene.");
                 }
                 Shown::Block(view) => {
                     view.show_details(ui);
@@ -201,7 +223,16 @@ impl PropertiesApp {
                     open_type = view.take_open_type();
                 }
                 Shown::Content(..) => self.content(ui),
+                Shown::Entity(view, _) => view.ui(ui),
             });
+            if let Shown::Entity(view, source) = &mut self.shown
+                && let Some((entity, changes)) = view.take_changes()
+            {
+                let source = source.clone();
+                for change in changes {
+                    self.post(&PropertiesRequest::EntityChange { entity, change, source: source.clone() });
+                }
+            }
             if let Some(block) = jump {
                 self.post(&PropertiesRequest::Select { block });
             }

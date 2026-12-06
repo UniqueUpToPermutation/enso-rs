@@ -7,7 +7,12 @@
 //   selected file's or folder's settings; changes made here go back to it
 //   (which writes them, as steps in the shared undo history: undoHub.js);
 // - a compute graph (extension.js) gives `block { engine, block }`: the
-//   selected block's details.
+//   selected block's details;
+// - a scene editor (sceneEditor.js) sends `entity { model, source }`: the
+//   selected entity's components; changes (`entity_change`) go back to it,
+//   which writes them into the scene file. It has its own undo (the
+//   document's), so the shared history's buttons are hidden while it's
+//   followed.
 // Message formats: the doc comment at the top of properties.rs.
 "use strict";
 
@@ -19,9 +24,10 @@ const { openType } = require("./typeSource");
 /**
  * Something the Properties view can show: its latest message for the view
  * (or null: nothing yet) and what to do with the view's messages. A
- * content browser also has a `key`, which its inspector carries, so a
- * change goes to the browser it was made for.
- * @typedef {{ key?: string, state: any, handle: (message: any) => void }} Source
+ * content browser or scene editor also has a `key`, which its messages
+ * carry, so a change goes to the one it was made for. A source with
+ * `undo`/`redo` takes the view's Undo/Redo instead of the shared history.
+ * @typedef {{ key?: string, state: any, handle: (message: any) => void, undo?: () => void, redo?: () => void }} Source
  */
 
 /** The Properties tab, while open. @type {vscode.WebviewPanel | null} */
@@ -68,16 +74,22 @@ function create() {
     if (message.type === "ready") {
       ready = true;
       post(active && active.state ? active.state : { type: "clear" });
-      post({ type: "history", ...undoHub.labels() });
+      postHistory();
     } else if (message.type === "undo") {
-      undoHub.undo();
+      if (active && active.undo) active.undo();
+      else undoHub.undo();
     } else if (message.type === "redo") {
-      undoHub.redo();
+      if (active && active.redo) active.redo();
+      else undoHub.redo();
     } else if (message.type === "error") {
       log.appendLine(`properties: ${message.message}`);
     } else if (message.type === "open_type" && typeof message.name === "string") {
       // A type's name was clicked in a block's details: its source.
       openType(vscode, message.name, panel.viewColumn, log).catch((err) => log.appendLine(`open type: ${err}`));
+    } else if (message.type === "entity_change" && message.source !== undefined) {
+      const target = byKey.get(message.source);
+      if (target) target.handle(message);
+      else post({ type: "error", message: "That scene editor is closed, so its change can't be made." });
     } else if (message.type === "inspect_change" && message.source !== undefined) {
       // To the browser it names (it may not be the one followed now).
       const target = byKey.get(message.source);
@@ -88,13 +100,18 @@ function create() {
     }
   });
   // The shared undo history's labels, for the tab's buttons.
-  const unsubscribe = undoHub.subscribe((labels) => post({ type: "history", ...labels }));
+  const unsubscribe = undoHub.subscribe(() => postHistory());
   panel.onDidDispose(() => {
     unsubscribe();
     view = null;
     ready = false;
   });
   panel.webview.html = webviewHtml(panel.webview, media, "properties");
+}
+
+/** The shared history's labels for the buttons, unless the source followed has its own undo. */
+function postHistory() {
+  post({ type: "history", ...(active && active.undo ? {} : undoHub.labels()) });
 }
 
 /** Make a keyed source reachable by key (until `forget`). @param {Source} source */
@@ -107,6 +124,7 @@ function follow(source) {
   if (active === source) return;
   active = source;
   post(source.state || { type: "clear" });
+  postHistory();
 }
 
 /** `source` has something new to show (shown if it's the one followed). @param {Source} source @param {any} state */
@@ -121,6 +139,7 @@ function forget(source) {
   if (active !== source) return;
   active = null;
   post({ type: "clear" });
+  postHistory();
 }
 
 /**

@@ -37,7 +37,12 @@ available.
    enso-content-builder --inspect materials/cube.material.toml <content> <out> > inspection.json
    cargo run -p enso-webview --example screenshot -- material inspection.json shot.png [x,y …]
    cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids] [x,y …]
+   cargo run -p enso-webview --example screenshot -- properties message.json shot.png [x,y …]
    ```
+
+   `properties` takes one message for the Properties view, as the
+   extension sends it (e.g. `{"type":"entity","source":"s","model":{…}}`,
+   a model from `sceneText.entityModel`), in a 420 × 520 window.
 
    `x,y` (logical pixels, half a Retina PNG's) are clicked first, one
    every ten frames (expand a call, open a lane). `engine.json` is an

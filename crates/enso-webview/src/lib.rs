@@ -25,6 +25,7 @@
 //! eframe web app and exposes it to JavaScript as `EnsoView`.
 
 pub mod content;
+pub mod entity;
 pub mod history;
 pub mod inspect;
 pub mod live_preview;
