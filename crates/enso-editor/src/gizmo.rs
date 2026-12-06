@@ -44,9 +44,9 @@ const MOVE_BOX: i32 = 6;
 /// The dot in the middle of the rotate gizmo: half its side, in pixels.
 const CENTRE_DOT: i32 = 4;
 /// A plane's square: from this far along each of its two axes to this far,
-/// as parts of an arrow's length.
-const PLANE_NEAR: f32 = 0.3;
-const PLANE_FAR: f32 = 0.55;
+/// as parts of an arrow's length (from 0: two of its sides on the arrows).
+const PLANE_NEAR: f32 = 0.0;
+const PLANE_FAR: f32 = 0.5;
 /// A square smaller than this on screen (seen edge on), in square pixels,
 /// isn't drawn.
 const SMALLEST_PLANE: f32 = 60.0;

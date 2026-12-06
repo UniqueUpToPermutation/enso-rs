@@ -100,7 +100,8 @@ drawn last.
 - *translate*: three world-axis arrows, 80 px; hidden when shorter than
   12 px on screen (pointing at the camera). Between each two, a square
   (`plane(axis)`, `Handle::Plane(axis)`: the plane across `axis`, in its
-  colour, 45 % over the scene, from 0.3 to 0.55 of an arrow along each;
+  colour, 45 % over the scene, from the arrows to half their length along each,
+  two sides on them, owner 2026-12-05;
   hidden under 60 px², seen edge on), drawn first; and a white box in
   the middle (`Handle::Centre`, 13 px). Dragging a square or the box
   moves in a plane through the origin: the square's, or the box's,
