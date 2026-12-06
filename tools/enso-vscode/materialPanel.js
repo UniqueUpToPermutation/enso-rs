@@ -186,11 +186,13 @@ function attach(context, panel, document, dir, rel, file, log) {
   watcher.onDidDelete(changed);
 
   // The live preview: run while the view wants it (`preview_start` …
-  // `preview_stop`) and the tab is visible (hidden, it's stopped, and
-  // started again when shown). Functions have none.
+  // `preview_stop`), started once the tab is visible; hidden, it's paused
+  // (`HeldFrames`), not stopped, so its session under Workstreams (and a
+  // graph of it opened over this tab) stays. Functions have none.
   let wantPreview = false;
   /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
   let previewing;
+  const held = new materialPreview.HeldFrames();
   const startPreview = () => {
     if (previewing || disposed || !wantPreview || !panel.visible || !file.endsWith(".material.toml")) return;
     post({ type: "preview", event: { type: "starting" } });
@@ -202,7 +204,7 @@ function attach(context, panel, document, dir, rel, file, log) {
       onEvent: (event) => {
         if (previewing !== handle || disposed) return;
         if (event && event.type === "stopped") previewing = undefined;
-        post({ type: "preview", event });
+        if (held.pass(event)) post({ type: "preview", event });
       },
       log: (line) => log.appendLine(line),
     });
@@ -211,9 +213,19 @@ function attach(context, panel, document, dir, rel, file, log) {
   const stopPreview = () => {
     const handle = previewing;
     previewing = undefined;
+    held.show();
     if (handle) handle.stop();
   };
-  panel.onDidChangeViewState(() => (panel.visible ? startPreview() : stopPreview()));
+  panel.onDidChangeViewState(() => {
+    if (!panel.visible) {
+      held.hide();
+      return;
+    }
+    const { newest, acknowledge } = held.show();
+    if (newest) post({ type: "preview", event: newest });
+    for (let i = 0; i < acknowledge; i++) if (previewing) previewing.send({ type: "frame" });
+    startPreview();
+  });
 
   // The function files changed here (their documents, unsaved): saved
   // with this one.

@@ -136,3 +136,16 @@ test("its engine goes to a piped session, not the panel, and it isn't told a soc
   assert.strictEqual(events[0].vscode, null, "ENSO_VSCODE not passed on");
   assert.ok(ended, "the session ended with it");
 });
+
+test("a hidden preview's frames are held, the newest shown when it's shown again", () => {
+  const held = new preview.HeldFrames();
+  assert.ok(held.pass({ type: "frame", jpeg: "a" }), "shown: frames pass");
+  held.hide();
+  assert.ok(held.pass({ type: "error", message: "x" }), "other events pass");
+  assert.ok(!held.pass({ type: "frame", jpeg: "b" }));
+  assert.ok(!held.pass({ type: "frame", jpeg: "c" }));
+  const shown = held.show();
+  assert.deepStrictEqual(shown, { newest: { type: "frame", jpeg: "c" }, acknowledge: 1 });
+  assert.ok(held.pass({ type: "frame", jpeg: "d" }));
+  assert.deepStrictEqual(held.show(), { newest: null, acknowledge: 0 });
+});

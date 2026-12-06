@@ -129,4 +129,45 @@ function startPreview({ command, args, cwd, env = {}, onEvent, log = () => {}, l
   };
 }
 
-module.exports = { previewArgs, Lines, startPreview };
+/**
+ * A preview whose tab is hidden is paused, not stopped (stopping it ended
+ * its session under Workstreams, so opening its graph, which hides the
+ * tab, lost the graph): its frames are held, not shown and not
+ * acknowledged, so it stops drawing after the two in flight. Shown again,
+ * the newest held frame is shown and the others acknowledged, and it
+ * draws on.
+ */
+class HeldFrames {
+  constructor() {
+    this.hidden = false;
+    /** @type {any[]} */
+    this.held = [];
+  }
+
+  /** An event from the preview: whether to show it now (a frame while hidden is held). */
+  pass(/** @type {any} */ event) {
+    if (this.hidden && event && event.type === "frame") {
+      this.held.push(event);
+      return false;
+    }
+    return true;
+  }
+
+  hide() {
+    this.hidden = true;
+  }
+
+  /**
+   * Shown again: the newest held frame to show (null: none), and how
+   * many others to acknowledge to the preview.
+   * @returns {{ newest: any, acknowledge: number }}
+   */
+  show() {
+    const held = this.held;
+    this.held = [];
+    this.hidden = false;
+    return { newest: held.pop() || null, acknowledge: held.length };
+  }
+}
+
+module.exports = { previewArgs, Lines, startPreview, HeldFrames };

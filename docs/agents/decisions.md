@@ -1723,3 +1723,13 @@ an icon like the materials').** Agent's choices:
   `newest_snapshot`, `error_lines`, `snapshot_requested`,
   `protocol_lines`). The message type `Traffic` → `NetworkMail` (owner:
   "Message is too generic"; the workstream keeps the name `network`).
+- **A hidden material preview is paused, not stopped** (owner,
+  2026-12-05: clicking a workstream of the preview opened a graph that
+  "just says Waiting for enso…" while Workstreams went blank). The graph
+  opens in the inspector's editor group, hiding its tab, and a hidden
+  tab stopped its preview, ending the piped session. Now the panel holds
+  the hidden tab's frames (`HeldFrames`): unacknowledged, they stop the
+  drawing as backpressure already did, and the process (and its
+  session) lives until the tab closes. Replaces "stopped while hidden"
+  from 2026-12-04. A piped session ending now tells its open graph
+  (`disconnected`).

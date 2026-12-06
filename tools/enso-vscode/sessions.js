@@ -131,7 +131,8 @@ class SessionServer extends EventEmitter {
         if (!session.connected) return;
         session.connected = false;
         session.owner.sessions.delete(session.id);
-        session.owner.emit("changed", null);
+        // The session itself, so its open graph says it's disconnected.
+        session.owner.emit("changed", session);
       },
     };
   }

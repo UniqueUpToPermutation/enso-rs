@@ -74,7 +74,8 @@ set by extension.js, again on restart) for a session:
 and sends `request_snapshot` at once; stdout lines of type `hello` and
 `snapshot` go to it (`line`), not to the panel; the process ending ends
 it (`end`), and it's removed, not kept as disconnected (its panel starts
-a new one). A server restart carries piped sessions over (`adopt`).
+a new one); `changed` names it, so a graph open on it says
+`disconnected` rather than waiting. A server restart carries piped sessions over (`adopt`).
 `startPreview` removes `ENSO_VSCODE` from the child's environment, and
 the helper's project is `without_vscode()`, so neither process's
 runtime connects as well (before, the helper had a second
@@ -665,9 +666,14 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   -- <content folder> <file>` in the project; its engine shows under
   Workstreams as `material preview · <file>` through its pipes (a piped
   session, below) (`startPreview`: JSON lines
-  each way, `Lines` splitting chunks) while the view wants it **and the
-  tab is visible** (`onDidChangeViewState`: hidden, it's stopped; shown,
-  started again), and kills it with the panel. Its events go to the view
+  each way, `Lines` splitting chunks) while the view wants it, started
+  once the tab is visible, and kills it with the panel. **Hidden, it's
+  paused, not stopped** (`HeldFrames`: its frames held, not shown nor
+  acknowledged, so it stops drawing after the two in flight; shown again,
+  the newest is shown and the rest acknowledged). Stopping it had ended
+  its session, so a workstream clicked under Workstreams, whose graph
+  opens over the inspector's tab, lost its graph at once (owner,
+  2026-12-05: "it just says Waiting for enso…"). Its events go to the view
   as `preview { event }`, plus the panel's own `starting` and `stopped {
   message? }` (the last stderr lines: cargo's build error); events of a
   process already replaced are dropped. The view's `preview { command }`

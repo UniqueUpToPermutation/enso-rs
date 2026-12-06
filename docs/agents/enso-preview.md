@@ -34,7 +34,8 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   encoded, and not yet acknowledged with `frame`): with one, each frame
   would wait out the round trip to the view. At most 60 a second, on a
   fixed clock (a late frame doesn't push the next ones later), 512²,
-  JPEG quality 85, about 20 KB each. A hidden or slow view isn't
+  JPEG quality 85, about 20 KB each (the extension holds a hidden
+  tab's frames, so the preview pauses). A hidden or slow view isn't
   flooded, and a view that stops acknowledging stops the drawing.
 - **Speed** (2026-12-04, owner: "can we increase the framerate?"): the
   frame is drawn in under 1 ms; encoding it took 21 ms, in the dev
