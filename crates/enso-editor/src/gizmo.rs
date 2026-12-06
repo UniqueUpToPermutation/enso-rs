@@ -23,9 +23,17 @@ const RING_POINTS: usize = 64;
 /// An arrow shorter than this on screen (pointing at the camera) isn't drawn.
 const SHORTEST: f32 = 12.0;
 /// How near a handle the pointer must be to take it, in pixels.
-const REACH: f32 = 8.0;
+const REACH: f32 = 10.0;
+/// Lines, half their width (a line is `2·n + 1` pixels wide): as drawn, and
+/// the handle under the pointer or dragged.
+const THICKNESS: i32 = 2;
+const THICKNESS_ACTIVE: i32 = 3;
+/// An arrow's or scale handle's tip: half its side, in pixels.
+const TIP: i32 = 7;
 /// The scale gizmo's middle box: half its side, in pixels.
-const CENTRE_BOX: i32 = 6;
+const CENTRE_BOX: i32 = 9;
+/// The dot in the middle of the other two: half its side, in pixels.
+const CENTRE_DOT: i32 = 4;
 
 const COLORS: [[u8; 3]; 3] = [[230, 70, 70], [100, 205, 85], [80, 130, 245]];
 /// The handle under the pointer, or being dragged.
@@ -148,19 +156,21 @@ impl Gizmo {
     /// `active` highlighted (drawn last, so on top).
     pub fn draw(&self, pixels: &mut [u8], active: Option<Handle>) {
         let mut canvas = Canvas { pixels, width: self.size.x as i32, height: self.size.y as i32 };
-        let color = |axis: usize| if active == Some(Handle::Axis(axis)) { ACTIVE } else { COLORS[axis] };
+        let on = |axis: usize| active == Some(Handle::Axis(axis));
+        let color = |axis: usize| if on(axis) { ACTIVE } else { COLORS[axis] };
+        let thickness = |axis: usize| if on(axis) { THICKNESS_ACTIVE } else { THICKNESS };
         let mut order = [0, 1, 2];
         order.sort_by_key(|&axis| active == Some(Handle::Axis(axis)));
         for axis in order {
             match self.mode {
                 GizmoMode::Translate | GizmoMode::Scale => {
                     let Some((from, to)) = self.line(axis) else { continue };
-                    canvas.line(from, to, 1, color(axis));
-                    canvas.square(to, if self.mode == GizmoMode::Scale { 5 } else { 4 }, color(axis));
+                    canvas.line(from, to, thickness(axis), color(axis));
+                    canvas.square(to, TIP, color(axis));
                 }
                 GizmoMode::Rotate => {
                     for pair in self.ring(axis).windows(2) {
-                        canvas.line(pair[0], pair[1], 1, color(axis));
+                        canvas.line(pair[0], pair[1], thickness(axis), color(axis));
                     }
                 }
             }
@@ -171,7 +181,7 @@ impl Gizmo {
                     let fill = if active == Some(Handle::Centre) { ACTIVE } else { CENTRE };
                     canvas.square(centre, CENTRE_BOX, fill);
                 }
-                _ => canvas.square(centre, 3, CENTRE),
+                _ => canvas.square(centre, CENTRE_DOT, CENTRE),
             }
         }
     }
