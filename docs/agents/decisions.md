@@ -1733,3 +1733,19 @@ an icon like the materials').** Agent's choices:
   session) lives until the tab closes. Replaces "stopped while hidden"
   from 2026-12-04. A piped session ending now tells its open graph
   (`disconnected`).
+- **The material preview is blocks too** (owner, 2026-12-05: "Yes.
+  Please do this, and in the future -- I want everything to be in
+  blocks where I can verify the structure of your code"; now a rule in
+  AGENTS.md). Its main thread had drained commands (`commands → host`),
+  counted unsent frames (`unsent → host`), stepped render, watched the
+  files and posted frames and assets through `MailSender`s (not shown in
+  the graph at all). Now a `preview` workstream (`AwaitPreview` →
+  `PreviewMaterial`) and `render` on its own thread, as the scene
+  editor's helper; `Viewport`/`Readback`/`add_render` moved from
+  enso-editor to enso-preview (`viewport`) and shared. Agent's choices:
+  the assets go through the block's twelve outboxes, linked by the
+  uploader's tags, as `Forwarder`s (`AssetMail`), because the importers
+  mail from inside a compile; a material that fails to load at the
+  start is tried again when its files change (before, the preview had
+  to be restarted); `tests/app.rs` asserts no mail link leaves the
+  engine, as `editor_helper.rs` now does.

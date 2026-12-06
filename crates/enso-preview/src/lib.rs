@@ -5,10 +5,11 @@
 //! (JPEG) as JSON lines on stdout, and takes commands as JSON lines on
 //! stdin ([`Command`], [`Event`]).
 //!
-//! The renderer's blocks run in a render workstream stepped by hand, as
-//! enso-visual's examples and enso-examples' golden tests do: the scene is
-//! kept here in a sim ECS world, and what changes in it each frame is
-//! mailed as a `RenderDelta`. The material is compiled from the project's
+//! Everything runs as blocks ([`blocks`], [`app`]): the scene is kept in a
+//! sim ECS world by the `preview` workstream's [`PreviewMaterial`]
+//! block, and what changes in it each frame is mailed as a `RenderDelta`
+//! to a `render` workstream of its own, drawing offscreen
+//! ([`viewport`]). The material is compiled from the project's
 //! content folder (with its functions and textures) and mailed again when
 //! its file, or any function file, changes: **hot reload**, a new shader
 //! too when its structure changed (another domain: another scene).
@@ -18,31 +19,31 @@
 //! per-instance one on the drawn things' `InstanceValues`. Nothing is
 //! written to the file.
 
+pub mod app;
 mod assets;
+pub mod blocks;
 pub mod encode;
 pub mod network;
 mod stage;
+pub mod viewport;
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
     time::SystemTime,
 };
 
-use enso_block::{Engine, MailSender, Workstream, WorkstreamId};
 use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
-    Gpu, InstanceValues, MaterialValues, OffscreenTarget, Param, Passes, RenderDelta, RenderSceneGlobals, Target,
-    Transform,
+    InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{Material, Resource, ShaderKind},
     glam::{Vec2, Vec3, Vec4},
-    runtime::FRAME_DELTA,
-    wgpu,
 };
 use serde::{Deserialize, Serialize};
 
 use assets::Assets;
+pub use assets::{AssetMail, Mail, Post, mail};
+pub use blocks::{AwaitPreview, PreviewMaterial};
 pub use stage::Orbit;
 use stage::{Props, Stage};
 
@@ -106,17 +107,13 @@ impl Image {
     }
 }
 
-/// The preview of one material.
+/// The preview of one material: its stand-in scene, in a world of its
+/// own, and what the inspector set. Each [`frame`](Self::frame) is what
+/// changed in it, for the renderer. Owned by [`PreviewMaterial`].
 pub struct Preview {
     content: PathBuf,
     path: String,
-    /// Its workstream in the engine it was given.
-    render: WorkstreamId,
-    frames: MailSender<RenderDelta>,
     assets: Assets,
-    gpu: Gpu,
-    offscreen: Arc<OffscreenTarget>,
-    size: (u32, u32),
     sim: Ecs,
     /// The entity with what belongs to the whole scene.
     scene: Entity,
@@ -134,19 +131,10 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// Preview the material `path` of the content folder `content`,
-    /// drawing `width` × `height`, with a render workstream added to
-    /// `engine` (which [`Self::render`] steps; the engine's others are
-    /// its owner's).
-    pub fn new(engine: &mut Engine, content: &Path, path: &str, (width, height): (u32, u32)) -> Result<Self, String> {
-        let gpu = Gpu::new_blocking(Gpu::create_instance(), None).map_err(|err| format!("no GPU adapter: {err}"))?;
-        let offscreen = Arc::new(OffscreenTarget::new(&gpu, width, height, wgpu::TextureFormat::Rgba8UnormSrgb));
-        let root =
-            enso_visual::runtime::root(&Ecs::new(), Target::offscreen(gpu.clone(), offscreen.clone()), Passes::ALL);
-        let render = engine.add("render", Workstream::build(root).map_err(|err| err.to_string())?);
-        engine.set_icon(render, "device-camera").map_err(|err| err.to_string())?;
-        let frames = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
-        let assets = Assets::new(engine, render, content, &own_content())?;
+    /// Preview the material `path` of the content folder `content`, its
+    /// assets mailed to the renderer through `mail`.
+    pub fn new(mail: AssetMail, content: &Path, path: &str) -> Result<Self, String> {
+        let assets = Assets::new(mail, content, &own_content());
         let props = Props::new(&assets, &own_content())?;
         let current = assets.compile(content, path)?;
         let kind = kind_of(&current)?;
@@ -164,12 +152,7 @@ impl Preview {
         let mut preview = Self {
             content: content.to_owned(),
             path: path.to_owned(),
-            render,
-            frames,
             assets,
-            gpu,
-            offscreen,
-            size: (width, height),
             sim,
             scene,
             props,
@@ -180,7 +163,7 @@ impl Preview {
             values: BTreeMap::new(),
             watched: Vec::new(),
         };
-        preview.watched = preview.watch();
+        preview.watched = watch(content, path);
         Ok(preview)
     }
 
@@ -213,7 +196,7 @@ impl Preview {
     /// asked: compiled again and mailed (a scene of another domain if it
     /// changed domain). `None`: nothing changed.
     pub fn reload_if_changed(&mut self) -> Option<Result<(), String>> {
-        let now = self.watch();
+        let now = watch(&self.content, &self.path);
         if now == self.watched {
             return None;
         }
@@ -237,9 +220,10 @@ impl Preview {
         Ok(())
     }
 
-    /// Draw the scene at `time` (seconds) and read it back: one step of
-    /// its render workstream in `engine` (the one it was made with).
-    pub fn render(&mut self, engine: &mut Engine, time: f64) -> Result<Image, String> {
+    /// The scene at `time` (seconds): what changed in it since the last
+    /// frame, into `delta` (for the renderer), and what was dropped
+    /// released.
+    pub fn frame(&mut self, time: f64, delta: &mut RenderDelta) {
         {
             let mut world = self.sim.world_mut();
             let (material_values, instance_values) = self.values();
@@ -249,16 +233,9 @@ impl Preview {
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
             world_transforms(&mut world);
-            let mut delta = RenderDelta::default();
-            world.collect(&mut delta);
-            self.frames.send(delta);
+            world.collect(delta);
         }
         self.assets.release_dropped();
-        engine.workstream_mut(self.render).ok_or("the render workstream was taken out of the engine")?.step();
-        engine.collect_garbage();
-        let pixels = self.offscreen.read_pixels(&self.gpu).map_err(|err| format!("reading the frame back: {err}"))?;
-        let (width, height) = self.size;
-        Ok(Image { width, height, pixels })
     }
 
     /// The values set in the inspector, as the renderer takes them: the
@@ -285,15 +262,17 @@ impl Preview {
         (material, instance)
     }
 
-    /// The files whose change reloads it, and when each last changed: the
-    /// material's, and every function file of the content folder (which it
-    /// calls is the compiler's to know; they're few and small).
-    fn watch(&self) -> Vec<(PathBuf, Option<SystemTime>)> {
-        let mut files = vec![self.content.join(&self.path)];
-        function_files(&self.content, &mut files);
-        files.sort();
-        files.into_iter().map(|file| (file.clone(), modified(&file))).collect()
-    }
+}
+
+/// The files whose change reloads the material `path` of `content`, and
+/// when each last changed: the material's, and every function file of the
+/// content folder (which it calls is the compiler's to know; they're few
+/// and small).
+pub fn watch(content: &Path, path: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let mut files = vec![content.join(path)];
+    function_files(content, &mut files);
+    files.sort();
+    files.into_iter().map(|file| (file.clone(), modified(&file))).collect()
 }
 
 /// Which pass draws `material`: its shader's kind.

@@ -6,7 +6,7 @@
 //!  stdin    ReadStdin: a line per step ──mail──▶ network            (not joined: see below)
 //!  network  commands in, events and snapshots out (enso-preview's)
 //!  editor   AwaitEditor → EditScene + DrawGizmo (crate::blocks)
-//!  render   the renderer, offscreen, ending in Readback (crate::viewport)
+//!  render   the renderer, offscreen, ending in Readback (enso_preview::viewport)
 //!  encode   frames as JPEG ──mail──▶ network (enso-preview's)
 //! ```
 //!
@@ -37,8 +37,8 @@ use enso_protocol::scene::SceneCommand;
 use crate::{
     blocks::{AwaitEditor, EditorParallel, EditorRoot},
     editor::Editor,
-    viewport::{Viewport, add_render},
 };
+use enso_preview::viewport::{Viewport, add_render};
 
 /// The module's kind, in the helper's config.
 pub const KIND: &str = "editor";

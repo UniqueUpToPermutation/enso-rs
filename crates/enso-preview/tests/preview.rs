@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use enso_block::Engine;
-use enso_preview::{Command, Image, Preview, domain_name};
+use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
+use enso_preview::{AssetMail, Command, Image, Preview, domain_name, viewport::{Viewport, add_render}};
+use enso_visual::{RenderDelta, runtime::FRAME_DELTA};
 
 const SIZE: (u32, u32) = (256, 256);
 
@@ -21,23 +22,44 @@ fn save(name: &str, image: &Image) {
     image::save_buffer(&path, &image.pixels, image.width, image.height, image::ExtendedColorType::Rgba8).unwrap();
 }
 
-/// A preview and the engine it draws with.
+/// A preview and the render workstream it draws with, **stepped by
+/// hand** (the program runs the same pieces as blocks: `enso_preview::app`,
+/// tested in `app.rs`).
 struct Previewing {
     engine: Engine,
+    render: WorkstreamId,
+    deltas: MailSender<RenderDelta>,
+    frames: MailReceiver<Image>,
     preview: Preview,
+}
+
+impl Previewing {
+    /// The scene at `time`, drawn: one render step, the frame read back.
+    fn render(&mut self, time: f64) -> Image {
+        let mut delta = RenderDelta::default();
+        self.preview.frame(time, &mut delta);
+        self.deltas.send(delta);
+        self.engine.workstream_mut(self.render).unwrap().step();
+        self.engine.collect_garbage();
+        self.frames.drain().last().expect("a frame back")
+    }
 }
 
 fn preview(content: &Path, material: &str) -> Result<Previewing, String> {
     let mut engine = Engine::new();
-    let preview = Preview::new(&mut engine, content, material, SIZE)?;
-    Ok(Previewing { engine, preview })
+    let viewport = Viewport::new(SIZE)?;
+    let (render, readback) = add_render(&mut engine, &viewport)?;
+    let deltas = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
+    let frames = engine.listen(readback, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
+    let preview = Preview::new(AssetMail::to_uploader(&engine, render)?, content, material)?;
+    Ok(Previewing { engine, render, deltas, frames, preview })
 }
 
 /// A few frames in (backends are built on the first steps).
 fn settle(p: &mut Previewing) -> Image {
     let mut image = None;
     for k in 0..4 {
-        image = Some(p.preview.render(&mut p.engine, 1.0 + k as f64 / 30.0).unwrap());
+        image = Some(p.render(1.0 + k as f64 / 30.0));
     }
     image.unwrap()
 }

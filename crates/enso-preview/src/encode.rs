@@ -111,12 +111,13 @@ pub struct EncodeHandles {
 }
 
 impl EncodeHandles {
-    /// To post frames from outside the engine.
+    /// To post frames from outside the engine (tests: a program links a
+    /// block's outbox).
     pub fn sender(&self, engine: &Engine) -> Result<MailSender<Image>, String> {
         engine.sender(self.frames).map_err(|err| err.to_string())
     }
 
-    /// Frames that failed to encode, for a program's main thread.
+    /// Frames that failed to encode, outside the engine (tests).
     pub fn listen_unsent(&self, engine: &mut Engine) -> Result<MailReceiver<()>, String> {
         engine.listen(self.unsent, enso_block::Delivery::default()).map_err(|err| err.to_string())
     }

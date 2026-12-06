@@ -416,16 +416,17 @@ pub struct NetworkHandles<C: Commands> {
     pub id: WorkstreamId,
     /// Its one inbox.
     pub inbox: Inbox<NetworkMail>,
-    /// For the preview's main thread to post to it.
+    /// For a program's main thread to post to it: the engine's snapshots,
+    /// logged errors.
     pub mail: MailSender<NetworkMail>,
     /// The outbox the commands it reads go out of: link it to a block's
-    /// inbox, or [`listen`](Self::listen) from outside the engine.
+    /// inbox (or, in tests, [`listen`](Self::listen)).
     pub commands: Outbox<C>,
 }
 
 impl<C: Commands> NetworkHandles<C> {
-    /// The commands it reads, for a program's main thread (drain them, or
-    /// they pile up).
+    /// The commands it reads, outside the engine (tests: a program links
+    /// them to a block).
     pub fn listen(&self, engine: &mut Engine) -> Result<MailReceiver<C>, String> {
         engine.listen(self.commands, enso_block::Delivery::default()).map_err(|err| err.to_string())
     }
@@ -458,13 +459,8 @@ pub fn add_network<C: Commands>(
     Ok(NetworkHandles { id, inbox, mail, commands })
 }
 
-/// Add the `stdin` workstream (see [`ReadStdin`]), mailing the network
-/// (`inbox`). Only for the binary: stepping it reads the process's stdin.
-pub fn add_stdin(engine: &mut Engine, inbox: Inbox<NetworkMail>) -> Result<WorkstreamId, String> {
-    add_reader(engine, inbox, ReadStdin::default())
-}
-
-/// [`add_stdin`] with a reader of the caller's ([`ReadStdin::from`]).
+/// Add the `stdin` workstream (see [`ReadStdin`]: the process's stdin,
+/// or [`ReadStdin::from`] another source), mailing the network (`inbox`).
 pub fn add_reader(engine: &mut Engine, inbox: Inbox<NetworkMail>, reader: ReadStdin) -> Result<WorkstreamId, String> {
     let id = engine.add("stdin", Workstream::build(reader).map_err(|err| err.to_string())?);
     engine.set_icon(id, "terminal").map_err(|err| err.to_string())?;

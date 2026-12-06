@@ -131,6 +131,9 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
         assert!(names.contains(&name), "no {name} in {names:?}");
     }
     assert!(!names.contains(&"sim"), "the sim is paused: {names:?}");
+    let outside: Vec<_> =
+        snapshot["engine"]["mail_links"].as_array().unwrap().iter().filter(|l| l["to"].is_null()).collect();
+    assert!(outside.is_empty(), "mail to outside the engine: {outside:?}");
 
     output.wait_for(shown, "the scene loaded", |l| is(l, "loaded") && l["entities"] == 2);
     output.wait_for(shown, "a frame the new size", |l| is(l, "frame") && l["width"] == 160 && l["height"] == 120);

@@ -12,8 +12,8 @@ name = "enso-material-preview"
 path = "src/bin/enso-material-preview.rs"
 
 [dependencies]
-# The renderer's blocks, stepped by hand on an offscreen target, as
-# enso-visual's examples and enso-examples' golden tests do.
+# The renderer's blocks, in a render workstream of its own drawing
+# offscreen, fed by the preview workstream's deltas.
 enso-visual.workspace = true
 enso-block.workspace = true
 enso-ecs.workspace = true

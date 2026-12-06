@@ -24,8 +24,8 @@ use enso_visual::{
 use crate::{
     camera::OrbitCamera,
     gizmo::{AXES, Gizmo, Handle},
-    viewport::{MAX_SIZE, Viewport},
 };
+use enso_preview::viewport::{MAX_SIZE, Viewport};
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
 pub type Image = enso_preview::Image;

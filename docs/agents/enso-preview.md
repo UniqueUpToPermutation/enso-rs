@@ -16,7 +16,7 @@ frames (decision log, 2026-12-04).
 
 ```sh
 cargo run -p enso-preview --bin enso-material-preview -- <content folder> <material, content-relative>
-cargo test -p enso-preview                 # every domain's scene, values, hot reload (needs a GPU adapter)
+cargo test -p enso-preview                 # every domain's scene, values, hot reload, the program end to end (needs a GPU adapter)
 ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as a PNG, to look at
 ```
 
@@ -25,8 +25,8 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdin, commands** (`Command`): `frame` (the last frame was shown:
   draw the next), `set { name, value }` (1–4 numbers), `reset { name? }`
   (one, or all, back to the file's), `orbit { yaw, pitch }` (radians,
-  added), `home`, `quit` (the network workstream says it to the main
-  thread when stdin closes; also accepted on stdin).
+  added), `home`, `quit` (the network workstream says it when stdin
+  closes; also accepted on stdin).
 - **stdout, events** (`Event`): `loaded { domain }` (at the start and
   after each reload), `frame { width, height, jpeg }` (base64), `error {
   message }`.
@@ -51,17 +51,27 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 
 ## Workstreams
 
-The process is one block engine with five workstreams (owner,
+The process is one block engine with five workstreams, **each on a
+thread of its own, nothing linked to outside the engine** (owner,
 2026-12-05: "move everything related to networking into a networking
 workstream with blocks … your jpeg encoder should be visible as a block
-in its own workstream too"), all shown under VS Code's Workstreams:
+in its own workstream too"; then "I want everything to be in blocks
+where I can verify the structure of your code"), all shown under VS
+Code's Workstreams (`src/app.rs`):
 
 ```text
- render   (main thread, stepped once per frame by `Preview::render`)
+ preview  (its own thread, src/blocks.rs)
+ ├─ begin     AwaitPreview "await work": commands, frames back, unsent; paces;
+ │            frames ──mail──▶ encode
+ ├─ parallel  PreviewMaterial "preview material": the Preview; events ──mail──▶ network;
+ │            assets ──by tag──▶ render's uploader; RenderDelta ──FRAME_DELTA──▶ render
+ └─ end       Repeat
+ render   (its own thread, src/viewport.rs): the renderer, offscreen, its End
+          Readback ──mail──▶ preview; emptied deltas ──DRAWN──▶ PreviewMaterial
  network  (its own thread)
  ├─ begin     AwaitMessages: waits on its one inbox, sorts what came
  ├─ parallel  HandleMessages
- │  ├─ parse commands   ParseCommands ──mail──▶ main
+ │  ├─ parse commands   ParseCommands ──mail──▶ preview
  │  ├─ describe engine  DescribeEngine (hello, snapshots, once asked)
  │  └─ write stdout     WriteStdout (events, errors, those lines)
  └─ end       Repeat
@@ -88,20 +98,19 @@ everything, which stdin can't do portably).
 - **network** (`src/network.rs`): everything to and from the outside.
   One inbox, `NetworkMail`: a block waits on one inbox at a time
   (`Io::wait`), so lines read from stdin, events to write (the
-  encoder's frames, the main thread's `loaded` and errors) and engine
+  encoder's frames, the preview's `loaded` and errors) and engine
   snapshots to publish, all come in there. Begin
   waits for mail with no time limit, so the thread sleeps until there's
   work (owner, 2026-12-05: "I don't want the thread to idle"), and sorts
   it onto tagged outputs the Parallel blocks take.
   `ParseCommands` mails commands through its outbox, `NetworkHandles::commands`:
-  the preview's main thread listens to it (`NetworkHandles::listen`),
-  the scene editor's helper links it to its editor workstream;
+  linked to the preview's `AwaitPreview` (the scene editor's helper: its
+  `AwaitEditor`; tests `NetworkHandles::listen`);
   a line it can't read goes to `WriteStdout` (linked by `HandleMessages`) as an
   `error`; `request_snapshot` isn't a command: it sets `asked` for
   `DescribeEngine`.
-- **stdin** (`ReadStdin`, `add_stdin`, only the binary adds it: stepping
-  it reads the process's stdin; `ReadStdin::from(source)` and
-  `add_reader` read any `BufRead` instead, as the helper's test does): one line per step, blocked until it
+- **stdin** (`ReadStdin`, `add_reader`: the process's stdin, or any
+  `BufRead` through `ReadStdin::from(source)`, as the tests' pipes): one line per step, blocked until it
   comes, mailed as `NetworkMail::Line`; at the end `Closed`, and it stops
   asking for steps. A read of stdin can't be cancelled portably, so
   stopping doesn't wait for this thread (`Threads::start(.., join:
@@ -111,25 +120,40 @@ everything, which stdin can't do portably).
   never be acknowledged, and the preview would stall with it in flight).
   `JpegEncoder` mails each as a `frame` event to the network's inbox
   (`engine.connect_mail`); one that fails is an `error` and goes back
-  as `unsent`, which the main thread counts as acknowledged.
-  `EncodeHandles` gives its `frames` inbox and `unsent` outbox, to link
-  to blocks (the helper does) or to post and listen from a main thread
-  (`sender`, `listen_unsent`: the preview does).
-- **The main thread** owns the engine: adds the network, encode and
-  stdin workstreams, starts each on a
-  `WorkstreamThread` (`Threads`), then lets
-  `Preview::new` add render. Its loop drains the commands, watches the
-  files, mails the engine's snapshot when `revision()` changes, and
-  draws when a frame is due and fewer than two are in flight (sleeping
-  until then; 1 ms polls while waiting for an acknowledgement, since a
-  `MailReceiver` can't be waited on). `quit` halts every thread (waking
-  waits) and joins all but stdin's: it ends
-  ~10 ms after stdin closes, or after a `quit` with stdin still open.
+  as `unsent`, which `AwaitPreview` counts as acknowledged.
+  `EncodeHandles` gives its `frames` inbox and `unsent` outbox, linked
+  to blocks (`sender`, `listen_unsent`: from outside, for tests).
+- **preview** (`src/blocks.rs`): `AwaitPreview` sleeps on its three
+  inboxes at once (`Io::wait_any`) until the next frame or file check is
+  due; it decides when a frame is due (one in the renderer at a time, at
+  most 60 a second, fewer than two drawn and not yet shown), passes each
+  frame that comes back to the encoder (the renderer's first, unasked
+  frame dropped) and every 250 ms says to look at the files.
+  `PreviewMaterial` makes the `Preview` on its first step: its twelve
+  asset outboxes (`Loaded<T>`/`Release<T>` per kind, providing the
+  tags the uploader requests) as `Forwarder`s (`Io::forward`), so the
+  importers can mail from inside a compile (`AssetMail`). It applies
+  the commands, reloads when the files changed, and when a frame is due
+  mails the delta (filled from the ones render returns). A material that
+  doesn't load is said (`error`) and tried again when its files change;
+  until then nothing is drawn (the frame asked for times out after 2 s).
+- **render** (`src/viewport.rs`, shared with the scene editor's
+  helper): `Viewport` (the GPU and an `OffscreenTarget`), `add_render`
+  (enso-visual's `root_with_end` ending in `Readback`, which reads each
+  frame back and mails it).
+- **The main thread** (`App::run`) only starts the workstreams on
+  `WorkstreamThread`s (`Threads`) and mails the engine's snapshot when
+  `revision()` changes, until `quit` (set by `AwaitPreview`); then it
+  halts every thread (waking waits) and joins all but stdin's.
 - Tests: `network::tests` (lines → commands, a bad line → an error
   line, closed → `quit` once; the engine on stdout: nothing until
   `request_snapshot`, then `hello` and the snapshot, a new snapshot at
   once, again when asked, no second `hello`), `encode::tests` (every
-  frame encoded and written by the network).
+  frame encoded and written by the network), `tests/app.rs` (the
+  program built by `app::build` and run, its stdin a pipe: `hello`, a
+  snapshot with the five workstreams and **no mail link to outside the
+  engine**, `loaded`, 512² frames while acknowledged, no errors, `quit`
+  ends it).
 - **VS Code, through the same pipes** (owner, 2026-12-05: "What about
   communication with vscode? That should also be handled in the network
   workstream"; then "Could we do stuff through stdin/stdout?", over a
@@ -155,20 +179,21 @@ preview · <material>`; its session goes when it stops.
 
 ## Files
 
-- `src/lib.rs`: `Preview` (`new(engine, content, path, size)`,
-  `command`, `reload_if_changed`, `reload`, `render(engine, time) ->
-  Image`), `Command`, `Event`, `Image::jpeg`. Built like enso-visual's
-  example harness: a `Gpu`, an `OffscreenTarget`, `runtime::root(…,
-  Target::offscreen, Passes::ALL)` as a workstream added to the engine
-  it's given, and stepped by hand (only that one); the scene in a sim
-  `World`, sent each frame as the `RenderDelta` of what changed.
+- `src/lib.rs`: `Preview` (`new(mail, content, path)`, `command`,
+  `reload_if_changed`, `reload`, `frame(time, &mut delta)`: the scene in
+  a sim `World`, each frame the `RenderDelta` of what changed),
+  `watch(content, path)`, `Command`, `Event`, `Image::jpeg`.
+- `src/app.rs`: `build` (the engine, its workstreams added and linked)
+  and `App::run`; `src/blocks.rs`, `src/viewport.rs`: above.
 - `src/assets.rs`: `Assets`: what content would do. The previewed
   material is compiled with `load_file::<MaterialImporter>` from the
   project's content folder (its functions, its textures through
   `ContentPort::direct_in`), the preview's own materials and font from
   `content/` here, meshes and the skeleton made in code; each `Loaded`
   mailed straight to the render workstream's `GpuUploader`, each dropped
-  `Resource`'s `Release` too.
+  `Resource`'s `Release` too, through an `AssetMail` (a send function
+  per kind: the block's forwarders, or `AssetMail::to_uploader`'s
+  senders in the hand-stepped tests).
 - `src/stage.rs`: the scenes (`Stage`) and the camera (`Orbit`):
   - **mesh:** our own material ball (a lathe: a base, a stem, a sphere;
     not Blender's asset, which isn't ours to ship) on a checker floor;
@@ -181,9 +206,10 @@ preview · <material>`; its session goes when it stops.
   Every other scene has the studio sky (`content/materials/studio`), a
   key and a fill light. `Orbit::home(kind)` is each domain's start.
 - `src/network.rs`, `src/encode.rs`: the workstreams (above).
-- `src/bin/enso-material-preview.rs`: the main thread (above), the
-  workstream threads (`Running`), the logger.
-- `tests/preview.rs`: each example project's material per domain draws
+- `src/bin/enso-material-preview.rs`: the arguments, the logger,
+  `app::build(..).run()`.
+- `tests/preview.rs` (the `Preview` with a render workstream stepped by
+  hand): each example project's material per domain draws
   something; a `set` changes the frame and `reset` restores it; a file
   changed to another structure (a parameter: another shader), broken
   (an `error`, the last good one kept) and to another domain (another
@@ -191,7 +217,7 @@ preview · <material>`; its session goes when it stops.
 
 ## Hot reload
 
-Every 250 ms the binary compares the modified times of the material and
+Every 250 ms `PreviewMaterial` compares the modified times of the material and
 of every `*.function.toml` in the content folder (which functions it reads
 is the compiler's to say; they're few). A change compiles it again and
 mails the new `Loaded<Material>` under the **same key**

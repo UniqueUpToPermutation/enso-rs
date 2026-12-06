@@ -34,7 +34,7 @@ blocks?"):
  stdin    ReadStdin: a line per step ──mail──▶ network   (started by the module, not joined)
  network  commands ──▶ AwaitEditor; events, frames, snapshots ──▶ stdout (enso-preview's)
  editor   AwaitEditor → EditScene + DrawGizmo → Repeat (blocks.rs)
- render   the renderer (offscreen), its End Readback: the frame ──▶ AwaitEditor (viewport.rs)
+ render   the renderer (offscreen), its End Readback: the frame ──▶ AwaitEditor (enso_preview::viewport)
  encode   DrawGizmo's frames as JPEG ──▶ network; unsent ──▶ AwaitEditor (enso-preview's)
  content  the project's
 ```
@@ -125,7 +125,8 @@ drawn, and the handle held).
   texture of another size behind a lock, so GPU backends survive a
   viewport resize (a new render workstream wouldn't get the assets
   already mailed). Compose remakes its depth buffer when the size
-  changes, as for a window. The `Viewport` (GPU + target, `viewport.rs`)
+  changes, as for a window. The `Viewport` (GPU + target, enso-preview's `viewport.rs`, shared
+  with the material preview)
   is shared by the editor (resizes it between frames), the renderer and
   `Readback`.
 

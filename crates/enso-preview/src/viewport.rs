@@ -1,6 +1,7 @@
-//! The helper's view: an offscreen target the real renderer draws into,
-//! and the `render` workstream that draws there, ending in [`Readback`],
-//! which copies each frame back from the GPU and mails it on.
+//! An offscreen view: a target the real renderer draws into, and the
+//! `render` workstream that draws there, ending in [`Readback`], which
+//! copies each frame back from the GPU and mails it on. The material
+//! preview's and the scene editor's helper's.
 
 use std::sync::Arc;
 
@@ -12,8 +13,9 @@ use crate::Image;
 /// The largest frame drawn, a side (a bigger viewport is scaled).
 pub const MAX_SIZE: u32 = 4096;
 
-/// The GPU and the texture frames are drawn into. Cheap to clone: the
-/// editor resizes it, the renderer draws into it, [`Readback`] reads it.
+/// The GPU and the texture frames are drawn into. Cheap to clone: its
+/// owner resizes it (the scene editor), the renderer draws into it,
+/// [`Readback`] reads it.
 #[derive(Clone)]
 pub struct Viewport {
     pub gpu: Gpu,
@@ -34,20 +36,21 @@ impl Viewport {
     }
 
     /// Draw `width` × `height` from now on (not while a frame is drawn:
-    /// the editor asks between frames).
+    /// ask between frames).
     pub fn resize(&self, width: u32, height: u32) {
         self.offscreen.resize(&self.gpu, width.clamp(1, MAX_SIZE), height.clamp(1, MAX_SIZE));
     }
 }
 
-/// Sends each frame the renderer drew back to the editor, as pixels.
+/// Sends each frame the renderer drew back to whoever asked for it, as
+/// pixels.
 ///
 /// The `render` workstream's End phase (it runs on the render thread once
 /// the frame is submitted): reads the offscreen target back from the GPU
-/// and mails the image (to the editor's [`AwaitEditor`](crate::blocks::AwaitEditor),
-/// which puts the gizmo over it). Keeps the workstream looping, as
-/// `Repeat` would. A frame that can't be read is logged (the editor
-/// shows it as an error) and not sent.
+/// and mails the image (to the preview's `AwaitPreview`, or the scene
+/// editor's `AwaitEditor`). Keeps the workstream looping, as `Repeat`
+/// would. A frame that can't be read is logged (said as an error) and
+/// not sent.
 #[derive(Ports)]
 pub struct Readback {
     viewport: Viewport,

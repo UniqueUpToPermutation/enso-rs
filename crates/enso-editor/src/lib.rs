@@ -34,7 +34,6 @@ mod camera;
 mod editor;
 mod gizmo;
 mod module;
-mod viewport;
 
 use std::{
     collections::BTreeMap,
@@ -59,7 +58,7 @@ pub use camera::OrbitCamera;
 pub use editor::{Editor, Image, Overlay, propagate_transforms};
 pub use gizmo::{Gizmo, Handle};
 pub use module::{EditorIo, EditorModule, SIZE};
-pub use viewport::{MAX_SIZE, Readback, Viewport};
+pub use enso_preview::viewport::{MAX_SIZE, Readback, Viewport};
 pub use enso_protocol::scene::GizmoMode;
 
 /// Set (to the scene's path, shown in VS Code): run as the scene editor's
@@ -233,7 +232,7 @@ impl Session {
         let parts = (|| {
             let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
             let viewport = Viewport::new(SIZE)?;
-            let (render, readback) = viewport::add_render(&mut engine, &viewport)?;
+            let (render, readback) = enso_preview::viewport::add_render(&mut engine, &viewport)?;
             let delivery = enso_block::Delivery::default();
             let err = |err: enso_block::EngineError| err.to_string();
             let deltas = engine.sender_tag(FRAME_DELTA).map_err(err)?;
