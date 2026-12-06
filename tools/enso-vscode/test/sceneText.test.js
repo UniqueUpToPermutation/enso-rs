@@ -57,3 +57,70 @@ test("the helper: a project's app, or an example in the enso source", () => {
   assert.deepEqual(run.args, ["run", "--quiet", "--manifest-path", "../../../../Cargo.toml", "-p", "enso-examples", "--example", "static_mesh"]);
   assert.equal(run.cwd, example);
 });
+
+const TREE = `[[entity]]
+name = "ring"
+[entity.Transform]
+
+[[entity]]
+name = "cube"
+parent = "ring"
+[entity.MeshDraw]
+mesh = "meshes/cube.mesh.toml"
+
+[[entity]]
+[entity.Light]
+`;
+
+const { entities, hierarchy, addEntity, deleteEntity, renameEntity, reparentEntity } = require("../sceneText");
+
+test("entities: names, parents, components, in file order; the hierarchy by name", () => {
+  const list = entities(TREE);
+  assert.deepEqual(list, [
+    { index: 0, name: "ring", parent: null, components: ["Transform"] },
+    { index: 1, name: "cube", parent: "ring", components: ["MeshDraw"] },
+    { index: 2, name: null, parent: null, components: ["Light"] },
+  ]);
+  const { roots, children } = hierarchy(list);
+  assert.deepEqual(roots, [0, 2]);
+  assert.deepEqual(children.get(0), [1]);
+  assert.deepEqual(entities(`[[entity]]\nname = 'lit "x"'\nparent = "a \\"b\\""\n`)[0], { index: 0, name: 'lit "x"', parent: 'a "b"', components: [] });
+});
+
+test("added at the end with a free name; under an unnamed parent, the parent is named", () => {
+  const top = addEntity(TREE, null);
+  assert.equal(top.index, 3);
+  assert.ok(top.text.endsWith(`[entity.Light]\n\n[[entity]]\nname = "entity"\n`), top.text);
+  const child = addEntity(top.text, 2);
+  assert.deepEqual(entities(child.text).map((e) => [e.name, e.parent]), [
+    ["ring", null], ["cube", "ring"], ["entity 2", null], ["entity", null], ["entity 3", "entity 2"],
+  ]);
+  assert.deepEqual(addEntity("", null), { text: `[[entity]]\nname = "entity"\n`, index: 0 });
+});
+
+test("deleted with everything under it", () => {
+  assert.deepEqual(entities(deleteEntity(TREE, 0)).map((e) => e.components), [["Light"]]);
+  assert.deepEqual(entities(deleteEntity(TREE, 1)).map((e) => e.name), ["ring", null]);
+});
+
+test("renamed, its children following; a taken or empty name refused", () => {
+  const text = renameEntity(TREE, 0, "orbit");
+  assert.ok(text);
+  assert.deepEqual(entities(text).map((e) => [e.name, e.parent]), [["orbit", null], ["cube", "orbit"], [null, null]]);
+  assert.equal(renameEntity(TREE, 1, "ring"), null);
+  assert.equal(renameEntity(TREE, 1, "  "), null);
+  const named = renameEntity(TREE, 2, "sun");
+  assert.ok(named && named.includes(`[[entity]]\nname = "sun"\n[entity.Light]`), named || "");
+});
+
+test("reparented, to the top, never under itself", () => {
+  const under = reparentEntity(TREE, 2, 1);
+  assert.ok(under);
+  assert.deepEqual(entities(under)[2].parent, "cube");
+  const top = reparentEntity(TREE, 1, null);
+  assert.ok(top);
+  assert.equal(entities(top)[1].parent, null);
+  assert.ok(!top.includes("parent"));
+  assert.equal(reparentEntity(TREE, 0, 1), null, "under its own child");
+  assert.equal(reparentEntity(TREE, 0, 0), null);
+});

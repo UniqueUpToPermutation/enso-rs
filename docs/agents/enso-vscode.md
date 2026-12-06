@@ -995,8 +995,29 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   replaced, its comment kept, or added to its `[entity.Transform]`, or that
   table added at the entity's end), unsaved until Ctrl+S, one Ctrl+Z.
   The page doesn't stop key events, so VS Code's keys work in it.
+- **The Scene panel** (`sceneTree.js`, view `enso.scene` in the enso
+  sidebar): the entities of the scene editor last active (`sceneEditor`'s
+  hub: `currentEditor()`, `onDidChange` on a switch or a text change),
+  **parsed from the document's text** in JS (`sceneText.entities`: name,
+  parent, component tables, in file order; `hierarchy` by parent name,
+  an unknown parent shown at the top), so it is right before any helper
+  is up and can't drift from the file. Elements are file indices (adds go
+  at the end, so indices hold but for deletes); item ids are
+  `index:label`. Selecting one is `editor.select(index)`: the helper's
+  `select` (sent again when it's ready). Commands: Add Entity (title
+  bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
+  taken or empty name, renames the `parent =` lines naming it), Delete
+  (inline, Delete / Cmd+Backspace; asks when it has children, which go
+  with it); dragging onto an entity reparents, onto the empty space
+  below: to the top (never under itself). A parent without a name is
+  given one. Each is one whole-text `WorkspaceEdit` of the document
+  (`editor.edit`): Ctrl+Z in the scene editor tab undoes it (the tree,
+  focused, has no undo of its own).
 - Tests: `test/sceneText.test.js` (translations written, the helper's
-  command for a project and an example).
+  command for a project and an example; entities parsed, the hierarchy,
+  add, delete with descendants, rename with children following, reparent
+  refusing cycles). `sceneTree.js` was exercised against a stand-in
+  `vscode` module (not kept: no harness for it in the repo yet).
 
 ## The WebAssembly build
 

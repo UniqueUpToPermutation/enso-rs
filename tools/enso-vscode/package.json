@@ -167,6 +167,29 @@
         "command": "enso.showWorkstream",
         "title": "Show Workstream in Graph",
         "category": "enso"
+      },
+      {
+        "command": "enso.sceneAddEntity",
+        "title": "Add Entity",
+        "category": "enso",
+        "icon": "$(add)"
+      },
+      {
+        "command": "enso.sceneAddChild",
+        "title": "Add Child Entity",
+        "category": "enso",
+        "icon": "$(add)"
+      },
+      {
+        "command": "enso.sceneRename",
+        "title": "Rename Entity\u2026",
+        "category": "enso"
+      },
+      {
+        "command": "enso.sceneDelete",
+        "title": "Delete Entity",
+        "category": "enso",
+        "icon": "$(trash)"
       }
     ],
     "viewsContainers": {
@@ -194,6 +217,10 @@
         {
           "id": "enso.sessions",
           "name": "Workstreams"
+        },
+        {
+          "id": "enso.scene",
+          "name": "Scene"
         }
       ],
       "enso-content": [
@@ -212,6 +239,10 @@
       {
         "view": "enso.sessions",
         "contents": "Waiting for enso to connect.\nRun a project (its Run button, or `cargo run -p enso-examples --example static_mesh`, or `cargo run -p enso-vscode --example demo`) in this workspace; it connects to the port in the `enso.port` setting."
+      },
+      {
+        "view": "enso.scene",
+        "contents": "Open a scene file (`.scene.toml`) to see its entities here."
       }
     ],
     "menus": {
@@ -229,6 +260,11 @@
         {
           "command": "enso.clearDisconnected",
           "when": "view == enso.sessions",
+          "group": "navigation"
+        },
+        {
+          "command": "enso.sceneAddEntity",
+          "when": "view == enso.scene",
           "group": "navigation"
         }
       ],
@@ -297,6 +333,31 @@
           "command": "enso.linkProject",
           "when": "view == enso.projects && viewItem =~ /^project/",
           "group": "2_link"
+        },
+        {
+          "command": "enso.sceneAddChild",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "inline@1"
+        },
+        {
+          "command": "enso.sceneDelete",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "inline@2"
+        },
+        {
+          "command": "enso.sceneAddChild",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "enso.sceneRename",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "enso.sceneDelete",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "1_edit@3"
         }
       ],
       "commandPalette": [
@@ -346,6 +407,18 @@
         },
         {
           "command": "enso.removeProjectFromWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneAddChild",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneRename",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneDelete",
           "when": "false"
         }
       ],
@@ -436,6 +509,18 @@
         "command": "enso.redoInspector",
         "key": "ctrl+y",
         "when": "activeCustomEditorId == 'enso.inspector'"
+      },
+      {
+        "command": "enso.sceneRename",
+        "key": "f2",
+        "mac": "enter",
+        "when": "focusedView == enso.scene"
+      },
+      {
+        "command": "enso.sceneDelete",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == enso.scene"
       }
     ],
     "languages": [

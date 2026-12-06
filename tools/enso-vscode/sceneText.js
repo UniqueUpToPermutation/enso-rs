@@ -95,4 +95,234 @@ function setTranslation(text, index, xyz) {
   return lines.join("\n");
 }
 
-module.exports = { helperRun, setTranslation, entityRanges };
+// ---- entities -------------------------------------------------------------------------
+
+/**
+ * A string value on a line `key = "..."` (or `'...'`), else undefined.
+ * @param {string} line @param {string} key @returns {string | undefined}
+ */
+function stringValue(line, key) {
+  const basic = line.match(new RegExp(`^\\s*${key}\\s*=\\s*"((?:[^"\\\\]|\\\\.)*)"`));
+  if (basic) {
+    try {
+      return JSON.parse(`"${basic[1]}"`);
+    } catch {
+      return basic[1];
+    }
+  }
+  const literal = line.match(new RegExp(`^\\s*${key}\\s*=\\s*'([^']*)'`));
+  return literal ? literal[1] : undefined;
+}
+
+/**
+ * The lines of entity `range` before its first component table: where
+ * `name` and `parent` are. `[start + 1, end)`.
+ * @param {string[]} lines @param {[number, number]} range @returns {[number, number]}
+ */
+function headOf(lines, [start, end]) {
+  let at = start + 1;
+  while (at < end && !HEADER.test(lines[at])) at++;
+  return [start + 1, at];
+}
+
+/**
+ * @typedef {{ index: number, name: string | null, parent: string | null, components: string[] }} SceneEntity
+ */
+
+/**
+ * The entities of a scene file, in file order: name, parent (by name),
+ * component names (its `[entity.X]` tables).
+ * @param {string} text @returns {SceneEntity[]}
+ */
+function entities(text) {
+  const lines = text.split("\n");
+  return entityRanges(lines).map((range, index) => {
+    const [from, to] = headOf(lines, range);
+    /** @type {string | null} */
+    let name = null;
+    /** @type {string | null} */
+    let parent = null;
+    for (let i = from; i < to; i++) {
+      name = stringValue(lines[i], "name") ?? name;
+      parent = stringValue(lines[i], "parent") ?? parent;
+    }
+    /** @type {string[]} */
+    const components = [];
+    for (let i = to; i < range[1]; i++) {
+      const table = lines[i].match(/^\s*\[\s*entity\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]/);
+      if (table && !components.includes(table[1])) components.push(table[1]);
+    }
+    return { index, name, parent, components };
+  });
+}
+
+/**
+ * Each entity's children (indices), and the roots: an entity whose parent
+ * names no entity is a root (the file is wrong; the tree still shows it).
+ * @param {SceneEntity[]} list @returns {{ roots: number[], children: Map<number, number[]> }}
+ */
+function hierarchy(list) {
+  /** @type {Map<number, number[]>} */
+  const children = new Map();
+  /** @type {number[]} */
+  const roots = [];
+  for (const entity of list) {
+    const parent = entity.parent === null ? undefined : list.find((e) => e.name === entity.parent);
+    if (!parent || parent.index === entity.index) {
+      roots.push(entity.index);
+      continue;
+    }
+    const siblings = children.get(parent.index) || [];
+    siblings.push(entity.index);
+    children.set(parent.index, siblings);
+  }
+  return { roots, children };
+}
+
+/**
+ * Entity `index` and every entity under it.
+ * @param {SceneEntity[]} list @param {number} index @returns {Set<number>}
+ */
+function subtree(list, index) {
+  const { children } = hierarchy(list);
+  const found = new Set([index]);
+  const stack = [index];
+  while (stack.length) {
+    for (const child of children.get(/** @type {number} */ (stack.pop())) || []) {
+      if (!found.has(child)) {
+        found.add(child);
+        stack.push(child);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * A name no entity has: `base`, else `base 2`, `base 3`, ….
+ * @param {SceneEntity[]} list @param {string} base
+ */
+function uniqueName(list, base) {
+  const taken = new Set(list.map((e) => e.name));
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
+}
+
+/** @param {string} key @param {string} value: a `key = "value"` line. */
+const line = (key, value) => `${key} = ${JSON.stringify(value)}`;
+
+/**
+ * Set (or with `null` remove) the `key` line of entity `index`'s head.
+ * @param {string[]} lines @param {number} index @param {"name" | "parent"} key @param {string | null} value
+ */
+function setHeadKey(lines, index, key, value) {
+  const range = entityRanges(lines)[index];
+  const [from, to] = headOf(lines, range);
+  const at = lines.slice(from, to).findIndex((l) => new RegExp(`^\\s*${key}\\s*=`).test(l));
+  if (at >= 0) {
+    if (value === null) lines.splice(from + at, 1);
+    else lines[from + at] = line(key, value);
+  } else if (value !== null) {
+    // `name` first under the header, `parent` after the name.
+    const name = lines.slice(from, to).findIndex((l) => /^\s*name\s*=/.test(l));
+    lines.splice(key === "parent" && name >= 0 ? from + name + 1 : from, 0, line(key, value));
+  }
+}
+
+/**
+ * `text` with a new entity at its end (a child of entity `parent`, or a
+ * root): the text and the new entity's index. A parent without a name is
+ * given one (parents are named).
+ * @param {string} text @param {number | null} parent @param {string} [base]
+ * @returns {{ text: string, index: number }}
+ */
+function addEntity(text, parent, base = "entity") {
+  let list = entities(text);
+  let lines = text.split("\n");
+  /** @type {string | null} */
+  let parentName = null;
+  if (parent !== null && list[parent]) {
+    parentName = list[parent].name;
+    if (parentName === null) {
+      parentName = uniqueName(list, "entity");
+      setHeadKey(lines, parent, "name", parentName);
+      list = entities(lines.join("\n"));
+    }
+  }
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+  const added = ["[[entity]]", line("name", uniqueName(list, base))];
+  if (parentName !== null) added.push(line("parent", parentName));
+  lines = [...lines, ...(lines.length ? [""] : []), ...added, ""];
+  return { text: lines.join("\n"), index: list.length };
+}
+
+/**
+ * `text` without entity `index` and everything under it.
+ * @param {string} text @param {number} index
+ */
+function deleteEntity(text, index) {
+  const list = entities(text);
+  if (!list[index]) return text;
+  const gone = subtree(list, index);
+  const lines = text.split("\n");
+  const ranges = entityRanges(lines);
+  const keep = lines.filter((_, i) => !ranges.some(([start, end], n) => gone.has(n) && i >= start && i < end));
+  return keep.join("\n");
+}
+
+/**
+ * `text` with entity `index` named `name`, and the entities under it
+ * pointing at the new name. `null` if the name is empty or another's.
+ * @param {string} text @param {number} index @param {string} name
+ * @returns {string | null}
+ */
+function renameEntity(text, index, name) {
+  const list = entities(text);
+  const entity = list[index];
+  name = name.trim();
+  if (!entity || !name || list.some((e) => e.index !== index && e.name === name)) return null;
+  const lines = text.split("\n");
+  setHeadKey(lines, index, "name", name);
+  if (entity.name !== null) {
+    for (const child of list.filter((e) => e.parent === entity.name)) setHeadKey(lines, child.index, "parent", name);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * `text` with entity `index` moved under entity `parent` (`null`: to the
+ * top). `null` if that would put it under itself. A parent without a name
+ * is given one.
+ * @param {string} text @param {number} index @param {number | null} parent
+ * @returns {string | null}
+ */
+function reparentEntity(text, index, parent) {
+  let list = entities(text);
+  if (!list[index] || (parent !== null && (!list[parent] || subtree(list, index).has(parent)))) return null;
+  const lines = text.split("\n");
+  /** @type {string | null} */
+  let parentName = null;
+  if (parent !== null) {
+    parentName = list[parent].name;
+    if (parentName === null) {
+      parentName = uniqueName(list, "entity");
+      setHeadKey(lines, parent, "name", parentName);
+      list = entities(lines.join("\n"));
+    }
+  }
+  setHeadKey(lines, index, "parent", parentName);
+  return lines.join("\n");
+}
+
+module.exports = {
+  helperRun,
+  setTranslation,
+  entityRanges,
+  entities,
+  hierarchy,
+  subtree,
+  addEntity,
+  deleteEntity,
+  renameEntity,
+  reparentEntity,
+};

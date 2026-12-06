@@ -162,6 +162,8 @@ The types are enso-protocol's (`scene` module), shared by both sides.
    to it. Undo and save are VS Code's own: the scene file is the only one
    the editor changes (the material inspector needed its own history
    because its edits reach function files too).
-3. The Scene panel and the Properties tab: tree, selection, property
-   edits, add/remove/rename/reparent.
+3. The Scene panel (**built**: tree, selection → gizmo, add, add child,
+   rename, delete, drag to reparent; the tree parsed from the document in
+   the extension, not sent by a view, so it needs no helper) and the
+   Properties tab (property edits, add/remove component: next).
 4. The move gizmo.

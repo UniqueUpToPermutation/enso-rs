@@ -22,6 +22,29 @@ const VIEW_TYPE = "enso.sceneEditor";
 const SEND_MS = 40;
 
 /**
+ * An open scene editor, as the Scene panel (sceneTree.js) sees it.
+ * @typedef {{
+ *   document: vscode.TextDocument,
+ *   panel: vscode.WebviewPanel,
+ *   selected: number | null,
+ *   select: (index: number | null) => void,
+ *   edit: (after: string) => Promise<boolean>,
+ * }} SceneEditor
+ */
+
+/** @type {Set<SceneEditor>} */
+const editors = new Set();
+/** The one the Scene panel shows: the last active. @type {SceneEditor | undefined} */
+let current;
+/** Fired when `current` changes, or its text. */
+const changed = new vscode.EventEmitter();
+
+/** The scene editor the Scene panel shows, if any. */
+function currentEditor() {
+  return current;
+}
+
+/**
  * Register the scene editor (at activation).
  * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
  */
@@ -86,9 +109,36 @@ function attach(context, panel, document, dir, file, log) {
   /** The viewport's last size, for a helper (re)started after it was said. */
   /** @type {any} */
   let size;
-  /** The entity the gizmo is on (the Scene panel's selection, later). */
-  /** @type {number | null} */
-  let selected = null;
+  /** @type {SceneEditor} */
+  const editor = {
+    document,
+    panel,
+    // The entity the gizmo is on: the Scene panel's selection.
+    selected: null,
+    select(index) {
+      if (editor.selected === index) return;
+      editor.selected = index;
+      if (helper && ready) helper.send({ type: "select", entity: index });
+    },
+    // The whole text replaced, as one edit (one Ctrl+Z), unsaved.
+    async edit(after) {
+      if (textOf(document) === after) return true;
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)), after);
+      const done = await vscode.workspace.applyEdit(edit);
+      if (!done) log.appendLine(`scene editor: ${file}: couldn't change the file`);
+      return done;
+    },
+  };
+  editors.add(editor);
+  current = editor;
+  changed.fire(undefined);
+  panel.onDidChangeViewState(() => {
+    if (panel.active && current !== editor) {
+      current = editor;
+      changed.fire(undefined);
+    }
+  });
 
   const sendScene = () => {
     if (helper && ready) helper.send({ type: "scene", text: textOf(document) });
@@ -111,7 +161,7 @@ function attach(context, panel, document, dir, file, log) {
             ready = true;
             if (size) handle.send(size);
             sendScene();
-            handle.send({ type: "select", entity: selected });
+            handle.send({ type: "select", entity: editor.selected });
             break;
           case "moved":
             moved(event.entity, event.translation);
@@ -146,9 +196,7 @@ function attach(context, panel, document, dir, file, log) {
       log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
       return;
     }
-    const edit = new vscode.WorkspaceEdit();
-    edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)), after);
-    if (!(await vscode.workspace.applyEdit(edit))) log.appendLine(`scene editor: ${file}: couldn't change the file`);
+    await editor.edit(after);
   };
 
   // The text changed (an edit here, an undo, the text editor): drawn as it is.
@@ -158,10 +206,16 @@ function attach(context, panel, document, dir, file, log) {
     if (event.document !== document || disposed) return;
     clearTimeout(sendTimer);
     sendTimer = setTimeout(sendScene, SEND_MS);
+    if (current === editor) changed.fire(undefined);
   });
 
   panel.onDidDispose(() => {
     disposed = true;
+    editors.delete(editor);
+    if (current === editor) {
+      current = [...editors].pop();
+      changed.fire(undefined);
+    }
     onChange.dispose();
     clearTimeout(sendTimer);
     stop();
@@ -236,4 +290,4 @@ function pageHtml(webview, media) {
 </html>`;
 }
 
-module.exports = { register, VIEW_TYPE };
+module.exports = { register, VIEW_TYPE, currentEditor, onDidChange: changed.event, textOf };
