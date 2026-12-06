@@ -1074,7 +1074,8 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   - The view picks an editor by value: a checkbox, a whole number
     (written whole: `index = 3`), a float, a text box, 1–4 numbers in a
     row (a colour swatch first when the key has `color`/`colour` and 3 or
-    4 values; shown clamped, the numbers hold any value). It applies a
+    4 values; its numbers are 0 to 1: an edit clamps, a value out of
+    range in the file is shown as it is until edited, owner 2026-12-05). It applies a
     change to its own copy at once and sends `entity_change { entity,
     change: { kind: set | rename | add_component | remove_component, … },
     source }`; consecutive sets of one value send only the latest.

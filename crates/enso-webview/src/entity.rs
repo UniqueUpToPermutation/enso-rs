@@ -337,11 +337,13 @@ fn editor(ui: &mut Ui, field: &Field) -> Option<Value> {
             let mut values: Vec<f64> = items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
             let mut changed = false;
             ui.horizontal(|ui| {
-                if is_color(&field.key) && values.len() >= 3 {
+                let color = is_color(&field.key) && values.len() >= 3;
+                if color {
                     changed |= color_button(ui, &mut values);
                 }
                 for v in &mut values {
-                    changed |= ui.add(float_drag(v)).changed();
+                    let drag = if color { channel_drag(v) } else { float_drag(v) };
+                    changed |= ui.add(drag).changed();
                 }
             });
             changed.then(|| Value::Array(values.into_iter().map(number).collect()))
@@ -356,6 +358,12 @@ fn editor(ui: &mut Ui, field: &Field) -> Option<Value> {
 
 fn float_drag(value: &mut f64) -> egui::DragValue<'_> {
     egui::DragValue::new(value).speed(0.01).max_decimals(4)
+}
+
+/// A colour's channel: 0 to 1. A value outside that in the file is shown
+/// as it is (drawing changes nothing) and comes into range once edited.
+fn channel_drag(value: &mut f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).speed(0.005).max_decimals(3).range(0.0..=1.0).clamp_existing_to_range(false)
 }
 
 /// A float as JSON (a whole one stays a float: `1.0`).
@@ -375,7 +383,7 @@ fn is_color(key: &str) -> bool {
 }
 
 /// A swatch opening a colour picker, for the first 3 (or 4: alpha) values
-/// (shown clamped to 0..1; the numbers beside it hold any value).
+/// (0..1, as the numbers beside it).
 fn color_button(ui: &mut Ui, values: &mut [f64]) -> bool {
     let channel = |i: usize| values.get(i).map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
     let mut rgba = [channel(0), channel(1), channel(2), channel(3)];
@@ -490,5 +498,23 @@ mod tests {
         let add = EntityChange::AddComponent { component: "Orbit".into() };
         assert_eq!(serde_json::to_string(&add).unwrap(), r#"{"kind":"add_component","component":"Orbit"}"#);
         assert!(written_as_float("1.0") && !written_as_float("2") && is_color("base_colour"));
+    }
+
+    /// A colour channel outside 0..1 in the file isn't changed by drawing
+    /// it (only an edit brings it into range).
+    #[test]
+    fn colours_out_of_range_are_left_until_edited() {
+        let mut model = model();
+        model.components[1].fields[1].value = Some(serde_json::json!([2.0, 0.5, -1.0, 1.0]));
+        let mut view = EntityView::new(Some(model));
+        draw(&mut view, None);
+        assert_eq!(view.take_changes(), None);
+        let mut v = 1.5;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.add(channel_drag(&mut v));
+        });
+        output.textures_delta.clear();
+        assert_eq!(v, 1.5, "not clamped by being shown");
     }
 }
