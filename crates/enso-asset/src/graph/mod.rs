@@ -47,6 +47,7 @@ mod compile;
 mod domain;
 mod eval;
 mod file;
+mod generator;
 mod library;
 pub mod ops;
 mod types;
@@ -68,6 +69,9 @@ pub use blocks::{compile_keys, function_blocks, material_blocks};
 pub use file::{
     Comment, FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
+};
+pub use generator::{
+    Generator, GeneratorError, GeneratorFile, GeneratorOutput, OutputKind, Part, Split, SplitOutput,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
 pub use bake::{BakeGraph, BakeNode, BakePlan, BakedNode, Encode, Field, Fields, PlannedTexture, plan_bake};

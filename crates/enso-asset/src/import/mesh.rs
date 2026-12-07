@@ -43,10 +43,11 @@ pub struct MeshImporter;
 #[serde(default, deny_unknown_fields)]
 pub struct MeshParams {}
 
-/// A `.mesh.toml` file.
-#[derive(Debug, Deserialize)]
+/// A `.mesh.toml` file; a generator's mesh output (a primitive node,
+/// docs/design/scene-generators.md).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "primitive", rename_all = "lowercase", deny_unknown_fields)]
-enum MeshSource {
+pub enum MeshSource {
     Cube {
         size: f32,
     },
@@ -85,7 +86,17 @@ fn along() -> u32 {
 }
 
 impl MeshSource {
-    fn geometry(self) -> Result<MeshGeometry, ContentError> {
+    /// The primitives, as `primitive` names them.
+    pub const PRIMITIVES: [&str; 4] = ["cube", "quad", "sphere", "tube"];
+
+    /// From a table such as a `.mesh.toml`'s (`primitive = "cube"`, its
+    /// sizes).
+    pub fn from_table(table: toml::Table) -> Result<MeshSource, String> {
+        toml::Value::Table(table).try_into().map_err(|err: toml::de::Error| err.message().to_owned())
+    }
+
+    /// The mesh it describes.
+    pub fn geometry(self) -> Result<MeshGeometry, ContentError> {
         let positive = |name: &str, v: f32| {
             if v > 0.0 && v.is_finite() { Ok(v) } else { Err(ContentError::Invalid(format!("{name} must be > 0"))) }
         };

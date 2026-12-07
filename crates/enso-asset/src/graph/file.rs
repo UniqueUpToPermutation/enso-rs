@@ -202,6 +202,30 @@ impl Ref {
         }
         Ok(Ref { base: base.to_owned(), path })
     }
+
+    /// A generator's output by part (docs/design/scene-generators.md):
+    /// `#rock.albedo` (this scene's), `prefabs/rock.scene.toml#rock.albedo`
+    /// (another's). Its base is everything up to the generator
+    /// (`#rock`, `prefabs/rock.scene.toml#rock`), its path the output (and
+    /// whatever follows), so no node's name can be one.
+    pub fn parse_part(text: &str) -> Result<Ref, String> {
+        let bad = || format!("`{text}` isn't an output (`#generator.output`, `<scene path>#generator.output`)");
+        let (scene, part) = text.split_once('#').ok_or_else(bad)?;
+        if part.contains('#') || scene.chars().any(char::is_whitespace) {
+            return Err(bad());
+        }
+        let inner = Ref::parse(part).map_err(|_| bad())?;
+        if inner.path.is_empty() {
+            return Err(bad());
+        }
+        Ok(Ref { base: format!("{scene}#{}", inner.base), path: inner.path })
+    }
+
+    /// For a reference by part ([`parse_part`](Self::parse_part)): the
+    /// scene's path (empty: this scene) and the generator.
+    pub fn part(&self) -> Option<(&str, &str)> {
+        self.base.split_once('#')
+    }
 }
 
 impl fmt::Display for Ref {
@@ -405,7 +429,7 @@ impl MaterialGraph {
 }
 
 /// A texture setting (`size`, `srgb` or `mips`) into `set`.
-fn read_texture_setting(key: &str, value: &toml::Value, set: &mut TextureOverride) -> Result<(), String> {
+pub(super) fn read_texture_setting(key: &str, value: &toml::Value, set: &mut TextureOverride) -> Result<(), String> {
     match key {
         "size" => {
             let side = |v: &toml::Value| {
@@ -450,14 +474,14 @@ fn read_texture_outputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> BT
 }
 
 /// `resolution` outside a texture graph's nodes.
-const RESOLUTION_ELSEWHERE: &str =
+pub(super) const RESOLUTION_ELSEWHERE: &str =
     "only a texture graph's nodes have a resolution (each makes a texture); a material's and a function's are computed per pixel";
 
 fn parse_table(text: &str) -> Result<toml::Table, Vec<GraphError>> {
     text.parse::<toml::Table>().map_err(|err| vec![GraphError::file(err.message().to_owned())])
 }
 
-fn quoted<'a>(names: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn quoted<'a>(names: impl Iterator<Item = &'a str>) -> String {
     names.map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")
 }
 
@@ -472,7 +496,7 @@ fn read_type(value: &toml::Value, owner: &str, errors: &mut Vec<GraphError>) -> 
     ty
 }
 
-fn read_parameters(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Parameter> {
+pub(super) fn read_parameters(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Parameter> {
     let mut out = Vec::new();
     for (name, value) in table {
         let fail =
@@ -583,6 +607,12 @@ fn read_function_inputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> Ve
 /// A graph's `[nodes]`: each a table, with nodes written inline hoisted
 /// next to the node they're in.
 fn read_nodes(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Node> {
+    read_nodes_with(table, false, errors)
+}
+
+/// As [`read_nodes`]; with `parts`, a reference may name an asset by part
+/// (`#rock.albedo`, a generator's output: [`Ref::parse_part`]).
+pub(super) fn read_nodes_with(table: &toml::Table, parts: bool, errors: &mut Vec<GraphError>) -> Vec<Node> {
     let mut nodes = Vec::new();
     for (id, value) in table {
         if !is_identifier(id) {
@@ -591,7 +621,7 @@ fn read_nodes(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Node> {
         }
         match value.as_table() {
             Some(t) => {
-                if let Some(node) = read_node(id, t, false, &mut nodes, errors) {
+                if let Some(node) = read_node(id, t, false, parts, &mut nodes, errors) {
                     nodes.push(node);
                 }
             }
@@ -606,6 +636,7 @@ fn read_node(
     id: &str,
     table: &toml::Table,
     inline: bool,
+    parts: bool,
     hoisted: &mut Vec<Node>,
     errors: &mut Vec<GraphError>,
 ) -> Option<Node> {
@@ -632,7 +663,7 @@ fn read_node(
                 Err(message) => errors.push(GraphError::at(id, "resolution", message)),
             },
             "body" => match value.as_table() {
-                Some(t) => node.body = Some(Graph { nodes: read_nodes(t, errors), output: Vec::new() }),
+                Some(t) => node.body = Some(Graph { nodes: read_nodes_with(t, parts, errors), output: Vec::new() }),
                 None => errors.push(GraphError::at(id, "body", "a `for_each`'s body is a table of nodes")),
             },
             "output" => match value.as_table() {
@@ -644,7 +675,7 @@ fn read_node(
                     errors.push(GraphError::at(id, name, "not a name"));
                     continue;
                 }
-                if let Some(input) = read_input(value, &format!("{id}.{name}"), hoisted, errors, id, name) {
+                if let Some(input) = read_input(value, &format!("{id}.{name}"), parts, hoisted, errors, id, name) {
                     node.inputs.push((name.to_owned(), input));
                 }
             }
@@ -654,7 +685,7 @@ fn read_node(
         (Some(body), Some(output)) => {
             for (name, value) in output {
                 let owner = format!("output.{name}");
-                if let Some(input) = read_input(value, &owner, &mut body.nodes, errors, id, name) {
+                if let Some(input) = read_input(value, &owner, parts, &mut body.nodes, errors, id, name) {
                     body.output.push((name.clone(), input));
                 }
             }
@@ -668,16 +699,17 @@ fn read_node(
 
 /// An input's value: a constant, a reference, or a node written inline
 /// (hoisted as `owner`, referred to by that id).
-fn read_input(
+pub(super) fn read_input(
     value: &toml::Value,
     owner: &str,
+    parts: bool,
     hoisted: &mut Vec<Node>,
     errors: &mut Vec<GraphError>,
     node: &str,
     input: &str,
 ) -> Option<Input> {
     match value {
-        toml::Value::String(text) => match Ref::parse(text) {
+        toml::Value::String(text) => match if parts && text.contains('#') { Ref::parse_part(text) } else { Ref::parse(text) } {
             Ok(r) => Some(Input::Ref(r)),
             Err(message) => {
                 errors.push(GraphError::at(node, input, message));
@@ -685,7 +717,7 @@ fn read_input(
             }
         },
         toml::Value::Table(t) => {
-            let inner = read_node(owner, t, true, hoisted, errors)?;
+            let inner = read_node(owner, t, true, parts, hoisted, errors)?;
             hoisted.push(inner);
             Some(Input::Ref(Ref::to(owner)))
         }
@@ -706,13 +738,13 @@ fn read_input(
 fn read_output(table: &toml::Table, graph: &mut Graph, errors: &mut Vec<GraphError>) {
     for (name, value) in table {
         let owner = format!("output.{name}");
-        if let Some(input) = read_input(value, &owner, &mut graph.nodes, errors, "output", name) {
+        if let Some(input) = read_input(value, &owner, false, &mut graph.nodes, errors, "output", name) {
             graph.output.push((name.clone(), input));
         }
     }
 }
 
-fn read_comments(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Comment> {
+pub(super) fn read_comments(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Comment> {
     let mut out = Vec::new();
     for (id, value) in table {
         let fail = |message: &str| GraphError::file(format!("comment `{id}`: {message}"));
@@ -742,7 +774,7 @@ fn read_comments(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<Comme
     out
 }
 
-fn read_layout(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<(String, [f32; 2])> {
+pub(super) fn read_layout(table: &toml::Table, errors: &mut Vec<GraphError>) -> Vec<(String, [f32; 2])> {
     let mut out = Vec::new();
     for (id, value) in table {
         match Constant::from_toml(value) {

@@ -188,11 +188,11 @@ fn extended(value: &Input, path: &[String], call: &str) -> Result<Input, String>
 }
 
 /// How an input changes (given the names shadowed where it is).
-type Rewrite<'a> = dyn Fn(&Input, &HashSet<String>) -> Result<Input, String> + 'a;
+pub(super) type Rewrite<'a> = dyn Fn(&Input, &HashSet<String>) -> Result<Input, String> + 'a;
 
 /// `node`'s inputs, and its body's (whose own nodes, `item` and `acc`
 /// shadow names outside it), through `rewrite`.
-fn rewrite_node(
+pub(super) fn rewrite_node(
     node: &mut Node,
     shadow: &HashSet<String>,
     rewrite: &Rewrite<'_>,

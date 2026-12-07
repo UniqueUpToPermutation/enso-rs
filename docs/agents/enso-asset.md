@@ -131,6 +131,27 @@ depend on this crate and find each other by its tags.
     The whole-texture ops (`Rule::Texture` in ops.rs: `lookup`, `blur`,
     `autolevels`, `height_normal`) are refused by lowering (a material,
     or a function run per texel).
+  - `generator.rs` (scene-generators.md step 1): **generator files**
+    (`.gen.toml`: `[parameters]` and `[generators.<name>]`, each with
+    `[nodes]` and typed `[outputs.<name>]`: `kind` texture, material or
+    mesh). `GeneratorFile::parse` (other top-level keys refused: entities
+    are the scene's), `companion("a.scene.toml")` → `a.gen.toml`.
+    `split(functions)` → a `SplitOutput { part, made: Split, reads }` per
+    output in build order (textures, meshes, materials, each after what it
+    reads): a texture graph of one output (domain texture, the output's
+    name) or a material graph holding only the nodes it reads, with
+    references rewritten (an output by name or `#gen.out` → a texture
+    parameter defaulting to its part, `scene.x` → parameter `scene__x`,
+    another file's output → `file_<hash>__gen__out`; `__` is refused in
+    a generator's own names), checked by `check_material`; a mesh's
+    `value` a primitive node read into `import::mesh::MeshSource`
+    (numbers only, for now). Added checks: only texture outputs are read
+    in graphs; a node read by a material and by a texture or mesh output is
+    an error (G12); a whole-texture op in a material (the compiler's
+    refusal, checked early); output cycles, named by path. A reference by
+    part is read only where `read_nodes_with(.., parts = true)`
+    (`Ref::parse_part`: base `<path>#<gen>`, path the output).
+    Errors: `GeneratorError { generator, error: GraphError }`.
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
     `MAX_TEXTURES`) and `generate`. Its names are the preludes'
@@ -139,6 +160,7 @@ depend on this crate and find each other by its tags.
   - `mod.rs`: `GraphError { node, input, message }` (`node` is
     `"output"` for the graph's outputs).
   - Tests: `tests/graph.rs`, `tests/functions.rs`, `tests/compile.rs`,
+    `tests/generators.rs`,
     `tests/builtins.rs` (each engine function's values, through `evaluate`);
     the WGSL is validated in enso-visual's `tests/material_wgsl.rs`.
 - `key.rs`: `AssetKey { id, generation }` (`Copy`, not counted): `id`

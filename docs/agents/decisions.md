@@ -1903,3 +1903,15 @@ an icon like the materials').** Agent's choices:
   to make it a texture output and sample it, so every texture a shader
   reads is visible with its size and uv. A hidden automatic texture (or
   compiling what can run in a shader) may come later.
+- **Generators live in `.gen.toml` files, not inline in scenes** (owner,
+  2026-12-07, G13 of scene-generators.md, replacing G6): `A.gen.toml`
+  beside `A.scene.toml` is the scene's (its `#gen.out`); one without a
+  scene is a library named by path; `[parameters]` live there. Other
+  files' outputs are named by the `.gen.toml`'s path (not the scene's),
+  so a part always names one file of one kind. The agent kept `scene.<name>`
+  for parameters (a placement of the scene sets them).
+- **Step 1 checks before anything builds** (agent, 2026-12-07): each
+  output is split into the graph that makes it and checked with the
+  existing material check, so build and editor reuse one checker; the
+  whole-texture refusal (the compiler's) is checked early for materials;
+  a mesh is a primitive with numbers until mesh graphs come.

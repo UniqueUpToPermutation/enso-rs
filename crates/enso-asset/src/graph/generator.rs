@@ -1,0 +1,892 @@
+//! **Generators** (docs/design/scene-generators.md): graphs in a
+//! `.gen.toml` file, each making named assets (its outputs): textures,
+//! materials and meshes, from one graph. `A.gen.toml` beside
+//! `A.scene.toml` is that scene's: the scene names its outputs as
+//! `#generator.output`. One with no scene beside it is a library, named by
+//! path (`materials.gen.toml#stone.albedo`).
+//!
+//! ```toml
+//! # prefabs/rock.gen.toml
+//! [parameters]                      # what a placement may change: `scene.<name>` in its generators
+//! tint = { type = "vec3", default = [0.42, 0.38, 0.33] }
+//!
+//! [generators.rock]
+//! size = 256                        # its texture outputs' size, srgb, mips
+//! [generators.rock.nodes]
+//! face  = { op = "smoothstep", low = 0.0, high = 0.3, x = "uv.x" }
+//! texel = { op = "sample", texture = "albedo", uv = "uv" }   # an output of its own, by name
+//!
+//! [generators.rock.outputs.albedo]  # a texture: baked
+//! kind  = "texture"
+//! value = { op = "mix", a = [0.1, 0.1, 0.1], b = "scene.tint", t = "face" }
+//!
+//! [generators.rock.outputs.material]  # a material: a shader for `domain`
+//! kind   = "material"
+//! domain = "mesh"
+//! color  = "texel.rgb"
+//!
+//! [generators.rock.outputs.mesh]    # a mesh: a primitive
+//! kind  = "mesh"
+//! value = { op = "sphere", radius = 0.5 }
+//! ```
+//!
+//! [`GeneratorFile::parse`] reads the file, and [`GeneratorFile::split`]
+//! checks it and splits each output out as the graph that makes it
+//! ([`Split`]): a texture graph of one output, a material, or a mesh
+//! primitive, each with only the nodes it reads, its references to
+//! textures made texture parameters (defaulting to their part,
+//! `#rock.albedo`) and `scene.<name>` a parameter `scene__<name>`. Those
+//! graphs are checked as today's are; on top of that:
+//!
+//! - **a graph reads another output only if it's a texture** (its own by
+//!   name, another generator's as `#generator.output`, another file's as
+//!   `<path>.gen.toml#generator.output`);
+//! - **baked values reach a shader only as textures** (G12): a node that
+//!   both a material and a texture or mesh output read is an error;
+//! - **no output reads itself**, through any others (a cycle names its
+//!   path);
+//! - a mesh is a primitive (`cube`, `quad`, `sphere`, `tube`) whose sizes
+//!   are numbers, for now.
+//!
+//! Errors name the generator, and the node and input when they're about
+//! one ([`GeneratorError`]). Nothing builds from this yet (step 1 of the
+//! design's build order).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt;
+
+use super::file::{
+    RESOLUTION_ELSEWHERE, quoted, read_comments, read_input, read_layout, read_nodes_with, read_parameters,
+    read_texture_setting,
+};
+use super::view::rewrite_node;
+use super::{
+    Comment, Constant, Domain, Functions, Graph, GraphError, Input, MaterialGraph, Node, ParamDefault, Parameter, Per,
+    Ref, TextureOverride, TextureSettings, Type, check_material, is_identifier,
+};
+use crate::import::mesh::MeshSource;
+use crate::{BlendMode, ShaderKind};
+
+/// A `.gen.toml` file: generators and the parameters they read. See the
+/// [module docs](self).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GeneratorFile {
+    /// `[parameters]`: values a placement of its scene may change (later),
+    /// read as `scene.<name>`.
+    pub parameters: Vec<Parameter>,
+    /// `[generators.<name>]`, by name.
+    pub generators: Vec<Generator>,
+}
+
+/// One generator: a graph and the assets it makes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generator {
+    pub name: String,
+    /// Its texture outputs' `size`, `srgb` and `mips`, unless one says
+    /// otherwise.
+    pub texture: TextureSettings,
+    /// Its own knobs (`[generators.<name>.parameters]`), as a material's.
+    pub parameters: Vec<Parameter>,
+    /// The nodes (`[nodes]`; nodes written inline in an output get the id
+    /// `output.<output>.<key>`). `graph.output` is empty: outputs are
+    /// [`outputs`](Self::outputs).
+    pub graph: Graph,
+    pub outputs: Vec<GeneratorOutput>,
+    /// Where the editor draws each node, as a material's `[layout]`.
+    pub layout: Vec<(String, [f32; 2])>,
+    pub comments: Vec<Comment>,
+}
+
+impl Generator {
+    pub fn output(&self, name: &str) -> Option<&GeneratorOutput> {
+        self.outputs.iter().find(|o| o.name == name)
+    }
+}
+
+/// An asset a generator makes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratorOutput {
+    pub name: String,
+    pub kind: OutputKind,
+    /// What it's wired to: a texture's and a mesh's `value`; a material's
+    /// domain outputs (`color`, `opacity`, ...).
+    pub inputs: Vec<(String, Input)>,
+}
+
+/// What an output is, with its own settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutputKind {
+    /// Baked, a texture at a time; its settings over the generator's.
+    Texture(TextureOverride),
+    /// A shader for a pass, as a `.material.toml` makes.
+    Material { domain: ShaderKind, blend: BlendMode, double_sided: bool },
+    /// Built when the content builds.
+    Mesh,
+}
+
+impl OutputKind {
+    /// As `kind` writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Texture(_) => "texture",
+            Self::Material { .. } => "material",
+            Self::Mesh => "mesh",
+        }
+    }
+}
+
+/// A generator's output named by part: `#rock.albedo` (this file's, or
+/// in a scene its companion's), or `materials.gen.toml#stone.albedo`
+/// (another file's).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Part {
+    /// The `.gen.toml` file's path; `None`: this one.
+    pub file: Option<String>,
+    pub generator: String,
+    pub output: String,
+}
+
+impl Part {
+    /// From its text (`#rock.albedo`, `<path>.gen.toml#rock.albedo`).
+    pub fn parse(text: &str) -> Result<Part, String> {
+        let r = Ref::parse_part(text)?;
+        if let Some((file, _)) = r.part()
+            && !file.is_empty()
+            && !file.ends_with(GeneratorFile::SUFFIX)
+        {
+            return Err(format!("`{text}`: outputs are another file's by its `.{}` path", GeneratorFile::SUFFIX));
+        }
+        if r.path.len() != 1 {
+            return Err(format!("`{text}` isn't an output: `#generator.output`, nothing after it"));
+        }
+        Part::of(&r).ok_or_else(|| format!("`{text}` isn't an output"))
+    }
+
+    /// A reference by part ([`Ref::parse_part`]), without what follows its
+    /// output.
+    fn of(r: &Ref) -> Option<Part> {
+        let (file, generator) = r.part()?;
+        Some(Part {
+            file: (!file.is_empty()).then(|| file.to_owned()),
+            generator: generator.to_owned(),
+            output: r.path.first()?.clone(),
+        })
+    }
+
+    /// This file's output `output` of `generator`.
+    pub fn here(generator: &str, output: &str) -> Part {
+        Part { file: None, generator: generator.to_owned(), output: output.to_owned() }
+    }
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}.{}", self.file.as_deref().unwrap_or(""), self.generator, self.output)
+    }
+}
+
+/// A problem with a generator file: the generator it's in (`None`: the
+/// file's `[parameters]`, `[generators]` or other keys), then the node and
+/// input, as a graph's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratorError {
+    pub generator: Option<String>,
+    pub error: GraphError,
+}
+
+impl GeneratorError {
+    fn new(generator: &str, error: GraphError) -> Self {
+        Self { generator: Some(generator.to_owned()), error }
+    }
+
+    fn file(message: impl Into<String>) -> Self {
+        Self { generator: None, error: GraphError::file(message) }
+    }
+}
+
+impl fmt::Display for GeneratorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.generator {
+            Some(generator) => write!(f, "generator `{generator}`: {}", self.error),
+            None => write!(f, "{}", self.error),
+        }
+    }
+}
+
+impl std::error::Error for GeneratorError {}
+
+/// One output, split out of its generator as what makes it: see
+/// [`GeneratorFile::split`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitOutput {
+    /// Which it is.
+    pub part: Part,
+    pub made: Split,
+    /// The outputs it reads (textures), this file's and others', each
+    /// once: what must be made first.
+    pub reads: Vec<Part>,
+}
+
+/// What makes an output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Split {
+    /// A texture graph (domain `texture`) of one output, named as the
+    /// output is.
+    Texture(MaterialGraph),
+    /// A material graph for its pass.
+    Material(MaterialGraph),
+    Mesh(MeshSource),
+}
+
+/// Names the split graphs make (`scene__tint`, `rock__albedo`): `__` is
+/// refused in a generator's own names, so they can't clash.
+const JOIN: &str = "__";
+
+// ---- reading -------------------------------------------------------------------
+
+impl GeneratorFile {
+    /// A generator file's name ends so: `rock.gen.toml`.
+    pub const SUFFIX: &str = "gen.toml";
+
+    /// The generator file that is `scene`'s companion, whose outputs it
+    /// names as `#generator.output`: `prefabs/rock.scene.toml` →
+    /// `prefabs/rock.gen.toml` (`None`: not a `.scene.toml` path).
+    pub fn companion(scene: &str) -> Option<String> {
+        scene.strip_suffix("scene.toml").filter(|stem| stem.ends_with('.')).map(|stem| format!("{stem}{}", Self::SUFFIX))
+    }
+
+    /// Read a `.gen.toml` file. Every problem found is returned.
+    pub fn parse(text: &str) -> Result<GeneratorFile, Vec<GeneratorError>> {
+        let table = text.parse::<toml::Table>().map_err(|err| vec![GeneratorError::file(err.message())])?;
+        let mut errors = Vec::new();
+        for key in table.keys().filter(|k| *k != "parameters" && *k != "generators") {
+            errors.push(GeneratorError::file(match key.as_str() {
+                "entity" => "`[[entity]]` is a scene's: entities go in the `.scene.toml` beside this file".to_owned(),
+                other => format!("unknown key `{other}` (a generator file has [parameters] and [generators])"),
+            }));
+        }
+        let mut file = GeneratorFile::default();
+        if let Some(value) = table.get("parameters") {
+            let mut found = Vec::new();
+            match value.as_table() {
+                Some(t) => file.parameters = read_parameters(t, &mut found),
+                None => found.push(GraphError::file("`[parameters]` is a table")),
+            }
+            for parameter in &file.parameters {
+                if parameter.ty == Type::Texture {
+                    found.push(GraphError::file(format!(
+                        "parameter `{}`: a placement's parameters are values (f32, vec2..vec4, bool), not textures",
+                        parameter.name
+                    )));
+                }
+                if parameter.per == Per::Instance {
+                    found.push(GraphError::file(format!(
+                        "parameter `{}`: `per` is a material's: these are set per placement",
+                        parameter.name
+                    )));
+                }
+            }
+            errors.extend(found.into_iter().map(|error| GeneratorError { generator: None, error }));
+        }
+        if let Some(value) = table.get("generators") {
+            match value.as_table() {
+                Some(t) => {
+                    for (name, value) in t {
+                        if !is_identifier(name) || name.contains(JOIN) {
+                            errors.push(GeneratorError::file(format!(
+                                "generator `{name}`: not a name (letters, digits, `_`; no `__`)"
+                            )));
+                            continue;
+                        }
+                        let mut found = Vec::new();
+                        let generator = match value.as_table() {
+                            Some(t) => read_generator(name, t, &mut found),
+                            None => {
+                                found.push(GraphError::file("a generator is a table (`[generators.<name>]`)"));
+                                None
+                            }
+                        };
+                        errors.extend(found.into_iter().map(|e| GeneratorError::new(name, e)));
+                        file.generators.extend(generator);
+                    }
+                }
+                None => errors.push(GeneratorError::file("`[generators]` is a table: a generator by its name")),
+            }
+        }
+        if errors.is_empty() { Ok(file) } else { Err(errors) }
+    }
+
+    pub fn generator(&self, name: &str) -> Option<&Generator> {
+        self.generators.iter().find(|g| g.name == name)
+    }
+
+    /// This file's output `part` names (`None`: no such output, or another
+    /// file's).
+    pub fn output(&self, part: &Part) -> Option<&GeneratorOutput> {
+        match part.file {
+            Some(_) => None,
+            None => self.generator(&part.generator)?.output(&part.output),
+        }
+    }
+}
+
+fn read_generator(name: &str, table: &toml::Table, errors: &mut Vec<GraphError>) -> Option<Generator> {
+    let mut generator = Generator {
+        name: name.to_owned(),
+        texture: TextureSettings::default(),
+        parameters: Vec::new(),
+        graph: Graph::default(),
+        outputs: Vec::new(),
+        layout: Vec::new(),
+        comments: Vec::new(),
+    };
+    let mut outputs = None;
+    for (key, value) in table {
+        let table_of = |what: &str, errors: &mut Vec<GraphError>| {
+            let t = value.as_table();
+            if t.is_none() {
+                errors.push(GraphError::file(format!("`[{what}]` is a table")));
+            }
+            t
+        };
+        match key.as_str() {
+            "size" | "srgb" | "mips" => {
+                let mut set = TextureOverride::default();
+                match read_texture_setting(key, value, &mut set) {
+                    Ok(()) => generator.texture = generator.texture.with(set),
+                    Err(message) => errors.push(GraphError::file(message)),
+                }
+            }
+            "parameters" => {
+                if let Some(t) = table_of("parameters", errors) {
+                    generator.parameters = read_parameters(t, errors);
+                }
+            }
+            "nodes" => {
+                if let Some(t) = table_of("nodes", errors) {
+                    generator.graph.nodes = read_nodes_with(t, true, errors);
+                }
+            }
+            "outputs" => outputs = table_of("outputs", errors),
+            "layout" => {
+                if let Some(t) = table_of("layout", errors) {
+                    generator.layout = read_layout(t, errors);
+                }
+            }
+            "comments" => {
+                if let Some(t) = table_of("comments", errors) {
+                    generator.comments = read_comments(t, errors);
+                }
+            }
+            "domain" | "output" | "textures" => errors.push(GraphError::file(format!(
+                "`{key}` is a graph file's: a generator's outputs are `[outputs.<name>]`, each with its `kind`"
+            ))),
+            other => errors.push(GraphError::file(format!(
+                "unknown key `{other}` (a generator has size, srgb, mips, [parameters], [nodes], [outputs], [layout], [comments])"
+            ))),
+        }
+    }
+    for (out, value) in outputs.into_iter().flatten() {
+        if let Some(output) = read_output(out, value, &mut generator.graph.nodes, errors) {
+            generator.outputs.push(output);
+        }
+    }
+    if generator.outputs.is_empty() && errors.is_empty() {
+        errors.push(GraphError::file("no `[outputs]`: a generator makes at least one asset"));
+    }
+    // One namespace inside a generator: its nodes, parameters and outputs.
+    let mut names = BTreeMap::new();
+    let nodes = generator.graph.nodes.iter().filter(|n| !n.inline).map(|n| (n.id.as_str(), "a node"));
+    let parameters = generator.parameters.iter().map(|p| (p.name.as_str(), "a parameter"));
+    let outputs = generator.outputs.iter().map(|o| (o.name.as_str(), "an output"));
+    for (id, what) in nodes.chain(parameters).chain(outputs) {
+        if id == "scene" {
+            errors.push(GraphError::node(id, "`scene` is the file's parameters (`scene.<name>`): not a name to use"));
+        } else if id.contains(JOIN) {
+            errors.push(GraphError::node(id, "`__` is kept for the names the build makes"));
+        } else if let Some(first) = names.insert(id, what) {
+            errors.push(GraphError::node(id, format!("is both {first} and {what}: one name each")));
+        }
+    }
+    errors.is_empty().then_some(generator)
+}
+
+/// `[outputs.<name>]`: its kind, settings and wiring; nodes written inline
+/// go to `nodes`.
+fn read_output(name: &str, value: &toml::Value, nodes: &mut Vec<Node>, errors: &mut Vec<GraphError>) -> Option<GeneratorOutput> {
+    let fail = |message: String| GraphError::at("output", name, message);
+    if !is_identifier(name) {
+        errors.push(fail("not a name (letters, digits, `_`)".into()));
+        return None;
+    }
+    let Some(table) = value.as_table() else {
+        errors.push(fail("an output is a table: `{ kind = \"texture\", value = .. }`".into()));
+        return None;
+    };
+    let kind = match table.get("kind").and_then(|k| k.as_str()) {
+        Some("texture") => OutputKind::Texture(TextureOverride::default()),
+        Some("material") => OutputKind::Material { domain: ShaderKind::Mesh, blend: BlendMode::default(), double_sided: false },
+        Some("mesh") => OutputKind::Mesh,
+        _ => {
+            errors.push(fail("`kind` is \"texture\", \"material\" or \"mesh\"".into()));
+            return None;
+        }
+    };
+    let mut output = GeneratorOutput { name: name.to_owned(), kind, inputs: Vec::new() };
+    let mut has_domain = false;
+    for (key, value) in table {
+        let mut wire = |errors: &mut Vec<GraphError>| {
+            let owner = format!("output.{name}.{key}");
+            if let Some(input) = read_input(value, &owner, true, nodes, errors, "output", &format!("{name}.{key}")) {
+                output.inputs.push((key.clone(), input));
+            }
+        };
+        match (&mut output.kind, key.as_str()) {
+            (_, "kind") => {}
+            (OutputKind::Texture(set), "size" | "srgb" | "mips") => {
+                if let Err(message) = read_texture_setting(key, value, set) {
+                    errors.push(fail(message));
+                }
+            }
+            (OutputKind::Texture(_) | OutputKind::Mesh, "value") => wire(errors),
+            (OutputKind::Material { domain, .. }, "domain") => {
+                has_domain = true;
+                match value.as_str().map(str::parse::<Domain>) {
+                    Some(Ok(Domain::Shader(kind))) => *domain = kind,
+                    _ => errors.push(fail(format!(
+                        "a material's `domain` is the pass it draws in: one of {}",
+                        quoted(Domain::ALL.iter().filter(|d| !d.is_texture()).map(|d| d.name()))
+                    ))),
+                }
+            }
+            (OutputKind::Material { blend, .. }, "blend") => match value.clone().try_into::<BlendMode>() {
+                Ok(b) => *blend = b,
+                Err(_) => errors.push(fail("`blend` is \"opaque\", \"alpha\" or \"additive\"".into())),
+            },
+            (OutputKind::Material { double_sided, .. }, "double_sided") => match value.as_bool() {
+                Some(b) => *double_sided = b,
+                None => errors.push(fail("`double_sided` is true or false".into())),
+            },
+            // A material's domain outputs (`color`, `opacity`, ...): which
+            // its domain has is the material check's.
+            (OutputKind::Material { .. }, _) if is_identifier(key) => wire(errors),
+            (OutputKind::Texture(_), other) => {
+                errors.push(fail(format!("unknown key `{other}` (a texture has kind, value, size, srgb, mips)")))
+            }
+            (OutputKind::Mesh, other) => errors.push(fail(format!("unknown key `{other}` (a mesh has kind, value)"))),
+            (OutputKind::Material { .. }, other) => errors.push(fail(format!("`{other}` isn't a name"))),
+        }
+    }
+    let needs_value = matches!(output.kind, OutputKind::Texture(_) | OutputKind::Mesh);
+    if needs_value && output.inputs.is_empty() && !errors.iter().any(|e| e.input.as_deref() == Some(&format!("{name}.value"))) {
+        errors.push(fail(format!("no `value`: what the {} is", output.kind.name())));
+    }
+    if !has_domain && matches!(output.kind, OutputKind::Material { .. }) {
+        errors.push(fail("no `domain`: the pass the material draws in (\"mesh\", \"sprite\", ...)".into()));
+    }
+    Some(output)
+}
+
+// ---- splitting and checking ----------------------------------------------------
+
+/// What a reference in a generator names, outside its own nodes.
+enum Named {
+    /// One of its outputs, or another generator's or file's (`#g.o`).
+    Output(Part),
+    /// `scene.<name>`.
+    Scene(String),
+}
+
+impl GeneratorFile {
+    /// Check every generator and split each output out as what makes it
+    /// ([`Split`]), in an order where what an output reads comes before it
+    /// (this file's outputs; another file's are its build's). `functions`
+    /// gives the functions the graphs call. Every problem found is
+    /// returned.
+    pub fn split(&self, functions: &dyn Functions) -> Result<Vec<SplitOutput>, Vec<GeneratorError>> {
+        let mut errors = Vec::new();
+        let mut made = Vec::new();
+        for generator in &self.generators {
+            made.extend(self.split_generator(generator, functions, &mut errors));
+        }
+        let ordered = order(&made, &mut errors);
+        let mut unique = Vec::new();
+        for error in errors {
+            if !unique.contains(&error) {
+                unique.push(error);
+            }
+        }
+        if unique.is_empty() { Ok(ordered.into_iter().map(|i| made[i].clone()).collect()) } else { Err(unique) }
+    }
+
+    fn split_generator(
+        &self,
+        generator: &Generator,
+        functions: &dyn Functions,
+        errors: &mut Vec<GeneratorError>,
+    ) -> Vec<SplitOutput> {
+        let name = generator.name.as_str();
+        let mut fail = |error: GraphError| errors.push(GeneratorError::new(name, error));
+        let ids: HashSet<&str> = generator.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+
+        // Each output's nodes (every node it reads, through others).
+        let mut reaches: Vec<BTreeSet<String>> = Vec::new();
+        for output in &generator.outputs {
+            let mut seen = BTreeSet::new();
+            let mut todo: Vec<String> = Vec::new();
+            for (_, input) in &output.inputs {
+                if let Input::Ref(r) = input {
+                    todo.push(r.base.clone());
+                }
+            }
+            while let Some(id) = todo.pop() {
+                if !ids.contains(id.as_str()) || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let node = generator.graph.node(&id).expect("an id");
+                for r in node_refs(node) {
+                    todo.push(r.base);
+                }
+            }
+            reaches.push(seen);
+        }
+
+        // G12: a node a material reads isn't one a texture or mesh does.
+        let mut baked: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut shaded: BTreeMap<&str, &str> = BTreeMap::new();
+        for (output, nodes) in generator.outputs.iter().zip(&reaches) {
+            let into = if matches!(output.kind, OutputKind::Material { .. }) { &mut shaded } else { &mut baked };
+            for node in nodes {
+                into.entry(node.as_str()).or_insert(output.name.as_str());
+            }
+        }
+        for (node, material) in &shaded {
+            if let Some(texture) = baked.get(node) {
+                fail(GraphError::node(
+                    node,
+                    format!(
+                        "read by material `{material}` and by `{texture}`, which is baked: a shader reads baked values only as textures. Make what `{material}` needs a texture output and sample it"
+                    ),
+                ));
+            }
+        }
+
+        let mut out = Vec::new();
+        for (output, nodes) in generator.outputs.iter().zip(&reaches) {
+            let part = Part::here(name, &output.name);
+            let mut reads = Vec::new();
+            let made = match output.kind {
+                OutputKind::Mesh => mesh(generator, output, &mut fail).map(Split::Mesh),
+                OutputKind::Texture(_) | OutputKind::Material { .. } => {
+                    self.graph_of(generator, output, nodes, &mut reads, &mut fail)
+                }
+            };
+            let Some(made) = made else { continue };
+            if let Split::Texture(graph) | Split::Material(graph) = &made {
+                match check_material(graph, functions) {
+                    Ok(_) => {}
+                    Err(found) => {
+                        for error in found {
+                            fail(about_output(error, output));
+                        }
+                    }
+                }
+            }
+            out.push(SplitOutput { part, made, reads });
+        }
+        out
+    }
+
+    /// The graph that makes texture or material `output`: its nodes, its
+    /// references to outputs made texture parameters and to the scene's
+    /// parameters made `scene__<name>`.
+    fn graph_of(
+        &self,
+        generator: &Generator,
+        output: &GeneratorOutput,
+        nodes: &BTreeSet<String>,
+        reads: &mut Vec<Part>,
+        fail: &mut dyn FnMut(GraphError),
+    ) -> Option<Split> {
+        let mut parameters = generator.parameters.clone();
+        let found = RefCell::new(Vec::<(String, Named)>::new());
+        let problems = RefCell::new(Vec::<String>::new());
+        let rename = |input: &Input, shadow: &HashSet<String>| -> Result<Input, String> {
+            let Input::Ref(r) = input else { return Ok(input.clone()) };
+            if shadow.contains(&r.base) {
+                return Ok(input.clone());
+            }
+            let named = if r.part().is_some() {
+                match (Part::of(r), r.path.len()) {
+                    (Some(part), 1) => Named::Output(part),
+                    _ => {
+                        problems.borrow_mut().push(format!("`{r}`: an output is read whole, as a texture"));
+                        return Ok(input.clone());
+                    }
+                }
+            } else if generator.output(&r.base).is_some() {
+                Named::Output(Part::here(&generator.name, &r.base))
+            } else if r.base == "scene" {
+                match r.path.split_first() {
+                    Some((param, rest)) => {
+                        let base = format!("scene{JOIN}{param}");
+                        found.borrow_mut().push((base.clone(), Named::Scene(param.clone())));
+                        return Ok(Input::Ref(Ref { base, path: rest.to_vec() }));
+                    }
+                    None => {
+                        problems.borrow_mut().push("`scene` alone: a scene parameter is `scene.<name>`".into());
+                        return Ok(input.clone());
+                    }
+                }
+            } else {
+                return Ok(input.clone());
+            };
+            let Named::Output(part) = named else { unreachable!() };
+            let base = parameter_of(&part, generator);
+            found.borrow_mut().push((base.clone(), Named::Output(part)));
+            Ok(Input::Ref(Ref { base, path: Vec::new() }))
+        };
+
+        let mut graph = Graph::default();
+        for node in generator.graph.nodes.iter().filter(|n| nodes.contains(&n.id)) {
+            let mut node = node.clone();
+            rewrite_node(&mut node, &HashSet::new(), &rename).expect("renaming doesn't fail");
+            for problem in problems.borrow_mut().drain(..) {
+                fail(GraphError::node(&node.id, problem));
+            }
+            graph.nodes.push(node);
+        }
+        let shader = matches!(output.kind, OutputKind::Material { .. });
+        for (key, input) in &output.inputs {
+            let input = rename(input, &HashSet::new()).expect("renaming doesn't fail");
+            for problem in problems.borrow_mut().drain(..) {
+                fail(GraphError::at("output", &format!("{}.{key}", output.name), problem));
+            }
+            // A texture's one output is named as the output is.
+            let wired = if shader { key.clone() } else { output.name.clone() };
+            graph.output.push((wired, input));
+        }
+        if shader {
+            for node in graph.nodes.iter().filter(|n| n.resolution.is_some()) {
+                fail(GraphError::at(&node.id, "resolution", RESOLUTION_ELSEWHERE));
+            }
+            // As the compiler refuses them (checked here, before a build).
+            for node in graph.nodes.iter().filter(|n| super::ops::builtin(&n.op).is_some_and(|o| o.whole_texture())) {
+                fail(GraphError::node(
+                    &node.id,
+                    format!(
+                        "`{}` works on whole textures: a material can't use it. Make it a texture output and sample that",
+                        node.op
+                    ),
+                ));
+            }
+        }
+
+        // What the references named: checked, and made parameters.
+        for (base, named) in found.into_inner() {
+            if parameters.iter().any(|p| p.name == base) {
+                continue;
+            }
+            match named {
+                Named::Scene(name) => match self.parameters.iter().find(|p| p.name == name) {
+                    Some(p) => parameters.push(Parameter { name: base, ..p.clone() }),
+                    None => fail(GraphError::file(format!(
+                        "`scene.{name}`: the file has no parameter `{name}`{}",
+                        if self.parameters.is_empty() { " (its `[parameters]`)".to_owned() } else {
+                            format!(" (it has {})", quoted(self.parameters.iter().map(|p| p.name.as_str())))
+                        }
+                    ))),
+                },
+                Named::Output(part) => {
+                    if part.file.is_none() {
+                        match self.output(&part) {
+                            Some(o) if matches!(o.kind, OutputKind::Texture(_)) => {}
+                            Some(o) => {
+                                fail(GraphError::at(
+                                    "output",
+                                    &output.name,
+                                    format!("reads `{part}`, a {}: a graph reads only texture outputs", o.kind.name()),
+                                ));
+                                continue;
+                            }
+                            None => {
+                                fail(GraphError::at("output", &output.name, format!("reads `{part}`, which no generator makes")));
+                                continue;
+                            }
+                        }
+                    }
+                    parameters.push(Parameter {
+                        name: base,
+                        ty: Type::Texture,
+                        default: ParamDefault::Texture(Some(part.to_string())),
+                        range: None,
+                        per: Per::Material,
+                    });
+                    if !reads.contains(&part) {
+                        reads.push(part);
+                    }
+                }
+            }
+        }
+
+        let made = MaterialGraph {
+            domain: match output.kind {
+                OutputKind::Material { domain, .. } => Domain::Shader(domain),
+                _ => Domain::Texture,
+            },
+            blend: match output.kind {
+                OutputKind::Material { blend, .. } => blend,
+                _ => BlendMode::default(),
+            },
+            double_sided: matches!(output.kind, OutputKind::Material { double_sided: true, .. }),
+            texture: generator.texture,
+            texture_outputs: match output.kind {
+                OutputKind::Texture(set) => BTreeMap::from([(output.name.clone(), set)]),
+                _ => BTreeMap::new(),
+            },
+            parameters,
+            graph,
+            layout: Vec::new(),
+            comments: Vec::new(),
+        };
+        Some(if shader { Split::Material(made) } else { Split::Texture(made) })
+    }
+}
+
+/// The texture parameter standing for `part` in a split graph: an output of
+/// the generator's own by its name; another generator's `<gen>__<out>`;
+/// another file's by a hash of its path.
+fn parameter_of(part: &Part, generator: &Generator) -> String {
+    match &part.file {
+        None if part.generator == generator.name => part.output.clone(),
+        None => format!("{}{JOIN}{}", part.generator, part.output),
+        Some(file) => {
+            format!("file_{:08x}{JOIN}{}{JOIN}{}", super::fnv1a(file.as_bytes()) as u32, part.generator, part.output)
+        }
+    }
+}
+
+/// A mesh output: its `value` a primitive node whose sizes are numbers.
+fn mesh(generator: &Generator, output: &GeneratorOutput, fail: &mut dyn FnMut(GraphError)) -> Option<MeshSource> {
+    let at = format!("{}.value", output.name);
+    let node = match output.inputs.first() {
+        Some((_, Input::Ref(r))) if r.path.is_empty() => generator.graph.node(&r.base),
+        _ => None,
+    };
+    let Some(node) = node else {
+        fail(GraphError::at("output", &at, format!("a mesh is a primitive node: {}", quoted(MeshSource::PRIMITIVES.into_iter()))));
+        return None;
+    };
+    if !MeshSource::PRIMITIVES.contains(&node.op.as_str()) {
+        fail(GraphError::node(
+            &node.id,
+            format!("`{}` doesn't make a mesh (a mesh is one of {}, for now)", node.op, quoted(MeshSource::PRIMITIVES.into_iter())),
+        ));
+        return None;
+    }
+    let mut table = toml::Table::new();
+    table.insert("primitive".into(), toml::Value::String(node.op.clone()));
+    for (name, input) in &node.inputs {
+        match input {
+            Input::Constant(Constant::F32(v)) if v.fract() == 0.0 && v.abs() < 1e9 => {
+                table.insert(name.clone(), toml::Value::Integer(*v as i64));
+            }
+            Input::Constant(Constant::F32(v)) => {
+                table.insert(name.clone(), toml::Value::Float(f64::from(*v)));
+            }
+            _ => {
+                fail(GraphError::at(&node.id, name, "a mesh's sizes are numbers, for now"));
+                return None;
+            }
+        }
+    }
+    match MeshSource::from_table(table) {
+        Ok(source) => Some(source),
+        Err(message) => {
+            fail(GraphError::node(&node.id, message));
+            None
+        }
+    }
+}
+
+/// An error from checking an output's split graph, as about the generator:
+/// the split graph's outputs are this output's (`albedo`, `material.color`).
+fn about_output(error: GraphError, output: &GeneratorOutput) -> GraphError {
+    match (error.node.as_deref(), error.input.as_deref()) {
+        (Some("output"), Some(input)) if matches!(output.kind, OutputKind::Material { .. }) => {
+            GraphError::at("output", &format!("{}.{input}", output.name), error.message)
+        }
+        (Some("output"), _) => GraphError::at("output", &format!("{}.value", output.name), error.message),
+        _ => error,
+    }
+}
+
+/// Every reference a node's inputs make, its body's too (but not to the
+/// body's own nodes, `item` or `acc`).
+fn node_refs(node: &Node) -> Vec<Ref> {
+    let found = RefCell::new(Vec::new());
+    let mut copy = node.clone();
+    let record = |input: &Input, shadow: &HashSet<String>| -> Result<Input, String> {
+        if let Input::Ref(r) = input
+            && !shadow.contains(&r.base)
+        {
+            found.borrow_mut().push(r.clone());
+        }
+        Ok(input.clone())
+    };
+    rewrite_node(&mut copy, &HashSet::new(), &record).expect("recording doesn't fail");
+    found.into_inner()
+}
+
+/// The outputs in an order where each comes after what it reads of this
+/// file's; a cycle is an error naming its path.
+fn order(made: &[SplitOutput], errors: &mut Vec<GeneratorError>) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Going,
+        Done,
+    }
+    fn visit(at: usize, made: &[SplitOutput], marks: &mut [Mark], path: &mut Vec<usize>, out: &mut Vec<usize>, errors: &mut Vec<GeneratorError>) {
+        match marks[at] {
+            Mark::Done => return,
+            Mark::Going => {
+                let from = path.iter().position(|&i| i == at).unwrap_or(0);
+                let cycle: Vec<String> = path[from..].iter().chain([&at]).map(|&i| made[i].part.to_string()).collect();
+                let part = &made[at].part;
+                errors.push(GeneratorError::new(
+                    &part.generator,
+                    GraphError::at("output", &part.output, format!("reads itself: {}", cycle.join(" → "))),
+                ));
+                return;
+            }
+            Mark::New => {}
+        }
+        marks[at] = Mark::Going;
+        path.push(at);
+        for part in made[at].reads.iter().filter(|p| p.file.is_none()) {
+            if let Some(next) = made.iter().position(|m| &m.part == part) {
+                visit(next, made, marks, path, out, errors);
+            }
+        }
+        path.pop();
+        marks[at] = Mark::Done;
+        out.push(at);
+    }
+    // Textures first, then meshes, then materials (design §3), each in
+    // file order, unless what one reads says otherwise.
+    let rank = |s: &SplitOutput| match s.made {
+        Split::Texture(_) => 0,
+        Split::Mesh(_) => 1,
+        Split::Material(_) => 2,
+    };
+    let mut starts: Vec<usize> = (0..made.len()).collect();
+    starts.sort_by_key(|&i| rank(&made[i]));
+    let mut marks = vec![Mark::New; made.len()];
+    let mut out = Vec::new();
+    for start in starts {
+        visit(start, made, &mut marks, &mut Vec::new(), &mut out, errors);
+    }
+    out
+}
