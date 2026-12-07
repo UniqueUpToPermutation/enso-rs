@@ -349,6 +349,9 @@ impl Block for PreviewMaterial {
             let mut delta = self.pool.pop().unwrap_or_default();
             preview.frame(self.start.elapsed().as_secs_f64(), &mut delta);
             io.send(self.delta, delta);
+            for message in preview.take_notes() {
+                io.send(self.events, NetworkMail::event(&Event::Error { message }));
+            }
         }
     }
 }

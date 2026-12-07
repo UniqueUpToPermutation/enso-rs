@@ -11,17 +11,21 @@ use enso_block::{Engine, Forwarder, MailSender, Message, WorkstreamId};
 use enso_visual::{
     enso_asset::{
         Asset, ContentPort, Contents, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
-        Texture,
-        graph::{Constant, Folder, Library, TextureSettings},
+        Texture, TextureData, TextureFormat,
+        graph::{BakedNode, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, view_node},
         import::{
             FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file,
-            texture::{bake_plan, picture_field, plan_texture_graph},
+            material::load_graph,
+            texture::{picture_field, plan_texture_graph, textures_of},
         },
         mesh::MeshGeometry,
     },
 };
 
 use crate::viewport::RenderRoot;
+
+/// A texture shown on a card: its name, the texture, its settings.
+pub(crate) type NamedTexture = (String, Resource<Texture>, TextureSettings);
 
 /// Where a message goes: a block's outbox (a [`Forwarder`]) or, in tests,
 /// an inbox's [`MailSender`].
@@ -155,17 +159,39 @@ impl Assets {
         load_file::<MaterialImporter>(root, path, &self.load).map(|(m, _)| m).map_err(|e| e.to_string())
     }
 
+    /// The material graph `root/<path>` drawing its node `node` as its
+    /// colour (`graph::view_node`), compiled.
+    pub fn compile_view(&self, root: &Path, path: &str, node: &str) -> Result<Material, String> {
+        let file = root.join(path);
+        let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
+        let graph = MaterialGraph::parse(&text)
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+        let view = view_node(&graph, &Library::new(Folder(root.to_owned())), node, None)?;
+        load_graph(root, &view, &self.load).map_err(|e| e.to_string())
+    }
+
+    /// A texture a texture graph's node made, mailed to the renderer as
+    /// `name`: a colour (vec3, vec4) sRGB, a number or a vec2 as stored.
+    pub fn node_texture(&self, name: &str, field: &Field) -> (Resource<Texture>, TextureSettings) {
+        let srgb = field.channels() >= 3;
+        let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
+        let texture = Texture::d2(format, field.width, field.height, 1);
+        let data = TextureData { levels: vec![field.rgba8(srgb)] };
+        let resource = self.registry.insert(&self.textures, &format!("gen:preview/{name}"), texture, data);
+        (resource, TextureSettings { width: field.width, height: field.height, srgb, mips: false })
+    }
+
     /// The texture graph `root/<path>` (calling `root`'s functions) baked,
     /// its parameters' `values` (set in the inspector) for their defaults:
     /// each output's texture mailed to the renderer as `<name>-<output>`,
-    /// with its name and settings.
+    /// with its name and settings; and what every node made.
     pub fn bake(
         &self,
         root: &Path,
         path: &str,
         values: &BTreeMap<String, Vec<f32>>,
         name: &str,
-    ) -> Result<Vec<(String, Resource<Texture>, TextureSettings)>, String> {
+    ) -> Result<(Vec<NamedTexture>, Vec<BakedNode>), String> {
         let file = root.join(path);
         let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
         let values: Vec<(String, Constant)> =
@@ -176,15 +202,17 @@ impl Assets {
         };
         let plan = plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures)
             .map_err(|e| e.to_string())?;
-        let baked = bake_plan(&plan).map_err(|e| e.to_string())?;
-        Ok(baked
+        let all = plan.bake_all()?;
+        let baked = textures_of(&plan, all.textures).map_err(|e| e.to_string())?;
+        let textures = baked
             .into_iter()
             .map(|baked| {
                 let path = format!("gen:preview/{name}-{}", baked.name);
                 let texture = self.registry.insert(&self.textures, &path, baked.texture, baked.data);
                 (baked.name, texture, baked.settings)
             })
-            .collect())
+            .collect();
+        Ok((textures, all.nodes))
     }
 
     /// `material`, mailed to the renderer as material `name` (`gen:preview/<name>`).

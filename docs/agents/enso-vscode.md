@@ -719,11 +719,18 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   arriving between updates: the first, never shown, is acknowledged on
   arrival, while the window is drawn);
   dragging the image sends `orbit`, a double-click `home`. A texture
-  graph with several outputs (`loaded { outputs }`) gets a dropdown over
-  the frame's top left (owner: "a drop down menu in the preview that will
-  let me see all of the different outputs"): *All outputs* (a card each)
-  or one alone (`show { output }`, sent again to a restarted process; an
-  output gone from the file: all again). The square starts at
+  preview has a dropdown over the frame's top left (owner: "a drop down
+  menu in the preview that will let me see all of the different
+  outputs"; "view the outputs of individual nodes in the preview"):
+  *Material* or *All outputs* (a card each), a texture graph's outputs
+  one by one, and *Selected node*, which follows the node selected in
+  the graph (`MaterialGraphView::selected_node`, the file's own graph
+  only: `LivePreview::select_node`): a material drawn with the node's
+  value as its colour, a texture graph's node's textures (`show {
+  output?, node? }`, told when it changes, again to a restarted process;
+  an output gone from the file: all again). The graph's old hint line
+  (what the chevron and open icons do) is gone (owner: "get rid of
+  this"). The square starts at
   `FIRST_SHARE` (0.3) of the graph area's shorter side (owner: "the
   startup size of the window is too large ... a proportion of the size of
   the graph view"; `LivePreview::size_at_first`), then as resized. A

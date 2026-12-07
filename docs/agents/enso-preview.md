@@ -27,8 +27,14 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdin, commands** (`Command`): `frame` (the last frame was shown:
   draw the next), `set { name, value }` (1–4 numbers), `reset { name? }`
   (one, or all, back to the file's), `orbit { yaw, pitch }` (radians,
-  added), `home`, `show { output? }` (a texture graph's output alone,
-  filling the frame; none: every one, a labelled card each), `quit` (the
+  added), `home`, `show { output?, node? }` (a texture graph's output
+  alone, filling the frame; or **a node's value**: a material compiled
+  again with the node as its colour (`graph::view_node`, through
+  `import::material::load_graph`; `Preview::viewing`, done by
+  `bake_if_asked`), a texture graph's node's textures, a card per output
+  of it (`BakePlan::bake_all` keeps every node's `Fields`; made into
+  textures when shown, `Assets::node_texture`); a node with no texture of
+  its own is an `error`; none: the material, every output), `quit` (the
   network workstream says it when stdin
   closes; also accepted on stdin).
 - **stdout, events** (`Event`): `loaded { domain, outputs? }` (at the

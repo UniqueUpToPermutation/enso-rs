@@ -195,6 +195,12 @@ pub struct BakedTexture {
 /// [`BakePlan::textures`]' order.
 pub fn bake_plan(plan: &BakePlan) -> Result<Vec<BakedTexture>, ContentError> {
     let baked = plan.bake().map_err(ContentError::Invalid)?;
+    textures_of(plan, baked)
+}
+
+/// `plan`'s outputs as textures, from what [`BakePlan::bake`] (or
+/// [`BakePlan::bake_all`]'s `textures`) gave.
+pub fn textures_of(plan: &BakePlan, baked: Vec<Vec<u8>>) -> Result<Vec<BakedTexture>, ContentError> {
     plan.textures()
         .iter()
         .zip(baked)

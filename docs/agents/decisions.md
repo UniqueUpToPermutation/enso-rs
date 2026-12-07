@@ -1823,3 +1823,16 @@ an icon like the materials').** Agent's choices:
   the inspection's blocks), so the graph and Blocks get the whole width,
   and a link's other end clicked in Properties selects that block in the
   inspector's Blocks tab.
+- **A node's value in the preview** (owner, 2026-12-07: "view the
+  outputs of individual nodes in the preview ... see everything along the
+  process"; "also do this for materials"). The preview's dropdown has
+  *Selected node*: it follows the node selected in the graph. A texture
+  graph shows what the node made (the bake keeps every node's textures,
+  shared `Arc`s, so switching nodes doesn't bake again). A material is
+  compiled again with the node's first output as its colour
+  (`graph::view_node`: a number grey, a vec2 red/green, a vec4's rgb;
+  the shape kept: vertex outputs, `discard`, a sprite's or text's
+  opacity; a mesh made opaque) and drawn on the same stand-in scene, so
+  it's what the value looks like on the surface, unlit. Only the file's
+  own nodes (not inside an expanded function). The graph's hint line
+  went (owner).

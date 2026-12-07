@@ -48,7 +48,7 @@
 //! view → extension   preview { command }           (for the preview process: `frame` (the
 //!                                                   last one shown), `set { name, value }`,
 //!                                                   `reset { name? }`, `orbit { yaw, pitch }`,
-//!                                                   `home`)
+//!                                                   `home`, `show { output?, node? }`)
 //! extension → view   preview { event }             (from it: `starting`, `loaded { domain }`,
 //!                                                   `frame { width, height, jpeg }`,
 //!                                                   `error { message }`, `stopped { message? }`)
@@ -612,6 +612,10 @@ impl MaterialInspector {
         });
         self.preview_window(ui);
         self.tell_block();
+        // The preview may show the selected node (its dropdown): one of the
+        // file's own graph's.
+        let own = self.mode == Mode::Authored && self.crumbs.is_empty();
+        self.live.select_node(if own { self.view.selected_node() } else { None });
     }
 
     /// The Properties tab told of the selected block when it changed: the
@@ -870,7 +874,6 @@ impl MaterialInspector {
         } else if crumbs < self.crumbs.len() {
             self.crumbs.truncate(crumbs);
         }
-        legend(ui);
         ui.separator();
 
         let Some(mut graph) = self.graph().cloned() else {
@@ -1690,13 +1693,6 @@ impl Textures for PreviewTextures<'_> {
     }
 }
 
-fn legend(ui: &mut Ui) {
-    ui.weak(format!(
-        "{} expands a function in place, {} opens it (or a for_each) on its own · hover an icon for its type",
-        enso_ui::icons::CHEVRON_RIGHT,
-        enso_ui::icons::LINK_EXTERNAL,
-    ));
-}
 
 #[cfg(test)]
 mod tests {

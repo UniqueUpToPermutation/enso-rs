@@ -155,7 +155,9 @@ How it's built (agent's choices):
 - **The inspector** opens `.texture.toml` as it does a material (graph,
   bake blocks, Bindings, errors). Its live preview bakes it and shows
   each output on a card of its own, named under it; a value set in
-  Bindings bakes it again at once.
+  Bindings bakes it again at once. Its dropdown shows one output, or the
+  node selected in the graph: what that node made (every node's textures
+  are kept from the bake), a card per output of it.
 
 ### Built-in functions (shared with materials)
 

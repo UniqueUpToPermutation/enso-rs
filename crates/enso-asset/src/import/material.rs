@@ -89,18 +89,25 @@ impl MaterialFile {
 /// A graph material: compiled, its shader shared into the registry, and
 /// its material file made.
 fn compile_graph(text: &str, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
-    let broken = |errors: Vec<GraphError>| {
-        let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        ContentError::Invalid(list.join("\n"))
-    };
     let material = MaterialGraph::parse(text).map_err(broken)?;
+    compile_parsed(&material, cx)
+}
+
+fn broken(errors: Vec<GraphError>) -> ContentError {
+    let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    ContentError::Invalid(list.join("\n"))
+}
+
+/// A material graph already parsed (perhaps changed: [`load_graph`]):
+/// compiled, its shader shared, its material file made.
+fn compile_parsed(material: &MaterialGraph, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
     let Some(kind) = material.domain.shader() else {
         return Err(ContentError::Invalid(format!(
             "domain `{}` makes a texture: name the file `.texture.toml`",
             material.domain
         )));
     };
-    let compiled = graph::compile_material(&material, &Library::new(ContextFunctions(cx))).map_err(broken)?;
+    let compiled = graph::compile_material(material, &Library::new(ContextFunctions(cx))).map_err(broken)?;
     let shader = format!("{SHADERS}/{}", compiled.key);
     cx.share(&format!("{shader}.shader"), shader::compiled_file(kind, registry_source(&compiled))?)?;
 
@@ -248,6 +255,20 @@ impl Importer for MaterialImporter {
         let data = material.data();
         Ok((material, data))
     }
+}
+
+/// `material` (a graph in memory, not a file: the preview's view of a
+/// node, [`graph::view_node`]) compiled with `root`'s functions and loaded
+/// through `cx`, as [`load_file`](super::load_file) loads a file of
+/// `root`: its shader kept in `cx` as a generated file.
+pub fn load_graph(root: &std::path::Path, material: &MaterialGraph, cx: &LoadContext) -> Result<Material, ContentError> {
+    let compile = CompileContext::new(root);
+    let file = compile_parsed(material, &compile)?;
+    for (path, bytes) in compile.finish().shared {
+        cx.add_generated(&path, bytes);
+    }
+    let text = toml::to_string(&file).map_err(|err| ContentError::Invalid(err.to_string()))?;
+    MaterialImporter::load(text.as_bytes(), cx).map(|(material, _)| material)
 }
 
 #[cfg(test)]

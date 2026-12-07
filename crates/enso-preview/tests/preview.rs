@@ -249,16 +249,61 @@ fn one_output_of_a_texture_graph_can_be_shown_alone() {
     let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
     assert_eq!(p.preview.outputs(), ["albedo", "normal", "roughness"]);
     settle(&mut p);
-    p.preview.command(Command::Show { output: Some("normal".into()) });
+    p.preview.command(Command::Show { output: Some("normal".into()), node: None });
     let image = settle(&mut p);
     save("texture_rock_normal", &image);
     // The normal map fills the middle: blue (straight up) on the whole.
     let grid = (0..64).map(|k| at(&image, 0.3 + (k % 8) as f32 * 0.05, 0.3 + (k / 8) as f32 * 0.05));
     let [r, g, b] = grid.fold([0u32; 3], |sum, p| [sum[0] + p[0] as u32, sum[1] + p[1] as u32, sum[2] + p[2] as u32]).map(|s| s / 64);
     assert!(b > 180 && b > r && b > g, "the normal map, big: {:?}", [r, g, b]);
-    p.preview.command(Command::Show { output: None });
+    p.preview.command(Command::Show { output: None, node: None });
     let all = settle(&mut p);
     save("texture_rock_all", &all);
     let [r, g, b] = at(&all, 0.5, 0.5);
     assert!(differs([r, g, b], [0, 0, 255]) > 0, "between the cards again");
+}
+
+/// A texture graph's node: what it made, a card per output of it.
+#[test]
+fn a_texture_graphs_node_is_seen() {
+    let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
+    settle(&mut p);
+    p.preview.command(Command::Show { output: None, node: Some("cells".into()) });
+    let image = settle(&mut p);
+    save("texture_rock_node_cells", &image);
+    assert!(p.preview.take_notes().is_empty());
+    p.preview.command(Command::Show { output: None, node: Some("stone".into()) });
+    settle(&mut p);
+    let notes = p.preview.take_notes();
+    assert!(notes.len() == 1 && notes[0].contains("made no texture of its own"), "a parameter: {notes:?}");
+}
+
+/// A material's node: the material drawn with it as its colour.
+#[test]
+fn a_materials_node_is_seen() {
+    let root = std::env::temp_dir().join(format!("enso-preview-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    std::fs::write(
+        root.join("materials/view.material.toml"),
+        "domain = \"mesh\"\n[nodes]\npaint = { op = \"vec3\", x = 0.0, y = 0.0, z = 1.0 }\ndim = { op = \"mul\", a = \"paint\", b = 0.05 }\n[output]\ncolor = \"dim\"\n",
+    )
+    .unwrap();
+    let mut p = preview(&root, "materials/view.material.toml").unwrap();
+    let dim = settle(&mut p);
+    let ball = |image: &Image| at(image, 0.5, 0.45);
+    assert!(ball(&dim)[2] < 120, "dim: {:?}", ball(&dim));
+    p.preview.command(Command::Show { output: None, node: Some("paint".into()) });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    let seen = settle(&mut p);
+    save("material_node_paint", &seen);
+    assert!(ball(&seen)[2] > 240 && ball(&seen)[0] < 20, "the node's blue: {:?}", ball(&seen));
+    p.preview.command(Command::Show { output: None, node: Some("nope".into()) });
+    let err = p.preview.bake_if_asked().unwrap().unwrap_err();
+    assert!(err.contains("no node `nope`"), "{err}");
+    // Back to the material.
+    p.preview.command(Command::Show { output: None, node: None });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    assert!(ball(&settle(&mut p))[2] < 120);
+    let _ = std::fs::remove_dir_all(&root);
 }

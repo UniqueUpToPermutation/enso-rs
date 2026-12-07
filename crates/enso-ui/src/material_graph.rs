@@ -2089,6 +2089,17 @@ impl MaterialGraphView {
         }
     }
 
+    /// The id of the one node selected, when it's one of the graph's own
+    /// (not inside an expanded function).
+    pub fn selected_node(&self) -> Option<&str> {
+        let mut selected = self.selected.iter();
+        let (key, None) = (selected.next()?, selected.next()) else { return None };
+        match &self.nodes.iter().find(|n| n.key == *key)? {
+            ViewNode { kind: Kind::Op { id, .. }, scope: 0, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The path of the block compiling the one node selected (in the
     /// workstream the inspection's blocks hold), when one is and it has a
     /// block ([`GraphContext::blocks`]).

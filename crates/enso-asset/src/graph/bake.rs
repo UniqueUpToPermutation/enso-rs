@@ -57,6 +57,24 @@ pub struct Field {
 }
 
 impl Field {
+    /// As 8-bit RGBA, rows top-down: an f32 grey, a vec2 red and green, a
+    /// vec3 a colour, a vec4 a colour with its alpha; the colour
+    /// sRGB-encoded if `srgb` (a colour texture), else stored as it is.
+    pub fn rgba8(&self, srgb: bool) -> Vec<u8> {
+        let channel = |v: f32| if srgb { linear_to_srgb(v) } else { v };
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut texels = Vec::with_capacity(self.width as usize * self.height as usize * 4);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let c = self.texel(x as i64, y as i64);
+                let rgb = if self.channels() == 1 { Vec3::splat(c.x) } else { c.truncate() };
+                let alpha = if self.channels() == 4 { c.w } else { 1.0 };
+                texels.extend([byte(channel(rgb.x)), byte(channel(rgb.y)), byte(channel(rgb.z)), byte(alpha)]);
+            }
+        }
+        texels
+    }
+
     /// Floats per texel.
     pub fn channels(&self) -> usize {
         self.ty.width().unwrap_or(1)
@@ -203,6 +221,21 @@ pub struct BakePlan {
     textures: Vec<PlannedTexture>,
 }
 
+/// What a bake made: each output's texels (8-bit RGBA, as
+/// [`BakePlan::textures`]), and every node's textures.
+pub struct Baked {
+    pub textures: Vec<Vec<u8>>,
+    pub nodes: Vec<BakedNode>,
+}
+
+/// What one node made: a texture per output (`out` for a built-in op's;
+/// a function's by its outputs' names), at its size.
+pub struct BakedNode {
+    /// Its id in the graph (`cells`; an inline node's `height.b`).
+    pub id: String,
+    pub outputs: Vec<(String, Field)>,
+}
+
 /// One of a texture graph's outputs: a texture.
 #[derive(Debug, Clone)]
 pub struct PlannedTexture {
@@ -245,17 +278,34 @@ impl BakePlan {
     /// Bake it: each texture's texels (as [`textures`](Self::textures)),
     /// 8-bit RGBA, rows top-down (`uv` (0, 0) the top-left corner).
     pub fn bake(&self) -> Result<Vec<Vec<u8>>, String> {
+        Ok(self.bake_all()?.textures)
+    }
+
+    /// Bake it, keeping what every node made too (the inspector's preview
+    /// shows any node's).
+    pub fn bake_all(&self) -> Result<Baked, String> {
         let mut ws = self.workstream()?;
         ws.step();
         let graph = ws.parallel::<BakeGraph>().ok_or("the bake's blocks")?;
-        graph
+        let textures = graph
             .encoders
             .iter()
             .zip(&self.textures)
             .map(|(&encode, texture)| {
                 ws.get(encode).and_then(|e| e.texels.clone()).ok_or_else(|| format!("`{}`'s encoder made nothing", texture.name))
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        let nodes = graph
+            .nodes
+            .iter()
+            .filter_map(|&child| ws.get(child))
+            .filter(|node| !matches!(node.planned.kind, Kind::Output { .. }))
+            .map(|node| BakedNode {
+                id: node.planned.id.clone(),
+                outputs: node.planned.outputs.iter().map(|(name, _)| name.clone()).zip(node.made.0.iter().cloned()).collect(),
+            })
+            .collect();
+        Ok(Baked { textures, nodes })
     }
 }
 
@@ -668,11 +718,13 @@ pub struct BakeNode {
     /// An input per node it reads: (that node's index, the input).
     reads: Vec<(usize, enso_block::In<Fields>)>,
     out: enso_block::Out<Fields>,
+    /// What it made in the last step.
+    made: Fields,
 }
 
 impl BakeNode {
     fn new(planned: Planned) -> Self {
-        Self { planned, reads: Vec::new(), out: Default::default() }
+        Self { planned, reads: Vec::new(), out: Default::default(), made: Fields::default() }
     }
 
     /// The fields its inputs read, by input index.
@@ -721,8 +773,11 @@ impl Ports for BakeNode {
 impl Block for BakeNode {
     fn process(&mut self, io: &Io) {
         let fields = self.read(io);
-        let made = Inputs { planned: &self.planned, fields: &fields }.make();
-        *io.write(self.out) = Fields(made);
+        let made = Fields(Inputs { planned: &self.planned, fields: &fields }.make());
+        // Kept too, to be looked at after the step (the inspector's
+        // preview of a node): the texels are shared (`Arc`), not copied.
+        self.made = made.clone();
+        *io.write(self.out) = made;
     }
 }
 
@@ -953,19 +1008,7 @@ impl Block for Encode {
     fn process(&mut self, io: &Io) {
         let fields = io.read(self.output).clone();
         let Some(color) = fields.0.first() else { return };
-        let srgb = self.settings.srgb;
-        let channel = |v: f32| if srgb { linear_to_srgb(v) } else { v };
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let mut texels = Vec::with_capacity(color.width as usize * color.height as usize * 4);
-        for y in 0..color.height {
-            for x in 0..color.width {
-                let c = color.texel(x as i64, y as i64);
-                let rgb = if color.channels() == 1 { Vec3::splat(c.x) } else { c.truncate() };
-                let alpha = if color.channels() == 4 { c.w } else { 1.0 };
-                texels.extend([byte(channel(rgb.x)), byte(channel(rgb.y)), byte(channel(rgb.z)), byte(alpha)]);
-            }
-        }
-        self.texels = Some(texels);
+        self.texels = Some(color.rgba8(self.settings.srgb));
     }
 }
 

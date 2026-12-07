@@ -50,6 +50,7 @@ mod file;
 mod library;
 pub mod ops;
 mod types;
+mod view;
 mod wgsl;
 
 use std::fmt;
@@ -69,11 +70,12 @@ pub use file::{
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
-pub use bake::{BakeGraph, BakeNode, BakePlan, Encode, Field, Fields, PlannedTexture, plan_bake};
+pub use bake::{BakeGraph, BakeNode, BakePlan, Baked, BakedNode, Encode, Field, Fields, PlannedTexture, plan_bake};
 pub(crate) use bake::srgb_to_linear;
 pub(crate) use compile::fnv1a;
 pub use domain::{Domain, Resolution, TextureOverride, TextureSettings};
 pub use types::{Constant, Type};
+pub use view::view_node;
 pub use wgsl::{has_vertex_stage, output_stage};
 
 /// A problem with a graph: the node and input it's about, when it's about

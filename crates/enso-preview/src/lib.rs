@@ -41,14 +41,14 @@ use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
     TextString,
-    enso_asset::{Font, Material, Resource, ShaderKind, Texture, graph::{Domain, TextureSettings}},
+    enso_asset::{Font, Material, Resource, ShaderKind, graph::{BakedNode, Domain}},
     sprite::SpriteDraw,
     text::{TextAlign, TextDraw},
     glam::{Vec2, Vec3, Vec4},
 };
 use serde::{Deserialize, Serialize};
 
-use assets::Assets;
+use assets::{Assets, NamedTexture};
 pub use assets::{AssetMail, Mail, Post, mail};
 pub use blocks::{AwaitPreview, PreviewMaterial};
 pub use stage::Orbit;
@@ -76,10 +76,15 @@ pub enum Command {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
-    /// A texture graph's output `output` alone, big; `None`: every one.
+    /// What to show: node `node`'s value (a material drawn with it as its
+    /// colour; a texture graph's node's textures, a card each), or a
+    /// texture graph's output `output` alone; neither: the material, or
+    /// every output.
     Show {
         #[serde(default)]
         output: Option<String>,
+        #[serde(default)]
+        node: Option<String>,
     },
     /// Stop (the network workstream says it when stdin closes).
     Quit,
@@ -146,9 +151,11 @@ impl Subject {
             label: assets.insert_material("label", compile("label.material.toml")?),
             font: assets.font("NotoSans-Regular.ttf"),
             bakes: 0,
-            rebake: false,
-            only: None,
+            shows: 0,
+            output: None,
+            node: None,
             baked: Vec::new(),
+            nodes: Vec::new(),
             changed: false,
             shown: Vec::new(),
         })))
@@ -156,22 +163,27 @@ impl Subject {
 }
 
 /// A texture graph's outputs, each on a card of its own (its name under
-/// it when there are several), in a grid facing the camera.
+/// it when there are several), in a grid facing the camera; or one output;
+/// or one node's textures (`Command::Show`).
 struct Cards {
     /// The card's material, without the texture.
     card: Material,
     /// The names' material, and font.
     label: Resource<Material>,
     font: Resource<Font>,
-    /// How many times it was baked (each bake is textures of its own).
+    /// How many times it was baked (each bake is textures of its own), and
+    /// shown (a node's textures are made when it's shown).
     bakes: u32,
-    /// Values were set since: bake again.
-    rebake: bool,
+    shows: u32,
     /// The one output shown (`Command::Show`), if it's one of them;
     /// `None`: every one.
-    only: Option<String>,
-    /// As last baked: each output's name, texture, settings.
-    baked: Vec<(String, Resource<Texture>, TextureSettings)>,
+    output: Option<String>,
+    /// The node whose textures are shown instead (`Command::Show`).
+    node: Option<String>,
+    /// As last baked: each output's name, texture, settings; what every
+    /// node made.
+    baked: Vec<NamedTexture>,
+    nodes: Vec<BakedNode>,
     /// Baked since the cards were last put in the world.
     changed: bool,
     shown: Vec<Card>,
@@ -186,13 +198,41 @@ struct Card {
 }
 
 impl Cards {
-    /// The cards in `world` as last baked: made, changed or taken away.
-    fn show(&mut self, assets: &Assets, world: &mut World) {
+    /// The cards in `world` as last baked and asked for: made, changed or
+    /// taken away. A node that made no texture is said (`Err`), and every
+    /// output shown.
+    fn show(&mut self, assets: &Assets, world: &mut World) -> Result<(), String> {
         if !std::mem::take(&mut self.changed) {
-            return;
+            return Ok(());
         }
-        let only = self.only.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
-        let chosen: Vec<usize> = (0..self.baked.len()).filter(|&k| only.is_none_or(|name| self.baked[k].0 == name)).collect();
+        let mut said = Ok(());
+        let node = self.node.as_deref().and_then(|id| {
+            let found = self.nodes.iter().find(|n| n.id == id);
+            if found.is_none() {
+                said = Err(format!(
+                    "`{id}` made no texture of its own (a number, a parameter or a swizzle, or no output reads it)"
+                ));
+            }
+            found
+        });
+        let chosen: Vec<NamedTexture> = match node {
+            Some(node) => {
+                self.shows += 1;
+                let one = node.outputs.len() == 1;
+                node.outputs
+                    .iter()
+                    .map(|(out, field)| {
+                        let (texture, settings) =
+                            assets.node_texture(&format!("node-{}-{}-{}-{out}", self.bakes, self.shows, node.id), field);
+                        (if one { node.id.clone() } else { format!("{}.{out}", node.id) }, texture, settings)
+                    })
+                    .collect()
+            }
+            None => {
+                let only = self.output.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
+                self.baked.iter().filter(|(n, _, _)| only.is_none_or(|name| n == name)).cloned().collect()
+            }
+        };
         while self.shown.len() > chosen.len() {
             let gone = self.shown.pop().expect("more shown than baked");
             world.despawn(gone.card);
@@ -203,7 +243,7 @@ impl Cards {
         let rows = n.div_ceil(cols).max(1);
         // Every card in a square cell; the grid as big as one card alone.
         let cell = stage::CARDS / cols.max(rows) as f32;
-        for (k, (name, texture, settings)) in chosen.iter().map(|&b| &self.baked[b]).enumerate() {
+        for (k, (name, texture, settings)) in chosen.iter().enumerate() {
             let material = self.card.clone().with_texture_named("image", texture.clone());
             let (col, row) = ((k % cols) as f32, (k / cols) as f32);
             let centre = Vec3::new(
@@ -239,6 +279,7 @@ impl Cards {
                 world.insert(shown.label, draw.with_size(0.1 * cell));
             }
         }
+        said
     }
 }
 
@@ -264,6 +305,13 @@ pub struct Preview {
     values: BTreeMap<String, Vec<f32>>,
     /// The files whose change reloads the material, as last seen.
     watched: Vec<(PathBuf, Option<SystemTime>)>,
+    /// A material's node drawn as its colour (`Command::Show`), if one is.
+    viewing: Option<String>,
+    /// Asked to draw it again (values baked in, a node to view): done by
+    /// [`bake_if_asked`](Self::bake_if_asked).
+    again: bool,
+    /// What went wrong showing it, not yet said ([`take_notes`](Self::take_notes)).
+    notes: Vec<String>,
 }
 
 impl Preview {
@@ -273,7 +321,7 @@ impl Preview {
         let assets = Assets::new(mail, content, &own_content());
         let props = Props::new(&assets, &own_content())?;
         let mut subject = Subject::of(path, &assets)?;
-        let (current, kind) = drawn(&assets, content, path, &mut subject, &BTreeMap::new())?;
+        let (current, kind) = drawn(&assets, content, path, &mut subject, &BTreeMap::new(), None)?;
         let material = assets.insert_material("material", current.clone());
 
         let sim = Ecs::new();
@@ -299,9 +347,18 @@ impl Preview {
             orbit: Orbit::home(kind),
             values: BTreeMap::new(),
             watched: Vec::new(),
+            viewing: None,
+            again: false,
+            notes: Vec::new(),
         };
         preview.watched = watch(content, path);
         Ok(preview)
+    }
+
+    /// What went wrong showing it since the last call (a node with no
+    /// texture of its own), to say.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 
     /// A texture graph's outputs, as last baked (none for a material).
@@ -323,8 +380,9 @@ impl Preview {
 
     /// Do what the inspector asked (not [`Command::Frame`]: the caller's).
     pub fn command(&mut self, command: Command) {
-        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture(cards)) = (&command, &mut self.subject) {
-            cards.rebake = true;
+        // A texture graph's values are baked in: bake again.
+        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture(_)) = (&command, &self.subject) {
+            self.again = true;
         }
         match command {
             Command::Set { name, value } if (1..=4).contains(&value.len()) => {
@@ -336,12 +394,19 @@ impl Preview {
             Command::Reset { name: None } => self.values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
             Command::Home => self.orbit = Orbit::home(self.stage.domain),
-            Command::Show { output } => {
-                if let Subject::Texture(cards) = &mut self.subject {
-                    cards.only = output;
+            Command::Show { output, node } => match &mut self.subject {
+                // Its textures are made: shown at the next frame.
+                Subject::Texture(cards) => {
+                    (cards.output, cards.node) = (output, node);
                     cards.changed = true;
                 }
-            }
+                // Compiled again, drawing the node (or not).
+                Subject::Material if self.viewing != node => {
+                    self.viewing = node;
+                    self.again = true;
+                }
+                Subject::Material => {}
+            },
             Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
     }
@@ -361,19 +426,18 @@ impl Preview {
     /// A texture graph whose values were set since it was baked: baked
     /// again (`None`: nothing to do).
     pub fn bake_if_asked(&mut self) -> Option<Result<(), String>> {
-        match &mut self.subject {
-            Subject::Texture(cards) if cards.rebake => {
-                cards.rebake = false;
-                Some(self.reload())
-            }
-            _ => None,
+        // (A material's node to view, too: compiled again.)
+        if !std::mem::take(&mut self.again) {
+            return None;
         }
+        Some(self.reload())
     }
 
     /// The material compiled again (a texture graph baked again), and
     /// drawn (a broken one isn't: the last good one stays).
     pub fn reload(&mut self) -> Result<(), String> {
-        let (material, kind) = drawn(&self.assets, &self.content, &self.path, &mut self.subject, &self.values)?;
+        let (material, kind) =
+            drawn(&self.assets, &self.content, &self.path, &mut self.subject, &self.values, self.viewing.as_deref())?;
         self.assets.replace_material(&self.material, &material);
         self.current = material;
         if kind != self.stage.domain {
@@ -395,8 +459,10 @@ impl Preview {
             if world.get::<MaterialValues>(self.scene) != Some(&material_values) {
                 world.insert(self.scene, material_values);
             }
-            if let Subject::Texture(cards) = &mut self.subject {
-                cards.show(&self.assets, &mut world);
+            if let Subject::Texture(cards) = &mut self.subject
+                && let Err(message) = cards.show(&self.assets, &mut world)
+            {
+                self.notes.push(message);
             }
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
@@ -459,16 +525,20 @@ fn drawn(
     path: &str,
     subject: &mut Subject,
     values: &BTreeMap<String, Vec<f32>>,
+    viewing: Option<&str>,
 ) -> Result<(Material, Domain), String> {
     match subject {
         Subject::Material => {
-            let material = assets.compile(content, path)?;
+            let material = match viewing {
+                Some(node) => assets.compile_view(content, path, node)?,
+                None => assets.compile(content, path)?,
+            };
             let kind = kind_of(&material)?;
             Ok((material, kind.into()))
         }
         Subject::Texture(cards) => {
             cards.bakes += 1;
-            cards.baked = assets.bake(content, path, values, &format!("texture-{}", cards.bakes))?;
+            (cards.baked, cards.nodes) = assets.bake(content, path, values, &format!("texture-{}", cards.bakes))?;
             cards.changed = true;
             Ok((cards.card.clone(), Domain::Texture))
         }
