@@ -39,6 +39,10 @@ G9. **A placement may change a prefab's parameters** (2026-12-07):
 G10. **References are `#generator.output`** (2026-12-07; another
     scene's: `<path>#generator.output`).
 G11. **Generators that make entities come later** (2026-12-07).
+G12. **Baked values reach a shader only as textures** (2026-12-07): a
+    material that reads a baked node directly is an error saying to make
+    it a texture output and sample it (§3). An automatic hidden texture
+    may come later as a convenience.
 
 ## 1. Words
 
@@ -155,8 +159,8 @@ One graph, three ways a value is computed:
 | by a `material` output | compiled into its shader, per pixel or vertex | material graphs |
 
 - **A node's stage is found from what reads it**, as a material's nodes
-  get their stage (vertex or fragment) today. The agent's proposal:
-  **values cross from baking to a shader only as textures.** A material
+  get their stage (vertex or fragment) today. **Values cross from baking
+  to a shader only as textures** (G12). A material
   reads a baked value by sampling a texture output (or a `texture`
   node), never by referring to a per-texel node directly. A node that
   both a texture output and a material read directly is an error that
@@ -262,9 +266,6 @@ One graph, three ways a value is computed:
 
 ## 9. Open
 
-- **Baked values in a shader only through textures** (§3): the strict
-  rule, or should the build turn such a value into a hidden texture for
-  you?
 - **Editing a placed prefab from a level** (open it from its entity, or
   change it in place as an override): later.
 - **Run-time generation** (a level placing a prefab with values only known

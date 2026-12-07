@@ -1896,3 +1896,10 @@ an icon like the materials').** Agent's choices:
   file; one generator may mix kinds from the start; a scene may name
   another's outputs by path and part; placement parameters designed now,
   built later.
+- **Scene generators: references `#generator.output`; entity generators
+  later; baked values reach a shader only as textures** (owner,
+  2026-12-07, G10–G12 of scene-generators.md). The last is the strict
+  rule ("A"): a material reading a baked node directly is an error saying
+  to make it a texture output and sample it, so every texture a shader
+  reads is visible with its size and uv. A hidden automatic texture (or
+  compiling what can run in a shader) may come later.
