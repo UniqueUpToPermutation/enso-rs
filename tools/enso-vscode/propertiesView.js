@@ -7,7 +7,8 @@
 //   selected file's or folder's settings; changes made here go back to it
 //   (which writes them, as steps in the shared undo history: undoHub.js);
 // - a compute graph (extension.js) gives `block { engine, block }`: the
-//   selected block's details;
+//   selected block's details; a material inspector (materialPanel.js) too,
+//   on its compile (or bake) blocks;
 // - a scene editor (sceneEditor.js) sends `entity { model, source }`: the
 //   selected entity's components; changes (`entity_change`) go back to it,
 //   which writes them into the scene file. It has its own undo (the

@@ -41,7 +41,11 @@
 //! view → extension   preview_start                 (show the live preview: the
 //!                                                   extension runs `enso-material-preview`)
 //!                    preview_stop                  (hidden: it stops it)
-//!                    preview { command }           (for the preview process: `frame` (the
+//!                    block { block? }              (the selected block's id in the
+//!                                                   inspection's blocks, for the
+//!                                                   Properties tab; none: nothing)
+//! extension → view   select_block { block }        (go to that block: the Blocks tab)
+//! view → extension   preview { command }           (for the preview process: `frame` (the
 //!                                                   last one shown), `set { name, value }`,
 //!                                                   `reset { name? }`, `orbit { yaw, pitch }`,
 //!                                                   `home`)
@@ -71,9 +75,14 @@
 //! which is why two materials share a shader.
 //!
 //! **The blocks** compiling the file (the inspection's compile
-//! workstream): the selected node's block's details beside the graph, and
-//! the whole workstream in the Blocks tab, as the workstream viewer draws
-//! an engine's (docs/design/material-blocks.md §3).
+//! workstream): the whole workstream in the Blocks tab, as the workstream
+//! viewer draws an engine's (docs/design/material-blocks.md §3). The
+//! selected block (the selected node's, on the Graph tab, or the one
+//! selected in Blocks) is shown in VS Code's **Properties** tab (owner:
+//! "move the properties window out into the properties window in its own
+//! vscode tab"): `block { block }` tells the extension, which shows its
+//! details there; a link's other end clicked there comes back as
+//! `select_block { block }`, selected in the Blocks tab.
 
 use egui::{RichText, Ui};
 use std::collections::HashMap;
@@ -131,6 +140,11 @@ pub enum MaterialMessage {
     Undo,
     /// Ctrl+Shift+Z or Ctrl+Y: make the last change taken back again.
     Redo,
+    /// The Properties tab asks to go to a block (a link's other end was
+    /// clicked in its details): selected in the Blocks tab.
+    SelectBlock {
+        block: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -165,6 +179,11 @@ pub enum MaterialRequest {
     },
     Preview {
         command: PreviewCommand,
+    },
+    /// The selected block (its id in the inspection's blocks), shown in
+    /// the Properties tab; `None`: nothing selected.
+    Block {
+        block: Option<String>,
     },
 }
 
@@ -237,6 +256,8 @@ pub struct MaterialInspector {
     /// written): Ctrl+Z is its own then.
     typing: bool,
     live: LivePreview,
+    /// The block the Properties tab was last told of (`None`: not yet).
+    told_block: Option<Option<String>>,
     /// Whether a material shows the preview (the header's toggle).
     want_preview: bool,
     /// Where the preview window goes, in its top-right corner: the
@@ -340,6 +361,7 @@ impl Default for MaterialInspector {
             redo: Vec::new(),
             typing: false,
             live: LivePreview::default(),
+            told_block: None,
             want_preview: true,
             preview_area: None,
         }
@@ -420,6 +442,10 @@ impl MaterialInspector {
             }
             Ok(MaterialMessage::Undo) => self.undo(),
             Ok(MaterialMessage::Redo) => self.redo(),
+            Ok(MaterialMessage::SelectBlock { block }) => {
+                self.tab = Tab::Blocks;
+                self.blocks.select(&block);
+            }
             Ok(MaterialMessage::Unsaved { unsaved }) => self.unsaved = unsaved,
             Ok(MaterialMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
@@ -585,6 +611,26 @@ impl MaterialInspector {
             }
         });
         self.preview_window(ui);
+        self.tell_block();
+    }
+
+    /// The Properties tab told of the selected block when it changed: the
+    /// selected node's on the Graph tab, the one selected in Blocks there
+    /// (on other tabs, what it last was).
+    fn tell_block(&mut self) {
+        let now = match self.tab {
+            Tab::Graph => {
+                let block = self.view.selected_block().and_then(|path| self.block_id(path));
+                self.blocks.set_selected(block.as_deref());
+                block
+            }
+            Tab::Blocks => self.blocks.selected().map(str::to_owned),
+            _ => return,
+        };
+        if self.told_block.as_ref() != Some(&now) {
+            self.told_block = Some(now.clone());
+            self.post(&MaterialRequest::Block { block: now });
+        }
     }
 
     /// The preview (owner, 2026-12-04: "a resizable window at the top
@@ -876,7 +922,6 @@ impl MaterialInspector {
         if self.previews.busy() {
             ui.ctx().request_repaint();
         }
-        self.block_panel(ui);
         let mut textures = PreviewTextures { previews: &mut self.previews, outgoing: &mut self.outgoing };
         let view = &mut self.view;
         self.preview_area = Some(ui.available_rect_before_wrap());
@@ -897,43 +942,13 @@ impl MaterialInspector {
         }
     }
 
-    /// Beside the graph, the block of the node selected in it (one node,
-    /// one with a block): its details as the workstream viewer shows them.
-    /// A link's other end clicked there, or *Show in Blocks*, goes to the
-    /// Blocks tab with that block selected.
-    fn block_panel(&mut self, ui: &mut Ui) {
-        let Some(id) = self.view.selected_block().and_then(|path| self.block_id(path)) else { return };
-        self.blocks.set_selected(Some(&id));
-        let mut go = None;
-        egui::Panel::right("material-block").resizable(true).default_size(260.0).min_size(160.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                if ui.small_button("Show in Blocks").clicked() {
-                    go = Some(id.clone());
-                }
-                self.blocks.show_details(ui);
-            });
-        });
-        go = go.or_else(|| self.blocks.take_jump());
-        if let Some(id) = go {
-            self.tab = Tab::Blocks;
-            self.blocks.select(&id);
-        }
-    }
-
-    /// The Blocks tab: the compile workstream, and the selected block's
-    /// details beside it.
+    /// The Blocks tab: the compile workstream (the selected block's
+    /// details are in the Properties tab).
     fn blocks_tab(&mut self, ui: &mut Ui) {
         if self.blocks.graph().is_none() {
             ui.weak("No blocks: the file didn't parse, or its blocks couldn't be built (see Errors).");
             return;
         }
-        egui::Panel::right("material-blocks-details").resizable(true).default_size(260.0).min_size(160.0).show(
-            ui,
-            |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.blocks.show_details(ui));
-            },
-        );
-        self.blocks.take_jump();
         egui::Frame::canvas(ui.style()).inner_margin(0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             self.blocks.show(ui);
@@ -1761,7 +1776,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_nodes_block_is_shown_beside_the_graph_and_in_blocks() {
+    fn the_selected_nodes_block_is_shown_in_the_properties_tab_and_in_blocks() {
         let ctx = egui::Context::default();
         let mut app = MaterialInspector::new();
         app.receive(&with_blocks());
@@ -1769,13 +1784,28 @@ mod tests {
         assert_eq!(app.blocks_prefix().as_deref(), Some(""), "the file's own graph");
         assert_eq!(app.block_id("base").as_deref(), Some("b"));
         assert_eq!(app.view.selected_block(), None);
+        let told = |app: &mut MaterialInspector| -> Vec<String> {
+            app.take_outgoing().into_iter().filter(|m| m.starts_with(r#"{"type":"block""#)).collect()
+        };
+        assert_eq!(told(&mut app), [r#"{"type":"block","block":null}"#], "nothing selected yet");
 
         app.view.select_node("base");
         assert_eq!(app.view.selected_block(), Some("base"));
         frame(&ctx, &mut app);
-        assert_eq!(app.blocks.selected(), Some("b"), "its details beside the graph");
+        assert_eq!(app.blocks.selected(), Some("b"), "selected in Blocks too");
+        assert_eq!(told(&mut app), [r#"{"type":"block","block":"b"}"#], "its details in the Properties tab");
+        frame(&ctx, &mut app);
+        assert!(told(&mut app).is_empty(), "told once");
         app.tab = Tab::Blocks;
         frame(&ctx, &mut app);
+        assert!(told(&mut app).is_empty(), "the same block");
+        // A link's other end clicked in the Properties tab: that block, in
+        // Blocks.
+        app.tab = Tab::Graph;
+        app.receive(r#"{"type":"select_block","block":"r"}"#);
+        assert_eq!((app.tab, app.blocks.selected()), (Tab::Blocks, Some("r")));
+        frame(&ctx, &mut app);
+        assert_eq!(told(&mut app), [r#"{"type":"block","block":"r"}"#]);
 
         // A function opened from it has no blocks of its own; a compiled
         // stage none.

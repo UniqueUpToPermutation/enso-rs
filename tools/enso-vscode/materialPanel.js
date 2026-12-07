@@ -9,8 +9,10 @@
 // to describe the file (`enso-content-builder --inspect`, content.js) and
 // sends the result over, and asks again whenever it or a function file of
 // its content folder changes. A material's live preview is a process of
-// its own, run while the inspector shows it (materialPreview.js). Message
-// formats: the doc comment at the top of material.rs.
+// its own, run while the inspector shows it (materialPreview.js). The
+// selected block (a node's, or one picked in Blocks) is shown in the
+// Properties tab (propertiesView.js): the inspector is one of its sources.
+// Message formats: the doc comment at the top of material.rs.
 "use strict";
 
 const vscode = require("vscode");
@@ -18,6 +20,7 @@ const path = require("path");
 const content = require("./content");
 const materialPreview = require("./materialPreview");
 const projects = require("./projects");
+const properties = require("./propertiesView");
 const { webviewHtml } = require("./webviewHtml");
 
 /** The custom editor's view type (package.json `customEditors`). */
@@ -142,6 +145,28 @@ function attach(context, panel, document, dir, rel, file, log) {
   // the shader, as of then).
   const out = projects.outputFolder(dir, rel);
 
+  // The Properties tab follows this inspector while it's the active tab:
+  // the selected block's details, on the latest inspection's blocks. A
+  // link's other end clicked there is selected here (the Blocks tab).
+  /** @type {any} */
+  let blocks = null;
+  /** @type {string | null} */
+  let block = null;
+  /** @type {import("./propertiesView").Source} */
+  const source = {
+    state: null,
+    handle: (/** @type {any} */ message) => {
+      if (message.type === "select" && typeof message.block === "string") post({ type: "select_block", block: message.block });
+    },
+  };
+  const showBlock = () => {
+    properties.update(source, blocks ? { type: "block", engine: blocks, block } : { type: "clear" });
+  };
+  properties.follow(source);
+  panel.onDidChangeViewState((e) => {
+    if (e.webviewPanel.active) properties.follow(source);
+  });
+
   // One inspection at a time; a change during one runs another after it.
   let ready = false;
   let running = false;
@@ -157,7 +182,11 @@ function attach(context, panel, document, dir, rel, file, log) {
     post({ type: "busy" });
     try {
       const inspection = await content.inspectMaterial(dir, file, root, out);
-      if (!disposed) post({ type: "inspection", inspection, text: textOf(document) });
+      if (!disposed) {
+        post({ type: "inspection", inspection, text: textOf(document) });
+        blocks = inspection.blocks || null;
+        showBlock();
+      }
     } catch (err) {
       const message = String(/** @type {Error} */ (err).message || err);
       log.appendLine(`material inspector: ${file}: ${message}`);
@@ -282,6 +311,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     clearTimeout(timer);
     watcher.dispose();
     stopPreview();
+    properties.forget(source);
   });
   panel.webview.onDidReceiveMessage(async (message) => {
     switch (message && message.type) {
@@ -299,6 +329,14 @@ function attach(context, panel, document, dir, rel, file, log) {
       case "preview_stop":
         wantPreview = false;
         stopPreview();
+        return;
+      case "block":
+        // The selected block: its details in the Properties tab (opened
+        // beside, without focus, unless `enso.properties.revealOnSelect`
+        // is off).
+        block = typeof message.block === "string" ? message.block : null;
+        showBlock();
+        if (block && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
         return;
       case "preview":
         // A command for the preview process (a frame shown, a value, the camera).

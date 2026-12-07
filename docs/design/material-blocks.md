@@ -70,8 +70,9 @@ B5. **A function call is a composite block** (2026-12-05), its children
 - **Step 3 (2026-12-05): the inspector from the block graph**. The
   inspection carries the compile workstream as an `EngineGraph`, each
   node naming its block; the material view knows each node's block path,
-  and the inspector shows the selected node's block's details beside the
-  graph and the whole workstream in a Blocks tab, both drawn by the
+  and the inspector shows the selected node's block's details (in VS
+  Code's Properties tab, since 2026-12-07) and the whole workstream in a
+  Blocks tab, both drawn by the
   workstream viewer on the one canvas. Choices:
   - **Beside the authored graph, not instead of it:** §3 proposed drawing
     the blocks as the material graph. The authored view shows things that

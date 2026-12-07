@@ -749,12 +749,19 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   `light/` a body's, `None` a compiled stage or a function opened from it,
   whose blocks are per call), and `MaterialGraphView::selected_block`
   gives the one selected node's. The app keeps a `GraphView` of the
-  blocks: beside the graph, the selected node's block's details (as the
-  workstream viewer shows them, *Show in Blocks* or a link's other end
-  goes there), and a **Blocks** tab drawing the workstream (its lane
-  open) on the same canvas, with details beside it. Constants, swizzles
-  and defaults have no block the view names. An older builder's
-  inspection, without blocks: no panel, an empty Blocks tab.
+  blocks: a **Blocks** tab drawing the workstream (its lane open) on the
+  same canvas. The selected block (the selected node's on the Graph tab,
+  the one selected in Blocks there) is shown in the **Properties tab**
+  (owner, 2026-12-07: "move the properties window out into the properties
+  window in its own vscode tab"), not in a panel of the inspector: the
+  view posts `block { block? }` when it changes (`tell_block`), and
+  materialPanel.js is a Properties source, giving it `block { engine:
+  inspection.blocks, block }` (again after each inspection; opened
+  beside without focus, as for a compute graph); a link's other end
+  clicked there comes back as `select_block`, selected in the Blocks
+  tab. Constants, swizzles and defaults have no block the view names. An
+  older builder's inspection, without blocks: nothing to show, an empty
+  Blocks tab.
 - **The app** (`MaterialInspector`): tabs Graph / Blocks / Bindings /
   Shader / Errors. The graph is enso-ui's `MaterialGraphView`
   (`enso-ui/src/material_graph.rs`; owner, 2026-12-04: "very close to the

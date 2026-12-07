@@ -1815,3 +1815,11 @@ an icon like the materials').** Agent's choices:
   `[layout]` as `output:<name>`. The file format is unchanged: still one
   `[output]` table with any names. Also fixed: a texture graph's node
   blocks are found under `bake/`.
+- **The material inspector's block details are in the Properties tab**
+  (owner, 2026-12-07: "move the properties window out into the
+  properties window in its own vscode tab"). The inspector's side panels
+  (beside the graph, and in Blocks) are gone; the inspector is a source
+  of the Properties view as a compute graph is (`block { engine, block }`,
+  the inspection's blocks), so the graph and Blocks get the whole width,
+  and a link's other end clicked in Properties selects that block in the
+  inspector's Blocks tab.
