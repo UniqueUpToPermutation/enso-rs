@@ -1,0 +1,21 @@
+# A rock's normal map: stones from cells, grain from noise, their height
+# softened and made into a normal map (data: srgb = false).
+domain = "texture"
+size = 256
+srgb = false
+
+[parameters]
+strength = { type = "f32", default = 0.12 }
+
+[nodes]
+cells  = { op = "engine:functions/voronoi", p = { op = "mul", a = "uv", b = 5.0 } }
+grain  = { op = "engine:functions/fbm", p = { op = "mul", a = "uv", b = 24.0 } }
+height = { op = "add", a = { op = "smoothstep", low = 0.0, high = 0.3, x = "cells.edge" }, b = { op = "mul", a = "grain.value", b = 0.3 } }
+soft   = { op = "blur", x = "height", radius = 0.006 }
+normal = { op = "height_normal", height = "soft", strength = "strength" }
+
+[output]
+color = "normal"
+
+[comments]
+what = { text = "Voronoi cells (stones) plus fbm (grain) as a height, blurred a little, then height_normal: a normal map, green up." }

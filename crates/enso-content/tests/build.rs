@@ -676,3 +676,27 @@ fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
     assert!(image.is_loaded(), "{:?}", image.state());
     assert_eq!(image.get().unwrap().width, 8);
 }
+
+#[test]
+fn a_texture_graph_reading_a_picture_is_rebuilt_when_it_changes() {
+    let root = scratch("texture-graph-picture");
+    let content = root.join("content");
+    let out = root.join("out");
+    png(&content.join("textures/photo.png"), 4, 4, 40);
+    write(
+        &content.join("textures/blurred.texture.toml"),
+        "domain = \"texture\"\nsize = 8\nmips = false\n[parameters]\nphoto = { type = \"texture\", default = \"textures/photo.png\" }\n[nodes]\nread = { op = \"sample\", texture = \"photo\", uv = \"uv\" }\nsoft = { op = \"blur\", x = \"read\", radius = 0.1 }\n[output]\ncolor = \"soft\"\n",
+    );
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let (width, _, _, _, red) = texture(&out, "textures/blurred.texture.toml");
+    assert_eq!(width, 8, "the graph's size, not the picture's");
+    assert!(red.abs_diff(40) <= 1, "a flat picture blurred is itself: {red}");
+    let before = baked(&out);
+
+    png(&content.join("textures/photo.png"), 4, 4, 200);
+    let report = run(&content, &out);
+    assert!(report.compiled.contains(&"textures/blurred.texture.toml".to_owned()), "it read the picture: {report:?}");
+    assert_ne!(baked(&out), before, "another texture");
+    assert!(texture(&out, "textures/blurred.texture.toml").4.abs_diff(200) <= 1);
+}

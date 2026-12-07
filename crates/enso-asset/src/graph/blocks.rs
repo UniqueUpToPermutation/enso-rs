@@ -195,6 +195,8 @@ enum LeafKind {
 enum OutputPlan {
     Material { domain: super::Domain, final_site: Sort, has_opacity: bool },
     Function { outputs: Vec<(String, Type)> },
+    /// Any outputs, numeric (a function wrapped for the texture baker).
+    Free { final_site: Sort },
 }
 
 /// A composite to build: a call's, a body's, or the root.
@@ -893,7 +895,7 @@ impl Walk<'_, '_> {
                 let list = allowed.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
                 for (name, input) in &material.graph.output {
                     let site = self.plan.site();
-                    if !allowed.iter().any(|(n, _)| n == name) {
+                    if !material.free_outputs && !allowed.iter().any(|(n, _)| n == name) {
                         self.plan.error(
                             site,
                             GraphError::at("output", name, format!("a {} material's outputs are {list}", material.domain.name())),
@@ -904,10 +906,14 @@ impl Walk<'_, '_> {
                 }
                 let final_site = self.plan.site();
                 let has = |n: &str| material.graph.output.iter().any(|(o, _)| o == n);
-                if !has("color") {
+                if !has("color") && !material.free_outputs {
                     self.plan.error(final_site, GraphError::at("output", "color", "no `color`: what the material draws"));
                 }
-                OutputPlan::Material { domain: material.domain, final_site, has_opacity: has("opacity") }
+                if material.free_outputs {
+                    OutputPlan::Free { final_site }
+                } else {
+                    OutputPlan::Material { domain: material.domain, final_site, has_opacity: has("opacity") }
+                }
             }
             Subject::Function(function) => {
                 for (name, input) in &function.graph.output {
@@ -1248,6 +1254,15 @@ impl NodeBlock {
                             "`color` is a vec4, whose alpha is the opacity: leave `opacity` out, or make `color` a vec3",
                         ),
                     ));
+                }
+                Some(Vec::new())
+            }
+            LeafKind::Output(OutputPlan::Free { final_site }) => {
+                for (plan, v) in self.leaf.inputs.iter().zip(got) {
+                    if v.as_ref().is_some_and(|v| !v.ty.is_numeric()) {
+                        let message = format!("a number or vector, not {}", v.as_ref().expect("some").ty);
+                        report.errors.push((*final_site, GraphError::at("output", &plan.name, message)));
+                    }
                 }
                 Some(Vec::new())
             }

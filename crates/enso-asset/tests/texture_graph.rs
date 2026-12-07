@@ -1,11 +1,16 @@
 //! Texture graphs (`.texture.toml`, docs/design/asset-graphs.md): baked
-//! on the CPU into a texture, the same graph always the same texels and
-//! key, whatever its names; what a texture can't read refused.
+//! on the CPU a texture at a time (every node a block making a texture, at
+//! its own resolution), the same graph always the same texels and key,
+//! whatever its names; whole-texture ops; what a texture can't read
+//! refused.
 
 use enso_asset::{
     TextureFormat,
-    graph::{EngineOnly, Library, MaterialGraph, compile_material},
-    import::{CompileContext, Importer, LoadContext, TextureImporter, TextureParams, import, redirect, texture::bake_key},
+    graph::{Constant, EngineOnly, Field, Library, MaterialGraph, Type, compile_material},
+    import::{
+        CompileContext, Importer, LoadContext, TextureImporter, TextureParams, import, redirect,
+        texture::plan_texture_graph,
+    },
 };
 
 /// Black and white squares, `n` across.
@@ -63,21 +68,28 @@ fn its_own_output_redirects_to_one_shared_file_whatever_its_names() {
     assert_eq!(shared[0].0, a);
 }
 
+/// The plan's key for `source` (no pictures), with `values`.
+fn key_with(source: &str, values: &[(String, Constant)]) -> String {
+    plan_texture_graph(source, &Library::new(EngineOnly), values, &|_| Err("none".into())).unwrap().key()
+}
+
+fn key(source: &str) -> String {
+    key_with(source, &[])
+}
+
 #[test]
-fn settings_and_parameter_values_are_part_of_the_key() {
-    let key = |source: &str| {
-        let graph = MaterialGraph::parse(source).unwrap();
-        let compiled = compile_material(&graph, &Library::new(EngineOnly)).unwrap();
-        bake_key(&compiled, &graph.texture)
-    };
+fn settings_resolutions_and_parameter_values_are_part_of_the_key() {
     let with = |size: u32, gain: f32| {
         format!(
-            "domain = \"texture\"\nsize = {size}\n[parameters]\ngain = {{ type = \"f32\", default = {gain} }}\n[output]\ncolor = {{ op = \"mul\", a = \"uv.x\", b = \"gain\" }}\n"
+            "domain = \"texture\"\nsize = {size}\n[parameters]\ngain = {{ type = \"f32\", default = {gain} }}\n[nodes]\nramp = {{ op = \"mul\", a = \"uv.x\", b = \"gain\" }}\n[output]\ncolor = \"ramp\"\n"
         )
     };
     assert_eq!(key(&with(16, 1.0)), key(&with(16, 1.0)));
     assert_ne!(key(&with(16, 1.0)), key(&with(32, 1.0)), "the size");
     assert_ne!(key(&with(16, 1.0)), key(&with(16, 0.5)), "a parameter's value");
+    assert_eq!(key_with(&with(16, 1.0), &[("gain".into(), Constant::F32(0.5))]), key(&with(16, 0.5)), "a value given");
+    let small = with(16, 1.0).replace("b = \"gain\" }", "b = \"gain\", resolution = 4 }");
+    assert_ne!(key(&with(16, 1.0)), key(&small), "a node's resolution");
 }
 
 #[test]
@@ -118,4 +130,110 @@ fn baking_speed() {
     let began = std::time::Instant::now();
     texels(&source);
     eprintln!("512² fbm: {:?}", began.elapsed());
+}
+
+/// The texels of `source`, as floats 0..1 (red only), `width` across.
+fn reds(source: &str) -> (u32, Vec<f32>) {
+    let (texture, pixels) = texels(source);
+    (texture.width, pixels.chunks(4).map(|p| p[0] as f32 / 255.0).collect())
+}
+
+/// A data texture 8 × 1 whose red is `color` (after `nodes`).
+fn row(nodes: &str, color: &str) -> Vec<f32> {
+    reds(&format!("domain = \"texture\"\nsize = [8, 1]\nsrgb = false\nmips = false\n[nodes]\n{nodes}\n[output]\ncolor = {color}\n")).1
+}
+
+fn close(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01)
+}
+
+#[test]
+fn a_node_has_its_own_resolution_and_is_read_smoothly_at_another() {
+    // Left half 0, right half 1, made 2 texels wide: read at 8 it's a
+    // smooth ramp between the two texels' centres (wrapping).
+    let half = "half = { op = \"step\", edge = 0.5, x = \"uv.x\", resolution = [2, 1] }";
+    let got = row(half, "{ op = \"vec3\", x = \"half\", y = 0.0, z = 0.0 }");
+    assert!(close(&got, &[0.375, 0.125, 0.125, 0.375, 0.625, 0.875, 0.875, 0.625]), "{got:?}");
+    // At the graph's size (its default: its input's, or the graph's), sharp.
+    let sharp = row("half = { op = \"step\", edge = 0.5, x = \"uv.x\" }", "{ op = \"vec3\", x = \"half\", y = 0.0, z = 0.0 }");
+    assert_eq!(sharp, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let plan = plan_texture_graph(
+        &format!("domain = \"texture\"\nsize = [8, 1]\n[nodes]\n{half}\nsmall = {{ op = \"mul\", a = \"half\", b = 2.0, resolution = \"input/2\" }}\n[output]\ncolor = {{ op = \"vec3\", x = \"small\", y = 0.0, z = 0.0 }}\n"),
+        &Library::new(EngineOnly),
+        &[],
+        &|_| Err("none".into()),
+    )
+    .unwrap();
+    assert!(plan.text().contains("= step 2x1"), "{}", plan.text());
+    assert!(plan.text().contains("= mul 1x1"), "half its input's: {}", plan.text());
+}
+
+#[test]
+fn lookup_reads_a_texture_anywhere() {
+    // The halves swapped: each texel reads half a width along.
+    let nodes = "half = { op = \"step\", edge = 0.5, x = \"uv.x\" }\nmoved = { op = \"lookup\", x = \"half\", uv = { op = \"add\", a = \"uv\", b = [0.5, 0.0] } }";
+    let got = row(nodes, "{ op = \"vec3\", x = \"moved\", y = 0.0, z = 0.0 }");
+    assert_eq!(got, [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn blur_autolevels_and_height_normal_work_on_whole_textures() {
+    let spike = "spike = { op = \"step\", edge = 0.875, x = \"uv.x\" }";
+    let blurred = row(&format!("{spike}\nsoft = {{ op = \"blur\", x = \"spike\", radius = 0.25 }}"), "{ op = \"vec3\", x = \"soft\", y = 0.0, z = 0.0 }");
+    assert!(blurred[7] < 0.9 && blurred[6] > 0.05 && blurred[0] > 0.05, "spread, wrapping: {blurred:?}");
+    assert!((blurred.iter().sum::<f32>() - 1.0).abs() < 0.05, "the same total: {blurred:?}");
+
+    let dim = "dim = { op = \"mul\", a = \"uv.x\", b = 0.5 }\nfull = { op = \"autolevels\", x = \"dim\" }";
+    let levelled = row(dim, "{ op = \"vec3\", x = \"full\", y = 0.0, z = 0.0 }");
+    assert!(levelled[0].abs() < 0.01 && (levelled[7] - 1.0).abs() < 0.01, "{levelled:?}");
+
+    // Flat: straight up (0.5, 0.5, 1). A slope down to the right: tilted
+    // towards +x (red over 0.5).
+    let flat = row("n = { op = \"height_normal\", height = 0.3, strength = 1.0 }", "\"n\"");
+    assert!(close(&flat, &[0.5; 8]), "{flat:?}");
+    let slope = row(
+        "h = { op = \"sub\", a = 1.0, b = { op = \"abs\", x = { op = \"sub\", a = { op = \"mul\", a = \"uv.x\", b = 2.0 }, b = 1.0 } } }\nn = { op = \"height_normal\", height = \"h\", strength = 0.2 }",
+        "\"n\"",
+    );
+    assert!(slope[2] < 0.5 && slope[5] > 0.5, "up the slope leans back, down it forward: {slope:?}");
+}
+
+#[test]
+fn functions_run_once_per_texel() {
+    let by_function = row(
+        "board = { op = \"engine:functions/checker\", cells = [4.0, 1.0] }",
+        "{ op = \"vec3\", x = \"board.value\", y = 0.0, z = 0.0 }",
+    );
+    assert_eq!(by_function, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]);
+    // Its inputs may be textures: the texel's values.
+    let fed = row(
+        "scale = { op = \"step\", edge = 0.5, x = \"uv.x\" }\nboard = { op = \"engine:functions/checker\", cells = { op = \"mul\", a = [8.0, 1.0], b = \"scale\" } }",
+        "{ op = \"vec3\", x = \"board.value\", y = 0.0, z = 0.0 }",
+    );
+    assert_eq!(fed, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], "the left half with 0 cells, the right with 8");
+}
+
+#[test]
+fn a_picture_is_an_input() {
+    let source = "domain = \"texture\"\nsize = [4, 1]\nsrgb = false\nmips = false\n[parameters]\nphoto = { type = \"texture\", default = \"photo.png\" }\n[output]\ncolor = { op = \"sample\", texture = \"photo\", uv = \"uv\" }\n";
+    let picture = |path: &str| {
+        assert_eq!(path, "photo.png");
+        Ok(Field { ty: Type::Vec4, width: 4, height: 1, data: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0].into() })
+    };
+    let plan = plan_texture_graph(source, &Library::new(EngineOnly), &[], &picture).unwrap();
+    let texels = plan.bake().unwrap();
+    assert_eq!(texels.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [0, 0, 255, 255]);
+    assert!(plan.text().contains("picture 4x1"), "the picture is part of the key: {}", plan.text());
+}
+
+#[test]
+fn whole_texture_ops_are_refused_in_a_material() {
+    let material = MaterialGraph::parse(
+        "domain = \"mesh\"\n[nodes]\nsoft = { op = \"blur\", x = \"uv.x\", radius = 0.1 }\n[output]\ncolor = { op = \"vec3\", x = \"soft\", y = 0.0, z = 0.0 }\n",
+    )
+    .unwrap();
+    let errors = compile_material(&material, &Library::new(EngineOnly)).unwrap_err();
+    assert!(errors[0].to_string().contains("works on whole textures"), "{errors:?}");
+    let resolution = MaterialGraph::parse("domain = \"mesh\"\n[nodes]\nn = { op = \"mul\", a = 1.0, b = 2.0, resolution = 4 }\n[output]\ncolor = [1.0, 1.0, 1.0]\n");
+    assert!(resolution.unwrap_err()[0].to_string().contains("only a texture graph's nodes have a resolution"));
 }

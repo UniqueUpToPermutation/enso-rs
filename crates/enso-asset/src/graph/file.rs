@@ -28,6 +28,10 @@ pub struct MaterialGraph {
     /// Notes for people (`[comments]`, optional): not read by the
     /// compiler.
     pub comments: Vec<Comment>,
+    /// Any outputs, of any numeric type (not the domain's): a function
+    /// called once per texel, wrapped by the texture baker. Never from a
+    /// file.
+    pub(crate) free_outputs: bool,
 }
 
 /// A note in a graph (`[comments]`): on a node (drawn above it), or free
@@ -141,6 +145,9 @@ pub struct Node {
     /// is a slot (docs/design/materials.md M18). Every other constant is
     /// written into the code (M9).
     pub left_to_default: bool,
+    /// A texture graph's node: how big its texture is (`resolution`;
+    /// `None`: its first texture input's size).
+    pub resolution: Option<super::Resolution>,
 }
 
 impl Node {
@@ -325,10 +332,23 @@ impl MaterialGraph {
             let what = if domain == Some(Domain::Texture) { "a material's" } else { "a texture's" };
             errors.push(GraphError::file(format!("`{key}` is {what}, not a {} graph's", domain.expect("known").name())));
         }
-        match domain {
-            Some(domain) if errors.is_empty() => {
-                Ok(MaterialGraph { domain, blend, double_sided, texture, parameters, graph, layout, comments })
+        if domain.is_some_and(|d| !d.is_texture()) {
+            for node in graph.nodes.iter().filter(|n| n.resolution.is_some()) {
+                errors.push(GraphError::at(&node.id, "resolution", RESOLUTION_ELSEWHERE));
             }
+        }
+        match domain {
+            Some(domain) if errors.is_empty() => Ok(MaterialGraph {
+                domain,
+                blend,
+                double_sided,
+                texture,
+                parameters,
+                graph,
+                layout,
+                comments,
+                free_outputs: false,
+            }),
             _ => Err(errors),
         }
     }
@@ -369,6 +389,9 @@ impl FunctionGraph {
         if outputs.is_empty() && errors.is_empty() {
             errors.push(GraphError::file("no `[outputs]`: a function gives at least one"));
         }
+        for node in graph.nodes.iter().filter(|n| n.resolution.is_some()) {
+            errors.push(GraphError::at(&node.id, "resolution", RESOLUTION_ELSEWHERE));
+        }
         for (name, _) in &outputs {
             if !graph.output.iter().any(|(n, _)| n == name) {
                 errors.push(GraphError::at("output", name, format!("output `{name}` isn't wired in `[output]`")));
@@ -382,6 +405,10 @@ impl FunctionGraph {
         if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph, layout, comments }) } else { Err(errors) }
     }
 }
+
+/// `resolution` outside a texture graph's nodes.
+const RESOLUTION_ELSEWHERE: &str =
+    "only a texture graph's nodes have a resolution (each makes a texture); a material's and a function's are computed per pixel";
 
 fn parse_table(text: &str) -> Result<toml::Table, Vec<GraphError>> {
     text.parse::<toml::Table>().map_err(|err| vec![GraphError::file(err.message().to_owned())])
@@ -551,11 +578,16 @@ fn read_node(
         inline,
         from_function: false,
         left_to_default: false,
+        resolution: None,
     };
     let mut body_output = None;
     for (key, value) in table {
         match key.as_str() {
             "op" => {}
+            "resolution" => match super::Resolution::parse(value) {
+                Ok(resolution) => node.resolution = Some(resolution),
+                Err(message) => errors.push(GraphError::at(id, "resolution", message)),
+            },
             "body" => match value.as_table() {
                 Some(t) => node.body = Some(Graph { nodes: read_nodes(t, errors), output: Vec::new() }),
                 None => errors.push(GraphError::at(id, "body", "a `for_each`'s body is a table of nodes")),

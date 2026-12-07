@@ -97,3 +97,95 @@ impl TextureSettings {
     /// The largest side a texture graph may ask for.
     pub const MAX_SIZE: u32 = 4096;
 }
+
+/// How big a texture graph's node's texture is (`resolution` on the node):
+/// a size of its own, or relative to its first texture input's (the
+/// graph's if it reads none) or to the graph's `size`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resolution {
+    /// Texels across and down (`256`, `[512, 256]`).
+    Size(u32, u32),
+    /// Its first texture input's size times this (`"input"`, `"input/2"`).
+    Input(f32),
+    /// The graph's `size` times this (`"graph"`, `"graph*2"`).
+    Graph(f32),
+}
+
+impl Default for Resolution {
+    fn default() -> Self {
+        Self::Input(1.0)
+    }
+}
+
+impl Resolution {
+    /// What a node's `resolution` may be, for errors.
+    pub const EXPECTED: &'static str =
+        "a size (`256`, `[512, 256]`) or relative: `\"input\"`, `\"graph\"`, scaled (`\"input/2\"`, `\"graph*2\"`)";
+
+    /// From the file: a whole number, `[width, height]`, or `"input"` /
+    /// `"graph"` with an optional `*n` or `/n`.
+    pub fn parse(value: &toml::Value) -> Result<Self, String> {
+        let side = |v: &toml::Value| {
+            v.as_integer().filter(|n| (1..=TextureSettings::MAX_SIZE as i64).contains(n)).map(|n| n as u32)
+        };
+        let bad = || format!("{} (sizes 1 to {})", Self::EXPECTED, TextureSettings::MAX_SIZE);
+        match value {
+            toml::Value::Integer(_) => side(value).map(|n| Self::Size(n, n)).ok_or_else(bad),
+            toml::Value::Array(pair) if pair.len() == 2 => match (side(&pair[0]), side(&pair[1])) {
+                (Some(w), Some(h)) => Ok(Self::Size(w, h)),
+                _ => Err(bad()),
+            },
+            toml::Value::String(text) => {
+                let (to, scale) = match text.find(['*', '/']) {
+                    Some(at) => {
+                        let n: f32 = text[at + 1..].trim().parse().map_err(|_| bad())?;
+                        if !(n > 0.0 && n.is_finite()) {
+                            return Err(bad());
+                        }
+                        (&text[..at], if text.as_bytes()[at] == b'*' { n } else { 1.0 / n })
+                    }
+                    None => (text.as_str(), 1.0),
+                };
+                match to.trim() {
+                    "input" => Ok(Self::Input(scale)),
+                    "graph" => Ok(Self::Graph(scale)),
+                    _ => Err(bad()),
+                }
+            }
+            _ => Err(bad()),
+        }
+    }
+
+    /// The size it gives: `input` is the node's first texture input's
+    /// (`None`: it reads none, so the graph's), `graph` the graph's.
+    pub fn size(self, input: Option<(u32, u32)>, graph: (u32, u32)) -> (u32, u32) {
+        let scaled = |(w, h): (u32, u32), s: f32| {
+            let side = |n: u32| ((n as f32 * s).round() as u32).clamp(1, TextureSettings::MAX_SIZE);
+            (side(w), side(h))
+        };
+        match self {
+            Self::Size(w, h) => (w, h),
+            Self::Input(s) => scaled(input.unwrap_or(graph), s),
+            Self::Graph(s) => scaled(graph, s),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolutions_read_and_size() {
+        let parse = |text: &str| Resolution::parse(&text.parse::<toml::Table>().unwrap()["r"]);
+        assert_eq!(parse("r = 64"), Ok(Resolution::Size(64, 64)));
+        assert_eq!(parse("r = [64, 32]"), Ok(Resolution::Size(64, 32)));
+        assert_eq!(parse("r = \"input\""), Ok(Resolution::Input(1.0)));
+        assert_eq!(parse("r = \"input/2\""), Ok(Resolution::Input(0.5)));
+        assert_eq!(parse("r = \"graph*2\""), Ok(Resolution::Graph(2.0)));
+        assert!(parse("r = 0").is_err() && parse("r = \"half\"").is_err() && parse("r = \"input/0\"").is_err());
+        assert_eq!(Resolution::Input(0.5).size(Some((64, 32)), (256, 256)), (32, 16));
+        assert_eq!(Resolution::Input(1.0).size(None, (256, 128)), (256, 128));
+        assert_eq!(Resolution::Graph(100.0).size(None, (256, 256)), (4096, 4096), "at most MAX_SIZE");
+    }
+}

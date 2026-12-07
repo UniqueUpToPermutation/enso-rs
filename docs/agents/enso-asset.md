@@ -99,15 +99,29 @@ depend on this crate and find each other by its tags.
   - `eval.rs` (step 5): `evaluate(compiled, &Point)` → each output's
     `Value`: the compiled stages run on the CPU (vertex first, its
     varyings handed on as they are), following the WGSL (widening, the
-    light helpers). `Point { inputs, lights: Vec<PointLight>, textures }`.
-    For tests, previews and baking; it panics on an op it doesn't know,
-    so add each new op there too.
-  - `bake.rs` (asset-graphs.md): `bake(compiled, &TextureSettings)` → RGBA8
-    texels, rows top-down (`uv` (0, 0) the top-left), the evaluator once
-    per texel with `uv`/`pixel`/`texture_size`, rows in parallel
-    (rayon); linear colour encoded to sRGB when `srgb`. A texture's stage
-    inputs are `wgsl::TEXTURE_INPUTS`; it has no WGSL (`generate` gives
-    `""`).
+    light helpers). `Point { inputs, lights: Vec<PointLight>, textures,
+    uniforms }` (`uniforms`: slot values in place of their own, by index).
+    `apply_op(op, args, ty)`: one built-in op on values (the baker's
+    per-texel ops). For tests, previews and baking; it panics on an op it
+    doesn't know, so add each new op there too.
+  - `bake.rs` (asset-graphs.md): **a texture graph baked a texture at a
+    time.** `plan_bake(graph, functions, values, pictures)` → `BakePlan`
+    (checked as a material, then planned from the output: per node a
+    `Kind` (texel-wise `Op`, `Call` (the function compiled once as a
+    texture graph of one call with `free_outputs`, run per texel with its
+    inputs in `Point::uniforms`), `Sample` (a picture), `Lookup`, `Blur`,
+    `Autolevels`, `HeightNormal`, `Output`), its inputs' `Source`s
+    (value, stage input, node output + swizzle, picture), its size from
+    its `Resolution`); `text()`/`key()` the canonical plan (names don't
+    count); `workstream()`: `Phased<Nothing, BakeGraph, Nothing>` labelled
+    start/bake/done, `BakeGraph` a `BakeNode` per node (keyed by node id,
+    an input per node it reads, output `textures`: `Fields`) and `Encode`
+    (8-bit RGBA, sRGB-encoded when `srgb`); `bake()` steps it once.
+    `Field`: f32 texels of a `Type`, `at`, `sample` (bilinear, wrapping).
+    A texture's stage inputs are `wgsl::TEXTURE_INPUTS`; it has no WGSL.
+    The whole-texture ops (`Rule::Texture` in ops.rs: `lookup`, `blur`,
+    `autolevels`, `height_normal`) are refused by lowering (a material,
+    or a function run per texel).
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
     `MAX_TEXTURES`) and `generate`. Its names are the preludes'
@@ -274,10 +288,12 @@ depend on this crate and find each other by its tags.
   pictures only); loads `(Texture, TextureData)` (format from `srgb`, a
   buffer per mip, checked). Mips by halving with a triangle filter, in
   sRGB values (not linear light). A source `image` can't recognise is a
-  **texture graph**: `compile_texture_graph` (parse, domain check,
-  compile), `bake_texture` (→ `(Texture, TextureData)`, used by the
-  preview too), shared as `@textures/<bake_key>.ktx2`; its own output is
-  a redirect there.
+  **texture graph**: `plan_texture_graph(text, functions, values,
+  pictures)` (parse, domain check, `plan_bake`), `bake_plan` (→
+  `BakedTexture { texture, data, settings, key }`, used by the preview
+  too), shared as `@textures/<key>.ktx2`; its own output is a redirect
+  there. Its pictures are read through the `CompileContext` (a
+  dependency), decoded by `picture_field` (sRGB → linear RGBA).
   - `mod.rs`: **redirects** (`REDIRECT`, `redirect_to`, `redirect`): an
   output that is `enso-redirect @<path>` means "load that shared file
   instead"; `load_file`, `import` and enso-content's `load` follow it

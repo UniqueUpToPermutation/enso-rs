@@ -62,16 +62,17 @@ pub use compile::{
     Base, CompiledMaterial, Instr, InstrKind, Operand, Slot, Stage, StageGraph, TextureSlot, canonical_text,
     compile_material, operand_text,
 };
-pub use eval::{Point, PointLight, Value, evaluate};
+pub use eval::{Point, PointLight, Value, apply_op, evaluate};
 pub use blocks::{compile_keys, function_blocks, material_blocks};
 pub use file::{
     Comment, FunctionGraph, FunctionInput, Graph, Input, InputDefault, MaterialGraph, Node, ParamDefault, Parameter, Per, Ref,
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
-pub use bake::bake;
+pub use bake::{BakeGraph, BakeNode, BakePlan, Encode, Field, Fields, plan_bake};
+pub(crate) use bake::srgb_to_linear;
 pub(crate) use compile::fnv1a;
-pub use domain::{Domain, TextureSettings};
+pub use domain::{Domain, Resolution, TextureSettings};
 pub use types::{Constant, Type};
 pub use wgsl::{has_vertex_stage, output_stage};
 

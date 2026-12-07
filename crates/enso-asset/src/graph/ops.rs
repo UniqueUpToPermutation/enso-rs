@@ -39,6 +39,10 @@ enum Rule {
     Light(Type),
     /// No inputs: a value of the stage (`uv`, `time`).
     Stage(Type),
+    /// A texture graph's op on a whole texture (asset-graphs.md): its
+    /// first input numeric (`first`: that type), the others these types;
+    /// it gives `result`, or its first input's type.
+    Texture { first: Option<Type>, rest: &'static [Type], result: Option<Type> },
     /// One input, of any type: that type.
     Identity,
 }
@@ -113,6 +117,31 @@ pub static OPS: &[Op] = &[
         Rule::Light(Type::F32),
         "how much of the light reaches position (1 for a directional one)",
     ),
+    // a texture graph's: on whole textures (asset-graphs.md)
+    op(
+        "lookup",
+        &["x", "uv"],
+        Rule::Texture { first: None, rest: &[Type::Vec2], result: None },
+        "texture: x's texture read at uv (smoothly, wrapping), not where the texel is: to move, tile, turn or warp it",
+    ),
+    op(
+        "blur",
+        &["x", "radius"],
+        Rule::Texture { first: None, rest: &[Type::F32], result: None },
+        "texture: x's texture blurred; radius as a part of its width (0.01: 1%), wrapping",
+    ),
+    op(
+        "autolevels",
+        X,
+        Rule::Texture { first: None, rest: &[], result: None },
+        "texture: x's texture stretched so its lowest value is 0 and its highest 1 (each channel)",
+    ),
+    op(
+        "height_normal",
+        &["height", "strength"],
+        Rule::Texture { first: Some(Type::F32), rest: &[Type::F32], result: Some(Type::Vec3) },
+        "texture: the normal map of a height map, as a normal map stores it (0..1, green up); strength: how steep",
+    ),
     // naming a value (a function's inputs and outputs, once inlined)
     op("value", X, Rule::Identity, "x, as it is"),
     // the stage
@@ -179,6 +208,11 @@ pub fn light_field(name: &str) -> Option<Type> {
 pub type OpError = (Option<&'static str>, String);
 
 impl Op {
+    /// It works on a whole texture (a texture graph's own nodes only).
+    pub fn whole_texture(&self) -> bool {
+        matches!(self.rule, Rule::Texture { .. })
+    }
+
     /// The type this op gives for `inputs` (its own, in [`Op::inputs`]'s
     /// order).
     pub fn type_of(&self, inputs: &[Type]) -> Result<Type, OpError> {
@@ -186,6 +220,20 @@ impl Op {
         match self.rule {
             Rule::Stage(ty) => Ok(ty),
             Rule::Identity => Ok(inputs[0]),
+            Rule::Texture { first, rest, result } => {
+                let x = inputs[0];
+                match first {
+                    Some(want) if x != want => return Err((Some(self.inputs[0]), format!("a {want}, not {x}"))),
+                    None if !x.is_numeric() => return Err((Some(self.inputs[0]), format!("a number or vector, not {x}"))),
+                    _ => {}
+                }
+                for ((name, ty), want) in named().skip(1).zip(rest) {
+                    if ty != *want {
+                        return Err((Some(name), format!("a {want}, not {ty}")));
+                    }
+                }
+                Ok(result.unwrap_or(x))
+            }
             Rule::Same => same(named()),
             Rule::SameVector => {
                 let ty = same(named())?;

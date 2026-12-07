@@ -10,14 +10,15 @@
 //! ```
 //!
 //! **Texture graphs** (`.texture.toml`, docs/design/asset-graphs.md) are
-//! textures too: a graph of domain `texture`, compiled as a material's is
-//! (the same ops and functions) and **baked** on the CPU, once per texel
-//! ([`graph::bake`]). Its own `size`, `srgb` and `mips` say how (the
-//! settings above don't apply to it). The texels go to the **registry**,
-//! `@textures/<key>.ktx2`, keyed by what the graph computes (its canonical
-//! text, its parameters' values, its settings): however many graphs make
-//! the same texture, one file holds it. The graph's own output is a
-//! [redirect](super::redirect) to it.
+//! textures too: a graph of domain `texture`, **baked** on the CPU a
+//! texture at a time, every node a block making a texture from those it
+//! reads ([`graph::plan_bake`]). Its own `size`, `srgb` and `mips` say
+//! how (the settings above don't apply to it); it may read pictures
+//! (texture parameters). The texels go to the **registry**,
+//! `@textures/<key>.ktx2`, keyed by what the graph computes (the plan's
+//! canonical text: ops, sizes, values, pictures; not names): however many
+//! graphs make the same texture, one file holds it. The graph's own output
+//! is a [redirect](super::redirect) to it.
 
 use image::{RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
@@ -30,16 +31,12 @@ use super::{
 };
 use crate::{
     Texture, TextureData, TextureFormat,
-    graph::{self, CompiledMaterial, FunctionSource, GraphError, Library, MaterialGraph, TextureSettings},
+    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, Library, MaterialGraph, TextureSettings},
 };
 
 /// The registry's folder of baked textures in the output: texture
 /// `<key>` is `@textures/<key>.ktx2`.
 pub const TEXTURES: &str = "@textures";
-
-/// Bump when baking gives other bytes for the same graph (it's part of
-/// the key, so old files aren't taken for new ones).
-const BAKE_VERSION: u32 = 1;
 
 /// Textures: see the [module docs](self).
 pub struct TextureImporter;
@@ -134,23 +131,28 @@ fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
     levels.into_iter().map(RgbaImage::into_raw).collect()
 }
 
-/// A texture graph: compiled, baked into the registry, and its own output
-/// a redirect there.
+/// A texture graph: planned, baked into the registry, and its own output
+/// a redirect there. The pictures it reads are read through `cx` (so a
+/// change to one rebuilds it).
 fn compile_graph(text: &str, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
-    let (graph, compiled) = compile_texture_graph(text, &Library::new(ContextFunctions(cx)))?;
-    let path = format!("{TEXTURES}/{}.ktx2", bake_key(&compiled, &graph.texture));
-    let (_, TextureData { levels }) = bake_texture(&compiled, &graph.texture);
-    let TextureSettings { width, height, srgb, .. } = graph.texture;
-    cx.share(&path, ktx::write(&Rgba8 { width, height, srgb, levels })?)?;
+    let pictures = |path: &str| cx.read(path).map_err(|err| err.to_string()).and_then(|bytes| picture_field(&bytes));
+    let plan = plan_texture_graph(text, &Library::new(ContextFunctions(cx)), &[], &pictures)?;
+    let path = format!("{TEXTURES}/{}.ktx2", plan.key());
+    let baked = bake_plan(&plan)?;
+    let TextureSettings { width, height, srgb, .. } = baked.settings;
+    cx.share(&path, ktx::write(&Rgba8 { width, height, srgb, levels: baked.data.levels })?)?;
     Ok(redirect_to(&path))
 }
 
-/// A texture graph's text, parsed and compiled (calling `library`'s
-/// functions); not a texture graph (another domain) is an error.
-pub fn compile_texture_graph<S: FunctionSource>(
+/// A texture graph's text, parsed, checked and planned (its functions
+/// from `functions`, `values` for its parameters, its pictures read by
+/// `pictures`); not a texture graph (another domain) is an error.
+pub fn plan_texture_graph(
     text: &str,
-    library: &Library<S>,
-) -> Result<(MaterialGraph, CompiledMaterial), ContentError> {
+    functions: &dyn FunctionGraphs,
+    values: &[(String, Constant)],
+    pictures: &dyn Fn(&str) -> Result<Field, String>,
+) -> Result<BakePlan, ContentError> {
     let broken = |errors: Vec<GraphError>| {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
         ContentError::Invalid(list.join("\n"))
@@ -162,34 +164,43 @@ pub fn compile_texture_graph<S: FunctionSource>(
             graph.domain
         )));
     }
-    let compiled = graph::compile_material(&graph, library).map_err(broken)?;
-    Ok((graph, compiled))
+    graph::plan_bake(&graph, functions, values, pictures).map_err(broken)
 }
 
-/// A compiled texture graph baked at `settings` (its slots' values as
-/// they are in `compiled`: change one to bake another value): the texture,
-/// and its texels, its smaller levels too if `settings.mips`.
-pub fn bake_texture(compiled: &CompiledMaterial, settings: &TextureSettings) -> (Texture, TextureData) {
-    let TextureSettings { width, height, srgb, mips } = *settings;
-    let image = RgbaImage::from_raw(width, height, graph::bake(compiled, settings)).expect("bake gives width × height texels");
+/// A texture graph baked: the texture, its texels (its smaller levels
+/// too if its settings say), its settings, and its key.
+pub struct BakedTexture {
+    pub texture: Texture,
+    pub data: TextureData,
+    pub settings: TextureSettings,
+    pub key: String,
+}
+
+/// Bake `plan` (its blocks stepped once).
+pub fn bake_plan(plan: &BakePlan) -> Result<BakedTexture, ContentError> {
+    let settings = plan.settings();
+    let TextureSettings { width, height, srgb, mips } = settings;
+    let texels = plan.bake().map_err(ContentError::Invalid)?;
+    let image = RgbaImage::from_raw(width, height, texels).ok_or_else(|| ContentError::Invalid("baked the wrong size".into()))?;
     let levels = mip_levels(image, mips);
     let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
-    (Texture::d2(format, width, height, levels.len() as u32), TextureData { levels })
+    let texture = Texture::d2(format, width, height, levels.len() as u32);
+    Ok(BakedTexture { texture, data: TextureData { levels }, settings, key: plan.key() })
 }
 
-/// What identifies a baked texture: what its graph computes (its canonical
-/// text: names and layout don't count), its slots' values (a parameter
-/// changes the texels, unlike a shader's), and its settings.
-pub fn bake_key(compiled: &CompiledMaterial, settings: &TextureSettings) -> String {
-    use std::fmt::Write as _;
-    let mut text = compiled.text.clone();
-    let _ = writeln!(text, "bake {BAKE_VERSION}");
-    let TextureSettings { width, height, srgb, mips } = settings;
-    let _ = writeln!(text, "size {width} {height} srgb {srgb} mips {mips}");
-    for slot in compiled.uniforms.iter().chain(&compiled.instance) {
-        let _ = writeln!(text, "{} = {:?}", slot.field, slot.value);
-    }
-    format!("{:016x}", graph::fnv1a(text.as_bytes()))
+/// A picture's texels as a texture graph reads them: RGBA, the colour
+/// decoded from sRGB to linear (as a shader sampling it would get).
+pub fn picture_field(bytes: &[u8]) -> Result<Field, String> {
+    let image = image::load_from_memory(bytes).map_err(|err| err.to_string())?.to_rgba8();
+    let (width, height) = image.dimensions();
+    let data: Vec<f32> = image
+        .pixels()
+        .flat_map(|p| {
+            let [r, g, b, a] = p.0.map(|c| c as f32 / 255.0);
+            [graph::srgb_to_linear(r), graph::srgb_to_linear(g), graph::srgb_to_linear(b), a]
+        })
+        .collect();
+    Ok(Field { ty: graph::Type::Vec4, width, height, data: data.into() })
 }
 
 /// Levels in a full chain down to 1×1.

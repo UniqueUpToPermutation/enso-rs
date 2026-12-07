@@ -1311,21 +1311,18 @@ impl MaterialInspector {
     }
 
     fn shader_tab(&mut self, ui: &mut Ui) {
+        if self.inspection.as_ref().is_some_and(|i| i.domain == "texture") {
+            ui.weak(
+                "A texture graph isn't a shader: it's baked on the CPU when the content builds, a texture at a \
+                 time (each node a block making its texture: see Blocks), and saved as a texture (@textures/, \
+                 shared by every graph that makes the same one). Its preview shows it.",
+            );
+            return;
+        }
         let Some(compiled) = self.inspection.as_ref().and_then(|i| i.compiled.clone()) else {
             ui.weak("Not compiled (see Errors).");
             return;
         };
-        if self.inspection.as_ref().is_some_and(|i| i.domain == "texture") {
-            ui.weak(
-                "A texture graph isn't a shader: it's run on the CPU once per texel when the content builds, and \
-                 the texels are saved as a texture (@textures/, shared by every graph that makes the same one). \
-                 Its preview shows them.",
-            );
-            egui::CollapsingHeader::new("Canonical graph").show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(&compiled.text).monospace()).selectable(true));
-            });
-            return;
-        }
         ui.horizontal(|ui| {
             ui.label("Key");
             ui.monospace(format!("@shaders/{}", compiled.key));

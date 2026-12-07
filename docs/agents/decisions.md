@@ -1770,3 +1770,22 @@ an icon like the materials').** Agent's choices:
   (a 512² bake: 2.7 s → 0.35 s). Not yet: `sample` in a texture graph,
   sharing the GPU texture between two graphs that make the same one,
   tileable noise.
+- **Texture graphs work a texture at a time** (owner, 2026-12-07: "can
+  we have texture graphs operate on the scale of textures, rather than
+  pixels? Blocks that take in textures will spit out other textures";
+  then chose texel-wise ops and functions run per texel beside
+  whole-texture ops, and **a resolution per node**, relative to its input
+  or the graph, over one size per graph). Replaces baking the compiled
+  graph per texel from earlier the same day. Agent's choices: checked as
+  a material, then planned (`plan_bake`) and built as a phased
+  workstream, a block per node in the Parallel phase; per-texel work
+  through the material evaluator (`apply_op`; a function compiled once
+  as a one-call texture graph with free outputs, its inputs as slot
+  values per texel); f32 textures between nodes, 8-bit at the end;
+  `lookup`, `blur`, `autolevels`, `height_normal` as the first
+  whole-texture ops, refused in materials and per-texel functions; a
+  texture parameter's picture as an input (`sample`), read through the
+  compile context so changing it rebuilds; the key is the plan's
+  canonical text (sizes included). The inspector shows the bake's
+  blocks.
+

@@ -601,7 +601,9 @@ read-only but for where the nodes are (saved into `[layout]`, below). **It is th
 editor, `customEditors` view type `enso.inspector`, `priority: "default"`
 for `*.material.toml`, `*.texture.toml` (texture graphs,
 design/asset-graphs.md: the same graph, domain `texture`; the header
-shows no blend, the Shader tab says it's baked, not a shader, and the
+shows no blend, the Shader tab says it's baked, not a shader, Blocks is
+the bake's workstream (`--inspect` plans it: a block per node, under
+`bake/`) and the
 preview (`materialPreview.hasPreview`) shows the baked texture on a card;
 language `enso-material`, *Inspect Material* in the Projects view,
 *Inspect Texture Graph* on a content browser tile) and `*.function.toml`,

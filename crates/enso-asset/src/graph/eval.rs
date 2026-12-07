@@ -41,7 +41,7 @@ impl Value {
         Self::Float { v, width: 4 }
     }
 
-    fn constant(c: &Constant) -> Self {
+    pub fn constant(c: &Constant) -> Self {
         match *c {
             Constant::Bool(b) => Self::Bool(b),
             Constant::F32(v) => Self::f32(v),
@@ -75,12 +75,12 @@ impl Value {
         }
     }
 
-    fn as_bool(&self) -> bool {
+    pub fn as_bool(&self) -> bool {
         matches!(self, Self::Bool(true))
     }
 
     /// Widened to `width` floats (an f32 repeated), as WGSL's `vecN(x)`.
-    fn widen(&self, width: usize) -> Vec4 {
+    pub(crate) fn widen(&self, width: usize) -> Vec4 {
         match *self {
             Self::Float { v, width: 1 } if width > 1 => Vec4::splat(v.x),
             Self::Float { v, .. } => v,
@@ -110,6 +110,10 @@ pub struct Point<'a> {
     pub lights: Vec<PointLight>,
     #[allow(clippy::type_complexity)]
     pub textures: Option<&'a dyn Fn(u32, Vec2) -> Vec4>,
+    /// Values for the `Material` slots, by index, in place of their own
+    /// (`None`, or past the end: its own). The texture baker gives a
+    /// function's inputs this way, per texel.
+    pub uniforms: Vec<Option<Value>>,
 }
 
 impl Point<'_> {
@@ -193,7 +197,10 @@ impl Run<'_, '_> {
         let mut value = match &operand.base {
             Base::Value(n) | Base::Acc(n) => self.values.get(n).copied().unwrap_or(Value::f32(0.0)),
             Base::Item(n) => self.values.get(&(u32::MAX - n)).copied().unwrap_or(Value::Light(0)),
-            Base::Uniform(n) => slot(&self.compiled.uniforms, *n),
+            Base::Uniform(n) => match self.point.uniforms.get(*n as usize) {
+                Some(Some(value)) => *value,
+                _ => slot(&self.compiled.uniforms, *n),
+            },
             Base::Instance(n) => slot(&self.compiled.instance, *n),
             Base::Texture(n) => Value::f32(*n as f32), // its slot, for `sample`
             Base::Stage(name) => self.point.inputs.get(name).copied().unwrap_or_else(|| zero(name)),
@@ -212,27 +219,26 @@ impl Run<'_, '_> {
                         _ => Value::f32(light.range),
                     }
                 }
-                Value::Float { v, width } => {
-                    let mut out = Vec4::ZERO;
-                    for (k, c) in part.chars().enumerate().take(4) {
-                        let i = match c {
-                            'x' | 'r' => 0,
-                            'y' | 'g' => 1,
-                            'z' | 'b' => 2,
-                            _ => 3,
-                        };
-                        // A swizzle of an f32 repeats it.
-                        out[k] = if width == 1 { v.x } else { v[i] };
-                    }
-                    Value::Float { v: out, width: part.len().min(4) }
-                }
-                Value::Bool(_) => value,
+                Value::Float { .. } | Value::Bool(_) => swizzle(value, part),
             };
         }
         value
     }
 
     fn op(&self, op: &str, args: &[Value], ty: Type) -> Value {
+        op_value(op, args, ty, self.point)
+    }
+}
+
+/// Built-in op `op` on `args` (in its inputs' order), giving a `ty`, as a
+/// shader would compute it: the texture baker's per-texel ops. `sample`
+/// and the light ops give white and nothing here (no textures, no lights).
+pub fn apply_op(op: &str, args: &[Value], ty: Type) -> Value {
+    masked(op_value(op, args, ty, &Point::default()))
+}
+
+fn op_value(op: &str, args: &[Value], ty: Type, point: &Point<'_>) -> Value {
+    {
         let width = ty.width().unwrap_or(1);
         let wide = |i: usize| args[i].widen(width);
         let common = args.iter().map(|a| a.floats().len()).max().unwrap_or(1);
@@ -248,8 +254,8 @@ impl Run<'_, '_> {
         };
         let compare = |f: &dyn Fn(f32, f32) -> bool| Value::Bool(f(args[0].as_f32(), args[1].as_f32()));
         let light = |v: &Value| match v {
-            Value::Light(i) => self.point.lights[*i],
-            _ => self.point.lights[0],
+            Value::Light(i) => point.lights[*i],
+            _ => point.lights[0],
         };
         match op {
             "add" => each2(&|a, b| a + b),
@@ -324,7 +330,7 @@ impl Run<'_, '_> {
             "sample" => {
                 let uv = args[1].widen(2);
                 let color =
-                    self.point.textures.map_or(Vec4::ONE, |f| f(args[0].as_f32() as u32, Vec2::new(uv.x, uv.y)));
+                    point.textures.map_or(Vec4::ONE, |f| f(args[0].as_f32() as u32, Vec2::new(uv.x, uv.y)));
                 Value::vec4(color)
             }
             "light_direction" => {
@@ -345,6 +351,23 @@ impl Run<'_, '_> {
             other => panic!("eval: no op `{other}`"),
         }
     }
+}
+
+/// A swizzle (`xy`, `rgb`) of `value` (of an f32: it repeated; a bool
+/// stays as it is).
+pub(crate) fn swizzle(value: Value, part: &str) -> Value {
+    let Value::Float { v, width } = value else { return value };
+    let mut out = Vec4::ZERO;
+    for (k, c) in part.chars().enumerate().take(4) {
+        let i = match c {
+            'x' | 'r' => 0,
+            'y' | 'g' => 1,
+            'z' | 'b' => 2,
+            _ => 3,
+        };
+        out[k] = if width == 1 { v.x } else { v[i] };
+    }
+    Value::Float { v: out, width: part.len().min(4) }
 }
 
 /// `value` as type `ty` (an f32 widened to a vector).

@@ -212,6 +212,9 @@ M18. **An input a material leaves to a function's default is a slot**
   more built-in functions (`checker`, `tile`, `bricks`, `disc`, `hash2`,
   `fbm`, `voronoi`), usable in materials too. `MaterialGraph::domain` is
   a `graph::Domain` now (a `ShaderKind`, or `Texture`).
+  Texture graphs are baked a texture at a time (each node a block); their
+  whole-texture ops (`lookup`, `blur`, `autolevels`, `height_normal`)
+  and node `resolution` aren't a material's.
 - **Step 5 (2026-12-04): the built-in functions** (§7), each a file in
   `crates/enso-asset/content/functions/`: `blinn_phong`, `cook_torrance`,
   `fresnel_schlick`, `normal_from_map`, `rim`, `triplanar`, `remap`,

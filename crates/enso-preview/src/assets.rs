@@ -15,7 +15,7 @@ use enso_visual::{
         graph::{Constant, Folder, Library, TextureSettings},
         import::{
             FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file,
-            texture::{bake_texture, compile_texture_graph},
+            texture::{bake_plan, picture_field, plan_texture_graph},
         },
         mesh::MeshGeometry,
     },
@@ -110,16 +110,15 @@ pub(crate) struct Assets {
     mail: AssetMail,
 }
 
-/// `value` (1 to 4 numbers set in the inspector) as a constant like `like`
-/// (`None`: not that many numbers).
-fn constant(like: &Constant, value: &[f32]) -> Option<Constant> {
+/// `value` (1 to 4 numbers set in the inspector) as a constant (`None`:
+/// none or too many). A parameter of another type ignores it.
+fn constant(value: &[f32]) -> Option<Constant> {
     use enso_visual::glam::{Vec2, Vec3, Vec4};
-    Some(match (like, value) {
-        (Constant::F32(_), &[x]) => Constant::F32(x),
-        (Constant::Bool(_), &[x]) => Constant::Bool(x != 0.0),
-        (Constant::Vec2(_), &[x, y]) => Constant::Vec2(Vec2::new(x, y)),
-        (Constant::Vec3(_), &[x, y, z]) => Constant::Vec3(Vec3::new(x, y, z)),
-        (Constant::Vec4(_), &[x, y, z, w]) => Constant::Vec4(Vec4::new(x, y, z, w)),
+    Some(match *value {
+        [x] => Constant::F32(x),
+        [x, y] => Constant::Vec2(Vec2::new(x, y)),
+        [x, y, z] => Constant::Vec3(Vec3::new(x, y, z)),
+        [x, y, z, w] => Constant::Vec4(Vec4::new(x, y, z, w)),
         _ => return None,
     })
 }
@@ -168,15 +167,17 @@ impl Assets {
     ) -> Result<(Resource<Texture>, TextureSettings), String> {
         let file = root.join(path);
         let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
-        let (graph, mut compiled) =
-            compile_texture_graph(&text, &Library::new(Folder(root.to_owned()))).map_err(|e| e.to_string())?;
-        for slot in compiled.uniforms.iter_mut().chain(&mut compiled.instance) {
-            if let Some(value) = slot.parameter.as_ref().and_then(|p| values.get(p)).and_then(|v| constant(&slot.value, v)) {
-                slot.value = value;
-            }
-        }
-        let (texture, data) = bake_texture(&compiled, &graph.texture);
-        Ok((self.registry.insert(&self.textures, &format!("gen:preview/{name}"), texture, data), graph.texture))
+        let values: Vec<(String, Constant)> =
+            values.iter().filter_map(|(name, v)| Some((name.clone(), constant(v)?))).collect();
+        let pictures = |picture: &str| {
+            let bytes = std::fs::read(root.join(picture)).map_err(|err| err.to_string())?;
+            picture_field(&bytes)
+        };
+        let plan = plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures)
+            .map_err(|e| e.to_string())?;
+        let baked = bake_plan(&plan).map_err(|e| e.to_string())?;
+        let texture = self.registry.insert(&self.textures, &format!("gen:preview/{name}"), baked.texture, baked.data);
+        Ok((texture, baked.settings))
     }
 
     /// `material`, mailed to the renderer as material `name` (`gen:preview/<name>`).

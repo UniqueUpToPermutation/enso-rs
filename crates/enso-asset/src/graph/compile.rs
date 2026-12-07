@@ -637,6 +637,15 @@ impl<'l, 'm> StageLowering<'l, 'm> {
                 Operand::of(Base::Value(id))
             }
             op => {
+                if ops::builtin(op).is_some_and(|o| o.whole_texture()) {
+                    self.l.errors.push(GraphError::node(
+                        key,
+                        format!(
+                            "`{op}` works on whole textures: only a texture graph's own nodes can use it, not a \
+                             material, nor a function (a texture graph runs a function once per texel)"
+                        ),
+                    ));
+                }
                 let inputs = ops::builtin(op).map(|o| o.inputs).unwrap_or_default();
                 let args: Vec<Operand> = inputs.iter().map(|name| self.input(key, name)).collect();
                 let signature =

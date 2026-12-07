@@ -248,7 +248,7 @@ whose parameter is gone or changed type.
 A texture graph's values aren't the renderer's: they're baked in. A `set`
 or `reset` marks it (`Subject::Texture { rebake }`), and `PreviewMaterial`
 bakes it again in the same step (`Preview::bake_if_asked`, through
-`Assets::bake`: the graph compiled, each slot whose parameter has a value
-given it, `bake_texture`), as a new texture (`gen:preview/texture-<n>`),
+`Assets::bake`: `plan_texture_graph` with the values and the content
+folder's pictures, `bake_plan`), as a new texture (`gen:preview/texture-<n>`),
 mailed with the card's material again; the old one is released when
 dropped. Its file and the function files reload it as a material's do.

@@ -232,7 +232,7 @@ color = { op = "select", if = { op = "lt", a = "uv.y", b = 0.5 }, then = "top", 
 /// with `ENSO_PREVIEW_OUT`).
 #[test]
 fn the_example_texture_graphs_draw() {
-    for name in ["cobbles", "bricks", "clouds"] {
+    for name in ["cobbles", "bricks", "clouds", "rock_normal"] {
         let mut p = preview(&content("static_mesh"), &format!("textures/{name}.texture.toml")).unwrap_or_else(|e| panic!("{name}: {e}"));
         let image = settle(&mut p);
         save(&format!("texture_{name}"), &image);

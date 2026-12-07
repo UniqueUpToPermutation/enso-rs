@@ -25,7 +25,7 @@ use enso_asset::{
         Input, InputDefault, Instr, InstrKind, Library, MaterialGraph, Node, OUT, Operand, ParamDefault, Per, Ref,
         Stage, StageGraph, Type, Typed, check_function_partly, check_material_partly, operand_text, ops, output_stage,
     },
-    import::material::SHADERS,
+    import::{material::SHADERS, texture::picture_field},
 };
 use enso_protocol::material::{
     CompiledInspection, InspectedComment, InspectedFunction, InspectedGraph, InspectedNode, InspectedOutput,
@@ -97,7 +97,7 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
     let mut graph = described(&function.graph, &Describe { typed: &typed, names, functions: &library }, "");
     graph.layout = function.layout.clone();
     graph.comments = function.comments.iter().map(comment).collect();
-    inspection.blocks = blocks(graph::function_blocks(&function, &library), &name_of(path), &mut graph, &mut inspection.errors);
+    inspection.blocks = blocks(graph::function_blocks(&function, &library), &name_of(path), &mut graph, &mut inspection.errors, "");
     inspection.graph = Some(graph);
     inspection.functions = functions(&function.graph, &library);
     inspection.function = Some(signature);
@@ -141,7 +141,30 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
     }
     authored.layout = material.layout.clone();
     authored.comments = material.comments.iter().map(comment).collect();
-    inspection.blocks = blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors);
+    if material.domain.is_texture() {
+        // A texture graph isn't compiled: it's planned, and its blocks are
+        // the bake's (a block per node, making its texture), or the
+        // checking ones when it doesn't plan.
+        let pictures = |picture: &str| {
+            let file = picture.split('/').fold(content.to_path_buf(), |dir, part| dir.join(part));
+            std::fs::read(&file).map_err(|err| format!("can't read {}: {err}", file.display())).and_then(|b| picture_field(&b))
+        };
+        match graph::plan_bake(&material, &library, &[], &pictures) {
+            Ok(plan) => {
+                inspection.blocks = blocks(plan.workstream(), &name_of(path), &mut authored, &mut inspection.errors, BAKE_NODES);
+            }
+            Err(errors) => {
+                inspection.errors.extend(errors.iter().map(inspection_error));
+                inspection.blocks =
+                    blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors, "");
+            }
+        }
+        inspection.graph = Some(authored);
+        inspection.functions = functions(&material.graph, &library);
+        return inspection;
+    }
+    inspection.blocks =
+        blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors, "");
     inspection.graph = Some(authored);
     inspection.functions = functions(&material.graph, &library);
 
@@ -163,11 +186,18 @@ fn name_of(path: &str) -> String {
 /// an engine holding just it), and each of `graph`'s nodes (a body's too)
 /// given the id of its block, found by path: a node's block is labelled
 /// with its id, inside its `for_each`'s (`sum/glow`).
+/// Where a texture graph's node blocks are in its bake workstream: under
+/// the Parallel phase, labelled `bake`.
+const BAKE_NODES: &str = "bake/";
+
+/// `built`'s blocks as an engine graph labelled `label`, each node of
+/// `graph` told its block (at `prefix` + its id).
 fn blocks(
     built: Result<enso_block::Workstream, String>,
     label: &str,
     graph: &mut InspectedGraph,
     errors: &mut Vec<InspectionError>,
+    prefix: &str,
 ) -> Option<enso_protocol::EngineGraph> {
     let ws = match built {
         Ok(ws) => ws,
@@ -196,7 +226,7 @@ fn blocks(
             }
         }
     }
-    link(graph, &by_path, "");
+    link(graph, &by_path, prefix);
     Some(snapshot)
 }
 
