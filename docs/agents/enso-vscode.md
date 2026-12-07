@@ -596,8 +596,9 @@ in a project. Builds go to `target/<rel>` of the enso folder
   enso-thumbnails -- <rel> target/<rel>` in the project, through its
   `.enso` link), whenever the folder is built and they're missing or
   older than the build (`content.thumbnailsStale`: the index against
-  `content-manifest.toml`), checked when the browser opens and when the
-  manifest changes, so a build by any route (the Build command, the
+  `content-manifest.toml`), checked when the browser opens, when it
+  becomes visible and when the manifest changes (sent to it when a run
+  finishes, not left to the index's watcher), so a build by any route (the Build command, the
   app's startup, the tests) gets them; one run per output folder at a
   time (`drawing`), another after it if it was built again meanwhile;
   what it says goes to the enso output channel. It sends

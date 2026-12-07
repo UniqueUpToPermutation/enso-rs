@@ -195,7 +195,11 @@ function attach(view, t) {
     log.appendLine(`content browser: drawing the thumbnails of ${name} (the first time compiles enso-thumbnails)…`);
     drawing.add(out);
     content.drawThumbnails(dir, rel).then(
-      (summary) => log.appendLine(`content browser: thumbnails of ${name}: ${summary}`),
+      (summary) => {
+        log.appendLine(`content browser: thumbnails of ${name}: ${summary}`);
+        // Not left to the index's watcher alone.
+        if (attached && attached.key === key) sendThumbnails();
+      },
       (err) => log.appendLine(`content browser: enso-thumbnails failed for ${name}:\n${err.message}`),
     ).finally(() => {
       drawing.delete(out);
@@ -294,7 +298,10 @@ function attach(view, t) {
   properties.follow(source);
   disposables.push(
     view.onDidChangeVisibility(() => {
-      if (view.visible) properties.follow(source);
+      if (!view.visible) return;
+      properties.follow(source);
+      // Built while hidden, or by something the watcher missed.
+      if (ready) drawIfStale();
     }),
   );
 
