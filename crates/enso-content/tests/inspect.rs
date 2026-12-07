@@ -333,7 +333,18 @@ radius = 0.5
     assert!(mesh.parameters.is_empty(), "the material's parameters aren't the mesh's");
     let comments: Vec<_> = graph.comments.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(comments, ["about", "round"], "free ones and its own, not the material's");
-    assert!(mesh.compiled.is_none() && mesh.blocks.is_none());
+    assert!(mesh.errors.is_empty(), "{:?}", mesh.errors);
+    assert_eq!(mesh.domain, "geometry");
+    let ball = graph.node("ball").unwrap();
+    assert_eq!(ball.outputs[0].ty, "mesh", "a primitive gives a mesh");
+    assert_eq!(graph.outputs[0].ty, "mesh");
+    assert!(!ball.doc.is_empty(), "described, from the op table");
+    // Its blocks: the build's, a block per node.
+    assert!(mesh.compiled.is_none(), "not a shader");
+    let ws = &mesh.blocks.as_ref().expect("the build's blocks").workstreams[0];
+    let paths: Vec<_> = ws.blocks.iter().map(|b| b.path.as_str()).collect();
+    assert!(paths.contains(&"build/ball") && paths.contains(&"build/output mesh"), "{paths:?}");
+    assert!(!ball.block.is_empty(), "the node knows its block");
     let shaded = material.graph.as_ref().unwrap().comments.iter().find(|c| c.id == "shaded").expect("the material's");
     assert_eq!(shaded.node.as_deref(), Some("output"), "on its output, as the graph names it");
 

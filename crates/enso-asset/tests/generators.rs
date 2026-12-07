@@ -2,9 +2,10 @@
 //! checked and split into the graphs that make each output.
 
 use enso_asset::graph::{
-    EngineOnly, GeneratorError, Library, OutputKind, ParamDefault, Part, GeneratorFile, Split, SplitOutput, Type,
+    Domain, EngineOnly, GeneratorError, Library, OutputKind, ParamDefault, Part, GeneratorFile, Split, SplitOutput, Type,
+    plan_mesh,
 };
-use enso_asset::import::mesh::MeshSource;
+use enso_asset::MeshGeometry;
 use enso_asset::{BlendMode, ShaderKind};
 
 /// The design's rock (§2), `prefabs/rock.gen.toml`: one generator, three
@@ -93,8 +94,14 @@ fn one_generator_makes_textures_a_mesh_and_a_material() {
     let Split::Texture(normal) = &made[1].made else { panic!("a texture") };
     assert!(!normal.output_settings("normal").srgb);
 
-    // The mesh: its primitive.
-    assert_eq!(made[2].made, Split::Mesh(MeshSource::Sphere { radius: 0.5, segments: 24, rings: 12 }));
+    // The mesh: a graph of its own (domain geometry), built to a sphere.
+    let Split::Mesh(mesh) = &made[2].made else { panic!("a mesh") };
+    assert_eq!(mesh.domain, Domain::Geometry);
+    assert_eq!(mesh.graph.output[0].0, "mesh");
+    let MeshGeometry::Static(sphere) = plan_mesh(mesh, &Library::new(EngineOnly), &[]).unwrap().build().unwrap() else {
+        panic!("a static mesh")
+    };
+    assert_eq!(sphere.vertices.len(), (24 + 1) * (12 + 1), "24 segments, 12 rings");
 
     // The material samples the albedo through a texture parameter naming it.
     let Split::Material(material) = &made[3].made else { panic!("a material") };
@@ -271,7 +278,7 @@ photo = { type = "texture", default = "textures/a.png" }
 }
 
 #[test]
-fn meshes_are_primitives_with_numbers() {
+fn a_mesh_is_a_graph_making_a_mesh() {
     let text = errors(
         r##"
 [generators.rock.outputs.mesh]
@@ -279,17 +286,40 @@ kind = "mesh"
 value = { op = "teapot", size = 1.0 }
 "##,
     );
-    assert!(text.contains("`teapot` doesn't make a mesh"), "{text}");
+    assert!(text.contains("no op `teapot`"), "{text}");
     let text = errors(
+        r##"
+[generators.rock.outputs.mesh]
+kind = "mesh"
+value = 1.0
+"##,
+    );
+    assert!(text.contains("a mesh (a primitive: cube, quad, sphere, tube), not f32"), "{text}");
+    // A primitive anywhere else: refused, plainly (not left to the shader).
+    let text = errors(
+        r##"
+[generators.rock.outputs.material]
+kind = "material"
+domain = "mesh"
+color = { op = "sphere", radius = 1.0 }
+"##,
+    );
+    assert!(text.contains("`sphere` makes a mesh: only a mesh output can use it"), "{text}");
+    // Sizes from the scene's parameters and number nodes.
+    let made = split(
         r##"
 [parameters]
 size = { type = "f32", default = 1.0 }
+[generators.rock.nodes]
+half = { op = "mul", a = "scene.size", b = 0.5 }
 [generators.rock.outputs.mesh]
 kind = "mesh"
-value = { op = "cube", size = "scene.size" }
+value = { op = "cube", size = "half" }
 "##,
-    );
-    assert!(text.contains("node `output.mesh.value`, input `size`: a mesh's sizes are numbers, for now"), "{text}");
+    )
+    .unwrap();
+    let Split::Mesh(mesh) = &made[0].made else { panic!("a mesh") };
+    assert!(plan_mesh(mesh, &Library::new(EngineOnly), &[]).unwrap().build().is_ok());
     let text = errors(
         r##"
 [generators.rock.outputs.mesh]

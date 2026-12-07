@@ -18,10 +18,15 @@ pub enum Type {
     Light,
     /// The scene's lights: what a `for_each` runs over.
     Lights,
+    /// A mesh: what a mesh output's primitives (`cube`, `sphere`, ...)
+    /// make. Only a mesh output's graph has them; nothing is declared one
+    /// (not in [`ALL`](Self::ALL): no parameter or function input is).
+    Mesh,
 }
 
 impl Type {
-    /// Every type, in the order they're written.
+    /// Every type a file may declare (a parameter's, a function's), in the
+    /// order they're written. Not [`Mesh`](Self::Mesh).
     pub const ALL: [Type; 8] =
         [Self::F32, Self::Vec2, Self::Vec3, Self::Vec4, Self::Bool, Self::Texture, Self::Light, Self::Lights];
 
@@ -36,6 +41,7 @@ impl Type {
             Self::Texture => "texture",
             Self::Light => "light",
             Self::Lights => "lights",
+            Self::Mesh => "mesh",
         }
     }
 

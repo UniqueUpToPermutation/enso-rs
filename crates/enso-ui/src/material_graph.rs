@@ -1471,6 +1471,7 @@ pub fn type_color(ty: &str) -> Color32 {
         "bool" => Color32::from_rgb(226, 88, 88),
         "texture" => Color32::from_rgb(96, 152, 240),
         "light" | "lights" => Color32::from_rgb(210, 160, 110),
+        "mesh" => Color32::from_rgb(168, 140, 236),
         _ => Color32::from_gray(140),
     }
 }
@@ -1478,7 +1479,7 @@ pub fn type_color(ty: &str) -> Color32 {
 /// A graph type's pin (no outline, as the workstream viewer's).
 fn type_pin(ty: &str) -> PinLook {
     let shape = match ty {
-        "texture" | "light" | "lights" => PinShape::Square,
+        "texture" | "light" | "lights" | "mesh" => PinShape::Square,
         "bool" => PinShape::Triangle,
         _ => PinShape::Circle,
     };
@@ -1490,7 +1491,7 @@ const ICON: f32 = 12.0;
 
 /// A type's icon, in `rect`: dots for the widths of `f32`..`vec4`, a toggle
 /// for `bool`, Codicons for the rest (a picture for a texture, a struct for
-/// a light, a list for `lights`, `?` unknown).
+/// a light, a list for `lights`, a box for a mesh, `?` unknown).
 fn draw_type_icon(ui: &Ui, words: &CanvasText, rect: Rect, ty: &str) {
     let painter = ui.painter();
     let color = type_color(ty);
@@ -1524,6 +1525,7 @@ fn draw_type_icon(ui: &Ui, words: &CanvasText, rect: Rect, ty: &str) {
                 "texture" => icons::FILE_MEDIA,
                 "light" => icons::SYMBOL_STRUCTURE,
                 "lights" => icons::SYMBOL_ARRAY,
+                "mesh" => icons::PACKAGE,
                 _ => '?',
             };
             words.text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(ICON), color);
@@ -1549,6 +1551,7 @@ fn type_doc(ty: &str) -> &'static str {
         "texture" => "a texture (sampled with `sample`)",
         "light" => "a struct: one light (color, position, direction, intensity, range)",
         "lights" => "the scene's lights (a `for_each` runs over them)",
+        "mesh" => "a mesh (a primitive's: what a mesh output makes)",
         _ => "type unknown (the graph doesn't check here)",
     }
 }

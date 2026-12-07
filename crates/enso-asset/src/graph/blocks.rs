@@ -196,7 +196,11 @@ enum OutputPlan {
     Material { domain: super::Domain, final_site: Sort, has_opacity: bool },
     Function { outputs: Vec<(String, Type)> },
     /// Any outputs, numeric (a function wrapped for the texture baker).
-    Free { final_site: Sort },
+    Free {
+        final_site: Sort,
+        /// A mesh graph's: its output a mesh (else a texture's: a number).
+        mesh: bool,
+    },
 }
 
 /// A composite to build: a call's, a body's, or the root.
@@ -521,7 +525,7 @@ impl Walk<'_, '_> {
             }
         }
         for name in op.inputs {
-            if !given(name) {
+            if !given(name) && op.default_of(name).is_none() {
                 self.plan.error(
                     (site.0, 3),
                     GraphError::at(key, name, format!("missing (`{}` takes {})", op.name, op.inputs.join(", "))),
@@ -891,8 +895,9 @@ impl Walk<'_, '_> {
         let mut inputs = Vec::new();
         let kind = match subject {
             Subject::Material(material) => {
-                // A texture graph's outputs are its textures: any names.
-                let free = material.domain.is_texture();
+                // A texture graph's outputs are its textures, a mesh
+                // graph's its mesh: any names.
+                let free = material.domain.is_texture() || material.domain.is_geometry();
                 let allowed = domain_outputs(material.domain);
                 let list = allowed.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
                 for (name, input) in &material.graph.output {
@@ -914,7 +919,7 @@ impl Walk<'_, '_> {
                     self.plan.error(final_site, GraphError::at("output", "color", "no `color`: what the material draws"));
                 }
                 if free {
-                    OutputPlan::Free { final_site }
+                    OutputPlan::Free { final_site, mesh: material.domain.is_geometry() }
                 } else {
                     OutputPlan::Material { domain: material.domain, final_site, has_opacity: has("opacity") }
                 }
@@ -1162,7 +1167,12 @@ impl NodeBlock {
                 if !ok || !complete {
                     return None;
                 }
-                let ordered: Vec<Type> = op.inputs.iter().map(|n| self.given(got, n).map(|v| v.ty)).collect::<Option<_>>()?;
+                // An input left out has its default: a number.
+                let ordered: Vec<Type> = op
+                    .inputs
+                    .iter()
+                    .map(|n| self.given(got, n).map(|v| v.ty).or(op.default_of(n).map(|_| Type::F32)))
+                    .collect::<Option<_>>()?;
                 match op.type_of(&ordered) {
                     Ok(ty) => Some(vec![Some(self.term(op.name, ty, all, None))]),
                     Err((input, message)) => {
@@ -1261,12 +1271,17 @@ impl NodeBlock {
                 }
                 Some(Vec::new())
             }
-            LeafKind::Output(OutputPlan::Free { final_site }) => {
+            LeafKind::Output(OutputPlan::Free { final_site, mesh }) => {
                 for (plan, v) in self.leaf.inputs.iter().zip(got) {
-                    if v.as_ref().is_some_and(|v| !v.ty.is_numeric()) {
-                        let message = format!("a number or vector, not {}", v.as_ref().expect("some").ty);
-                        report.errors.push((*final_site, GraphError::at("output", &plan.name, message)));
-                    }
+                    let Some(v) = v else { continue };
+                    let message = match mesh {
+                        true if v.ty != Type::Mesh => {
+                            format!("a mesh (a primitive: {}), not {}", ops::MESH_PRIMITIVES.join(", "), v.ty)
+                        }
+                        false if !v.ty.is_numeric() => format!("a number or vector, not {}", v.ty),
+                        _ => continue,
+                    };
+                    report.errors.push((*final_site, GraphError::at("output", &plan.name, message)));
                 }
                 Some(Vec::new())
             }

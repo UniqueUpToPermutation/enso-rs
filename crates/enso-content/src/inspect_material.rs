@@ -171,15 +171,14 @@ pub fn inspect_generator(content: &Path, out: &Path, path: &str) -> MaterialInsp
     let nodes = generator.reads(shown_output);
     let comments = comments_on(&generator.comments, &nodes, output);
     match made {
-        Some(Split::Material(mut graph) | Split::Texture(mut graph)) => {
+        Some(Split::Material(mut graph) | Split::Texture(mut graph) | Split::Mesh(mut graph)) => {
             graph.layout = generator.layout.clone();
             graph.comments = comments;
             describe_graph(&mut inspection, &graph, &library, content, out, name);
         }
-        // A mesh (a primitive node), or a graph that didn't split: the
-        // nodes it reads as written (not its generator's other outputs'),
-        // typed as far as they check.
-        Some(Split::Mesh(_)) | None => {
+        // A graph that didn't split: the nodes it reads as written (not
+        // its generator's other outputs'), typed as far as they check.
+        None => {
             let read = generator.names_read(shown_output);
             let parameters: Vec<_> = generator.parameters.iter().filter(|p| read.contains(&p.name)).cloned().collect();
             let graph = Graph {
@@ -210,6 +209,24 @@ pub fn inspect_generator(content: &Path, out: &Path, path: &str) -> MaterialInsp
     inspection
 }
 
+/// Every name `graph`'s nodes (and their bodies) and outputs read.
+fn names_in(graph: &Graph) -> BTreeSet<String> {
+    fn walk(graph: &Graph, into: &mut BTreeSet<String>) {
+        let inputs = graph.nodes.iter().flat_map(|n| &n.inputs).chain(&graph.output);
+        for (_, input) in inputs {
+            if let Input::Ref(r) = input {
+                into.insert(r.base.clone());
+            }
+        }
+        for body in graph.nodes.iter().filter_map(|n| n.body.as_ref()) {
+            walk(body, into);
+        }
+    }
+    let mut names = BTreeSet::new();
+    walk(graph, &mut names);
+    names
+}
+
 /// The comments of a generator that belong to output `output`'s graph,
 /// which reads `nodes`: free ones, on those nodes, and on the output
 /// (`output.<output>`, as the graph names it, `output`). Not another
@@ -235,10 +252,10 @@ fn generator_error(err: &GeneratorError) -> InspectionError {
     inspection_error(&err.error)
 }
 
-/// The material or texture graph `material` (an output's, split out of
-/// generator `name`) described into `inspection`: its settings,
+/// The material, texture or mesh graph `material` (an output's, split out
+/// of generator `name`) described into `inspection`: its settings,
 /// parameters, typed graph, functions, its blocks (a texture's bake, a
-/// material's compile) and a material's shader.
+/// mesh's build, a material's compile) and a material's shader.
 fn describe_graph(
     inspection: &mut MaterialInspection,
     material: &MaterialGraph,
@@ -250,19 +267,40 @@ fn describe_graph(
     inspection.domain = material.domain.name().to_owned();
     inspection.blend = blend_name(material);
     inspection.double_sided = material.double_sided;
-    inspection.parameters = material.parameters.iter().map(parameter).collect();
+    // Its generator's parameters that this graph reads (the others are
+    // other outputs').
+    let read = names_in(&material.graph);
+    inspection.parameters = material.parameters.iter().filter(|p| read.contains(&p.name)).map(parameter).collect();
 
     // Types, as far as it checks (the errors come from compiling, below).
     let (typed, _) = check_material_partly(material, library);
     let names = material.parameters.iter().map(|p| p.name.clone()).collect();
     let mut authored = described(&material.graph, &Describe { typed: &typed, names, functions: library }, "");
-    let placed = placement(material);
+    // Where each node runs: a shader's stages (a mesh is built once: none).
+    let placed = if material.domain.is_geometry() { Vec::new() } else { placement(material) };
     for node in &mut authored.nodes {
         node.stages = placed.iter().filter(|(id, _)| *id == node.id).map(|(_, s)| s.name().to_owned()).collect();
         node.position = material.layout.iter().find(|(id, _)| *id == node.id).map(|(_, at)| *at);
     }
     authored.layout = material.layout.clone();
     authored.comments = material.comments.iter().map(comment).collect();
+    if material.domain.is_geometry() {
+        // A mesh isn't compiled: it's planned, and its blocks are the
+        // build's (a block per node), or the checking ones when it doesn't
+        // plan.
+        match graph::plan_mesh(material, library, &[]) {
+            Ok(plan) => {
+                inspection.blocks = blocks(plan.workstream(), name, &mut authored, &mut inspection.errors, BUILD_NODES);
+            }
+            Err(errors) => {
+                inspection.errors.extend(errors.iter().map(inspection_error));
+                inspection.blocks = blocks(graph::material_blocks(material, library), name, &mut authored, &mut inspection.errors, "");
+            }
+        }
+        inspection.graph = Some(authored);
+        inspection.functions = functions(&material.graph, library);
+        return;
+    }
     if material.domain.is_texture() {
         // A texture isn't compiled: it's planned, and its blocks are the
         // bake's (a block per node, making its texture), or the checking
@@ -312,6 +350,10 @@ fn name_of(path: &str) -> String {
 /// Where a texture's node blocks are in its bake workstream: under
 /// the Parallel phase, labelled `bake`.
 const BAKE_NODES: &str = "bake/";
+
+/// Where a mesh's node blocks are in its build workstream: under the
+/// Parallel phase, labelled `build`.
+const BUILD_NODES: &str = "build/";
 
 /// `built`'s blocks as an engine graph labelled `label`, each node of
 /// `graph` told its block (at `prefix` + its id).
@@ -367,7 +409,7 @@ fn inspection_error(err: &GraphError) -> InspectionError {
 
 /// How it's blended (`""` for a texture: it isn't drawn).
 fn blend_name(material: &MaterialGraph) -> String {
-    if material.domain.is_texture() {
+    if material.domain.is_texture() || material.domain.is_geometry() {
         return String::new();
     }
     match material.blend {
@@ -514,8 +556,18 @@ fn described_in(graph: &Graph, cx: &Describe<'_>, prefix: &str, outer: &[&Graph]
                     })
                     .unwrap_or_default()
             } else {
+                // An input with a default (a mesh primitive's `rings`) says
+                // it, as a function's does.
                 ops::builtin(&node.op)
-                    .map(|op| op.inputs.iter().map(|n| ((*n).to_owned(), None, String::new())).collect())
+                    .map(|op| {
+                        op.inputs
+                            .iter()
+                            .map(|n| match op.default_of(n) {
+                                Some(v) => ((*n).to_owned(), Some(format!("default {}", Constant::F32(v))), Type::F32.name().to_owned()),
+                                None => ((*n).to_owned(), None, String::new()),
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default()
             };
             for (name, default, ty) in &declared {

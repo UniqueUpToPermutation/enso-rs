@@ -335,7 +335,8 @@ impl MaterialGraph {
             )));
         }
         let misplaced = match domain {
-            Some(Domain::Texture) => shader_keys,
+            // (A file never says `geometry`: it isn't in `Domain::ALL`.)
+            Some(Domain::Texture | Domain::Geometry) => shader_keys,
             Some(Domain::Shader(_)) => texture_keys,
             None => Vec::new(),
         };

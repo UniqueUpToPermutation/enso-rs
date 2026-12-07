@@ -1,6 +1,6 @@
 //! What a graph makes (`domain` in its file, docs/design/asset-graphs.md):
-//! a shader for one of the renderer's passes (a material), or a texture,
-//! baked when the content builds.
+//! a shader for one of the renderer's passes (a material), or a texture or
+//! a mesh, made when the content builds.
 
 use std::fmt;
 
@@ -14,6 +14,10 @@ pub enum Domain {
     /// A texture: the graph run once per texel when the content builds,
     /// its output the texel's (a generator's texture output, split out).
     Texture,
+    /// A mesh: the graph run once when the content builds, its output a
+    /// mesh its primitives make (a generator's mesh output, split out).
+    /// Not in [`ALL`](Self::ALL): no file says `domain = "geometry"`.
+    Geometry,
 }
 
 impl Domain {
@@ -32,6 +36,7 @@ impl Domain {
         match self {
             Self::Shader(kind) => kind.name(),
             Self::Texture => "texture",
+            Self::Geometry => "geometry",
         }
     }
 
@@ -39,12 +44,17 @@ impl Domain {
     pub fn shader(self) -> Option<ShaderKind> {
         match self {
             Self::Shader(kind) => Some(kind),
-            Self::Texture => None,
+            Self::Texture | Self::Geometry => None,
         }
     }
 
     pub fn is_texture(self) -> bool {
         self == Self::Texture
+    }
+
+    /// A mesh output's graph.
+    pub fn is_geometry(self) -> bool {
+        self == Self::Geometry
     }
 }
 

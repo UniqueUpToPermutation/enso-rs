@@ -157,6 +157,50 @@ fn a_mesh_output_is_drawn_in_clay() {
     }
 }
 
+/// A mesh sized by a parameter through a number node: built by its blocks,
+/// built again for a value set in Bindings; a node of it viewed.
+#[test]
+fn a_mesh_is_built_with_the_values_set() {
+    let dir = folder(
+        "mesh-values",
+        &[(
+            "shapes.gen.toml",
+            r#"
+[generators.box.parameters]
+size = { type = "f32", default = 0.3 }
+
+[generators.box.nodes]
+twice = { op = "mul", a = "size", b = 2.0 }
+
+[generators.box.outputs.mesh]
+kind = "mesh"
+value = { op = "sphere", radius = "twice", segments = 6, rings = 3 }
+"#,
+        )],
+    );
+    let mut p = preview(&dir, "shapes.gen.toml#box.mesh").unwrap();
+    assert_eq!(loaded(&p).0, "box.mesh");
+    let coarse = settle(&mut p);
+    save("mesh_values", &coarse);
+    assert!(drawn_above_the_horizon(&coarse) > 0.01, "a ball drawn");
+
+    // A value: built again, at once: a smaller ball (framed again).
+    p.preview.command(Command::Set { name: "size".into(), value: vec![0.1] });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    assert_eq!(p.preview.bake_if_asked(), None, "once");
+    let small = settle(&mut p);
+    save("mesh_values_small", &small);
+    assert!(coarse.pixels != small.pixels, "another mesh");
+
+    // The number node viewed: the mesh it sizes; the primitive: its mesh.
+    for node in ["twice", "output.mesh.value"] {
+        p.preview.command(Command::Show { output: None, node: Some(node.into()) });
+        assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "{node}");
+        assert!(drawn_above_the_horizon(&settle(&mut p)) > 0.0, "{node}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// With no output named, the file's first is shown; `show` another, of
 /// any kind, and the scene is that kind's.
 #[test]

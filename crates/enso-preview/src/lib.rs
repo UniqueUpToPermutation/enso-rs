@@ -17,10 +17,11 @@
 //! generator file changes: **hot reload**, a new shader too when its
 //! structure changed (another domain: another scene).
 //!
-//! A texture is baked (as content would); the values set in Bindings bake
-//! it again, at once. A node ([`Command::Show`]) is shown as the output
-//! that reads it would show it: a material drawn with it as its colour, a
-//! texture's node baked on its own.
+//! A texture is baked, a mesh built (as content would); the values set in
+//! Bindings make it again, at once. A node ([`Command::Show`]) is shown as
+//! the output that reads it would show it: a material drawn with it as its
+//! colour, a texture's node baked on its own, a mesh's primitive built on
+//! its own (a number node: the mesh it sizes).
 //!
 //! Parameter values set in the inspector's Bindings ([`Command::Set`]) are
 //! the preview's only: a material's on the scene's `MaterialValues`, a
@@ -38,6 +39,7 @@ pub mod viewport;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -47,8 +49,8 @@ use enso_visual::{
     TextString,
     enso_asset::{
         Font, Material, Resource, ShaderKind,
-        graph::{Domain, Folder, GeneratorFile, Library, Part, Split, inline_call, view_node},
-        import::{CompileContext, ContentError, GeneratorBuild, mesh::MeshSource},
+        graph::{Domain, Folder, GeneratorFile, Library, Made, Part, Split, inline_call, view_node},
+        import::{CompileContext, ContentError, GeneratorBuild},
         mesh::MeshGeometry,
     },
     sprite::SpriteDraw,
@@ -387,8 +389,8 @@ impl Preview {
 
     /// Do what the inspector asked (not [`Command::Frame`]: the caller's).
     pub fn command(&mut self, command: Command) {
-        // A texture's values are baked in: bake again.
-        if matches!(command, Command::Set { .. } | Command::Reset { .. }) && self.kind == "texture" {
+        // A texture's and a mesh's values are built in: build again.
+        if matches!(command, Command::Set { .. } | Command::Reset { .. }) && matches!(self.kind, "texture" | "mesh") {
             self.again = true;
         }
         let values = &mut self.source.values;
@@ -615,15 +617,18 @@ fn drawn(source: &Source, assets: &Assets, props: &Props, cards: &mut Cards) -> 
             cards.changed = true;
             Ok(done(cards.card.clone(), Domain::Texture, None))
         }
-        Split::Mesh(mesh) => {
+        Split::Mesh(graph) => {
             cards.clear();
-            let chain = match &mesh {
-                MeshSource::Tube { joints, length, .. } => Some((*joints, *length)),
-                _ => None,
+            // Built by its blocks; a node viewed: the mesh it makes (a
+            // number node: the output's, which it sizes).
+            let plan = build.mesh_plan(&graph).map_err(text_error)?;
+            let geometry = match viewing.map(|node| plan.build_node(node)) {
+                Some(Ok(Made::Mesh(mesh))) => Arc::unwrap_or_clone(mesh),
+                Some(Ok(Made::Failed(message))) | Some(Err(message)) => return Err(message),
+                Some(Ok(Made::Value(_))) | None => plan.build()?,
             };
-            let geometry = mesh.geometry().map_err(text_error)?;
             let skinned = matches!(geometry, MeshGeometry::Skinned(_));
-            let model = Model::new(assets, "model", geometry, chain);
+            let model = Model::new(assets, "model", geometry);
             let (material, kind) =
                 if skinned { (props.clay_skinned.clone(), ShaderKind::Skinned) } else { (props.clay.clone(), ShaderKind::Mesh) };
             Ok(done(material, kind.into(), Some(model)))

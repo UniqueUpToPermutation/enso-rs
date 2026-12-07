@@ -25,7 +25,7 @@
 //! domain = "mesh"
 //! color  = "texel.rgb"
 //!
-//! [generators.rock.outputs.mesh]    # a mesh: a primitive
+//! [generators.rock.outputs.mesh]    # a mesh: built once, its primitives' sizes numbers
 //! kind  = "mesh"
 //! value = { op = "sphere", radius = 0.5 }
 //! ```
@@ -33,7 +33,7 @@
 //! [`GeneratorFile::parse`] reads the file, and [`GeneratorFile::split`]
 //! checks it and splits each output out as the graph that makes it
 //! ([`Split`]): a texture graph of one output, a material, or a mesh
-//! primitive, each with only the nodes it reads, its references to
+//! graph of one output (domain `geometry`), each with only the nodes it reads, its references to
 //! textures made texture parameters (defaulting to their part,
 //! `#rock.albedo`) and `scene.<name>` a parameter `scene__<name>`. Those
 //! graphs are checked as today's are; on top of that:
@@ -45,8 +45,10 @@
 //!   both a material and a texture or mesh output read is an error;
 //! - **no output reads itself**, through any others (a cycle names its
 //!   path);
-//! - a mesh is a primitive (`cube`, `quad`, `sphere`, `tube`) whose sizes
-//!   are numbers, for now.
+//! - a mesh output's value is a mesh: a primitive (`cube`, `quad`,
+//!   `sphere`, `tube`), its sizes numbers computed from numbers and
+//!   parameters ([`plan_mesh`](super::plan_mesh) builds it, a block per
+//!   node).
 //!
 //! Errors name the generator, and the node and input when they're about
 //! one ([`GeneratorError`]). Content builds every output
@@ -63,10 +65,9 @@ use super::file::{
 };
 use super::view::rewrite_node;
 use super::{
-    Comment, Constant, Domain, Functions, Graph, GraphError, Input, MaterialGraph, Node, ParamDefault, Parameter, Per,
+    Comment, Domain, Functions, Graph, GraphError, Input, MaterialGraph, Node, ParamDefault, Parameter, Per,
     Ref, TextureOverride, TextureSettings, Type, check_material, is_identifier,
 };
-use crate::import::mesh::MeshSource;
 use crate::{BlendMode, ShaderKind};
 
 /// A `.gen.toml` file: generators and the parameters they read. See the
@@ -264,7 +265,18 @@ pub enum Split {
     Texture(MaterialGraph),
     /// A material graph for its pass.
     Material(MaterialGraph),
-    Mesh(MeshSource),
+    /// A mesh graph (domain `geometry`) of one output, named as the
+    /// output is.
+    Mesh(MaterialGraph),
+}
+
+impl Split {
+    /// The graph that makes it.
+    pub fn graph(&self) -> &MaterialGraph {
+        match self {
+            Self::Texture(graph) | Self::Material(graph) | Self::Mesh(graph) => graph,
+        }
+    }
 }
 
 /// Names the split graphs make (`scene__tint`, `rock__albedo`): `__` is
@@ -591,21 +603,10 @@ impl GeneratorFile {
         for (output, nodes) in generator.outputs.iter().zip(&reaches) {
             let part = Part::here(name, &output.name);
             let mut reads = Vec::new();
-            let made = match output.kind {
-                OutputKind::Mesh => mesh(generator, output, &mut fail).map(Split::Mesh),
-                OutputKind::Texture(_) | OutputKind::Material { .. } => {
-                    self.graph_of(generator, output, nodes, &mut reads, &mut fail)
-                }
-            };
-            let Some(made) = made else { continue };
-            if let Split::Texture(graph) | Split::Material(graph) = &made {
-                match check_material(graph, functions) {
-                    Ok(_) => {}
-                    Err(found) => {
-                        for error in found {
-                            fail(about_output(error, output));
-                        }
-                    }
+            let Some(made) = self.graph_of(generator, output, nodes, &mut reads, &mut fail) else { continue };
+            if let Err(found) = check_material(made.graph(), functions) {
+                for error in found {
+                    fail(about_output(error, output));
                 }
             }
             out.push(SplitOutput { part, made, reads });
@@ -682,10 +683,17 @@ impl GeneratorFile {
             let wired = if shader { key.clone() } else { output.name.clone() };
             graph.output.push((wired, input));
         }
-        if shader {
+        if !matches!(output.kind, OutputKind::Texture(_)) {
             for node in graph.nodes.iter().filter(|n| n.resolution.is_some()) {
                 fail(GraphError::at(&node.id, "resolution", RESOLUTION_ELSEWHERE));
             }
+        }
+        if !matches!(output.kind, OutputKind::Mesh) {
+            for node in graph.nodes.iter().filter(|n| super::ops::builtin(&n.op).is_some_and(|o| o.makes_mesh())) {
+                fail(GraphError::node(&node.id, format!("`{}` makes a mesh: only a mesh output can use it", node.op)));
+            }
+        }
+        if shader {
             // As the compiler refuses them (checked here, before a build).
             for node in graph.nodes.iter().filter(|n| super::ops::builtin(&n.op).is_some_and(|o| o.whole_texture())) {
                 fail(GraphError::node(
@@ -748,7 +756,8 @@ impl GeneratorFile {
         let made = MaterialGraph {
             domain: match output.kind {
                 OutputKind::Material { domain, .. } => Domain::Shader(domain),
-                _ => Domain::Texture,
+                OutputKind::Mesh => Domain::Geometry,
+                OutputKind::Texture(_) => Domain::Texture,
             },
             blend: match output.kind {
                 OutputKind::Material { blend, .. } => blend,
@@ -765,7 +774,11 @@ impl GeneratorFile {
             layout: Vec::new(),
             comments: Vec::new(),
         };
-        Some(if shader { Split::Material(made) } else { Split::Texture(made) })
+        Some(match output.kind {
+            OutputKind::Material { .. } => Split::Material(made),
+            OutputKind::Mesh => Split::Mesh(made),
+            OutputKind::Texture(_) => Split::Texture(made),
+        })
     }
 }
 
@@ -778,49 +791,6 @@ fn parameter_of(part: &Part, generator: &Generator) -> String {
         None => format!("{}{JOIN}{}", part.generator, part.output),
         Some(file) => {
             format!("file_{:08x}{JOIN}{}{JOIN}{}", super::fnv1a(file.as_bytes()) as u32, part.generator, part.output)
-        }
-    }
-}
-
-/// A mesh output: its `value` a primitive node whose sizes are numbers.
-fn mesh(generator: &Generator, output: &GeneratorOutput, fail: &mut dyn FnMut(GraphError)) -> Option<MeshSource> {
-    let at = format!("{}.value", output.name);
-    let node = match output.inputs.first() {
-        Some((_, Input::Ref(r))) if r.path.is_empty() => generator.graph.node(&r.base),
-        _ => None,
-    };
-    let Some(node) = node else {
-        fail(GraphError::at("output", &at, format!("a mesh is a primitive node: {}", quoted(MeshSource::PRIMITIVES.into_iter()))));
-        return None;
-    };
-    if !MeshSource::PRIMITIVES.contains(&node.op.as_str()) {
-        fail(GraphError::node(
-            &node.id,
-            format!("`{}` doesn't make a mesh (a mesh is one of {}, for now)", node.op, quoted(MeshSource::PRIMITIVES.into_iter())),
-        ));
-        return None;
-    }
-    let mut table = toml::Table::new();
-    table.insert("primitive".into(), toml::Value::String(node.op.clone()));
-    for (name, input) in &node.inputs {
-        match input {
-            Input::Constant(Constant::F32(v)) if v.fract() == 0.0 && v.abs() < 1e9 => {
-                table.insert(name.clone(), toml::Value::Integer(*v as i64));
-            }
-            Input::Constant(Constant::F32(v)) => {
-                table.insert(name.clone(), toml::Value::Float(f64::from(*v)));
-            }
-            _ => {
-                fail(GraphError::at(&node.id, name, "a mesh's sizes are numbers, for now"));
-                return None;
-            }
-        }
-    }
-    match MeshSource::from_table(table) {
-        Ok(source) => Some(source),
-        Err(message) => {
-            fail(GraphError::node(&node.id, message));
-            None
         }
     }
 }

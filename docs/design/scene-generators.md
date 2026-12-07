@@ -180,7 +180,7 @@ One graph, three ways a value is computed:
 | where a node's value is used | how it's made | today's |
 |---|---|---|
 | by a `texture` output (or by a node that is) | baked on the CPU, a texture at a time | texture graphs |
-| by a `mesh` output | built on the CPU when the mesh is | `.mesh.toml` primitives |
+| by a `mesh` output | built on the CPU when the mesh is, once | primitives (`cube`, `sphere`, ...) a block each, sized by numbers and parameters (built) |
 | by a `material` output | compiled into its shader, per pixel or vertex | material graphs |
 
 - **A node's stage is found from what reads it**, as a material's nodes
@@ -330,8 +330,11 @@ One graph, three ways a value is computed:
    golden images unchanged; the material, texture-graph and mesh source
    kinds are gone (a leftover one is warned about).
 3. **Mixed generators:** one generator of several kinds (**built**: any
-   kinds, a material sampling its generator's textures); meshes sampling
-   textures (not yet). The engine's own content (the preview's
+   kinds, a material sampling its generator's textures); a mesh output a
+   graph like the others (**built**, 2026-12-07: typed `mesh`, its
+   primitives ops with defaults, sized by number nodes and parameters,
+   built a block per node, `graph::plan_mesh`); meshes sampling textures,
+   and mesh ops beyond primitives (transform, merge), not yet. The engine's own content (the preview's
    `preview.gen.toml`) converted.
 4. **Editor:** **one viewer for every kind** (built, 2026-12-07, owner: "a
    unified single viewer for all of these generated asset types"): the

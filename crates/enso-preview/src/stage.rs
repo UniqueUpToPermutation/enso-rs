@@ -45,7 +45,8 @@ impl Orbit {
     /// straight on.
     pub fn home(domain: Domain) -> Self {
         match domain {
-            Domain::Shader(ShaderKind::Mesh | ShaderKind::Skinned) => Self { yaw: 0.6, pitch: 0.35 },
+            // (A mesh output is drawn in clay, a mesh material: as one.)
+            Domain::Shader(ShaderKind::Mesh | ShaderKind::Skinned) | Domain::Geometry => Self { yaw: 0.6, pitch: 0.35 },
             Domain::Shader(ShaderKind::Sprite | ShaderKind::Text) => Self { yaw: 0.0, pitch: 0.08 },
             Domain::Shader(ShaderKind::Sky) => Self { yaw: 0.0, pitch: 0.25 },
             Domain::Texture => Self { yaw: 0.0, pitch: 0.0 },
@@ -115,7 +116,8 @@ pub(crate) fn own_material(assets: &Assets, own: &std::path::Path, part: &str) -
 pub(crate) struct Model {
     pub mesh: Resource<Mesh>,
     /// A skinned one's skeleton: a chain of `joints` over `length` up from
-    /// its foot, as its tube was made for.
+    /// its foot, as its tube was made for (`Skeleton::chain`: the joints
+    /// its vertices name, up to its top).
     pub chain: Option<(usize, f32)>,
     /// Its lowest and highest point, and how far it reaches from the
     /// vertical through its middle.
@@ -125,8 +127,21 @@ pub(crate) struct Model {
 }
 
 impl Model {
-    /// `geometry`, mailed as `name`; a skinned one swaying on `chain`.
-    pub fn new(assets: &Assets, name: &str, geometry: MeshGeometry, chain: Option<(usize, f32)>) -> Self {
+    /// `geometry`, mailed as `name`; a skinned one swaying on a chain.
+    pub fn new(assets: &Assets, name: &str, geometry: MeshGeometry) -> Self {
+        let chain = match &geometry {
+            MeshGeometry::Static(_) => None,
+            MeshGeometry::Skinned(data) => {
+                let joints = data
+                    .vertices
+                    .iter()
+                    .flat_map(|v| v.joints.iter().zip(v.weights).filter(|(_, w)| *w > 0.0).map(|(j, _)| *j as usize + 1))
+                    .max()
+                    .unwrap_or(1);
+                let top = data.vertices.iter().map(|v| v.position[1]).fold(0.0, f32::max);
+                Some((joints, top.max(f32::EPSILON)))
+            }
+        };
         let points: Vec<[f32; 3]> = match &geometry {
             MeshGeometry::Static(data) => data.vertices.iter().map(|v| v.position).collect(),
             MeshGeometry::Skinned(data) => data.vertices.iter().map(|v| v.position).collect(),

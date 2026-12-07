@@ -614,9 +614,12 @@ tells the preview `show { output }`. The graph shown is the one making
 that output (only the nodes it reads, split out of its generator); a
 texture's header shows no blend, the Shader tab says it's baked, not a
 shader, Blocks is the bake's workstream (`--inspect` plans it: a block
-per node, under `bake/`); a mesh's is the nodes it reads as written
-(`Generator::reads`: not the material beside it, nor the parameters it
-doesn't read). Places and comments go into **that generator's tables**
+per node, under `bake/`); a mesh's likewise (domain `geometry`: its
+values typed `mesh`, purple square pins with a box icon, an input left to
+its default noted `default 16.0`, no stages; the Shader tab says it's
+built; Blocks is the build's workstream, a block per node under
+`build/`; the mode bar's root says the output's kind). Bindings list only
+the parameters the shown graph reads (not the material beside it's). Places and comments go into **that generator's tables**
 (`[generators.<name>.layout]`, `[generators.<name>.comments]`;
 `material.rs`'s `Tables`: the output's box is saved as
 `output.<output>`, other outputs' entries left alone). An output's graph

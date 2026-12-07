@@ -143,9 +143,13 @@ depend on this crate and find each other by its tags.
     references rewritten (an output by name or `#gen.out` → a texture
     parameter defaulting to its part, `scene.x` → parameter `scene__x`,
     another file's output → `file_<hash>__gen__out`; `__` is refused in
-    a generator's own names), checked by `check_material`; a mesh's
-    `value` a primitive node read into `import::mesh::MeshSource`
-    (numbers only, for now). Added checks: only texture outputs are read
+    a generator's own names), checked by `check_material`; a mesh output
+    likewise a graph of one output (domain `geometry`, not in
+    `Domain::ALL`: no file names it), its value typed `mesh` (`Type::Mesh`,
+    not in `Type::ALL`: nothing is declared one) by the op table's mesh
+    ops (`cube`, `quad`, `sphere`, `tube`: `Rule::Mesh`, inputs `f32`, some
+    with defaults: `Op::defaults`, `default_of`; the checker lets those be
+    left out, the inspector shows `default 16.0`). Added checks: only texture outputs are read
     in graphs; a node read by a material and by a texture or mesh output is
     an error (G12); a whole-texture op in a material (the compiler's
     refusal, checked early); output cycles, named by path. A reference by
@@ -288,7 +292,14 @@ depend on this crate and find each other by its tags.
   at most `MAX_DEPTH` files deep) into `@textures/<key>.ktx2`, a material
   (its texture defaults naming this file's outputs bound to
   `@textures/<key>`, `bind_baked`) compiled into `@materials/<fnv>.material`
-  (+ its shader), a mesh into `@meshes/<fnv>.mesh`. **`GeneratorBuild`**
+  (+ its shader), a mesh built by **`graph::plan_mesh`** (`graph/build.rs`:
+  checked, then refused what a mesh graph lacks: stage inputs, lights,
+  functions, textures; `MeshPlan::workstream` is `start` → `build` (a
+  `MeshNode` block per node: a number op computed once with `apply_op`, a
+  primitive making its mesh through `MeshSource::from_sizes`, the output
+  last, each passing `Made`: a value, a mesh or why it failed) → `done`;
+  `build()`, `build_node(id)` for the preview) into `@meshes/<fnv>.mesh`
+  (the hash of its bytes). **`GeneratorBuild`**
   builds one output on demand, for the preview: `new(text, cx, values)`
   (values for parameters' defaults, baked into textures), `outputs()`,
   `output(part)`, `build(part)` (shared into its context), `made(part)`
@@ -319,8 +330,9 @@ depend on this crate and find each other by its tags.
   keeps the TOML, loading builds the skeleton and its `data()`.
   - `mesh.rs`: `MeshImporter` (no source extensions: a mesh is a
   generator's output; loads `mesh` files, `@meshes/<key>`): `MeshSource`
-  is a primitive (`cube | quad | sphere | tube`, unknown fields refused;
-  `geometry()`), written with `write_mesh`: `ENSOMESH`, format 1, kind
+  is a primitive (`cube | quad | sphere | tube`, `PRIMITIVES` the op
+  table's `MESH_PRIMITIVES`; `from_sizes` from a primitive node's numbers,
+  unknown fields refused; `geometry()`), written with `write_mesh`: `ENSOMESH`, format 1, kind
   (0 static, 1 skinned), vertex and index counts (`u32`, native
   order), then the `Pod` vertex bytes and `u32` indices; `read_mesh`
   checks counts against the length, copies out with

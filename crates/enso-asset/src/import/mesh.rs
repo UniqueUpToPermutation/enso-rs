@@ -88,13 +88,31 @@ fn along() -> u32 {
 }
 
 impl MeshSource {
-    /// The primitives, as `primitive` names them.
-    pub const PRIMITIVES: [&str; 4] = ["cube", "quad", "sphere", "tube"];
+    /// The primitives, as `primitive` names them: the op table's mesh ops.
+    pub const PRIMITIVES: [&str; 4] = crate::graph::ops::MESH_PRIMITIVES;
 
-    /// From a table such as a `.mesh.toml`'s (`primitive = "cube"`, its
-    /// sizes).
+    /// From a table (`primitive = "cube"`, its sizes).
     pub fn from_table(table: toml::Table) -> Result<MeshSource, String> {
         toml::Value::Table(table).try_into().map_err(|err: toml::de::Error| err.message().to_owned())
+    }
+
+    /// Primitive `primitive` (`sphere`) with `sizes` (each input's number,
+    /// as a mesh graph's node computed it; a count a whole number).
+    pub fn from_sizes(primitive: &str, sizes: &[(&str, f32)]) -> Result<MeshSource, String> {
+        let mut table = toml::Table::new();
+        table.insert("primitive".into(), toml::Value::String(primitive.to_owned()));
+        for &(name, v) in sizes {
+            let value = if v.fract() == 0.0 && v.abs() < 1e9 {
+                toml::Value::Integer(v as i64)
+            } else {
+                toml::Value::Float(f64::from(v))
+            };
+            table.insert(name.to_owned(), value);
+        }
+        Self::from_table(table).map_err(|message| match message.contains("u32") || message.contains("usize") {
+            true => format!("{message} (a count: a whole number, 0 or more)"),
+            false => message,
+        })
     }
 
     /// The mesh it describes.

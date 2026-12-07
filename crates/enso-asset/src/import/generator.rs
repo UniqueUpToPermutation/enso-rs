@@ -40,7 +40,7 @@ use super::{
 use crate::{
     Asset, LoadRequest, Loaded, Release,
     graph::{
-        self, BakePlan, Constant, Field, FunctionGraphs, GeneratorError, GeneratorFile, Library, MaterialGraph, ParamDefault, Part, Split,
+        self, BakePlan, Constant, MeshPlan, Field, FunctionGraphs, GeneratorError, GeneratorFile, Library, MaterialGraph, ParamDefault, Part, Split,
         SplitOutput, TextureSettings, Type,
     },
 };
@@ -214,6 +214,14 @@ impl GeneratorBuild {
         })
     }
 
+    /// The mesh graph `graph` (a mesh output's) planned with this build's
+    /// values: built by [`MeshPlan::build`], a node by
+    /// [`MeshPlan::build_node`].
+    pub fn mesh_plan(&self, graph: &MaterialGraph) -> Result<MeshPlan, ContentError> {
+        let functions = Library::new(ContextFunctions(&self.cx));
+        self.baker(&functions).mesh_plan(graph)
+    }
+
     /// The shared outputs made so far: a path (`@textures/<key>.ktx2`) and
     /// its bytes.
     pub fn shared(&self) -> Vec<(String, Vec<u8>)> {
@@ -264,6 +272,10 @@ fn kind(made: &Split) -> &'static str {
     }
 }
 
+fn broken_graph(errors: &[graph::GraphError]) -> ContentError {
+    ContentError::Invalid(errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
+}
+
 fn broken(errors: Vec<GeneratorError>) -> ContentError {
     ContentError::Invalid(errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
 }
@@ -304,13 +316,19 @@ impl Baker<'_> {
                 let path = share_material(&file, self.cx).map_err(at)?;
                 Built { part, kind: "material", path }
             }
-            Split::Mesh(source) => {
-                let bytes = write_mesh(&source.geometry().map_err(at)?);
+            Split::Mesh(graph) => {
+                let geometry = self.mesh_plan(&graph).map_err(at)?.build().map_err(|e| at(ContentError::Invalid(e)))?;
+                let bytes = write_mesh(&geometry);
                 let path = format!("{MESHES}/{:016x}.mesh", graph::fnv1a(&bytes));
                 self.cx.share(&path, bytes).map_err(at)?;
                 Built { part, kind: "mesh", path }
             }
         })
+    }
+
+    /// A mesh graph of one output, planned: a block per node.
+    fn mesh_plan(&self, graph: &MaterialGraph) -> Result<MeshPlan, ContentError> {
+        graph::plan_mesh(graph, self.functions, self.values).map_err(|errors| broken_graph(&errors))
     }
 
     /// A texture graph of one output: baked, shared, and its texels kept.

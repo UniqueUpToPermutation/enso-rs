@@ -4,13 +4,17 @@
 
 use super::Type;
 
-/// A built-in op: its name, its inputs (all required), and how it types.
+/// A built-in op: its name, its inputs (required, but those with a
+/// [default](Self::defaults)), and how it types.
 pub struct Op {
     pub name: &'static str,
     pub inputs: &'static [&'static str],
     rule: Rule,
     /// What it does, for the inspector and errors.
     pub doc: &'static str,
+    /// The inputs that may be left out, and the number each is then (a
+    /// mesh primitive's `segments`).
+    pub defaults: &'static [(&'static str, f32)],
 }
 
 #[derive(Clone, Copy)]
@@ -45,10 +49,23 @@ enum Rule {
     Texture { first: Option<Type>, rest: &'static [Type], result: Option<Type> },
     /// One input, of any type: that type.
     Identity,
+    /// `f32`s: a mesh (a mesh output's primitives, built when the content
+    /// builds).
+    Mesh,
 }
 
 const fn op(name: &'static str, inputs: &'static [&'static str], rule: Rule, doc: &'static str) -> Op {
-    Op { name, inputs, rule, doc }
+    Op { name, inputs, rule, doc, defaults: &[] }
+}
+
+/// A mesh primitive: its sizes `f32`s, some with defaults.
+const fn mesh(
+    name: &'static str,
+    inputs: &'static [&'static str],
+    defaults: &'static [(&'static str, f32)],
+    doc: &'static str,
+) -> Op {
+    Op { name, inputs, rule: Rule::Mesh, doc, defaults }
 }
 
 const X: &[&str] = &["x"];
@@ -142,6 +159,21 @@ pub static OPS: &[Op] = &[
         Rule::Texture { first: Some(Type::F32), rest: &[Type::F32], result: Some(Type::Vec3) },
         "texture: the normal map of a height map, as a normal map stores it (0..1, green up); strength: how steep",
     ),
+    // a mesh output's: primitives (import/mesh.rs builds them)
+    mesh("cube", &["size"], &[], "mesh: a cube, size across, centred, its faces flat-shaded"),
+    mesh("quad", &["size"], &[], "mesh: a square in the xy plane facing +z, size across, centred"),
+    mesh(
+        "sphere",
+        &["radius", "segments", "rings"],
+        &[("segments", 32.0), ("rings", 16.0)],
+        "mesh: a sphere of radius, segments around (32) and rings from pole to pole (16)",
+    ),
+    mesh(
+        "tube",
+        &["radius", "length", "joints", "around", "along"],
+        &[("around", 12.0), ("along", 16.0)],
+        "mesh: a skinned tube along +y, length long, bent by joints bones (a chain), around (12) and along (16) vertices",
+    ),
     // naming a value (a function's inputs and outputs, once inlined)
     op("value", X, Rule::Identity, "x, as it is"),
     // the stage
@@ -181,6 +213,9 @@ pub static OPS: &[Op] = &[
     op("front_facing", &[], Rule::Stage(Type::Bool), "whether the front of the surface is seen (fragment only)"),
 ];
 
+/// The ops making a mesh (a mesh output's primitives).
+pub const MESH_PRIMITIVES: [&str; 4] = ["cube", "quad", "sphere", "tube"];
+
 /// The built-in op named `name`.
 pub fn builtin(name: &str) -> Option<&'static Op> {
     OPS.iter().find(|op| op.name == name)
@@ -213,6 +248,17 @@ impl Op {
         matches!(self.rule, Rule::Texture { .. })
     }
 
+    /// It makes a mesh (a mesh output's own nodes only).
+    pub fn makes_mesh(&self) -> bool {
+        matches!(self.rule, Rule::Mesh)
+    }
+
+    /// The number input `input` is when it's left out (`None`: it must be
+    /// given).
+    pub fn default_of(&self, input: &str) -> Option<f32> {
+        self.defaults.iter().find(|(name, _)| *name == input).map(|(_, v)| *v)
+    }
+
     /// The type this op gives for `inputs` (its own, in [`Op::inputs`]'s
     /// order).
     pub fn type_of(&self, inputs: &[Type]) -> Result<Type, OpError> {
@@ -220,6 +266,10 @@ impl Op {
         match self.rule {
             Rule::Stage(ty) => Ok(ty),
             Rule::Identity => Ok(inputs[0]),
+            Rule::Mesh => {
+                expect_all(named(), Type::F32)?;
+                Ok(Type::Mesh)
+            }
             Rule::Texture { first, rest, result } => {
                 let x = inputs[0];
                 match first {

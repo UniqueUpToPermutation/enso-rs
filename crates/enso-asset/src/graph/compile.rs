@@ -637,6 +637,13 @@ impl<'l, 'm> StageLowering<'l, 'm> {
                 Operand::of(Base::Value(id))
             }
             op => {
+                // A mesh primitive makes a mesh, never a shader's value
+                // (checking can't let one reach an output; refused here so
+                // nothing reads its inputs, some of which may be left out).
+                if ops::builtin(op).is_some_and(|o| o.makes_mesh()) {
+                    self.l.errors.push(GraphError::node(key, format!("`{op}` makes a mesh: only a mesh output can use it")));
+                    return Operand::of(Base::Literal(Constant::F32(0.0)));
+                }
                 if ops::builtin(op).is_some_and(|o| o.whole_texture()) {
                     self.l.errors.push(GraphError::node(
                         key,

@@ -1933,3 +1933,16 @@ an icon like the materials').** Agent's choices:
   the others in the inspector (`split_partly`). A scene value naming an
   output (`#cube.mesh`) is edited as text for now: the asset picker
   lists files, not outputs.
+- **A mesh output is a graph, built a block per node** (owner,
+  2026-12-07, asking why meshes had no blocks and typed `?`: "Do both").
+  Mesh outputs had been read straight into a `MeshSource`: no types, no
+  blocks, sizes only literal numbers. Now the op table has a `mesh` type
+  and the primitives as ops (some inputs with defaults, a first for
+  built-in ops), a mesh output splits into a graph of domain `geometry`
+  like a texture's, checked by the same checker, and `graph::plan_mesh`
+  builds it as a workstream (`start` → `build` → `done`, a block per
+  node, as the texture bake). Neither `mesh` nor `geometry` is
+  declarable (kept out of `Type::ALL` / `Domain::ALL`), so no parameter,
+  function signature or material can be one. A mesh's file stays keyed
+  by its bytes (two graphs making the same mesh share it). Not yet: mesh
+  ops beyond primitives, meshes reading textures or calling functions.

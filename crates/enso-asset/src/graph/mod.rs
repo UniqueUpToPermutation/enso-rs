@@ -44,6 +44,7 @@
 
 mod bake;
 mod blocks;
+mod build;
 mod check;
 mod compile;
 mod domain;
@@ -76,6 +77,7 @@ pub use generator::{
     Generator, GeneratorError, GeneratorFile, GeneratorOutput, OutputKind, Part, Split, SplitOutput,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
+pub use build::{Made, MeshGraph, MeshNode, MeshPlan, plan_mesh};
 pub use bake::{BakeGraph, BakeNode, BakePlan, BakedNode, Encode, Field, Fields, PlannedTexture, plan_bake};
 pub(crate) use bake::srgb_to_linear;
 pub(crate) use compile::fnv1a;

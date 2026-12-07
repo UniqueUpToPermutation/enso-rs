@@ -578,9 +578,13 @@ impl MaterialInspector {
         if self.mode != Mode::Authored || self.blocks.graph().is_none() {
             return None;
         }
-        // A texture graph's node blocks are its bake's, in the Parallel
-        // phase (labelled `bake`).
-        let mut prefix = if self.is_texture_graph() { "bake/".to_owned() } else { String::new() };
+        // A texture graph's node blocks are its bake's, a mesh graph's its
+        // build's, in the Parallel phase (labelled `bake`, `build`).
+        let mut prefix = match self.domain() {
+            "texture" => "bake/".to_owned(),
+            "geometry" => "build/".to_owned(),
+            _ => String::new(),
+        };
         for crumb in &self.crumbs {
             match crumb {
                 Crumb::Body(id) => prefix.push_str(&format!("{id}/")),
@@ -592,7 +596,13 @@ impl MaterialInspector {
 
     /// The file is a texture graph (domain `texture`).
     fn is_texture_graph(&self) -> bool {
-        self.inspection.as_ref().is_some_and(|i| i.domain == "texture")
+        self.domain() == "texture"
+    }
+
+    /// The inspected graph's domain (`mesh`, `texture`, `geometry`: a mesh
+    /// output's), or nothing.
+    fn domain(&self) -> &str {
+        self.inspection.as_ref().map_or("", |i| i.domain.as_str())
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
@@ -843,15 +853,19 @@ impl MaterialInspector {
                 ui.selectable_value(&mut mode, Mode::Compiled(k), format!("Compiled: {stage}"));
             }
             if stages.is_empty() {
-                ui.weak(if inspection.function.is_some() {
-                    "(a function compiles only inside a material)"
-                } else {
-                    "(not compiled)"
+                ui.weak(match inspection.domain.as_str() {
+                    _ if inspection.function.is_some() => "(a function compiles only inside a material)",
+                    "texture" => "(baked, not compiled)",
+                    "geometry" => "(built, not compiled)",
+                    _ => "(not compiled)",
                 });
             }
             ui.separator();
             let root = match self.mode {
-                Mode::Authored => if inspection.function.is_some() { "function" } else { "material" }.to_owned(),
+                Mode::Authored if inspection.function.is_some() => "function".to_owned(),
+                // What the output is: a material, a texture, a mesh.
+                Mode::Authored if !inspection.kind.is_empty() => inspection.kind.clone(),
+                Mode::Authored => "material".to_owned(),
                 Mode::Compiled(k) => stages.get(k).cloned().unwrap_or_default(),
             };
             if ui.link(root).clicked() {
@@ -1394,11 +1408,19 @@ impl MaterialInspector {
     }
 
     fn shader_tab(&mut self, ui: &mut Ui) {
-        if self.inspection.as_ref().is_some_and(|i| i.domain == "texture") {
+        if self.domain() == "texture" {
             ui.weak(
                 "A texture graph isn't a shader: it's baked on the CPU when the content builds, a texture at a \
                  time (each node a block making its texture: see Blocks), and saved as a texture (@textures/, \
                  shared by every graph that makes the same one). Its preview shows it.",
+            );
+            return;
+        }
+        if self.domain() == "geometry" {
+            ui.weak(
+                "A mesh graph isn't a shader: it's built once when the content builds (each node a block: numbers \
+                 computed, primitives making their mesh; see Blocks), and saved as a mesh (@meshes/, shared by \
+                 every output making the same one). Its preview shows it in clay.",
             );
             return;
         }

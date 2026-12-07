@@ -217,9 +217,11 @@ preview · <file>`; its session goes when it stops.
   by kind: a material's graph (`made`: its texture defaults bound to the
   baked `@textures/<key>`, shared into the `LoadContext` with
   `Assets::add_shared`) compiled; a texture built and loaded
-  (`Assets::built_texture`) for a card; a mesh's geometry made into a
-  `Model` drawn with the clay material (static, or skinned on a chain of
-  the tube's joints).
+  (`Assets::built_texture`) for a card; a mesh built by its blocks
+  (`GeneratorBuild::mesh_plan`; a viewed node's mesh by `build_node`, a
+  number node shows the output's) made into a `Model` drawn with the clay
+  material (static, or skinned on a chain: the joints its vertices name,
+  up to its top).
 - `src/app.rs`: `build` (the engine, its workstreams added and linked)
   and `App::run`; `src/blocks.rs`, `src/viewport.rs`: above.
 - `src/assets.rs`: `Assets`: what content would do. What's previewed is
@@ -284,7 +286,8 @@ mails the new `Loaded<Material>` under the **same key**
 (`Assets::replace_material`): the uploader rebuilds the backend, so the
 same `Resource` on the scene now draws the new shader. A new domain
 removes the stage and builds the other one (and the camera goes home); a
-mesh output builds its stage again each time. A build error is sent and
+mesh output builds its stage again each time. Values set in Bindings
+build a texture or a mesh again (their values are built in). A build error is sent and
 the last good one stays.
 
 ## Parameter values
