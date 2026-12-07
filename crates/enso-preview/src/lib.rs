@@ -41,7 +41,7 @@ use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
     TextString,
-    enso_asset::{Font, Material, Resource, ShaderKind, graph::{BakedNode, Domain}},
+    enso_asset::{Font, Material, Resource, ShaderKind, graph::Domain},
     sprite::SpriteDraw,
     text::{TextAlign, TextDraw},
     glam::{Vec2, Vec3, Vec4},
@@ -151,11 +151,8 @@ impl Subject {
             label: assets.insert_material("label", compile("label.material.toml")?),
             font: assets.font("NotoSans-Regular.ttf"),
             bakes: 0,
-            shows: 0,
             output: None,
-            node: None,
             baked: Vec::new(),
-            nodes: Vec::new(),
             changed: false,
             shown: Vec::new(),
         })))
@@ -171,19 +168,14 @@ struct Cards {
     /// The names' material, and font.
     label: Resource<Material>,
     font: Resource<Font>,
-    /// How many times it was baked (each bake is textures of its own), and
-    /// shown (a node's textures are made when it's shown).
+    /// How many times it was baked (each bake is textures of its own).
     bakes: u32,
-    shows: u32,
     /// The one output shown (`Command::Show`), if it's one of them;
     /// `None`: every one.
     output: Option<String>,
-    /// The node whose textures are shown instead (`Command::Show`).
-    node: Option<String>,
-    /// As last baked: each output's name, texture, settings; what every
-    /// node made.
+    /// As last baked: each output's name, texture, settings (or, a node
+    /// previewed, each of the node's textures).
     baked: Vec<NamedTexture>,
-    nodes: Vec<BakedNode>,
     /// Baked since the cards were last put in the world.
     changed: bool,
     shown: Vec<Card>,
@@ -199,40 +191,14 @@ struct Card {
 
 impl Cards {
     /// The cards in `world` as last baked and asked for: made, changed or
-    /// taken away. A node that made no texture is said (`Err`), and every
-    /// output shown.
-    fn show(&mut self, assets: &Assets, world: &mut World) -> Result<(), String> {
+    /// taken away.
+    fn show(&mut self, assets: &Assets, world: &mut World) {
         if !std::mem::take(&mut self.changed) {
-            return Ok(());
+            return;
         }
-        let mut said = Ok(());
-        let node = self.node.as_deref().and_then(|id| {
-            let found = self.nodes.iter().find(|n| n.id == id);
-            if found.is_none() {
-                said = Err(format!(
-                    "`{id}` made no texture of its own (a number, a parameter or a swizzle, or no output reads it)"
-                ));
-            }
-            found
-        });
-        let chosen: Vec<NamedTexture> = match node {
-            Some(node) => {
-                self.shows += 1;
-                let one = node.outputs.len() == 1;
-                node.outputs
-                    .iter()
-                    .map(|(out, field)| {
-                        let (texture, settings) =
-                            assets.node_texture(&format!("node-{}-{}-{}-{out}", self.bakes, self.shows, node.id), field);
-                        (if one { node.id.clone() } else { format!("{}.{out}", node.id) }, texture, settings)
-                    })
-                    .collect()
-            }
-            None => {
-                let only = self.output.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
-                self.baked.iter().filter(|(n, _, _)| only.is_none_or(|name| n == name)).cloned().collect()
-            }
-        };
+        let only = self.output.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
+        let chosen: Vec<NamedTexture> =
+            self.baked.iter().filter(|(n, _, _)| only.is_none_or(|name| n == name)).cloned().collect();
         while self.shown.len() > chosen.len() {
             let gone = self.shown.pop().expect("more shown than baked");
             world.despawn(gone.card);
@@ -279,7 +245,6 @@ impl Cards {
                 world.insert(shown.label, draw.with_size(0.1 * cell));
             }
         }
-        said
     }
 }
 
@@ -305,13 +270,13 @@ pub struct Preview {
     values: BTreeMap<String, Vec<f32>>,
     /// The files whose change reloads the material, as last seen.
     watched: Vec<(PathBuf, Option<SystemTime>)>,
-    /// A material's node drawn as its colour (`Command::Show`), if one is.
+    /// The node previewed (`Command::Show`), if one is: a material's drawn
+    /// as its colour, a texture graph's baked on its own (on the fly: only
+    /// it and what it reads).
     viewing: Option<String>,
     /// Asked to draw it again (values baked in, a node to view): done by
     /// [`bake_if_asked`](Self::bake_if_asked).
     again: bool,
-    /// What went wrong showing it, not yet said ([`take_notes`](Self::take_notes)).
-    notes: Vec<String>,
 }
 
 impl Preview {
@@ -349,16 +314,9 @@ impl Preview {
             watched: Vec::new(),
             viewing: None,
             again: false,
-            notes: Vec::new(),
         };
         preview.watched = watch(content, path);
         Ok(preview)
-    }
-
-    /// What went wrong showing it since the last call (a node with no
-    /// texture of its own), to say.
-    pub fn take_notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.notes)
     }
 
     /// A texture graph's outputs, as last baked (none for a material).
@@ -394,19 +352,18 @@ impl Preview {
             Command::Reset { name: None } => self.values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
             Command::Home => self.orbit = Orbit::home(self.stage.domain),
-            Command::Show { output, node } => match &mut self.subject {
-                // Its textures are made: shown at the next frame.
-                Subject::Texture(cards) => {
-                    (cards.output, cards.node) = (output, node);
+            Command::Show { output, node } => {
+                // An output's texture is made: shown at the next frame.
+                if let Subject::Texture(cards) = &mut self.subject {
+                    cards.output = if node.is_some() { None } else { output };
                     cards.changed = true;
                 }
-                // Compiled again, drawing the node (or not).
-                Subject::Material if self.viewing != node => {
+                // A node (or none again): made now, baked or compiled.
+                if self.viewing != node {
                     self.viewing = node;
                     self.again = true;
                 }
-                Subject::Material => {}
-            },
+            }
             Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
     }
@@ -459,10 +416,8 @@ impl Preview {
             if world.get::<MaterialValues>(self.scene) != Some(&material_values) {
                 world.insert(self.scene, material_values);
             }
-            if let Subject::Texture(cards) = &mut self.subject
-                && let Err(message) = cards.show(&self.assets, &mut world)
-            {
-                self.notes.push(message);
+            if let Subject::Texture(cards) = &mut self.subject {
+                cards.show(&self.assets, &mut world);
             }
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
@@ -538,7 +493,11 @@ fn drawn(
         }
         Subject::Texture(cards) => {
             cards.bakes += 1;
-            (cards.baked, cards.nodes) = assets.bake(content, path, values, &format!("texture-{}", cards.bakes))?;
+            let name = format!("texture-{}", cards.bakes);
+            cards.baked = match viewing {
+                Some(node) => assets.bake_node(content, path, values, node, &name)?,
+                None => assets.bake(content, path, values, &name)?,
+            };
             cards.changed = true;
             Ok((cards.card.clone(), Domain::Texture))
         }

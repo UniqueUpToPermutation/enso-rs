@@ -198,8 +198,7 @@ pub fn bake_plan(plan: &BakePlan) -> Result<Vec<BakedTexture>, ContentError> {
     textures_of(plan, baked)
 }
 
-/// `plan`'s outputs as textures, from what [`BakePlan::bake`] (or
-/// [`BakePlan::bake_all`]'s `textures`) gave.
+/// `plan`'s outputs as textures, from what [`BakePlan::bake`] gave.
 pub fn textures_of(plan: &BakePlan, baked: Vec<Vec<u8>>) -> Result<Vec<BakedTexture>, ContentError> {
     plan.textures()
         .iter()

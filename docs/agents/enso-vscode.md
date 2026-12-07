@@ -722,13 +722,16 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   preview has a dropdown over the frame's top left (owner: "a drop down
   menu in the preview that will let me see all of the different
   outputs"; "view the outputs of individual nodes in the preview"):
-  *Material* or *All outputs* (a card each), a texture graph's outputs
-  one by one, and *Selected node*, which follows the node selected in
-  the graph (`MaterialGraphView::selected_node`, the file's own graph
-  only: `LivePreview::select_node`): a material drawn with the node's
-  value as its colour, a texture graph's node's textures (`show {
-  output?, node? }`, told when it changes, again to a restarted process;
-  an output gone from the file: all again). The graph's old hint line
+  *Material* or *All outputs* (a card each), and a texture graph's
+  outputs one by one; it reads *Node: <id>* while a node is previewed. A
+  node is previewed from the graph: right-click it, *Preview*
+  (`GraphContext::previews`, the file's own graph only: its own ops, and
+  a texture graph's outputs, each a node; `GraphEvent::Preview` /
+  `PreviewOutput`), which turns the preview on if it was off
+  (`MaterialInspector::preview`) and shows `Showing::Node`: a material
+  drawn with the node's value as its colour, a texture graph's node baked
+  then (`show { output?, node? }`, told when it changes, again to a
+  restarted process; an output gone from the file: all again). The graph's old hint line
   (what the chevron and open icons do) is gone (owner: "get rid of
   this"). The square starts at
   `FIRST_SHARE` (0.3) of the graph area's shorter side (owner: "the
@@ -891,7 +894,8 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     (`GraphContext::editable`: the file's own graph, a body, a function
     file's), right-click the background → *Add comment* (free, there), a
     box → *Add comment* (on it), a comment → *Edit…*, *Detach from its
-    box*, *Delete*. Writing happens in a small window (`comment_window`);
+    box*, *Delete*. A box of the file's own graph also has *Preview*
+    (above). Writing happens in a small window (`comment_window`);
     a new comment's id comes from its first words (`how_many_ridges`,
     `new_comment_id`). The view changes at once and reports
     `GraphEvent::SetComment { id, text, node, at }` /

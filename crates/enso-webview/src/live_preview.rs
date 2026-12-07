@@ -90,9 +90,9 @@ pub enum Showing {
     All,
     /// A texture graph's output, alone.
     Output(String),
-    /// The node selected in the graph: a material drawn with its value as
-    /// its colour, or a texture graph's node's textures.
-    SelectedNode,
+    /// A node (right-click, Preview), computed then: a material drawn with
+    /// its value as its colour, or a texture graph's node baked on its own.
+    Node(String),
 }
 
 /// Radians the camera turns per point dragged.
@@ -144,12 +144,11 @@ pub struct LivePreview {
     error: Option<String>,
     /// Parameter values set in Bindings, by name.
     values: BTreeMap<String, Vec<f32>>,
-    /// A texture graph's outputs; what's shown, picked in the dropdown over
-    /// the frame; the node selected in the graph (shown when `showing`
-    /// says so); and what the process was last told to show.
+    /// A texture graph's outputs; what's shown (picked in the dropdown over
+    /// the frame, or a node previewed from the graph); and what the process
+    /// was last told to show.
     outputs: Vec<String>,
     showing: Showing,
-    selected: Option<String>,
     told: (Option<String>, Option<String>),
     commands: Vec<PreviewCommand>,
 }
@@ -167,7 +166,6 @@ impl Default for LivePreview {
             values: BTreeMap::new(),
             outputs: Vec::new(),
             showing: Showing::All,
-            selected: None,
             told: (None, None),
             commands: Vec::new(),
         }
@@ -257,19 +255,15 @@ impl LivePreview {
         }
     }
 
-    /// Show output `output` alone (`None`: every one, a card each).
+    /// Show `showing`: the whole, an output alone, or a node.
     pub fn show(&mut self, showing: Showing) {
         self.showing = showing;
         self.tell();
     }
 
-    /// The node selected in the graph (its id; `None`: none, or not one of
-    /// the file's own): shown when *Selected node* is picked.
-    pub fn select_node(&mut self, node: Option<&str>) {
-        if self.selected.as_deref() != node {
-            self.selected = node.map(str::to_owned);
-            self.tell();
-        }
+    /// What's shown.
+    pub fn showing(&self) -> &Showing {
+        &self.showing
     }
 
     /// The process told what to show, if that changed.
@@ -277,7 +271,7 @@ impl LivePreview {
         let wanted = match &self.showing {
             Showing::All => (None, None),
             Showing::Output(name) => (Some(name.clone()), None),
-            Showing::SelectedNode => (None, self.selected.clone()),
+            Showing::Node(node) => (None, Some(node.clone())),
         };
         if wanted != self.told {
             self.told = wanted.clone();
@@ -394,7 +388,7 @@ impl LivePreview {
         }
 
         // What to look at: the material (a texture graph's outputs, or
-        // one), or the node selected in the graph.
+        // one); a node previewed (from the graph's right-click menu).
         if self.status == Status::Running {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
             top.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -403,10 +397,7 @@ impl LivePreview {
             let text = match &chosen {
                 Showing::All => whole.to_owned(),
                 Showing::Output(name) => name.clone(),
-                Showing::SelectedNode => match &self.selected {
-                    Some(node) => format!("Node: {node}"),
-                    None => "Node: (select one)".to_owned(),
-                },
+                Showing::Node(node) => format!("Node: {node}"),
             };
             egui::ComboBox::from_id_salt("material-preview-output")
                 .selected_text(text)
@@ -417,12 +408,12 @@ impl LivePreview {
                             ui.selectable_value(&mut chosen, Showing::Output(name.clone()), name);
                         }
                     }
-                    ui.selectable_value(&mut chosen, Showing::SelectedNode, "Selected node");
                 })
                 .response
                 .on_hover_text(
-                    "What the preview shows: the whole, one output, or the node selected in the graph \
-                     (a material drawn with the node's value as its colour; a texture graph's node's textures)",
+                    "What the preview shows: the whole or one output. To see a node, right-click it in \
+                     the graph, Preview (a material drawn with the node's value as its colour; a texture \
+                     graph's node baked on its own)",
                 );
             if chosen != self.showing {
                 self.show(chosen);
@@ -572,14 +563,11 @@ mod tests {
         live.receive(event(r#"{"type":"loaded","domain":"texture","outputs":["albedo","bump"]}"#));
         assert_eq!(live.showing, Showing::All);
         assert_eq!(live.take_commands(), [show(None, None)]);
-        // The selected node: followed while *Selected node* is picked.
-        live.select_node(Some("cells"));
-        assert!(live.take_commands().is_empty(), "not asked for");
-        live.show(Showing::SelectedNode);
-        assert_eq!(live.take_commands(), [show(None, Some("cells"))]);
-        live.select_node(Some("grain"));
-        live.select_node(None);
-        assert_eq!(live.take_commands(), [show(None, Some("grain")), show(None, None)]);
+        // A node previewed, then another, then the whole again.
+        live.show(Showing::Node("cells".into()));
+        live.show(Showing::Node("grain".into()));
+        live.show(Showing::All);
+        assert_eq!(live.take_commands(), [show(None, Some("cells")), show(None, Some("grain")), show(None, None)]);
         // The dropdown is drawn (and asks nothing by itself).
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             live.ui(ui, 300.0);

@@ -315,3 +315,16 @@ fn texture_settings_name_outputs_it_has() {
     let none = plan_texture_graph("domain = \"texture\"\n", &Library::new(EngineOnly), &[], &|_| Err("none".into()));
     assert!(none.err().unwrap().to_string().contains("no `[output]`"));
 }
+
+#[test]
+fn one_node_is_baked_on_its_own() {
+    let plan = plan_texture_graph(ROCK, &Library::new(EngineOnly), &[], &|_| Err("none".into())).unwrap();
+    let height = plan.bake_node("height").unwrap();
+    assert_eq!(height.outputs.len(), 1);
+    let (name, field) = &height.outputs[0];
+    assert_eq!((name.as_str(), field.width, field.height), ("out", 8, 8));
+    // Left half 0, right half 1: the step, as the outputs read it.
+    assert_eq!((field.at(0, 0).as_f32(), field.at(7, 0).as_f32()), (0.0, 1.0));
+    let err = plan.bake_node("nope").err().unwrap();
+    assert!(err.contains("no texture of its own"), "{err}");
+}

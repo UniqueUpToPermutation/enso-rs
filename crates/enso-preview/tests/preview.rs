@@ -263,19 +263,24 @@ fn one_output_of_a_texture_graph_can_be_shown_alone() {
     assert!(differs([r, g, b], [0, 0, 255]) > 0, "between the cards again");
 }
 
-/// A texture graph's node: what it made, a card per output of it.
+/// A texture graph's node: baked on its own when asked, a card per output
+/// of it; one making no texture is said, and the last bake stays.
 #[test]
 fn a_texture_graphs_node_is_seen() {
     let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
-    settle(&mut p);
+    let all = settle(&mut p);
     p.preview.command(Command::Show { output: None, node: Some("cells".into()) });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "baked on the fly");
     let image = settle(&mut p);
     save("texture_rock_node_cells", &image);
-    assert!(p.preview.take_notes().is_empty());
+    assert!(image.pixels != all.pixels, "the node's cards, not the outputs'");
+    p.preview.command(Command::Show { output: None, node: Some("cells".into()) });
+    assert_eq!(p.preview.bake_if_asked(), None, "the same node: not again");
     p.preview.command(Command::Show { output: None, node: Some("stone".into()) });
-    settle(&mut p);
-    let notes = p.preview.take_notes();
-    assert!(notes.len() == 1 && notes[0].contains("made no texture of its own"), "a parameter: {notes:?}");
+    let err = p.preview.bake_if_asked().unwrap().unwrap_err();
+    assert!(err.contains("makes no texture of its own"), "a parameter: {err}");
+    p.preview.command(Command::Show { output: None, node: None });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "the outputs again");
 }
 
 /// A material's node: the material drawn with it as its colour.

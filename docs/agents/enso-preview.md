@@ -31,10 +31,12 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   alone, filling the frame; or **a node's value**: a material compiled
   again with the node as its colour (`graph::view_node`, through
   `import::material::load_graph`; `Preview::viewing`, done by
-  `bake_if_asked`), a texture graph's node's textures, a card per output
-  of it (`BakePlan::bake_all` keeps every node's `Fields`; made into
-  textures when shown, `Assets::node_texture`); a node with no texture of
-  its own is an `error`; none: the material, every output), `quit` (the
+  `bake_if_asked`), a texture graph's node baked on its own then, a card
+  per output of it (`Assets::bake_node`: `BakePlan::bake_node` bakes the
+  node and what it reads, nothing else; `Assets::node_texture`), also by
+  `bake_if_asked`, and again when a value is set; a node with no texture
+  of its own is an `error`, the last bake staying; none: the material,
+  every output), `quit` (the
   network workstream says it when stdin
   closes; also accepted on stdin).
 - **stdout, events** (`Event`): `loaded { domain, outputs? }` (at the

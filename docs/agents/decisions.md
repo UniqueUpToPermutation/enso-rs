@@ -1836,3 +1836,14 @@ an icon like the materials').** Agent's choices:
   it's what the value looks like on the surface, unlit. Only the file's
   own nodes (not inside an expanded function). The graph's hint line
   went (owner).
+- **A node is previewed from its right-click menu, computed then**
+  (owner, 2026-12-07: "in the right click drop down menu, we have a
+  preview option and this previews the node and computes it on the
+  fly"). It replaces the dropdown's *Selected node*: selecting a node
+  no longer changes the preview; right-click → *Preview* does (and turns
+  the preview on if it was off). A texture graph no longer keeps every
+  node's textures from each bake (`bake_all` is gone): the previewed
+  node is baked on its own, it and the nodes it reads
+  (`BakePlan::bake_node`), so a full bake keeps only its outputs and a
+  node costs only its own part of the graph. A split output's node
+  previews that output alone. Materials were already compiled on demand.

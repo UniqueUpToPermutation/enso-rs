@@ -221,13 +221,6 @@ pub struct BakePlan {
     textures: Vec<PlannedTexture>,
 }
 
-/// What a bake made: each output's texels (8-bit RGBA, as
-/// [`BakePlan::textures`]), and every node's textures.
-pub struct Baked {
-    pub textures: Vec<Vec<u8>>,
-    pub nodes: Vec<BakedNode>,
-}
-
 /// What one node made: a texture per output (`out` for a built-in op's;
 /// a function's by its outputs' names), at its size.
 pub struct BakedNode {
@@ -278,34 +271,53 @@ impl BakePlan {
     /// Bake it: each texture's texels (as [`textures`](Self::textures)),
     /// 8-bit RGBA, rows top-down (`uv` (0, 0) the top-left corner).
     pub fn bake(&self) -> Result<Vec<Vec<u8>>, String> {
-        Ok(self.bake_all()?.textures)
-    }
-
-    /// Bake it, keeping what every node made too (the inspector's preview
-    /// shows any node's).
-    pub fn bake_all(&self) -> Result<Baked, String> {
         let mut ws = self.workstream()?;
         ws.step();
         let graph = ws.parallel::<BakeGraph>().ok_or("the bake's blocks")?;
-        let textures = graph
+        graph
             .encoders
             .iter()
             .zip(&self.textures)
             .map(|(&encode, texture)| {
                 ws.get(encode).and_then(|e| e.texels.clone()).ok_or_else(|| format!("`{}`'s encoder made nothing", texture.name))
             })
-            .collect::<Result<_, _>>()?;
-        let nodes = graph
+            .collect()
+    }
+
+    /// Bake only node `id`, and what it reads (the inspector's preview of
+    /// a node, made when asked): a texture per output of it.
+    pub fn bake_node(&self, id: &str) -> Result<BakedNode, String> {
+        let at = self
             .nodes
             .iter()
-            .filter_map(|&child| ws.get(child))
-            .filter(|node| !matches!(node.planned.kind, Kind::Output { .. }))
-            .map(|node| BakedNode {
-                id: node.planned.id.clone(),
-                outputs: node.planned.outputs.iter().map(|(name, _)| name.clone()).zip(node.made.0.iter().cloned()).collect(),
+            .position(|n| n.id == id && !matches!(n.kind, Kind::Output { .. }))
+            .ok_or_else(|| {
+                format!("`{id}` makes no texture of its own (a number, a parameter or a swizzle, or no output reads it)")
+            })?;
+        // Its nodes, each after what it reads, numbered afresh.
+        let order = upstream(&self.nodes, at);
+        let new: HashMap<usize, usize> = order.iter().enumerate().map(|(k, &old)| (old, k)).collect();
+        let nodes = order
+            .iter()
+            .map(|&old| {
+                let mut node = self.nodes[old].clone();
+                for (_, _, source) in &mut node.inputs {
+                    if let Source::Node { node, .. } = source {
+                        *node = new[node];
+                    }
+                }
+                node
             })
             .collect();
-        Ok(Baked { textures, nodes })
+        let part = BakePlan { nodes, textures: Vec::new() };
+        let mut ws = part.workstream()?;
+        ws.step();
+        let graph = ws.parallel::<BakeGraph>().ok_or("the bake's blocks")?;
+        let node = graph.nodes.last().and_then(|&last| ws.get(last)).ok_or("the node's block")?;
+        Ok(BakedNode {
+            id: id.to_owned(),
+            outputs: node.planned.outputs.iter().map(|(name, _)| name.clone()).zip(node.made.0.iter().cloned()).collect(),
+        })
     }
 }
 
@@ -588,24 +600,31 @@ fn zero(ty: Type) -> Option<Constant> {
     })
 }
 
-/// Output `out`'s texture as text: what it is. Only the nodes it reads,
-/// numbered in order (each after what it reads, inputs in a fixed order),
-/// so names, and the graph's other outputs, don't count.
-fn canonical(nodes: &[Planned], out: usize, settings: &TextureSettings) -> String {
-    fn visit(nodes: &[Planned], k: usize, number: &mut HashMap<usize, usize>, order: &mut Vec<usize>) {
-        if number.contains_key(&k) {
+/// Node `at` and every node it reads, each after what it reads (inputs in
+/// their fixed order).
+fn upstream(nodes: &[Planned], at: usize) -> Vec<usize> {
+    fn visit(nodes: &[Planned], k: usize, seen: &mut Vec<bool>, order: &mut Vec<usize>) {
+        if std::mem::replace(&mut seen[k], true) {
             return;
         }
         for (_, _, source) in &nodes[k].inputs {
             if let Source::Node { node, .. } = source {
-                visit(nodes, *node, number, order);
+                visit(nodes, *node, seen, order);
             }
         }
-        number.insert(k, order.len());
         order.push(k);
     }
-    let (mut number, mut order) = (HashMap::new(), Vec::new());
-    visit(nodes, out, &mut number, &mut order);
+    let (mut seen, mut order) = (vec![false; nodes.len()], Vec::new());
+    visit(nodes, at, &mut seen, &mut order);
+    order
+}
+
+/// Output `out`'s texture as text: what it is. Only the nodes it reads,
+/// numbered in order (each after what it reads, inputs in a fixed order),
+/// so names, and the graph's other outputs, don't count.
+fn canonical(nodes: &[Planned], out: usize, settings: &TextureSettings) -> String {
+    let order = upstream(nodes, out);
+    let number: HashMap<usize, usize> = order.iter().enumerate().map(|(k, &n)| (n, k)).collect();
     let mut text = String::new();
     let TextureSettings { width, height, srgb, mips } = settings;
     let _ = writeln!(text, "bake {BAKE_VERSION} size {width} {height} srgb {srgb} mips {mips}");
@@ -774,8 +793,8 @@ impl Block for BakeNode {
     fn process(&mut self, io: &Io) {
         let fields = self.read(io);
         let made = Fields(Inputs { planned: &self.planned, fields: &fields }.make());
-        // Kept too, to be looked at after the step (the inspector's
-        // preview of a node): the texels are shared (`Arc`), not copied.
+        // Kept too, to be looked at after the step (a node baked for the
+        // inspector's preview): the texels are shared (`Arc`), not copied.
         self.made = made.clone();
         *io.write(self.out) = made;
     }

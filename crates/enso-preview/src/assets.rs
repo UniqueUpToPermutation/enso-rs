@@ -12,7 +12,7 @@ use enso_visual::{
     enso_asset::{
         Asset, ContentPort, Contents, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
         Texture, TextureData, TextureFormat,
-        graph::{BakedNode, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, view_node},
+        graph::{BakePlan, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, view_node},
         import::{
             FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file,
             material::load_graph,
@@ -172,7 +172,7 @@ impl Assets {
 
     /// A texture a texture graph's node made, mailed to the renderer as
     /// `name`: a colour (vec3, vec4) sRGB, a number or a vec2 as stored.
-    pub fn node_texture(&self, name: &str, field: &Field) -> (Resource<Texture>, TextureSettings) {
+    fn node_texture(&self, name: &str, field: &Field) -> (Resource<Texture>, TextureSettings) {
         let srgb = field.channels() >= 3;
         let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
         let texture = Texture::d2(format, field.width, field.height, 1);
@@ -184,36 +184,64 @@ impl Assets {
     /// The texture graph `root/<path>` (calling `root`'s functions) baked,
     /// its parameters' `values` (set in the inspector) for their defaults:
     /// each output's texture mailed to the renderer as `<name>-<output>`,
-    /// with its name and settings; and what every node made.
+    /// with its name and settings.
     pub fn bake(
         &self,
         root: &Path,
         path: &str,
         values: &BTreeMap<String, Vec<f32>>,
         name: &str,
-    ) -> Result<(Vec<NamedTexture>, Vec<BakedNode>), String> {
-        let file = root.join(path);
-        let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
-        let values: Vec<(String, Constant)> =
-            values.iter().filter_map(|(name, v)| Some((name.clone(), constant(v)?))).collect();
-        let pictures = |picture: &str| {
-            let bytes = std::fs::read(root.join(picture)).map_err(|err| err.to_string())?;
-            picture_field(&bytes)
-        };
-        let plan = plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures)
-            .map_err(|e| e.to_string())?;
-        let all = plan.bake_all()?;
-        let baked = textures_of(&plan, all.textures).map_err(|e| e.to_string())?;
-        let textures = baked
+    ) -> Result<Vec<NamedTexture>, String> {
+        let plan = plan(root, path, values)?;
+        let baked = textures_of(&plan, plan.bake()?).map_err(|e| e.to_string())?;
+        Ok(baked
             .into_iter()
             .map(|baked| {
                 let path = format!("gen:preview/{name}-{}", baked.name);
                 let texture = self.registry.insert(&self.textures, &path, baked.texture, baked.data);
                 (baked.name, texture, baked.settings)
             })
-            .collect();
-        Ok((textures, all.nodes))
+            .collect())
     }
+
+    /// The texture graph's node `node` baked on its own (it and what it
+    /// reads, nothing else): each of its textures mailed as
+    /// `<name>-<node>-<out>`, named `node` (`node.out` when it makes several).
+    pub fn bake_node(
+        &self,
+        root: &Path,
+        path: &str,
+        values: &BTreeMap<String, Vec<f32>>,
+        node: &str,
+        name: &str,
+    ) -> Result<Vec<NamedTexture>, String> {
+        let baked = plan(root, path, values)?.bake_node(node)?;
+        let one = baked.outputs.len() == 1;
+        Ok(baked
+            .outputs
+            .iter()
+            .map(|(out, field)| {
+                let (texture, settings) = self.node_texture(&format!("{name}-{node}-{out}"), field);
+                (if one { node.to_owned() } else { format!("{node}.{out}") }, texture, settings)
+            })
+            .collect())
+    }
+}
+
+/// The texture graph `root/<path>` planned, `values` for its parameters' defaults.
+fn plan(root: &Path, path: &str, values: &BTreeMap<String, Vec<f32>>) -> Result<BakePlan, String> {
+    let file = root.join(path);
+    let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
+    let values: Vec<(String, Constant)> =
+        values.iter().filter_map(|(name, v)| Some((name.clone(), constant(v)?))).collect();
+    let pictures = |picture: &str| {
+        let bytes = std::fs::read(root.join(picture)).map_err(|err| err.to_string())?;
+        picture_field(&bytes)
+    };
+    plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures).map_err(|e| e.to_string())
+}
+
+impl Assets {
 
     /// `material`, mailed to the renderer as material `name` (`gen:preview/<name>`).
     pub fn insert_material(&self, name: &str, material: Material) -> Resource<Material> {

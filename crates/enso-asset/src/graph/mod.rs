@@ -70,7 +70,7 @@ pub use file::{
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
-pub use bake::{BakeGraph, BakeNode, BakePlan, Baked, BakedNode, Encode, Field, Fields, PlannedTexture, plan_bake};
+pub use bake::{BakeGraph, BakeNode, BakePlan, BakedNode, Encode, Field, Fields, PlannedTexture, plan_bake};
 pub(crate) use bake::srgb_to_linear;
 pub(crate) use compile::fnv1a;
 pub use domain::{Domain, Resolution, TextureOverride, TextureSettings};

@@ -94,7 +94,7 @@ use enso_protocol::material::{
 use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Textures};
 use serde::{Deserialize, Serialize};
 
-use crate::live_preview::{LivePreview, PreviewCommand, PreviewEvent, editable, value_editor};
+use crate::live_preview::{LivePreview, PreviewCommand, PreviewEvent, Showing, editable, value_editor};
 use crate::preview::{Preview, Previews};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -612,10 +612,14 @@ impl MaterialInspector {
         });
         self.preview_window(ui);
         self.tell_block();
-        // The preview may show the selected node (its dropdown): one of the
-        // file's own graph's.
-        let own = self.mode == Mode::Authored && self.crumbs.is_empty();
-        self.live.select_node(if own { self.view.selected_node() } else { None });
+    }
+
+    /// Right-click, Preview: the preview on (if it was off) showing
+    /// `showing`, a node computed then or an output alone.
+    fn preview(&mut self, showing: Showing) {
+        self.want_preview = true;
+        self.preview_follows();
+        self.live.show(showing);
     }
 
     /// The Properties tab told of the selected block when it changed: the
@@ -916,6 +920,8 @@ impl MaterialInspector {
                 // A texture graph's outputs are textures, any number, any
                 // names: a node each.
                 split_outputs: self.mode == Mode::Authored && self.crumbs.is_empty() && self.is_texture_graph(),
+                // The file's own nodes can be previewed (right-click).
+                previews: self.mode == Mode::Authored && self.crumbs.is_empty() && !self.is_function(),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
@@ -941,6 +947,8 @@ impl MaterialInspector {
                 }
                 GraphEvent::Moved { layout } => self.save_layout(&layout),
                 event @ (GraphEvent::SetComment { .. } | GraphEvent::RemoveComment { .. }) => self.save_comment(event),
+                GraphEvent::Preview { node } => self.preview(Showing::Node(node)),
+                GraphEvent::PreviewOutput { output } => self.preview(Showing::Output(output)),
             }
         }
     }
@@ -2274,6 +2282,25 @@ mod tests {
             [r#"{"type":"preview","command":{"type":"reset","name":"tint"}}"#, r#"{"type":"preview_stop"}"#]
         );
         assert!(!app.live.is_on());
+    }
+
+    /// Right-click, Preview on a node: the preview on again (it was
+    /// closed), told to show that node.
+    #[test]
+    fn previewing_a_node_turns_the_preview_on() {
+        let mut app = MaterialInspector::new();
+        app.receive(INSPECTION);
+        app.want_preview = false;
+        app.preview_follows();
+        app.take_outgoing();
+        assert!(!app.live.is_on());
+        app.preview(Showing::Node("base".into()));
+        assert!(app.live.is_on() && app.want_preview);
+        assert_eq!(app.live.showing(), &Showing::Node("base".into()));
+        assert_eq!(
+            app.take_outgoing(),
+            [r#"{"type":"preview_start"}"#, r#"{"type":"preview","command":{"type":"show","node":"base"}}"#]
+        );
     }
 
     #[test]
