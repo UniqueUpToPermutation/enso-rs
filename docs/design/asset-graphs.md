@@ -32,7 +32,7 @@ function files. **`domain` says what it builds** (`graph::Domain`):
 | domain | file | builds | output |
 |---|---|---|---|
 | `mesh`, `skinned`, `sky`, `sprite`, `text` | `.material.toml` | a material (a shader for that pass) | `@shaders/<key>.shader` + the material |
-| `texture` | `.texture.toml` | a texture, baked | `@textures/<key>.ktx2` + a redirect |
+| `texture` | `.texture.toml` | textures (one per output), baked | `@textures/<key>.ktx2` per output + a redirect |
 
 The file's suffix picks the importer (one per asset type: the
 `TextureImporter` takes pictures and texture graphs alike, so a texture
@@ -49,10 +49,10 @@ a block that makes a texture (one per output) from the textures its
 inputs name: Substance's model, not a shader's.
 
 ```toml
-# textures/rock_normal.texture.toml
+# textures/rock.texture.toml
 domain = "texture"
-size = 256            # the graph's size: its output's; or [width, height]; at most 4096
-srgb = false          # colour (default true); false for data: normals, masks
+size = 256            # the graph's size: its outputs'; or [width, height]; at most 4096
+srgb = true           # colour (default true); false for data: normals, masks
 mips = true           # the smaller levels (default)
 
 [parameters]
@@ -61,13 +61,23 @@ photo    = { type = "texture", default = "textures/photo.png" }   # a picture, a
 
 [nodes]
 cells  = { op = "engine:functions/voronoi", p = { op = "mul", a = "uv", b = 5.0 } }
-height = { op = "smoothstep", low = 0.0, high = 0.3, x = "cells.edge", resolution = "graph/2" }
-soft   = { op = "blur", x = "height", radius = 0.006 }
-normal = { op = "height_normal", height = "soft", strength = "strength" }
+face   = { op = "smoothstep", low = 0.0, high = 0.3, x = "cells.edge", resolution = "graph/2" }
+soft   = { op = "blur", x = "face", radius = 0.006 }
 
-[output]
-color = "normal"
+[output]              # a texture each, any names
+albedo    = { op = "mix", a = [0.08, 0.07, 0.06], b = [0.42, 0.38, 0.33], t = "face" }
+normal    = { op = "height_normal", height = "soft", strength = "strength" }
+roughness = { op = "sub", a = 0.9, b = { op = "mul", a = "face", b = 0.35 } }
+
+[textures]            # an output's own settings, over the graph's
+normal    = { srgb = false }
+roughness = { srgb = false, size = 128 }
 ```
+
+A material names an output after a `#`:
+`default = "textures/rock.texture.toml#normal"`. The graph's own name
+loads its `color` output, or its only one (a graph making several, none
+of them `color`, must be named with a part).
 
 The owner's choices (2026-12-07):
 
@@ -85,53 +95,67 @@ The owner's choices (2026-12-07):
     input** (decoded from sRGB to linear).
   They're refused in a material and in a function (a texture graph runs
   a function per texel): "works on whole textures".
+- **A graph makes as many textures as it has outputs** (owner,
+  2026-12-07: "one of these asset graphs should be able to spit out
+  multiple textures, as it will often be the case that we will generate
+  albedo, normal, metallness, roughness etc."): `[output]`'s names are
+  free, each a texture of its own (an f32 grey, a vec2 red and green, a
+  vec3 a colour, a vec4 a colour and alpha), each with its own settings
+  in `[textures]` (`size`, `srgb`, `mips`; the graph's otherwise).
 - **Each node has its own resolution** (`resolution` on the node):
   `256`, `[512, 256]`, or relative: `"input"` (its first texture input's;
   the default, the graph's size when it reads none), `"graph"`, scaled
   (`"input/2"`, `"graph*2"`). An input of another size is read smoothly
-  where the texel is (bilinear, wrapping); the output is the graph's
-  `size`. Only a texture graph's nodes have one.
+  where the texel is (bilinear, wrapping); an output is its own `size`
+  (the graph's unless `[textures]` says). Only a texture graph's nodes
+  have one.
 
 How it's built (agent's choices):
 
 - **Planned, then blocks** (`graph::plan_bake` → `BakePlan`): the graph is
   checked as a material is (types, references, functions), then planned
-  from the output: each node's kind, its inputs' sources (a number or
+  from the outputs: each node's kind, its inputs' sources (a number or
   parameter value, `uv`/`pixel`/`texture_size`, another node's output and
-  swizzle, a picture), its size. `BakePlan::workstream()` builds it as a
-  phased workstream, `start` (Nothing) → `bake` (Parallel: a `BakeNode`
-  per node, linked by what it reads, and `encode`) → `done`, so the nodes
+  swizzle, a picture), its size; a node two outputs read is made once.
+  `BakePlan::workstream()` builds it as a phased workstream, `start`
+  (Nothing) → `bake` (Parallel: a `BakeNode` per node, linked by what it
+  reads, then an `output <name>` and `encode <name>` block per output) →
+  `done`, so the nodes
   run side by side where the links allow (and each node's rows in
   parallel). The inspector's Blocks tab shows that workstream; each node
   of the graph names its block.
 - **Per-texel work reuses the material evaluator:** a built-in op is
   `graph::apply_op`; a function call is compiled once per node as a
   texture graph of one call whose parameters are the inputs it's given
-  (`free_outputs`: its outputs are the function's) and evaluated per texel
+  (its outputs the function's) and evaluated per texel
   with those parameters' slots set (`Point::uniforms`).
 - **Fields are f32** (`Field`: a type per texel, 1–4 floats, rows
   top-down), so precision isn't lost between nodes; the output is
   quantised to 8-bit RGBA at the end (`Encode`).
-- **The key is the plan's canonical text** (`BakePlan::key`): every
-  node's op, inputs and size, numbered from the output (names don't
-  count), a function by its compiled key, a picture by a hash of its
-  texels, the settings and a bake version.
+- **Each output's key is its canonical text** (`PlannedTexture::key`):
+  every node it reads, its op, inputs and size, numbered in order (names
+  don't count, nor the graph's other outputs: the same roughness from two
+  graphs is one file), a function by its compiled key, a picture by a
+  hash of its texels, its settings and a bake version.
 - **Baked on the CPU**, not the GPU: the same graph gives the same bytes
   on every machine, which is what lets one file serve every graph that
   makes it, and the content builder needs no GPU. ~0.6 s for 512² of four
   octaves of noise (enso-asset is `opt-level = 3` in dev builds).
 - **Colours are linear**, as a material's: an sRGB texture stores them
   encoded, so a shader sampling it gets the value back.
-- **No duplicates:** the texels go to `@textures/<key>.ktx2`; the graph's
-  own output is a **redirect** (`enso-redirect @textures/<key>.ktx2`),
-  which every loader follows. The build's shared outputs (materials.md
+- **No duplicates:** each output's texels go to `@textures/<key>.ktx2`;
+  the graph's own output is a **redirect**, a line per output
+  (`enso-redirect @textures/<key>.ktx2 #normal`, and one without a part
+  for what its own name loads), which every loader follows; a path's
+  part (`#normal`) picks the line. The build's shared outputs (materials.md
   M14–M16) do the rest: written once, deleted when nothing names them. A
   picture a graph reads is a dependency: changing it rebuilds the graph.
 - **Pictures still work** as textures of their own; a material's texture
   parameter names either (`default = "textures/cobbles.texture.toml"`).
 - **The inspector** opens `.texture.toml` as it does a material (graph,
-  bake blocks, Bindings, errors). Its live preview bakes the texture and
-  shows it on a card; a value set in Bindings bakes it again at once.
+  bake blocks, Bindings, errors). Its live preview bakes it and shows
+  each output on a card of its own, named under it; a value set in
+  Bindings bakes it again at once.
 
 ### Built-in functions (shared with materials)
 

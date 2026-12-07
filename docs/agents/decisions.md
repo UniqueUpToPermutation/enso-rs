@@ -1789,3 +1789,19 @@ an icon like the materials').** Agent's choices:
   canonical text (sizes included). The inspector shows the bake's
   blocks.
 
+- **A texture graph makes a texture per output** (owner, 2026-12-07:
+  "one of these asset graphs should be able to spit out multiple
+  textures, as it will often be the case that we will generate albedo,
+  normal, metallness, roughness etc."). Agent's choices: a texture
+  graph's `[output]` names are free (no more `color`/`opacity` pairing:
+  a vec4 carries its alpha), at least one; `[textures]` gives an output
+  its own `size`/`srgb`/`mips` over the graph's (a normal map `srgb =
+  false` beside a colour albedo); each output is deduplicated on its own
+  (its key the canonical text of only the nodes it reads), so a shared
+  node is baked once per graph and a texture once per project; the
+  graph's own output is a redirect with a line per output, and a path
+  names one after a `#` (`textures/rock.texture.toml#normal`, the general
+  "part" of a redirect: a mesh graph can use it); the bare name loads
+  `color` or the only output, otherwise it's an error listing the parts.
+  The preview shows a labelled card per output. `rock_normal` became
+  `rock` (albedo, normal, roughness).

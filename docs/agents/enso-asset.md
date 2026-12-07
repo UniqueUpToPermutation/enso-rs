@@ -108,15 +108,24 @@ depend on this crate and find each other by its tags.
     time.** `plan_bake(graph, functions, values, pictures)` → `BakePlan`
     (checked as a material, then planned from the output: per node a
     `Kind` (texel-wise `Op`, `Call` (the function compiled once as a
-    texture graph of one call with `free_outputs`, run per texel with its
-    inputs in `Point::uniforms`), `Sample` (a picture), `Lookup`, `Blur`,
-    `Autolevels`, `HeightNormal`, `Output`), its inputs' `Source`s
-    (value, stage input, node output + swizzle, picture), its size from
-    its `Resolution`); `text()`/`key()` the canonical plan (names don't
-    count); `workstream()`: `Phased<Nothing, BakeGraph, Nothing>` labelled
-    start/bake/done, `BakeGraph` a `BakeNode` per node (keyed by node id,
-    an input per node it reads, output `textures`: `Fields`) and `Encode`
-    (8-bit RGBA, sRGB-encoded when `srgb`); `bake()` steps it once.
+    texture graph of one call, its outputs the function's, run per texel
+    with its inputs in `Point::uniforms`), `Sample` (a picture), `Lookup`,
+    `Blur`, `Autolevels`, `HeightNormal`, `Output { name, settings }` (one
+    per `[output]`, keyed `#out:<name>`)), its inputs' `Source`s (value,
+    stage input, node output + swizzle, picture), its size from its
+    `Resolution`); `textures()`: a `PlannedTexture { name, settings }` per
+    output, `text()`/`key()` its canonical text (only the nodes it reads,
+    numbered locally: names and the other outputs don't count, so two
+    outputs or graphs computing one texture share it); `workstream()`:
+    `Phased<Nothing, BakeGraph, Nothing>` labelled start/bake/done,
+    `BakeGraph` a `BakeNode` per node (keyed by node id, an input per
+    node it reads, output `textures`: `Fields`) and an `Encode` per output
+    (`#encode:<name>`; 8-bit RGBA: f32 grey, vec2 red/green, vec4's w
+    alpha; sRGB-encoded when `srgb`); `bake()` steps it once (texels per
+    output). A texture graph's `[output]` names are free (blocks.rs's
+    `OutputPlan::Free`, by domain), at least one; `[textures]` gives an
+    output its own `size`/`srgb`/`mips` (`TextureOverride`,
+    `MaterialGraph::output_settings`).
     `Field`: f32 texels of a `Type`, `at`, `sample` (bilinear, wrapping).
     A texture's stage inputs are `wgsl::TEXTURE_INPUTS`; it has no WGSL.
     The whole-texture ops (`Rule::Texture` in ops.rs: `lookup`, `blur`,
@@ -289,15 +298,21 @@ depend on this crate and find each other by its tags.
   buffer per mip, checked). Mips by halving with a triangle filter, in
   sRGB values (not linear light). A source `image` can't recognise is a
   **texture graph**: `plan_texture_graph(text, functions, values,
-  pictures)` (parse, domain check, `plan_bake`), `bake_plan` (→
-  `BakedTexture { texture, data, settings, key }`, used by the preview
-  too), shared as `@textures/<key>.ktx2`; its own output is a redirect
-  there. Its pictures are read through the `CompileContext` (a
+  pictures)` (parse, domain check, `plan_bake`), `bake_plan` (→ a
+  `BakedTexture { name, texture, data, settings, key }` per output, used
+  by the preview too), each shared as `@textures/<key>.ktx2`; its own
+  output is a redirect there, a line per output (`whole`: what its own
+  name loads, `color` or its only output). Its pictures are read through the `CompileContext` (a
   dependency), decoded by `picture_field` (sRGB → linear RGBA).
-  - `mod.rs`: **redirects** (`REDIRECT`, `redirect_to`, `redirect`): an
-  output that is `enso-redirect @<path>` means "load that shared file
-  instead"; `load_file`, `import` and enso-content's `load` follow it
-  (the target must start with `@`).
+  - `mod.rs`: **redirects** (`REDIRECT`, `redirect_to`, `redirect_parts`,
+  `redirect(compiled, part)`): an output whose lines are `enso-redirect
+  @<path>` (what its own name loads) and `enso-redirect @<path> #<part>`
+  (one of several) means "load that shared file instead". A **part** is
+  named after a `#` (`textures/rock.texture.toml#normal`, `split_part`);
+  `load_file`, `import_part` and enso-content's `load` split it off and
+  follow the redirect (the target must start with `@`; a part of what
+  isn't a redirect, a missing part, or the bare name of what makes
+  several without a `color` is an error naming the parts).
   - `font.rs`: `FontImporter` (`ttf`/`otf` → `ktx2`; `FontParams { chars
   (default DEFAULT_CHARS), glyph_px 48, range_px 6 }`, folder file
   `fonts.toml`), `build_atlas(bytes, params) -> enso_core::FontAtlas`

@@ -3,9 +3,10 @@
 //! references, ids); whether the graph makes sense is
 //! [`check`](super::check)'s.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
-use super::{Constant, Domain, GraphError, TextureSettings, Type, ops};
+use super::{Constant, Domain, GraphError, TextureOverride, TextureSettings, Type, ops};
 use crate::BlendMode;
 
 /// A `.material.toml` file, or a `.texture.toml`: a graph and what it
@@ -17,8 +18,12 @@ pub struct MaterialGraph {
     pub domain: Domain,
     pub blend: BlendMode,
     pub double_sided: bool,
-    /// A texture graph's `size`, `srgb` and `mips` (defaults otherwise).
+    /// A texture graph's `size`, `srgb` and `mips` (defaults otherwise):
+    /// its outputs' unless `[textures]` says otherwise.
     pub texture: TextureSettings,
+    /// A texture graph's `[textures]`: an output's own settings, by its
+    /// name ([`output_settings`](Self::output_settings)).
+    pub texture_outputs: BTreeMap<String, TextureOverride>,
     pub parameters: Vec<Parameter>,
     /// The nodes, and the domain's outputs wired to them.
     pub graph: Graph,
@@ -28,10 +33,6 @@ pub struct MaterialGraph {
     /// Notes for people (`[comments]`, optional): not read by the
     /// compiler.
     pub comments: Vec<Comment>,
-    /// Any outputs, of any numeric type (not the domain's): a function
-    /// called once per texel, wrapped by the texture baker. Never from a
-    /// file.
-    pub(crate) free_outputs: bool,
 }
 
 /// A note in a graph (`[comments]`): on a node (drawn above it), or free
@@ -231,6 +232,7 @@ impl MaterialGraph {
         let mut domain = None;
         let (mut blend, mut double_sided) = (BlendMode::default(), false);
         let mut texture = TextureSettings::default();
+        let mut texture_outputs = BTreeMap::new();
         // Keys that only one kind of graph has, to check against its domain.
         let (mut shader_keys, mut texture_keys) = (Vec::new(), Vec::new());
         let mut parameters = Vec::new();
@@ -260,36 +262,19 @@ impl MaterialGraph {
                         None => errors.push(GraphError::file("`double_sided` is true or false")),
                     }
                 }
-                "size" => {
-                    texture_keys.push("size");
-                    let side = |v: &toml::Value| {
-                        v.as_integer().filter(|&n| n >= 1 && n <= TextureSettings::MAX_SIZE as i64).map(|n| n as u32)
-                    };
-                    let size = match value {
-                        toml::Value::Integer(_) => side(value).map(|n| (n, n)),
-                        toml::Value::Array(a) if a.len() == 2 => side(&a[0]).zip(side(&a[1])),
-                        _ => None,
-                    };
-                    match size {
-                        Some((width, height)) => (texture.width, texture.height) = (width, height),
-                        None => errors.push(GraphError::file(format!(
-                            "`size` is texels on a side (256), or across and down ([512, 256]), each 1 to {}",
-                            TextureSettings::MAX_SIZE
-                        ))),
+                "size" | "srgb" | "mips" => {
+                    texture_keys.push(key.as_str());
+                    let mut set = TextureOverride::default();
+                    match read_texture_setting(key, value, &mut set) {
+                        Ok(()) => texture = texture.with(set),
+                        Err(message) => errors.push(GraphError::file(message)),
                     }
                 }
-                "srgb" => {
-                    texture_keys.push("srgb");
-                    match value.as_bool() {
-                        Some(b) => texture.srgb = b,
-                        None => errors.push(GraphError::file("`srgb` is true (colour) or false (data)")),
-                    }
-                }
-                "mips" => {
-                    texture_keys.push("mips");
-                    match value.as_bool() {
-                        Some(b) => texture.mips = b,
-                        None => errors.push(GraphError::file("`mips` is true or false")),
+                "textures" => {
+                    texture_keys.push("[textures]");
+                    match value.as_table() {
+                        Some(t) => texture_outputs = read_texture_outputs(t, &mut errors),
+                        None => errors.push(GraphError::file("`[textures]` is a table: an output's settings by its name")),
                     }
                 }
                 "parameters" => match value.as_table() {
@@ -313,7 +298,7 @@ impl MaterialGraph {
                     None => errors.push(GraphError::file("`[comments]` is a table")),
                 },
                 other => errors.push(GraphError::file(format!(
-                    "unknown key `{other}` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb and mips)"
+                    "unknown key `{other}` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb, mips and [textures])"
                 ))),
             }
         }
@@ -337,17 +322,22 @@ impl MaterialGraph {
                 errors.push(GraphError::at(&node.id, "resolution", RESOLUTION_ELSEWHERE));
             }
         }
+        for name in texture_outputs.keys() {
+            if !graph.output.iter().any(|(n, _)| n == name) {
+                errors.push(GraphError::file(format!("`[textures]` names `{name}`, which isn't one of the `[output]`s")));
+            }
+        }
         match domain {
             Some(domain) if errors.is_empty() => Ok(MaterialGraph {
                 domain,
                 blend,
                 double_sided,
                 texture,
+                texture_outputs,
                 parameters,
                 graph,
                 layout,
                 comments,
-                free_outputs: false,
             }),
             _ => Err(errors),
         }
@@ -404,6 +394,59 @@ impl FunctionGraph {
         }
         if errors.is_empty() { Ok(FunctionGraph { inputs, outputs, graph, layout, comments }) } else { Err(errors) }
     }
+}
+
+impl MaterialGraph {
+    /// A texture graph's output `name`'s settings: the graph's, with its
+    /// own from `[textures]`.
+    pub fn output_settings(&self, name: &str) -> TextureSettings {
+        self.texture.with(self.texture_outputs.get(name).copied().unwrap_or_default())
+    }
+}
+
+/// A texture setting (`size`, `srgb` or `mips`) into `set`.
+fn read_texture_setting(key: &str, value: &toml::Value, set: &mut TextureOverride) -> Result<(), String> {
+    match key {
+        "size" => {
+            let side = |v: &toml::Value| {
+                v.as_integer().filter(|&n| n >= 1 && n <= TextureSettings::MAX_SIZE as i64).map(|n| n as u32)
+            };
+            let size = match value {
+                toml::Value::Integer(_) => side(value).map(|n| (n, n)),
+                toml::Value::Array(a) if a.len() == 2 => side(&a[0]).zip(side(&a[1])),
+                _ => None,
+            };
+            set.size = Some(size.ok_or_else(|| {
+                format!(
+                    "`size` is texels on a side (256), or across and down ([512, 256]), each 1 to {}",
+                    TextureSettings::MAX_SIZE
+                )
+            })?);
+        }
+        "srgb" => set.srgb = Some(value.as_bool().ok_or("`srgb` is true (colour) or false (data)")?),
+        "mips" => set.mips = Some(value.as_bool().ok_or("`mips` is true or false")?),
+        other => return Err(format!("unknown texture setting `{other}` (size, srgb, mips)")),
+    }
+    Ok(())
+}
+
+/// `[textures]`: each output's own settings (`normal = { srgb = false }`).
+fn read_texture_outputs(table: &toml::Table, errors: &mut Vec<GraphError>) -> BTreeMap<String, TextureOverride> {
+    let mut out = BTreeMap::new();
+    for (name, value) in table {
+        let Some(settings) = value.as_table() else {
+            errors.push(GraphError::file(format!("`[textures]`: `{name}` is a table (`{{ srgb = false }}`)")));
+            continue;
+        };
+        let mut set = TextureOverride::default();
+        for (key, value) in settings {
+            if let Err(message) = read_texture_setting(key, value, &mut set) {
+                errors.push(GraphError::file(format!("`[textures]` `{name}`: {message}")));
+            }
+        }
+        out.insert(name.clone(), set);
+    }
+    out
 }
 
 /// `resolution` outside a texture graph's nodes.

@@ -8,7 +8,7 @@ use enso_asset::{
     TextureFormat,
     graph::{Constant, EngineOnly, Field, Library, MaterialGraph, Type, compile_material},
     import::{
-        CompileContext, Importer, LoadContext, TextureImporter, TextureParams, import, redirect,
+        CompileContext, Importer, LoadContext, TextureImporter, TextureParams, import, import_part, redirect,
         texture::plan_texture_graph,
     },
 };
@@ -56,7 +56,7 @@ fn its_own_output_redirects_to_one_shared_file_whatever_its_names() {
     let compile = |source: String| {
         let cx = CompileContext::detached();
         let own = TextureImporter::compile_in(source.as_bytes(), &TextureParams::default(), &cx).unwrap();
-        (redirect(&own).unwrap().expect("a redirect").to_owned(), cx.finish().shared)
+        (redirect(&own, None).unwrap().expect("a redirect").to_owned(), cx.finish().shared)
     };
     let (a, shared) = compile(checker(2, ("cells", "parity")));
     let (b, _) = compile(checker(2, ("squares", "odd")));
@@ -70,7 +70,7 @@ fn its_own_output_redirects_to_one_shared_file_whatever_its_names() {
 
 /// The plan's key for `source` (no pictures), with `values`.
 fn key_with(source: &str, values: &[(String, Constant)]) -> String {
-    plan_texture_graph(source, &Library::new(EngineOnly), values, &|_| Err("none".into())).unwrap().key()
+    plan_texture_graph(source, &Library::new(EngineOnly), values, &|_| Err("none".into())).unwrap().textures()[0].key()
 }
 
 fn key(source: &str) -> String {
@@ -164,8 +164,8 @@ fn a_node_has_its_own_resolution_and_is_read_smoothly_at_another() {
         &|_| Err("none".into()),
     )
     .unwrap();
-    assert!(plan.text().contains("= step 2x1"), "{}", plan.text());
-    assert!(plan.text().contains("= mul 1x1"), "half its input's: {}", plan.text());
+    assert!(plan.textures()[0].text().contains("= step 2x1"), "{}", plan.textures()[0].text());
+    assert!(plan.textures()[0].text().contains("= mul 1x1"), "half its input's: {}", plan.textures()[0].text());
 }
 
 #[test]
@@ -221,9 +221,9 @@ fn a_picture_is_an_input() {
         Ok(Field { ty: Type::Vec4, width: 4, height: 1, data: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0].into() })
     };
     let plan = plan_texture_graph(source, &Library::new(EngineOnly), &[], &picture).unwrap();
-    let texels = plan.bake().unwrap();
+    let texels = plan.bake().unwrap().remove(0);
     assert_eq!(texels.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [0, 0, 255, 255]);
-    assert!(plan.text().contains("picture 4x1"), "the picture is part of the key: {}", plan.text());
+    assert!(plan.textures()[0].text().contains("picture 4x1"), "the picture is part of the key: {}", plan.textures()[0].text());
 }
 
 #[test]
@@ -236,4 +236,82 @@ fn whole_texture_ops_are_refused_in_a_material() {
     assert!(errors[0].to_string().contains("works on whole textures"), "{errors:?}");
     let resolution = MaterialGraph::parse("domain = \"mesh\"\n[nodes]\nn = { op = \"mul\", a = 1.0, b = 2.0, resolution = 4 }\n[output]\ncolor = [1.0, 1.0, 1.0]\n");
     assert!(resolution.unwrap_err()[0].to_string().contains("only a texture graph's nodes have a resolution"));
+}
+
+/// A rock's albedo, normal and roughness from one height: each output a
+/// texture of its own, with its own settings.
+const ROCK: &str = r#"
+domain = "texture"
+size = 8
+mips = false
+
+[nodes]
+height = { op = "step", edge = 0.5, x = "uv.x" }
+
+[output]
+albedo    = { op = "mix", a = [0.2, 0.2, 0.2], b = [0.6, 0.5, 0.4], t = "height" }
+normal    = { op = "height_normal", height = "height", strength = 0.5 }
+roughness = { op = "sub", a = 1.0, b = "height" }
+
+[textures]
+normal    = { srgb = false }
+roughness = { srgb = false, size = [4, 2] }
+"#;
+
+#[test]
+fn a_texture_graph_makes_a_texture_per_output() {
+    let plan = plan_texture_graph(ROCK, &Library::new(EngineOnly), &[], &|_| Err("none".into())).unwrap();
+    let names: Vec<_> = plan.textures().iter().map(|t| (t.name.as_str(), t.settings.srgb, t.settings.width, t.settings.height)).collect();
+    assert_eq!(names, [("albedo", true, 8, 8), ("normal", false, 8, 8), ("roughness", false, 4, 2)]);
+    let keys: Vec<_> = plan.textures().iter().map(|t| t.key()).collect();
+    assert!(keys[0] != keys[1] && keys[1] != keys[2], "{keys:?}");
+    let baked = plan.bake().unwrap();
+    assert_eq!(baked[2].len(), 4 * 2 * 4, "its own size");
+    // Rough where the height is 0 (left), smooth where it's 1: grey, raw.
+    assert_eq!((baked[2][0], baked[2][3 * 4]), (255, 0));
+
+    // A texture is what it computes: the same roughness alone, by another
+    // name, is the same file.
+    let alone = "domain = \"texture\"\nsize = 8\nmips = false\n[nodes]\nh = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n[output]\nrough = { op = \"sub\", a = 1.0, b = \"h\" }\n[textures]\nrough = { srgb = false, size = [4, 2] }\n";
+    assert_eq!(key(alone), keys[2]);
+}
+
+#[test]
+fn an_output_is_loaded_by_its_name_after_a_hash() {
+    let cx = CompileContext::detached();
+    let own = TextureImporter::compile_in(ROCK.as_bytes(), &TextureParams::default(), &cx).unwrap();
+    assert_eq!(cx.finish().shared.len(), 3);
+    let normal = redirect(&own, Some("normal")).unwrap().unwrap();
+    assert_ne!(normal, redirect(&own, Some("albedo")).unwrap().unwrap());
+    // No `color`: its own name doesn't say which.
+    let err = redirect(&own, None).unwrap_err().to_string();
+    assert!(err.contains("`#albedo`") && err.contains("`#roughness`"), "{err}");
+    let err = redirect(&own, Some("metal")).unwrap_err().to_string();
+    assert!(err.contains("no part `#metal`"), "{err}");
+
+    let load = |part| import_part::<TextureImporter>(ROCK.as_bytes(), Some(part), &TextureParams::default(), &LoadContext::default());
+    let (texture, _) = load("normal").unwrap();
+    assert_eq!(texture.format, TextureFormat::Rgba8Unorm, "data");
+    let (texture, _) = load("roughness").unwrap();
+    assert_eq!((texture.width, texture.height), (4, 2));
+    let (texture, _) = load("albedo").unwrap();
+    assert_eq!(texture.format, TextureFormat::Rgba8UnormSrgb);
+    // A picture has no parts.
+    assert!(redirect(b"\x89PNG", Some("normal")).is_err());
+}
+
+#[test]
+fn texture_settings_name_outputs_it_has() {
+    let bad = |extra: &str| {
+        let source = format!("domain = \"texture\"\n[output]\nalbedo = [1.0, 0.0, 0.0]\n{extra}");
+        MaterialGraph::parse(&source).err().map(|e| e.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
+    };
+    assert!(bad("[textures]\nalbedo = { srgb = true }").is_none());
+    assert!(bad("[textures]\nnormal = { srgb = false }").unwrap().contains("isn't one of the `[output]`s"));
+    assert!(bad("[textures]\nalbedo = { tint = 1 }").unwrap().contains("unknown texture setting `tint`"));
+    let material = MaterialGraph::parse("domain = \"mesh\"\n[output]\ncolor = [1.0, 0.0, 0.0]\n[textures]\ncolor = { srgb = false }\n");
+    assert!(material.err().unwrap()[0].to_string().contains("`[textures]` is a texture's"));
+    // Nothing made: an error.
+    let none = plan_texture_graph("domain = \"texture\"\n", &Library::new(EngineOnly), &[], &|_| Err("none".into()));
+    assert!(none.err().unwrap().to_string().contains("no `[output]`"));
 }

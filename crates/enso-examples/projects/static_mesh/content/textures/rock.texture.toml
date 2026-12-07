@@ -1,0 +1,35 @@
+# A rock surface, three textures from one graph (a material names each:
+# "textures/rock.texture.toml#normal"): stones from cells, grain from
+# noise, as a colour (albedo), a normal map and a roughness.
+domain = "texture"
+size = 256
+
+[parameters]
+strength = { type = "f32", default = 0.12 }
+stone    = { type = "vec3", default = [0.42, 0.38, 0.33] }
+crack    = { type = "vec3", default = [0.08, 0.07, 0.06] }
+
+[nodes]
+cells  = { op = "engine:functions/voronoi", p = { op = "mul", a = "uv", b = 5.0 } }
+grain  = { op = "engine:functions/fbm", p = { op = "mul", a = "uv", b = 24.0 } }
+# 0 in the cracks, 1 on a stone's face.
+face   = { op = "smoothstep", low = 0.0, high = 0.3, x = "cells.edge" }
+height = { op = "add", a = "face", b = { op = "mul", a = "grain.value", b = 0.3 } }
+soft   = { op = "blur", x = "height", radius = 0.006 }
+# Each stone a little lighter or darker than the next.
+shade  = { op = "engine:functions/hash", p = "cells.id" }
+tint   = { op = "mul", a = "stone", b = { op = "add", a = 0.7, b = { op = "mul", a = "shade.hash", b = 0.6 } } }
+rough  = { op = "add", a = 0.9, b = { op = "mul", a = "face", b = -0.35 } }
+
+[output]
+albedo    = { op = "mix", a = "crack", b = { op = "mul", a = "tint", b = { op = "add", a = 0.8, b = { op = "mul", a = "grain.value", b = 0.4 } } }, t = "face" }
+normal    = { op = "height_normal", height = "soft", strength = "strength" }
+roughness = { op = "sub", a = "rough", b = { op = "mul", a = "grain.value", b = 0.1 } }
+
+# Data, stored as it is; the roughness needs less detail.
+[textures]
+normal    = { srgb = false }
+roughness = { srgb = false, size = 128 }
+
+[comments]
+what = { text = "Voronoi cells (stones) plus fbm (grain): a colour per stone, dark cracks (albedo); the height blurred a little, then height_normal (normal, green up); rough cracks, smoother faces (roughness). Each output is a texture of its own." }

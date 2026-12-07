@@ -678,6 +678,45 @@ fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
 }
 
 #[test]
+fn a_texture_graphs_outputs_are_textures_of_their_own_named_after_a_hash() {
+    let root = scratch("texture-graph-outputs");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(
+        &content.join("textures/rock.texture.toml"),
+        "domain = \"texture\"\nsize = 8\nmips = false\n[nodes]\nh = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n[output]\nalbedo = { op = \"vec3\", x = \"h\", y = \"h\", z = \"h\" }\nnormal = { op = \"height_normal\", height = \"h\", strength = 0.5 }\nroughness = \"h\"\n[textures]\nnormal = { srgb = false }\nroughness = { srgb = false, size = 4 }\n",
+    );
+    write(
+        &content.join("materials/rock.material.toml"),
+        "domain = \"mesh\"\n[parameters]\nnormals = { type = \"texture\", default = \"textures/rock.texture.toml#normal\" }\n[output]\ncolor = { op = \"sample\", texture = \"normals\", uv = \"uv\" }\n",
+    );
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(baked(&out).len(), 3, "a texture per output");
+
+    let (width, _, _, srgb, _) = texture(&out, "textures/rock.texture.toml#roughness");
+    assert_eq!((width, srgb), (4, false));
+    let (_, _, _, srgb, _) = texture(&out, "textures/rock.texture.toml#albedo");
+    assert!(srgb);
+    let err = load::<TextureImporter>(&out, "textures/rock.texture.toml", &Default::default()).err().unwrap();
+    assert!(err.to_string().contains("name one"), "no `color`: {err}");
+
+    // A material names one, loaded by the content workstream.
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
+    let rock = registry.load(&materials, "materials/rock.material.toml");
+    engine.step_all();
+    engine.step_all();
+    let material = rock.get().expect("the material");
+    let image = material.textures[0].as_ref().expect("its texture");
+    assert!(image.is_loaded(), "{:?}", image.state());
+    assert_eq!(image.get().unwrap().format, enso_asset::TextureFormat::Rgba8Unorm, "the normal map: data");
+}
+
+#[test]
 fn a_texture_graph_reading_a_picture_is_rebuilt_when_it_changes() {
     let root = scratch("texture-graph-picture");
     let content = root.join("content");

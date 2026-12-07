@@ -132,11 +132,8 @@ impl Stage {
             world.insert(floor, MeshDraw::new(props.floor_mesh.clone(), props.floor.clone()));
         };
         let Domain::Shader(kind) = domain else {
-            // A texture: the card it's baked onto, facing the camera
-            // (sized to the texture's shape by the preview).
-            let card = spawn(world, Transform::from_translation(Vec3::new(0.0, 0.75, 0.0)));
-            world.insert(card, sprite(material, 1.5, Vec4::ONE));
-            stage.drawn.push(card);
+            // A texture: the cards it's baked onto, facing the camera, are
+            // the preview's (one per output, `Cards`).
             (stage.focus, stage.distance) = (Vec3::new(0.0, 0.75, 0.0), 2.6);
             return Ok(stage);
         };
@@ -263,7 +260,7 @@ pub(crate) fn card_size(width: u32, height: u32) -> Vec2 {
     Vec2::new(width as f32, height as f32) / width.max(height).max(1) as f32 * 1.5
 }
 
-fn sprite(material: &Resource<Material>, size: f32, color: Vec4) -> SpriteDraw {
+pub(crate) fn sprite(material: &Resource<Material>, size: f32, color: Vec4) -> SpriteDraw {
     let mut draw = SpriteDraw::new(material.clone());
     (draw.size, draw.color, draw.billboard) = (Vec2::splat(size), color, Billboard::Camera);
     draw

@@ -68,8 +68,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
   its old `shared` list (its last good output still names them).
   Shared outputs are `@shaders/<key>.shader` (materials) and
   `@textures/<key>.ktx2` (texture graphs, asset-graphs.md: baked by
-  the texture importer; the graph's own output is a redirect, which
-  `load` follows).
+  the texture importer, a file per output; the graph's own output is a
+  redirect, which `load` follows, to a part after a `#`:
+  `textures/rock.texture.toml#normal`).
 - `describe.rs`: parameters described for editors: `ImporterProperties`
   (an `Importer` extension trait, since the schema is protocol types;
   `Importers::add` needs it; implemented here for the built-in importers).
@@ -200,4 +201,5 @@ output, removed source, `--force`), failures named and retried, and the
 `content` workstream loading through the registry (loaded, failed,
 escaping, generated, released before loading) and announcing releases;
 texture graphs (two computing the same texture share one baked file,
-deleted once nothing names it; a material samples one).
+deleted once nothing names it; a material samples one; a graph's outputs
+each a texture, a material naming one by `#part`).

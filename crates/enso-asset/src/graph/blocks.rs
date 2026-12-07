@@ -891,11 +891,13 @@ impl Walk<'_, '_> {
         let mut inputs = Vec::new();
         let kind = match subject {
             Subject::Material(material) => {
+                // A texture graph's outputs are its textures: any names.
+                let free = material.domain.is_texture();
                 let allowed = domain_outputs(material.domain);
                 let list = allowed.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
                 for (name, input) in &material.graph.output {
                     let site = self.plan.site();
-                    if !material.free_outputs && !allowed.iter().any(|(n, _)| n == name) {
+                    if !free && !allowed.iter().any(|(n, _)| n == name) {
                         self.plan.error(
                             site,
                             GraphError::at("output", name, format!("a {} material's outputs are {list}", material.domain.name())),
@@ -906,10 +908,12 @@ impl Walk<'_, '_> {
                 }
                 let final_site = self.plan.site();
                 let has = |n: &str| material.graph.output.iter().any(|(o, _)| o == n);
-                if !has("color") && !material.free_outputs {
+                if free && material.graph.output.is_empty() {
+                    self.plan.error(final_site, GraphError::file("no `[output]`: the textures it makes (`albedo = \"...\"`)"));
+                } else if !has("color") && !free {
                     self.plan.error(final_site, GraphError::at("output", "color", "no `color`: what the material draws"));
                 }
-                if material.free_outputs {
+                if free {
                     OutputPlan::Free { final_site }
                 } else {
                     OutputPlan::Material { domain: material.domain, final_site, has_opacity: has("opacity") }

@@ -339,7 +339,7 @@ y = { op = "add", a = "1st", b = ["one", "two"] }
     assert_eq!(
         errors,
         [
-            "unknown key `colour` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb and mips)",
+            "unknown key `colour` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb, mips and [textures])",
             "`domain` is one of \"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\", \"texture\"",
             // In the file's key order: TOML tables are sorted.
             "node `x`: no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)",

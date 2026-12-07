@@ -40,8 +40,10 @@ use std::{
 use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
-    enso_asset::{Material, Resource, ShaderKind, graph::{Domain, TextureSettings}},
+    TextString,
+    enso_asset::{Font, Material, Resource, ShaderKind, Texture, graph::{Domain, TextureSettings}},
     sprite::SpriteDraw,
+    text::{TextAlign, TextDraw},
     glam::{Vec2, Vec3, Vec4},
 };
 use serde::{Deserialize, Serialize};
@@ -113,19 +115,10 @@ impl Image {
 }
 
 /// What's previewed: a material, drawn as it is, or a texture graph, baked
-/// and drawn on a card.
+/// and drawn on cards, one per output.
 enum Subject {
     Material,
-    Texture {
-        /// The card's material, without the texture.
-        card: Material,
-        /// How many times it was baked (each bake is a texture of its own).
-        bakes: u32,
-        /// As last baked.
-        settings: TextureSettings,
-        /// Values were set since: bake again.
-        rebake: bool,
-    },
+    Texture(Cards),
 }
 
 impl Subject {
@@ -134,10 +127,101 @@ impl Subject {
         if !path.to_ascii_lowercase().ends_with(".texture.toml") {
             return Ok(Self::Material);
         }
-        let card = assets
-            .compile(&own_content(), "materials/texture_card.material.toml")
-            .map_err(|err| format!("the preview's texture card: {err}"))?;
-        Ok(Self::Texture { card, bakes: 0, settings: TextureSettings::default(), rebake: false })
+        let compile = |file: &str| {
+            assets.compile(&own_content(), &format!("materials/{file}")).map_err(|err| format!("the preview's {file}: {err}"))
+        };
+        Ok(Self::Texture(Cards {
+            card: compile("texture_card.material.toml")?,
+            label: assets.insert_material("label", compile("label.material.toml")?),
+            font: assets.font("NotoSans-Regular.ttf"),
+            bakes: 0,
+            rebake: false,
+            baked: Vec::new(),
+            changed: false,
+            shown: Vec::new(),
+        }))
+    }
+}
+
+/// A texture graph's outputs, each on a card of its own (its name under
+/// it when there are several), in a grid facing the camera.
+struct Cards {
+    /// The card's material, without the texture.
+    card: Material,
+    /// The names' material, and font.
+    label: Resource<Material>,
+    font: Resource<Font>,
+    /// How many times it was baked (each bake is textures of its own).
+    bakes: u32,
+    /// Values were set since: bake again.
+    rebake: bool,
+    /// As last baked: each output's name, texture, settings.
+    baked: Vec<(String, Resource<Texture>, TextureSettings)>,
+    /// Baked since the cards were last put in the world.
+    changed: bool,
+    shown: Vec<Card>,
+}
+
+/// One output's card in the world.
+struct Card {
+    material: Resource<Material>,
+    srgb: bool,
+    card: Entity,
+    label: Entity,
+}
+
+impl Cards {
+    /// The cards in `world` as last baked: made, changed or taken away.
+    fn show(&mut self, assets: &Assets, world: &mut World) {
+        if !std::mem::take(&mut self.changed) {
+            return;
+        }
+        while self.shown.len() > self.baked.len() {
+            let gone = self.shown.pop().expect("more shown than baked");
+            world.despawn(gone.card);
+            world.despawn(gone.label);
+        }
+        let n = self.baked.len();
+        let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
+        let rows = n.div_ceil(cols).max(1);
+        // Every card in a square cell; the grid as big as one card alone.
+        let cell = 1.5 / cols.max(rows) as f32;
+        for (k, (name, texture, settings)) in self.baked.iter().enumerate() {
+            let material = self.card.clone().with_texture_named("image", texture.clone());
+            let (col, row) = ((k % cols) as f32, (k / cols) as f32);
+            let centre = Vec3::new(
+                (col - (cols - 1) as f32 / 2.0) * cell,
+                0.75 + ((rows - 1) as f32 / 2.0 - row) * cell,
+                0.0,
+            );
+            // Room for the name under it when there are several.
+            let (scale, lift) = if n > 1 { (0.8, 0.07) } else { (1.0, 0.0) };
+            let size = stage::card_size(settings.width, settings.height) * cell / 1.5 * scale;
+            if k == self.shown.len() {
+                let material = assets.insert_material(&format!("card-{}-{k}", self.bakes), material);
+                let card = world.spawn();
+                world.insert(card, stage::sprite(&material, 1.0, Vec4::ONE));
+                let label = world.spawn();
+                let draw = TextDraw::new(self.font.clone(), self.label.clone())
+                    .with_color(Vec4::new(0.85, 0.87, 0.9, 1.0))
+                    .with_align(TextAlign::Center);
+                world.insert(label, draw);
+                self.shown.push(Card { material, srgb: settings.srgb, card, label });
+            } else {
+                assets.replace_material(&self.shown[k].material, &material);
+            }
+            let shown = &mut self.shown[k];
+            shown.srgb = settings.srgb;
+            world.insert(shown.card, Transform::from_translation(centre + Vec3::Y * lift * cell));
+            if let Some(draw) = world.get::<SpriteDraw>(shown.card).cloned() {
+                world.insert(shown.card, SpriteDraw { size, ..draw });
+            }
+            world.insert(shown.label, Transform::from_translation(centre - Vec3::Y * 0.47 * cell));
+            world.insert(shown.label, TextString::new(if n > 1 { name.as_str() } else { "" }));
+            if let Some(draw) = world.get::<TextDraw>(shown.label).cloned() {
+                world.insert(shown.label, draw.with_size(0.1 * cell));
+            }
+        }
     }
 }
 
@@ -214,8 +298,8 @@ impl Preview {
 
     /// Do what the inspector asked (not [`Command::Frame`]: the caller's).
     pub fn command(&mut self, command: Command) {
-        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture { rebake, .. }) = (&command, &mut self.subject) {
-            *rebake = true;
+        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture(cards)) = (&command, &mut self.subject) {
+            cards.rebake = true;
         }
         match command {
             Command::Set { name, value } if (1..=4).contains(&value.len()) => {
@@ -247,8 +331,8 @@ impl Preview {
     /// again (`None`: nothing to do).
     pub fn bake_if_asked(&mut self) -> Option<Result<(), String>> {
         match &mut self.subject {
-            Subject::Texture { rebake: rebake @ true, .. } => {
-                *rebake = false;
+            Subject::Texture(cards) if cards.rebake => {
+                cards.rebake = false;
                 Some(self.reload())
             }
             _ => None,
@@ -280,13 +364,8 @@ impl Preview {
             if world.get::<MaterialValues>(self.scene) != Some(&material_values) {
                 world.insert(self.scene, material_values);
             }
-            if let Subject::Texture { settings, .. } = &self.subject {
-                let size = stage::card_size(settings.width, settings.height);
-                for &card in &self.stage.drawn {
-                    if let Some(draw) = world.get::<SpriteDraw>(card).filter(|d| d.size != size).cloned() {
-                        world.insert(card, SpriteDraw { size, ..draw });
-                    }
-                }
+            if let Subject::Texture(cards) = &mut self.subject {
+                cards.show(&self.assets, &mut world);
             }
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
@@ -302,9 +381,11 @@ impl Preview {
     fn values(&self) -> (MaterialValues, InstanceValues) {
         let mut material = MaterialValues::new();
         let mut instance = InstanceValues::new();
-        if let Subject::Texture { settings, .. } = &self.subject {
-            // The values went into the bake; the card shows data as it is.
-            material.set(&self.material, Param::<f32>::new("raw"), if settings.srgb { 0.0 } else { 1.0 });
+        if let Subject::Texture(cards) = &self.subject {
+            // The values went into the bake; a card shows data as it is.
+            for card in &cards.shown {
+                material.set(&card.material, Param::<f32>::new("raw"), if card.srgb { 0.0 } else { 1.0 });
+            }
             return (material, instance);
         }
         for (name, value) in &self.values {
@@ -339,7 +420,8 @@ pub fn watch(content: &Path, path: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
 }
 
 /// What's drawn for `path` and as what: the material compiled, or the
-/// texture graph baked (with `values`) and put on its card.
+/// texture graph baked (with `values`) for its cards (the material: the
+/// card, bare; the cards are [`Cards::show`]'s).
 fn drawn(
     assets: &Assets,
     content: &Path,
@@ -353,11 +435,11 @@ fn drawn(
             let kind = kind_of(&material)?;
             Ok((material, kind.into()))
         }
-        Subject::Texture { card, bakes, settings, .. } => {
-            *bakes += 1;
-            let (texture, baked) = assets.bake(content, path, values, &format!("texture-{bakes}"))?;
-            *settings = baked;
-            Ok((card.clone().with_texture_named("image", texture), Domain::Texture))
+        Subject::Texture(cards) => {
+            cards.bakes += 1;
+            cards.baked = assets.bake(content, path, values, &format!("texture-{}", cards.bakes))?;
+            cards.changed = true;
+            Ok((cards.card.clone(), Domain::Texture))
         }
     }
 }

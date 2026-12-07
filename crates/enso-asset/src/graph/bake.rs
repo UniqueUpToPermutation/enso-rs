@@ -1,7 +1,8 @@
 //! Baking a texture graph (domain `texture`, docs/design/asset-graphs.md),
 //! **a texture at a time**: every node is a block that makes a texture
 //! (one per output) from the textures its inputs name, at its own
-//! `resolution`, and the graph's `[output]` is encoded as 8-bit RGBA.
+//! `resolution`, and each of the graph's `[output]`s (`albedo`, `normal`,
+//! `roughness` ...) is a texture of its own, encoded as 8-bit RGBA.
 //!
 //! - **Per-texel ops** (`add`, `mix`, `smoothstep`, ...) run once per
 //!   texel of their node's texture, as a shader would (the evaluator's
@@ -18,9 +19,10 @@
 //! The blocks run in a phased workstream's Parallel phase, side by side
 //! where the links allow (their rows in parallel too). On the CPU, not the
 //! GPU, so the same graph gives the same bytes on every machine: what lets
-//! content keep one file per distinct texture. What identifies the texture
-//! ([`BakePlan::key`]) is the plan's canonical text: each node's op, its
-//! inputs, its size, numbered from the output (names don't count).
+//! content keep one file per distinct texture. What identifies an output's
+//! texture ([`PlannedTexture::key`]) is its canonical text: each node it
+//! reads, its op, its inputs, its size, numbered in order (names don't
+//! count), so two graphs (or two outputs) making the same texture share it.
 //!
 //! The colour a graph computes is **linear**, as a material's is: an sRGB
 //! texture stores it encoded, so a shader sampling it gets the value back.
@@ -40,7 +42,7 @@ use super::{
 
 /// Bump when baking gives other bytes for the same plan (it's part of the
 /// key, so old files aren't taken for new ones).
-const BAKE_VERSION: u32 = 2;
+const BAKE_VERSION: u32 = 3;
 
 // ---- textures ---------------------------------------------------------------------
 
@@ -172,14 +174,15 @@ enum Kind {
     Blur,
     Autolevels,
     HeightNormal,
-    /// The graph's `[output]`: `color` (and `opacity`) at the graph's size.
-    Output,
+    /// One of the graph's `[output]`s: a texture, at its own settings'
+    /// size.
+    Output { name: String, settings: TextureSettings },
 }
 
 /// A node to bake.
 #[derive(Clone)]
 struct Planned {
-    /// Its id in the file (`output` for the outputs): its block's key.
+    /// Its id in the file (`#out:<name>` for an output): its block's key.
     id: String,
     /// The op as written (`mul`, `engine:functions/fbm`).
     op: String,
@@ -192,16 +195,25 @@ struct Planned {
 }
 
 /// A texture graph checked and planned: what each node makes and from
-/// what, in an order where every node comes after what it reads. Built
-/// into blocks by [`workstream`](Self::workstream), or baked by
-/// [`bake`](Self::bake).
+/// what, in an order where every node comes after what it reads, and the
+/// textures it makes (its outputs). Built into blocks by
+/// [`workstream`](Self::workstream), or baked by [`bake`](Self::bake).
 pub struct BakePlan {
     nodes: Vec<Planned>,
-    settings: TextureSettings,
+    textures: Vec<PlannedTexture>,
+}
+
+/// One of a texture graph's outputs: a texture.
+#[derive(Debug, Clone)]
+pub struct PlannedTexture {
+    /// Its name in `[output]` (`albedo`).
+    pub name: String,
+    /// Its size, `srgb`, `mips`: the graph's, with its own from `[textures]`.
+    pub settings: TextureSettings,
     text: String,
 }
 
-impl BakePlan {
+impl PlannedTexture {
     /// The canonical text: what the texture is (names don't count).
     pub fn text(&self) -> &str {
         &self.text
@@ -212,13 +224,16 @@ impl BakePlan {
     pub fn key(&self) -> String {
         format!("{:016x}", fnv1a(self.text.as_bytes()))
     }
+}
 
-    pub fn settings(&self) -> TextureSettings {
-        self.settings
+impl BakePlan {
+    /// The textures it makes, in `[output]`'s order.
+    pub fn textures(&self) -> &[PlannedTexture] {
+        &self.textures
     }
 
     /// Its blocks, built (not yet stepped): `Nothing` → the nodes (the
-    /// Parallel phase, their encoder last) → `Nothing`.
+    /// Parallel phase, an encoder per output last) → `Nothing`.
     pub fn workstream(&self) -> Result<Workstream, String> {
         let root = Phased::new(Nothing, BakeGraph::new(self), Nothing)
             .named(Phase::Begin, "start")
@@ -227,14 +242,20 @@ impl BakePlan {
         Workstream::build(root).map_err(|err| err.to_string())
     }
 
-    /// Bake it: the texels, 8-bit RGBA, rows top-down (`uv` (0, 0) the
-    /// top-left corner).
-    pub fn bake(&self) -> Result<Vec<u8>, String> {
+    /// Bake it: each texture's texels (as [`textures`](Self::textures)),
+    /// 8-bit RGBA, rows top-down (`uv` (0, 0) the top-left corner).
+    pub fn bake(&self) -> Result<Vec<Vec<u8>>, String> {
         let mut ws = self.workstream()?;
         ws.step();
         let graph = ws.parallel::<BakeGraph>().ok_or("the bake's blocks")?;
-        let encode = graph.encode.ok_or("the encoder")?;
-        ws.get(encode).and_then(|e| e.texels.clone()).ok_or_else(|| "the encoder made nothing".to_owned())
+        graph
+            .encoders
+            .iter()
+            .zip(&self.textures)
+            .map(|(&encode, texture)| {
+                ws.get(encode).and_then(|e| e.texels.clone()).ok_or_else(|| format!("`{}`'s encoder made nothing", texture.name))
+            })
+            .collect()
     }
 }
 
@@ -254,12 +275,19 @@ pub fn plan_bake(
     if !planner.errors.is_empty() {
         return Err(planner.errors);
     }
-    planner.output();
+    planner.outputs();
     if !planner.errors.is_empty() {
         return Err(planner.errors);
     }
-    let text = canonical(&planner.nodes, &graph.texture);
-    Ok(BakePlan { nodes: planner.nodes, settings: graph.texture, text })
+    let textures = (0..planner.nodes.len())
+        .filter_map(|k| match &planner.nodes[k].kind {
+            Kind::Output { name, settings } => {
+                Some(PlannedTexture { name: name.clone(), settings: *settings, text: canonical(&planner.nodes, k, settings) })
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(BakePlan { nodes: planner.nodes, textures })
 }
 
 struct Planner<'g> {
@@ -320,19 +348,21 @@ impl Planner<'_> {
         self.graph.parameters.iter().find(|p| p.name == name)
     }
 
-    /// The graph's outputs, and every node they read.
-    fn output(&mut self) {
-        let mut inputs = Vec::new();
-        for name in ["color", "opacity"] {
-            let Some((_, input)) = self.graph.graph.output.iter().find(|(n, _)| n == name) else { continue };
-            let ty = self.input_type("output", name);
-            if let Some(source) = self.source(input, "output", name) {
-                inputs.push((name.to_owned(), ty, source));
-            }
+    /// The graph's outputs (a texture each), and every node they read.
+    fn outputs(&mut self) {
+        for (name, input) in self.graph.graph.output.clone() {
+            let ty = self.input_type("output", &name);
+            let Some(source) = self.source(&input, "output", &name) else { continue };
+            let settings = self.graph.output_settings(&name);
+            self.nodes.push(Planned {
+                id: format!("#out:{name}"),
+                op: "output".into(),
+                kind: Kind::Output { name: name.clone(), settings },
+                inputs: vec![(name.clone(), ty, source)],
+                outputs: vec![(name, ty)],
+                size: (settings.width, settings.height),
+            });
         }
-        let outputs = inputs.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
-        let size = self.graph_size();
-        self.nodes.push(Planned { id: "output".into(), op: "output".into(), kind: Kind::Output, inputs, outputs, size });
     }
 
     fn input_type(&self, node: &str, input: &str) -> Type {
@@ -469,11 +499,11 @@ impl Planner<'_> {
             blend: Default::default(),
             double_sided: false,
             texture: self.graph.texture,
+            texture_outputs: Default::default(),
             parameters,
             graph: Graph { nodes: vec![call], output },
             layout: Vec::new(),
             comments: Vec::new(),
-            free_outputs: true,
         };
         match compile_material(&wrapper, self.functions) {
             Ok(compiled) => {
@@ -508,13 +538,28 @@ fn zero(ty: Type) -> Option<Constant> {
     })
 }
 
-/// The plan as text: what the texture is. Nodes are numbered in plan
-/// order (from the output, inputs in a fixed order), so names don't count.
-fn canonical(nodes: &[Planned], settings: &TextureSettings) -> String {
+/// Output `out`'s texture as text: what it is. Only the nodes it reads,
+/// numbered in order (each after what it reads, inputs in a fixed order),
+/// so names, and the graph's other outputs, don't count.
+fn canonical(nodes: &[Planned], out: usize, settings: &TextureSettings) -> String {
+    fn visit(nodes: &[Planned], k: usize, number: &mut HashMap<usize, usize>, order: &mut Vec<usize>) {
+        if number.contains_key(&k) {
+            return;
+        }
+        for (_, _, source) in &nodes[k].inputs {
+            if let Source::Node { node, .. } = source {
+                visit(nodes, *node, number, order);
+            }
+        }
+        number.insert(k, order.len());
+        order.push(k);
+    }
+    let (mut number, mut order) = (HashMap::new(), Vec::new());
+    visit(nodes, out, &mut number, &mut order);
     let mut text = String::new();
     let TextureSettings { width, height, srgb, mips } = settings;
     let _ = writeln!(text, "bake {BAKE_VERSION} size {width} {height} srgb {srgb} mips {mips}");
-    for (k, node) in nodes.iter().enumerate() {
+    for (k, node) in order.iter().map(|&k| &nodes[k]).enumerate() {
         let op = match &node.kind {
             // A function by what it computes (its compiled text).
             Kind::Call { compiled, .. } => format!("call {}", compiled.key),
@@ -523,11 +568,14 @@ fn canonical(nodes: &[Planned], settings: &TextureSettings) -> String {
         let (w, h) = node.size;
         let _ = write!(text, "#{k} = {op} {w}x{h} (");
         for (name, ty, source) in &node.inputs {
+            // An output's name is what it's called, not what it is.
+            let name = if matches!(node.kind, Kind::Output { .. }) { "x" } else { name.as_str() };
             let _ = write!(text, " {name}:{ty}=");
             let _ = match source {
                 Source::Value(v) => write!(text, "{:?}", v_floats(v)),
                 Source::Stage(name, part) => write!(text, "{name}{}", part.as_ref().map(|p| format!(".{p}")).unwrap_or_default()),
                 Source::Node { node, output, swizzle } => {
+                    let node = number[node];
                     write!(text, "#{node}.{output}{}", swizzle.as_ref().map(|p| format!(".{p}")).unwrap_or_default())
                 }
                 Source::Picture(field) => {
@@ -551,18 +599,19 @@ fn v_floats(v: &Value) -> Vec<f32> {
 // ---- the blocks -----------------------------------------------------------------------
 
 /// The bake's Parallel phase: a block per node, linked by what each reads,
-/// then the encoder.
+/// then an encoder per output.
 pub struct BakeGraph {
     planned: Vec<Planned>,
-    settings: TextureSettings,
     nodes: Vec<Child<BakeNode>>,
-    /// The block turning the output into 8-bit RGBA.
-    pub encode: Option<Child<Encode>>,
+    /// The blocks turning each output into 8-bit RGBA (as
+    /// [`BakePlan::textures`]), with the node each reads.
+    pub encoders: Vec<Child<Encode>>,
+    reads: Vec<usize>,
 }
 
 impl BakeGraph {
     fn new(plan: &BakePlan) -> Self {
-        Self { planned: plan.nodes.clone(), settings: plan.settings, nodes: Vec::new(), encode: None }
+        Self { planned: plan.nodes.clone(), nodes: Vec::new(), encoders: Vec::new(), reads: Vec::new() }
     }
 }
 
@@ -571,17 +620,29 @@ impl Ports for BakeGraph {
 
     fn doc(&self) -> &'static str {
         "The texture graph's nodes, each a block making a texture from the textures it reads (side by side where \
-         the links allow), and the encoder making the output 8-bit RGBA."
+         the links allow), and an encoder per output making it 8-bit RGBA."
     }
 }
 
 impl Block for BakeGraph {
     fn register(&mut self, r: &mut Registrar<'_>) {
+        let mut outputs = Vec::new();
         for planned in std::mem::take(&mut self.planned) {
-            let (key, label) = (planned.id.clone(), planned.id.clone());
+            let label = match &planned.kind {
+                Kind::Output { name, settings } => {
+                    outputs.push((self.nodes.len(), name.clone(), *settings));
+                    format!("output {name}")
+                }
+                _ => planned.id.clone(),
+            };
+            let key = planned.id.clone();
             self.nodes.push(r.child(Spec::new(Key::named(&key), label), BakeNode::new(planned)));
         }
-        self.encode = Some(r.child(Spec::new(Key::named("#encode"), "encode"), Encode::new(self.settings)));
+        for (node, name, settings) in outputs {
+            let spec = Spec::new(Key::named(&format!("#encode:{name}")), format!("encode {name}"));
+            self.encoders.push(r.child(spec, Encode::new(settings)));
+            self.reads.push(node);
+        }
     }
 
     fn link(&mut self, l: &mut Linker<'_>) -> Result<(), LinkError> {
@@ -592,8 +653,8 @@ impl Block for BakeGraph {
                 l.connect(output, input)?;
             }
         }
-        if let (Some(encode), Some(&output)) = (self.encode, self.nodes.last()) {
-            let (from, to) = (l[output].out, l[encode].output);
+        for (&encode, &node) in self.encoders.iter().zip(&self.reads) {
+            let (from, to) = (l[self.nodes[node]].out, l[encode].output);
             l.connect(from, to)?;
         }
         Ok(())
@@ -652,7 +713,7 @@ impl Ports for BakeNode {
             Kind::Lookup | Kind::Blur | Kind::Autolevels | Kind::HeightNormal => {
                 ops::builtin(&self.planned.op).map_or("", |op| op.doc)
             }
-            Kind::Output => "The graph's outputs, `color` (and `opacity`), at the graph's size.",
+            Kind::Output { .. } => "One of the graph's outputs: a texture, at its size.",
         }
     }
 }
@@ -797,7 +858,7 @@ impl Inputs<'_> {
                 let strength = self.at(self.index("strength"), 0, 0).as_f32();
                 vec![height_normal(&self.field(self.index("height")), strength)]
             }
-            Kind::Output => (0..self.planned.inputs.len()).map(|i| self.field(i)).collect(),
+            Kind::Output { .. } => vec![self.field(0)],
         }
     }
 }
@@ -862,8 +923,9 @@ fn height_normal(field: &Field, strength: f32) -> Field {
     })
 }
 
-/// Makes the graph's output 8-bit RGBA: `color` (vec3, or vec4 with its
-/// alpha), `opacity` the alpha if given; sRGB-encoded if the texture is.
+/// Makes one of the graph's outputs 8-bit RGBA: an f32 grey, a vec2 red
+/// and green, a vec3 a colour, a vec4 a colour with its alpha;
+/// sRGB-encoded if the texture is.
 pub struct Encode {
     settings: TextureSettings,
     output: enso_block::In<Fields>,
@@ -883,7 +945,7 @@ impl Ports for Encode {
     }
 
     fn doc(&self) -> &'static str {
-        "The graph's output as 8-bit RGBA: its colour, sRGB-encoded for a colour texture, and its opacity as alpha."
+        "One of the graph's outputs as 8-bit RGBA (a number grey, a vec4's w alpha), sRGB-encoded for a colour texture."
     }
 }
 
@@ -891,7 +953,6 @@ impl Block for Encode {
     fn process(&mut self, io: &Io) {
         let fields = io.read(self.output).clone();
         let Some(color) = fields.0.first() else { return };
-        let opacity = fields.0.get(1);
         let srgb = self.settings.srgb;
         let channel = |v: f32| if srgb { linear_to_srgb(v) } else { v };
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -900,11 +961,7 @@ impl Block for Encode {
             for x in 0..color.width {
                 let c = color.texel(x as i64, y as i64);
                 let rgb = if color.channels() == 1 { Vec3::splat(c.x) } else { c.truncate() };
-                let alpha = match opacity {
-                    Some(o) => o.texel(x as i64, y as i64).x,
-                    None if color.channels() == 4 => c.w,
-                    None => 1.0,
-                };
+                let alpha = if color.channels() == 4 { c.w } else { 1.0 };
                 texels.extend([byte(channel(rgb.x)), byte(channel(rgb.y)), byte(channel(rgb.z)), byte(alpha)]);
             }
         }

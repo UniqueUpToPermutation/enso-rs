@@ -14,11 +14,14 @@
 //! texture at a time, every node a block making a texture from those it
 //! reads ([`graph::plan_bake`]). Its own `size`, `srgb` and `mips` say
 //! how (the settings above don't apply to it); it may read pictures
-//! (texture parameters). The texels go to the **registry**,
-//! `@textures/<key>.ktx2`, keyed by what the graph computes (the plan's
-//! canonical text: ops, sizes, values, pictures; not names): however many
-//! graphs make the same texture, one file holds it. The graph's own output
-//! is a [redirect](super::redirect) to it.
+//! (texture parameters). Each of its `[output]`s is a texture (`albedo`,
+//! `normal`, `roughness` ..., with its own settings in `[textures]`), its
+//! texels in the **registry**, `@textures/<key>.ktx2`, keyed by what it
+//! computes (its canonical text: ops, sizes, values, pictures; not names):
+//! however many graphs make the same texture, one file holds it. The
+//! graph's own output is a [redirect](super::redirect) to them: an output
+//! is loaded as `textures/rock.texture.toml#normal`, and the graph's own
+//! name loads its `color`, or its only output.
 
 use image::{RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
@@ -27,11 +30,11 @@ use super::{
     CompileContext, ContentError, Importer,
     ktx::{self, Rgba8},
     material::ContextFunctions,
-    redirect_to,
+    redirect_parts,
 };
 use crate::{
     Texture, TextureData, TextureFormat,
-    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, Library, MaterialGraph, TextureSettings},
+    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, Library, MaterialGraph, PlannedTexture, TextureSettings},
 };
 
 /// The registry's folder of baked textures in the output: texture
@@ -131,17 +134,27 @@ fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
     levels.into_iter().map(RgbaImage::into_raw).collect()
 }
 
-/// A texture graph: planned, baked into the registry, and its own output
-/// a redirect there. The pictures it reads are read through `cx` (so a
-/// change to one rebuilds it).
+/// A texture graph: planned, each output baked into the registry, and its
+/// own output a redirect there. The pictures it reads are read through
+/// `cx` (so a change to one rebuilds it).
 fn compile_graph(text: &str, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
     let pictures = |path: &str| cx.read(path).map_err(|err| err.to_string()).and_then(|bytes| picture_field(&bytes));
     let plan = plan_texture_graph(text, &Library::new(ContextFunctions(cx)), &[], &pictures)?;
-    let path = format!("{TEXTURES}/{}.ktx2", plan.key());
-    let baked = bake_plan(&plan)?;
-    let TextureSettings { width, height, srgb, .. } = baked.settings;
-    cx.share(&path, ktx::write(&Rgba8 { width, height, srgb, levels: baked.data.levels })?)?;
-    Ok(redirect_to(&path))
+    let mut parts = Vec::new();
+    for baked in bake_plan(&plan)? {
+        let path = format!("{TEXTURES}/{}.ktx2", baked.key);
+        let TextureSettings { width, height, srgb, .. } = baked.settings;
+        cx.share(&path, ktx::write(&Rgba8 { width, height, srgb, levels: baked.data.levels })?)?;
+        parts.push((baked.name, path));
+    }
+    let whole = whole(plan.textures()).map(|k| parts[k].1.clone());
+    Ok(redirect_parts(whole.as_deref(), &parts))
+}
+
+/// Which of a graph's textures its own name loads: `color`, or its only
+/// one (`None`: name one, `#albedo`).
+pub fn whole(textures: &[PlannedTexture]) -> Option<usize> {
+    textures.iter().position(|t| t.name == "color").or((textures.len() == 1).then_some(0))
 }
 
 /// A texture graph's text, parsed, checked and planned (its functions
@@ -167,25 +180,35 @@ pub fn plan_texture_graph(
     graph::plan_bake(&graph, functions, values, pictures).map_err(broken)
 }
 
-/// A texture graph baked: the texture, its texels (its smaller levels
-/// too if its settings say), its settings, and its key.
+/// One of a texture graph's outputs, baked: its name, the texture, its
+/// texels (its smaller levels too if its settings say), its settings, and
+/// its key.
 pub struct BakedTexture {
+    pub name: String,
     pub texture: Texture,
     pub data: TextureData,
     pub settings: TextureSettings,
     pub key: String,
 }
 
-/// Bake `plan` (its blocks stepped once).
-pub fn bake_plan(plan: &BakePlan) -> Result<BakedTexture, ContentError> {
-    let settings = plan.settings();
-    let TextureSettings { width, height, srgb, mips } = settings;
-    let texels = plan.bake().map_err(ContentError::Invalid)?;
-    let image = RgbaImage::from_raw(width, height, texels).ok_or_else(|| ContentError::Invalid("baked the wrong size".into()))?;
-    let levels = mip_levels(image, mips);
-    let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
-    let texture = Texture::d2(format, width, height, levels.len() as u32);
-    Ok(BakedTexture { texture, data: TextureData { levels }, settings, key: plan.key() })
+/// Bake `plan` (its blocks stepped once): a texture per output, in
+/// [`BakePlan::textures`]' order.
+pub fn bake_plan(plan: &BakePlan) -> Result<Vec<BakedTexture>, ContentError> {
+    let baked = plan.bake().map_err(ContentError::Invalid)?;
+    plan.textures()
+        .iter()
+        .zip(baked)
+        .map(|(planned, texels)| {
+            let settings = planned.settings;
+            let TextureSettings { width, height, srgb, mips } = settings;
+            let image = RgbaImage::from_raw(width, height, texels)
+                .ok_or_else(|| ContentError::Invalid(format!("`{}`: baked the wrong size", planned.name)))?;
+            let levels = mip_levels(image, mips);
+            let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
+            let texture = Texture::d2(format, width, height, levels.len() as u32);
+            Ok(BakedTexture { name: planned.name.clone(), texture, data: TextureData { levels }, settings, key: planned.key() })
+        })
+        .collect()
 }
 
 /// A picture's texels as a texture graph reads them: RGBA, the colour

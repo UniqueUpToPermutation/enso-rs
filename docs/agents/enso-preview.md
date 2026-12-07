@@ -7,7 +7,7 @@ bindings … hot reload a shader if its structure changes"). A material
 drawn by the real renderer, offscreen, on a stand-in scene for its domain,
 streamed to the VS Code material inspector's Preview panel. A **texture
 graph** (`.texture.toml`, design/asset-graphs.md) is previewed too: baked,
-on a card.
+a card per output (albedo, normal, roughness ...).
 
 Why a process of its own: the inspector is a webview (enso-webview,
 WebAssembly drawing with WebGL2 through glow), and the renderer needs
@@ -205,10 +205,15 @@ preview · <material>`; its session goes when it stops.
   - **text:** two lines of Noto Sans;
   - **sky:** the material is the sky, the camera looks out (and turns)
     from the origin;
-  - **texture:** one camera-facing sprite, the card
+  - **texture:** a camera-facing sprite per output, a card
     (`content/materials/texture_card`: the texture sampled, unlit; `raw`
     1 for a data texture, so its stored numbers show), sized to the
-    texture's shape (`card_size`); the camera straight on, not turned.
+    texture's shape (`card_size`), in a square grid as big as one card
+    alone, each named under it when there are several (Noto Sans,
+    `content/materials/label`); the camera straight on, not turned. The
+    cards are the preview's, not the stage's (`Cards` in lib.rs: made,
+    changed or taken away by `Cards::show` after each bake, a material
+    resource per card replaced in place).
   Every other scene has the studio sky (`content/materials/studio`), a
   key and a fill light. `Orbit::home(domain)` is each domain's start
   (the stage is by `enso_asset::graph::Domain`).
@@ -249,6 +254,6 @@ A texture graph's values aren't the renderer's: they're baked in. A `set`
 or `reset` marks it (`Subject::Texture { rebake }`), and `PreviewMaterial`
 bakes it again in the same step (`Preview::bake_if_asked`, through
 `Assets::bake`: `plan_texture_graph` with the values and the content
-folder's pictures, `bake_plan`), as a new texture (`gen:preview/texture-<n>`),
-mailed with the card's material again; the old one is released when
-dropped. Its file and the function files reload it as a material's do.
+folder's pictures, `bake_plan`), as new textures
+(`gen:preview/texture-<n>-<output>`), mailed with each card's material
+again; the old ones are released when dropped. Its file and the function files reload it as a material's do.

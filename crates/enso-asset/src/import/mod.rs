@@ -112,26 +112,76 @@ pub trait Importer: Send + Sync + 'static {
 /// The first bytes of a **redirect**: a source's compiled output that is
 /// a shared one (`@textures/<key>.ktx2`, what a texture graph bakes), so
 /// however many sources make the same thing, the output folder holds it
-/// once. The file is this, then the shared output's path, then a newline.
-/// Loaders follow it ([`redirect`]).
+/// once. Each line is this, then a shared output's path, then (for one of
+/// several, a **part**: a texture graph's `normal`) ` #` and its name:
+///
+/// ```text
+/// enso-redirect @textures/0123456789abcdef.ktx2
+/// enso-redirect @textures/0123456789abcdef.ktx2 #albedo
+/// enso-redirect @textures/fedcba9876543210.ktx2 #normal
+/// ```
+///
+/// The line without a part is what the source's own name loads; a part
+/// is loaded as `<source>#<part>` ([`split_part`]). Loaders follow it
+/// ([`redirect`]).
 pub const REDIRECT: &str = "enso-redirect ";
 
 /// A compiled output redirecting to the shared output at `path`.
 pub fn redirect_to(path: &str) -> Vec<u8> {
-    format!("{REDIRECT}{path}\n").into_bytes()
+    redirect_parts(Some(path), &[])
 }
 
-/// The shared output `compiled` redirects to, if it's a redirect (checked:
-/// a path in the output folder's generated part). An `Err` for a redirect
-/// to anywhere else.
-pub fn redirect(compiled: &[u8]) -> Result<Option<&str>, ContentError> {
-    let Some(rest) = compiled.strip_prefix(REDIRECT.as_bytes()) else { return Ok(None) };
-    let path = std::str::from_utf8(rest).map_err(|_| ContentError::Invalid("a redirect that isn't text".into()))?.trim_end();
-    check_path(path)?;
-    if !path.starts_with('@') {
-        return Err(ContentError::Invalid(format!("a redirect to {path:?}, not to a shared output")));
+/// A compiled output redirecting to shared outputs: `whole` what the
+/// source's name loads (if anything), each part's by its name.
+pub fn redirect_parts(whole: Option<&str>, parts: &[(String, String)]) -> Vec<u8> {
+    let mut text = whole.map(|path| format!("{REDIRECT}{path}\n")).unwrap_or_default();
+    for (name, path) in parts {
+        text.push_str(&format!("{REDIRECT}{path} #{name}\n"));
     }
-    Ok(Some(path))
+    text.into_bytes()
+}
+
+/// `path` split at its part: `textures/rock.texture.toml#normal` is
+/// `textures/rock.texture.toml` and `normal`.
+pub fn split_part(path: &str) -> (&str, Option<&str>) {
+    match path.split_once('#') {
+        Some((file, part)) => (file, Some(part)),
+        None => (path, None),
+    }
+}
+
+/// The shared output `compiled` redirects to for `part` (`None`: the
+/// source's own name), if it's a redirect (checked: a path in the output
+/// folder's generated part). An `Err` for a redirect to anywhere else, a
+/// part it doesn't have, or a part of what isn't a redirect.
+pub fn redirect(compiled: &[u8], part: Option<&str>) -> Result<Option<String>, ContentError> {
+    if !compiled.starts_with(REDIRECT.as_bytes()) {
+        return match part {
+            Some(part) => Err(ContentError::Invalid(format!("`#{part}`: it has no parts, it makes one asset"))),
+            None => Ok(None),
+        };
+    }
+    let text = std::str::from_utf8(compiled).map_err(|_| ContentError::Invalid("a redirect that isn't text".into()))?;
+    let mut names = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let rest = line.strip_prefix(REDIRECT).ok_or_else(|| ContentError::Invalid(format!("not a redirect: {line:?}")))?;
+        let (path, name) = match rest.split_once(" #") {
+            Some((path, name)) => (path.trim(), Some(name.trim())),
+            None => (rest.trim(), None),
+        };
+        check_path(path)?;
+        if !path.starts_with('@') {
+            return Err(ContentError::Invalid(format!("a redirect to {path:?}, not to a shared output")));
+        }
+        if name == part {
+            return Ok(Some(path.to_owned()));
+        }
+        names.extend(name.map(|n| format!("`#{n}`")));
+    }
+    Err(ContentError::Invalid(match part {
+        Some(part) => format!("no part `#{part}`: it has {}", names.join(", ")),
+        None => format!("it makes several: name one ({})", names.join(", ")),
+    }))
 }
 
 /// Whether `file_name` is a source file of `I`: it ends in `.` and one of
@@ -158,13 +208,24 @@ pub fn import<I: Importer>(
     params: &I::Params,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    import_part::<I>(source, None, params, cx)
+}
+
+/// As [`import`], `part` of what it makes (a texture graph's `normal`;
+/// `None`: what its own name loads).
+pub fn import_part<I: Importer>(
+    source: &[u8],
+    part: Option<&str>,
+    params: &I::Params,
+    cx: &LoadContext,
+) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
     let compile = CompileContext::detached();
     let compiled = I::compile_in(source, params, &compile)?;
-    if let Some(target) = redirect(&compiled)? {
+    if let Some(target) = redirect(&compiled, part)? {
         let shared = compile.finish().shared;
         let (_, bytes) = shared
             .iter()
-            .find(|(path, _)| path == target)
+            .find(|(path, _)| *path == target)
             .ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
         return I::load(bytes, cx);
     }
@@ -182,6 +243,8 @@ pub fn load_file<I: Importer>(
     path: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    // One of several (a texture graph's `#normal`): a part of the file.
+    let (path, part) = split_part(path);
     check_path(path)?;
     // A generated file (`@shaders/<key>`): what a compile through this
     // context shared, already compiled.
@@ -201,8 +264,8 @@ pub fn load_file<I: Importer>(
         cx.add_generated(&path, bytes);
     }
     // A baked texture: the shared output it names, just made.
-    if let Some(target) = redirect(&compiled)? {
-        let bytes = cx.generated(target).ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
+    if let Some(target) = redirect(&compiled, part)? {
+        let bytes = cx.generated(&target).ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
         return I::load(&bytes, cx);
     }
     I::load(&compiled, cx)

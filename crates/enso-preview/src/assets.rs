@@ -156,15 +156,16 @@ impl Assets {
     }
 
     /// The texture graph `root/<path>` (calling `root`'s functions) baked,
-    /// its parameters' `values` (set in the inspector) for their defaults,
-    /// mailed to the renderer as texture `name`; and its settings.
+    /// its parameters' `values` (set in the inspector) for their defaults:
+    /// each output's texture mailed to the renderer as `<name>-<output>`,
+    /// with its name and settings.
     pub fn bake(
         &self,
         root: &Path,
         path: &str,
         values: &BTreeMap<String, Vec<f32>>,
         name: &str,
-    ) -> Result<(Resource<Texture>, TextureSettings), String> {
+    ) -> Result<Vec<(String, Resource<Texture>, TextureSettings)>, String> {
         let file = root.join(path);
         let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
         let values: Vec<(String, Constant)> =
@@ -176,8 +177,14 @@ impl Assets {
         let plan = plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures)
             .map_err(|e| e.to_string())?;
         let baked = bake_plan(&plan).map_err(|e| e.to_string())?;
-        let texture = self.registry.insert(&self.textures, &format!("gen:preview/{name}"), baked.texture, baked.data);
-        Ok((texture, baked.settings))
+        Ok(baked
+            .into_iter()
+            .map(|baked| {
+                let path = format!("gen:preview/{name}-{}", baked.name);
+                let texture = self.registry.insert(&self.textures, &path, baked.texture, baked.data);
+                (baked.name, texture, baked.settings)
+            })
+            .collect())
     }
 
     /// `material`, mailed to the renderer as material `name` (`gen:preview/<name>`).

@@ -44,16 +44,18 @@ pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBu
 /// the folder (`..`, absolute) and generated ones (`gen:cube`: nothing to
 /// read). Assets the file names load through `cx`. A compiled file that
 /// is a redirect (a texture graph's) is followed to the shared output it
-/// names (`@textures/<key>.ktx2`).
+/// names (`@textures/<key>.ktx2`); `textures/rock.texture.toml#normal`
+/// to its part `normal`'s.
 pub fn load<I: Importer>(
     out: &Path,
     source: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    let (source, part) = enso_asset::import::split_part(source);
     enso_asset::import::check_path(source)?;
     let path = compiled_path(out, source, I::OUTPUT);
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;
-    if let Some(target) = enso_asset::import::redirect(&bytes)? {
+    if let Some(target) = enso_asset::import::redirect(&bytes, part)? {
         let mut shared = out.to_path_buf();
         shared.extend(target.split('/'));
         let bytes = std::fs::read(&shared).map_err(ContentError::io(&shared))?;

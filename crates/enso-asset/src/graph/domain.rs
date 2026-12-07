@@ -96,6 +96,21 @@ impl Default for TextureSettings {
 impl TextureSettings {
     /// The largest side a texture graph may ask for.
     pub const MAX_SIZE: u32 = 4096;
+
+    /// These, with what `set` gives.
+    pub fn with(self, set: TextureOverride) -> Self {
+        let (width, height) = set.size.unwrap_or((self.width, self.height));
+        Self { width, height, srgb: set.srgb.unwrap_or(self.srgb), mips: set.mips.unwrap_or(self.mips) }
+    }
+}
+
+/// Some of a texture's settings (a texture graph's output's own, in
+/// `[textures]`): what isn't given is the graph's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct TextureOverride {
+    pub size: Option<(u32, u32)>,
+    pub srgb: Option<bool>,
+    pub mips: Option<bool>,
 }
 
 /// How big a texture graph's node's texture is (`resolution` on the node):
