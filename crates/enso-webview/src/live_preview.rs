@@ -338,14 +338,17 @@ impl LivePreview {
         }
     }
 
-    /// The preview: one square, `side` points (up to `max_side`), the
-    /// frame in it, what's wrong over it, and the dropdown (unless a node
-    /// is pinned). Returns whether "Start again" was clicked.
+    /// The preview: one square, `side` points (up to `max_side`), centred
+    /// across the space it's in, the frame in it and what's wrong over it
+    /// (no title: the inspector's header names the output). Returns
+    /// whether "Start again" was clicked.
     pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
         self.drawn = true;
         self.decode(ui.ctx());
         let side = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+        let (rect, response) = ui
+            .vertical_centered(|ui| ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag()))
+            .inner;
         match &self.texture {
             Some(texture) => {
                 egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size())).paint_at(ui, rect);
@@ -406,23 +409,6 @@ impl LivePreview {
                     });
                 }
             }
-        }
-
-        // What it is: the output, or the node shown instead.
-        if self.status == Status::Running && !self.output.is_empty() {
-            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
-            top.set_clip_rect(rect.intersect(ui.clip_rect()));
-            let text = match self.shown() {
-                Showing::All => self.output.clone(),
-                Showing::Node(node) => format!("{} · node {node}", self.output),
-            };
-            overlay(&mut top, |ui| {
-                ui.label(RichText::new(text).small()).on_hover_text(
-                    "The output the inspector shows (pick another there). Select a node in the graph to \
-                     see it instead (a material drawn with the node's value as its colour; a texture's \
-                     node baked on its own)",
-                );
-            });
         }
 
         again
@@ -532,7 +518,7 @@ mod tests {
         live.take_commands();
         live.receive(PreviewEvent::Starting);
         assert_eq!(live.take_commands(), [show(None, Some("cells"))]);
-        // Drawn with its label (and asks nothing by itself).
+        // Drawn (and asks nothing by itself).
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             live.ui(ui, 300.0);
         });
@@ -626,15 +612,19 @@ mod tests {
         for status in [Status::Starting, Status::Stopped(Some("error: ".repeat(40)))] {
             live.status = status;
             live.error = Some("a long error ".repeat(20));
-            let mut size = egui::Vec2::ZERO;
+            let (mut size, mut width) = (egui::Vec2::ZERO, 0.0);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(400.0);
                 ui.vertical(|ui| {
+                    width = ui.available_width();
                     live.ui(ui, 300.0);
                     size = ui.min_rect().size();
                 });
             });
             out.textures_delta.clear();
-            assert_eq!(size, egui::vec2(MIN_SIDE, MIN_SIDE), "{:?}", live.status);
+            // Its row: the square's height (whatever's said over it),
+            // across the width (the square centred in it).
+            assert_eq!(size, egui::vec2(width, MIN_SIDE), "{:?}", live.status);
         }
     }
 

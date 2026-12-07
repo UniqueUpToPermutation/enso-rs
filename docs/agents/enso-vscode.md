@@ -722,8 +722,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   the inspector's `preview { command }` is Bindings' `set` / `reset`,
   kept by the panel (given again to a restarted process).
   `PropertiesApp` draws `LivePreview` as a square as wide as the tab (up
-  to 320 points), titled *Preview* (*Preview: <node>*), over the selected
-  block's details. While the process bakes or compiles (`working` …
+  to 320 points), centred across the tab, untitled (owner, 2026-12-07:
+  "remove the title from the preview window": the inspector's header
+  names the output), over the selected block's details. While the process bakes or compiles (`working` …
   `done`, `loaded` or `error`; owner, 2026-12-07: "a spinning loading
   circle while it is computing something") the frame is dimmed under a
   spinner (`LivePreview::working`; replayed to a tab that comes back).
@@ -733,9 +734,8 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   then acknowledges it (`frame`), so the process draws only as fast as
   frames are shown (not drawn, `begin_update`/`drawn`: nothing is
   acknowledged, so it waits); dragging the image sends `orbit`, a
-  double-click `home`. A label over the frame's top left names the
-  output shown (`loaded`'s `output`), or the node shown in it; which
-  output is the inspector header's choice (the preview's own output
+  double-click `home`. Which output is shown (`loaded`'s `output`) is
+  the inspector header's choice (the preview's own output
   dropdown went with texture graphs, 2026-12-07: one picker). **The
   selected node is shown instead** (owner: "view the outputs of individual nodes in the
   preview", "also do this for materials", "show this in the properties

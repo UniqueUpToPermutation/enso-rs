@@ -307,11 +307,7 @@ impl PropertiesApp {
                 }
                 Shown::Block(view) => {
                     if self.live {
-                        let name = self.previewing.as_ref().and_then(|p| p.node.as_deref().or(p.output.as_deref()));
-                        ui.label(RichText::new(match name {
-                            Some(name) => format!("Preview: {name}"),
-                            None => "Preview".to_owned(),
-                        }).strong());
+                        // No title: the inspector's header says what's shown.
                         // As wide as the tab, up to a size that leaves room for the details.
                         self.preview.set_side(ui.available_width().min(PREVIEW_SIDE));
                         start_again = self.preview.ui(ui, PREVIEW_SIDE);
