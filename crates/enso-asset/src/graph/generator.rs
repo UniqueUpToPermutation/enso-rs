@@ -103,6 +103,33 @@ impl Generator {
     pub fn output(&self, name: &str) -> Option<&GeneratorOutput> {
         self.outputs.iter().find(|o| o.name == name)
     }
+
+    /// The ids of the nodes `output` reads, through others: its graph's
+    /// nodes (another output's aren't).
+    pub fn reads(&self, output: &GeneratorOutput) -> BTreeSet<String> {
+        self.names_read(output).into_iter().filter(|name| self.graph.node(name).is_some()).collect()
+    }
+
+    /// Every name `output` reads, through its nodes: the nodes, and the
+    /// rest (parameters, built-in inputs, other outputs).
+    pub fn names_read(&self, output: &GeneratorOutput) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<String> = Vec::new();
+        for (_, input) in &output.inputs {
+            if let Input::Ref(r) = input {
+                todo.push(r.base.clone());
+            }
+        }
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(node) = self.graph.node(&name) {
+                todo.extend(node_refs(node).into_iter().map(|r| r.base));
+            }
+        }
+        seen
+    }
 }
 
 /// An asset a generator makes.
@@ -537,29 +564,8 @@ impl GeneratorFile {
     ) -> Vec<SplitOutput> {
         let name = generator.name.as_str();
         let mut fail = |error: GraphError| errors.push(GeneratorError::new(name, error));
-        let ids: HashSet<&str> = generator.graph.nodes.iter().map(|n| n.id.as_str()).collect();
-
         // Each output's nodes (every node it reads, through others).
-        let mut reaches: Vec<BTreeSet<String>> = Vec::new();
-        for output in &generator.outputs {
-            let mut seen = BTreeSet::new();
-            let mut todo: Vec<String> = Vec::new();
-            for (_, input) in &output.inputs {
-                if let Input::Ref(r) = input {
-                    todo.push(r.base.clone());
-                }
-            }
-            while let Some(id) = todo.pop() {
-                if !ids.contains(id.as_str()) || !seen.insert(id.clone()) {
-                    continue;
-                }
-                let node = generator.graph.node(&id).expect("an id");
-                for r in node_refs(node) {
-                    todo.push(r.base);
-                }
-            }
-            reaches.push(seen);
-        }
+        let reaches: Vec<BTreeSet<String>> = generator.outputs.iter().map(|o| generator.reads(o)).collect();
 
         // G12: a node a material reads isn't one a texture or mesh does.
         let mut baked: BTreeMap<&str, &str> = BTreeMap::new();

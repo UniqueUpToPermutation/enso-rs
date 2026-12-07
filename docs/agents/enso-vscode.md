@@ -614,11 +614,17 @@ tells the preview `show { output }`. The graph shown is the one making
 that output (only the nodes it reads, split out of its generator); a
 texture's header shows no blend, the Shader tab says it's baked, not a
 shader, Blocks is the bake's workstream (`--inspect` plans it: a block
-per node, under `bake/`); a mesh's is its generator's nodes as written.
-Places and comments go into **that generator's tables**
+per node, under `bake/`); a mesh's is the nodes it reads as written
+(`Generator::reads`: not the material beside it, nor the parameters it
+doesn't read). Places and comments go into **that generator's tables**
 (`[generators.<name>.layout]`, `[generators.<name>.comments]`;
 `material.rs`'s `Tables`: the output's box is saved as
-`output.<output>`, other outputs' entries left alone). Language
+`output.<output>`, other outputs' entries left alone). An output's graph
+shows the generator's free comments and those on its own nodes or
+`output.<output>`; a comment on a node only another output reads isn't
+shown (`inspect_generator`'s `comments_on`, and `places` filtering the
+file's comments by the graph's nodes), nor one on a bare `output` (which
+output isn't said). Language
 `enso-material` ("enso Generators"), *Inspect Generators* in the
 Projects view and on a content browser tile;
 so clicking one in VS Code's

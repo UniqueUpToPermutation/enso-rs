@@ -167,37 +167,67 @@ pub fn inspect_generator(content: &Path, out: &Path, path: &str) -> MaterialInsp
         .find(|o| o.part.generator == name && o.part.output == output)
         .filter(|_| here.is_empty())
         .map(|o| o.made);
+    let shown_output = generator.output(output).expect("one of its outputs");
+    let nodes = generator.reads(shown_output);
+    let comments = comments_on(&generator.comments, &nodes, output);
     match made {
         Some(Split::Material(mut graph) | Split::Texture(mut graph)) => {
             graph.layout = generator.layout.clone();
-            graph.comments = generator.comments.clone();
+            graph.comments = comments;
             describe_graph(&mut inspection, &graph, &library, content, out, name);
         }
         // A mesh (a primitive node), or a graph that didn't split: the
-        // generator's nodes as written, typed as far as they check.
+        // nodes it reads as written (not its generator's other outputs'),
+        // typed as far as they check.
         Some(Split::Mesh(_)) | None => {
+            let read = generator.names_read(shown_output);
+            let parameters: Vec<_> = generator.parameters.iter().filter(|p| read.contains(&p.name)).cloned().collect();
+            let graph = Graph {
+                nodes: generator.graph.nodes.iter().filter(|n| nodes.contains(&n.id)).cloned().collect(),
+                output: shown_output.inputs.clone(),
+            };
             let as_written = MaterialGraph {
                 domain: graph::Domain::Texture,
                 blend: enso_asset::BlendMode::default(),
                 double_sided: false,
                 texture: generator.texture,
                 texture_outputs: Default::default(),
-                parameters: generator.parameters.clone(),
-                graph: generator.graph.clone(),
+                parameters,
+                graph,
                 layout: Vec::new(),
                 comments: Vec::new(),
             };
             let (typed, _) = check_material_partly(&as_written, &library);
-            let names = generator.parameters.iter().map(|p| p.name.clone()).collect();
-            let mut graph = described(&generator.graph, &Describe { typed: &typed, names, functions: &library }, "");
+            let names = as_written.parameters.iter().map(|p| p.name.clone()).collect();
+            let mut graph = described(&as_written.graph, &Describe { typed: &typed, names, functions: &library }, "");
             graph.layout = generator.layout.clone();
-            graph.comments = generator.comments.iter().map(comment).collect();
-            inspection.parameters = generator.parameters.iter().map(parameter).collect();
-            inspection.functions = functions(&generator.graph, &library);
+            graph.comments = comments.iter().map(comment).collect();
+            inspection.parameters = as_written.parameters.iter().map(parameter).collect();
+            inspection.functions = functions(&as_written.graph, &library);
             inspection.graph = Some(graph);
         }
     }
     inspection
+}
+
+/// The comments of a generator that belong to output `output`'s graph,
+/// which reads `nodes`: free ones, on those nodes, and on the output
+/// (`output.<output>`, as the graph names it, `output`). Not another
+/// output's.
+fn comments_on(comments: &[graph::Comment], nodes: &BTreeSet<String>, output: &str) -> Vec<graph::Comment> {
+    let own = format!("output.{output}");
+    comments
+        .iter()
+        .filter_map(|c| {
+            let node = match c.node.as_deref() {
+                None => None,
+                Some(node) if nodes.contains(node) => Some(node.to_owned()),
+                Some(node) if node == own || node.starts_with(&format!("{own}.")) => Some("output".to_owned()),
+                Some(_) => return None,
+            };
+            Some(graph::Comment { node, ..c.clone() })
+        })
+        .collect()
 }
 
 /// A generator file's problem, as the inspector shows one.

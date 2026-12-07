@@ -368,10 +368,13 @@ impl Tables {
     }
 
     /// A name as the file writes it, as the graph has it; `None`: another
-    /// output's.
+    /// output's (a bare `output` too: which output it means isn't said).
     fn in_graph(&self, name: &str) -> Option<String> {
         if self.generator.is_none() {
             return Some(name.to_owned());
+        }
+        if name == "output" {
+            return None;
         }
         match name.strip_prefix("output.") {
             Some(rest) if rest == self.output || rest.starts_with(&format!("{}.", self.output)) => Some("output".to_owned()),
@@ -1195,8 +1198,17 @@ impl MaterialInspector {
             None => (self.text.as_deref(), self.tables()),
             Some(file) => (self.files.get(file).map(String::as_str), Tables::default()),
         };
-        if let Some(places) = text.and_then(|text| places_in(text, &tables)) {
-            return Some(places);
+        if let Some((layout, mut comments)) = text.and_then(|text| places_in(text, &tables)) {
+            // A generator's comments on nodes only its other outputs read
+            // aren't this graph's.
+            if let (Some(_), Some(graph)) = (&tables.generator, self.file_graph(file)) {
+                comments.retain(|c| {
+                    let Some(node) = &c.node else { return true };
+                    let top = node.split('/').next().unwrap_or(node);
+                    top == "output" || graph.nodes.iter().any(|n| n.id == top)
+                });
+            }
+            return Some((layout, comments));
         }
         let graph = self.file_graph(file)?;
         Some((graph.layout.clone(), graph.comments.clone()))
@@ -2012,13 +2024,13 @@ mod tests {
         let text = "[generators.rock.nodes]\nface = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n\n\
                     [generators.rock.layout]\nface = [1.0, 2.0]\n\"output.normal\" = [9.0, 9.0]\n\n\
                     [generators.rock.comments]\nwhat = { text = \"rock\" }\nn = { text = \"normal\", node = \"output.normal\" }\n\
-                    a = { text = \"albedo\", node = \"output.albedo.value\" }\n\n\
+                    a = { text = \"albedo\", node = \"output.albedo.value\" }\nb = { text = \"bare\", node = \"output\" }\n\n\
                     [generators.rock.outputs.albedo]\nkind = \"texture\"\nvalue = \"face\"\n";
         let tables = Tables { generator: Some("rock".into()), output: "albedo".into() };
         let (layout, comments) = places_in(text, &tables).unwrap();
         assert_eq!(layout, [("face".to_owned(), [1.0, 2.0])], "not the normal's box");
         let on: Vec<_> = comments.iter().map(|c| (c.id.as_str(), c.node.as_deref())).collect();
-        assert_eq!(on, [("what", None), ("a", Some("output"))]);
+        assert_eq!(on, [("what", None), ("a", Some("output"))], "a bare `output` says no output: not shown");
 
         let moved = with_layout(text, &tables, &[("output".into(), [5.0, 6.0]), ("face".into(), [3.0, 4.0])]).unwrap();
         let doc: toml_edit::DocumentMut = moved.parse().unwrap();
@@ -2040,6 +2052,20 @@ mod tests {
         let doc: toml_edit::DocumentMut = made.parse().unwrap();
         assert!(doc["generators"]["sky"]["layout"].get("output.material").is_some(), "{made}");
         assert!(without_layout_under(&made, &sky, "").unwrap().parse::<toml_edit::DocumentMut>().unwrap()["generators"]["sky"].get("layout").is_none());
+    }
+
+    #[test]
+    fn a_generator_outputs_graph_shows_only_comments_on_its_nodes() {
+        let text = "[generators.key.nodes]\nglow = { op = \"mul\", a = 1.0, b = 2.0 }\nbox = { op = \"cube\", size = 1.0 }\n\n\
+                    [generators.key.comments]\nwhat = { text = \"a key\" }\nfade = { text = \"glow\", node = \"glow\" }\n\
+                    shape = { text = \"box\", node = \"box\" }\n";
+        let inspection = serde_json::json!({"path": "key.gen.toml", "output": "key.mesh", "kind": "mesh",
+            "graph": {"nodes": [{"id": "box", "op": "cube"}]}});
+        let mut app = MaterialInspector::new();
+        app.receive(&serde_json::json!({"type": "inspection", "inspection": inspection, "text": text}).to_string());
+        let (_, comments) = app.places(None).unwrap();
+        let ids: Vec<_> = comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["what", "shape"], "not the material's node's comment");
     }
 
     #[test]

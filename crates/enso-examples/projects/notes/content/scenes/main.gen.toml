@@ -27,7 +27,7 @@ what = { text = "A piano key that lights up and stretches when struck. The game 
 fade = { text = "How lit the key is: velocity, fading as exp(-age × decay).", node = "glow" }
 stretch_up = { text = "Stretches upwards from the key's base (the unit cube spans y -0.5..0.5), more while it glows.", node = "stretch" }
 fixed_light = { text = "A fixed light from above, never quite dark.", node = "diffuse" }
-glow_over = { text = "From the lit base colour to the glow colour as it's lit, plus some extra glow on top.", node = "output" }
+glow_over = { text = "From the lit base colour to the glow colour as it's lit, plus some extra glow on top.", node = "output.material" }
 
 [generators.key.outputs.material]
 kind = "material"
@@ -57,7 +57,7 @@ light  = { op = "mul", a = { op = "mul", a = { op = "mul", a = "tint", b = "ener
 # Notes shown in the material inspector: on a node, or free.
 what = { text = "A glowing spark rising from a struck key, drawn additively. The game sets its tint and energy per spark: src/notes.rs." }
 soft_ball = { text = "Brightest where the surface faces the camera: a soft ball of light.", node = "facing" }
-additive = { text = "Its energy is also its alpha: it fades out as it dies.", node = "output" }
+additive = { text = "Its energy is also its alpha: it fades out as it dies.", node = "output.material" }
 
 [generators.spark.outputs.material]
 kind = "material"

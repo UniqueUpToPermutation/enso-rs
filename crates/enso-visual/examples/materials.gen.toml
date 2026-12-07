@@ -118,7 +118,7 @@ light  = { op = "mul", a = { op = "mul", a = { op = "mul", a = "tint", b = "ener
 # Notes shown in the material inspector: on a node, or free.
 what = { text = "A glowing spark rising from a struck key, drawn additively. The example sets its tint and energy per spark. Edit and save while it runs: it's compiled again." }
 soft_ball = { text = "Brightest where the surface faces the camera: a soft ball of light.", node = "facing" }
-additive = { text = "Its energy is also its alpha: it fades out as it dies.", node = "output" }
+additive = { text = "Its energy is also its alpha: it fades out as it dies.", node = "output.material" }
 
 [generators.note_spark.outputs.material]
 kind = "material"
@@ -265,7 +265,7 @@ rim  = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "max", a = { op = "do
 what = { text = "A breathing sphere: displaced along its normal, with a rim glow; the example sets the glow colour and wobble each tick. Edit and save while it runs: it's compiled again." }
 breathing = { text = "Waves running up the sphere over time; wobble sets how far it moves.", node = "wave" }
 silhouette = { text = "Brightest where the surface turns away from the eye.", node = "rim" }
-displace = { text = "Moved along the normal, in the object's space.", node = "output" }
+displace = { text = "Moved along the normal, in the object's space.", node = "output.material" }
 
 [generators.wobble.outputs.material]
 kind = "material"

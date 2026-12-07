@@ -6,7 +6,7 @@
 //! enso-content-builder --force ...          # rebuild everything
 //! enso-content-builder --describe           # print the importers and their parameters (JSON)
 //! enso-content-builder --inspect <file> [<content> <out>]
-//!                                           # describe a material or function for its inspector (JSON)
+//!                                           # describe a generator output (file.gen.toml#gen.out) or a function for its inspector (JSON)
 //! ```
 //!
 //! `--describe` and `--inspect` are for editors: the VS Code content
@@ -29,12 +29,12 @@ use std::{path::PathBuf, process::ExitCode};
 use enso_content::{BuildOptions, Importers, Inspect, build, inspect};
 use enso_engine::Project;
 
-const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]\n       enso-content-builder --describe\n       enso-content-builder --inspect <material or function> [<content folder> <output folder>]";
+const USAGE: &str = "usage: enso-content-builder [--force] [<content folder> <output folder>]\n       enso-content-builder --describe\n       enso-content-builder --inspect <file.gen.toml[#gen.out] or function> [<content folder> <output folder>]";
 
 fn main() -> ExitCode {
     let mut force = false;
     let mut folders = Vec::new();
-    // `--inspect <file>`: the material or function to describe instead of building.
+    // `--inspect <file>`: the generator output or function to describe instead of building.
     let mut inspected = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             Some("--inspect") => match args.next().and_then(|a| a.into_string().ok()) {
                 Some(file) => inspected = Some(file),
                 None => {
-                    eprintln!("--inspect needs a material or function (its path in the content folder)");
+                    eprintln!("--inspect needs a generator output or a function (its path in the content folder)");
                     eprintln!("{USAGE}");
                     return ExitCode::FAILURE;
                 }

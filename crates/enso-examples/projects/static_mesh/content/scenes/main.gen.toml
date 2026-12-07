@@ -19,7 +19,7 @@ rim  = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "max", a = { op = "do
 what = { text = "A breathing sphere: displaced along its normal, with a rim glow. The game sets the glow colour and wobble: src/static_mesh.rs." }
 breathing = { text = "Waves running up the sphere over time; wobble sets how far it moves.", node = "wave" }
 silhouette = { text = "Brightest where the surface turns away from the eye.", node = "rim" }
-displace = { text = "Moved along the normal, in the object's space.", node = "output" }
+displace = { text = "Moved along the normal, in the object's space.", node = "output.material" }
 
 [generators.blob.outputs.material]
 kind = "material"

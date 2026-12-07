@@ -272,6 +272,15 @@ fn any_output_of_a_generator_file_is_inspected() {
 [generators.rock]
 size = 8
 
+[generators.rock.parameters]
+tint = { type = "vec3", default = [1.0, 1.0, 1.0] }
+
+[generators.rock.comments]
+about = { text = "a rock" }
+lit = { text = "the material's", node = "texel" }
+shaded = { text = "the material's output", node = "output.material" }
+round = { text = "the mesh's", node = "ball" }
+
 [generators.rock.nodes]
 face = { op = "step", edge = 0.5, x = "uv.x" }
 texel = { op = "sample", texture = "albedo", uv = "uv" }
@@ -286,7 +295,7 @@ value = { op = "mix", a = [0.1, 0.1, 0.1], b = [0.5, 0.4, 0.3], t = "face" }
 [generators.rock.outputs.material]
 kind = "material"
 domain = "mesh"
-color = "texel.rgb"
+color = { op = "mul", a = "texel.rgb", b = "tint" }
 
 [generators.rock.outputs.mesh]
 kind = "mesh"
@@ -318,8 +327,15 @@ radius = 0.5
 
     let mesh = inspect_material(&content, &out, "rock.gen.toml#rock.mesh");
     assert_eq!(mesh.kind, "mesh");
-    assert!(mesh.graph.as_ref().unwrap().node("ball").is_some(), "its generator as written");
+    let graph = mesh.graph.as_ref().unwrap();
+    let nodes: Vec<_> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(nodes, ["ball"], "only what the mesh reads, as written: not the material's nodes");
+    assert!(mesh.parameters.is_empty(), "the material's parameters aren't the mesh's");
+    let comments: Vec<_> = graph.comments.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(comments, ["about", "round"], "free ones and its own, not the material's");
     assert!(mesh.compiled.is_none() && mesh.blocks.is_none());
+    let shaded = material.graph.as_ref().unwrap().comments.iter().find(|c| c.id == "shaded").expect("the material's");
+    assert_eq!(shaded.node.as_deref(), Some("output"), "on its output, as the graph names it");
 
     // Not an output: the first. Another generator broken: not this one's
     // errors.
