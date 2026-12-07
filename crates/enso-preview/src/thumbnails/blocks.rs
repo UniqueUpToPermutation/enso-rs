@@ -1,0 +1,376 @@
+//! The **thumbnails** workstream: every asset of the content folder drawn
+//! one after another and saved small.
+//!
+//! ```text
+//!  thumbnails (Phased)
+//!  ├─ begin     AwaitThumbnail: while a frame was asked for, waits for it (or a timeout)
+//!  ├─ parallel  Thumbnails: plans (once), draws the asset at hand a few frames,
+//!  │            saves the last, takes the next; RenderDelta ──FRAME_DELTA──▶ render;
+//!  │            assets ──▶ render's uploader (by tag); asked ──▶ AwaitThumbnail
+//!  └─ end       Repeat
+//!  render (its own thread) … Readback ──Image──▶ AwaitThumbnail;  AwaitDeltas ──DRAWN──▶ Thumbnails
+//! ```
+//!
+//! **One frame at a time:** a delta goes with an `asked`, and the next only
+//! once that frame came back. Each asset is drawn [`FRAMES`] times (its
+//! assets reach the GPU on the first steps), the last kept. Before the
+//! next asset, everything the last put in the scene is taken away (the
+//! renderer keeps what deltas made).
+
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use enso_block::{Block, In, Inbox, Io, Out, Outbox, Phased, Ports, Repeat, Tag, Waited};
+use enso_visual::{
+    RenderDelta,
+    enso_asset::{Asset, Font, Loaded, Material, Mesh, Registry, Release, Shader, Skeleton, Texture},
+    glam::Vec4,
+    runtime::{DRAWN, FRAME_DELTA},
+};
+
+use super::{How, Index, Job, Report, SceneView, VERSION, folder, picture_png, plan, read_index, small_png, INDEX};
+use crate::{AssetMail, Image, Preview, assets::release_dropped, mail};
+
+/// Frames drawn of each asset; the last is kept.
+pub const FRAMES: u32 = 6;
+/// The time the assets are drawn at (seconds): the same every run.
+const TIME: f64 = 1.0;
+/// A frame that hasn't come back by then won't: ask again.
+const RENDER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Asked again this many times, then the asset fails.
+const MISSES: u32 = 3;
+
+/// [`AwaitThumbnail`] → [`Thumbnails`]: the frame asked for, back (`None`:
+/// none came in time).
+const FRAME: Tag<Option<Image>> = Tag::named("enso_preview::thumbnails::frame");
+
+/// Keeps the workstream asleep while a frame is being drawn, and hands it
+/// on when it comes back.
+///
+/// The thumbnails workstream's Begin: counts the frames asked for (mail
+/// from [`Thumbnails`]) and, while one is out, waits for the renderer's
+/// `Readback` ([`Io::wait_any`]). A frame nobody asked for (the
+/// renderer's first) is dropped.
+#[derive(Ports, Default)]
+pub struct AwaitThumbnail {
+    /// From the render workstream (its `Readback`).
+    #[inbox]
+    pub drawn: Inbox<Image>,
+    /// From [`Thumbnails`]: a frame asked for.
+    #[inbox]
+    pub asked: Inbox<()>,
+    #[output(provides = FRAME)]
+    pub frame: Out<Option<Image>>,
+    /// Asked for and not back.
+    waiting: u32,
+}
+
+impl Block for AwaitThumbnail {
+    fn process(&mut self, io: &Io) {
+        *io.write(self.frame) = None;
+        self.waiting += io.receive(self.asked).count() as u32;
+        if self.waiting == 0 {
+            return;
+        }
+        let mut back = io.receive(self.drawn).last();
+        if back.is_none() {
+            if io.wait_any(&[self.drawn.into()], Some(RENDER_TIMEOUT)) == Waited::Interrupted {
+                return; // shutting down
+            }
+            back = io.receive(self.drawn).last();
+        }
+        // Back, or not coming: either way nothing is out any more.
+        self.waiting = 0;
+        *io.write(self.frame) = back;
+    }
+}
+
+/// What's being drawn now.
+enum Stage {
+    Output(Box<Preview>),
+    Scene(Box<SceneView>),
+}
+
+impl Stage {
+    fn frame(&mut self, delta: &mut RenderDelta) {
+        match self {
+            Stage::Output(preview) => preview.frame(TIME, delta),
+            Stage::Scene(scene) => scene.frame(TIME, delta),
+        }
+    }
+
+    fn clear(&mut self, delta: &mut RenderDelta) {
+        match self {
+            Stage::Output(preview) => preview.clear(delta),
+            Stage::Scene(scene) => scene.clear(delta),
+        }
+    }
+}
+
+struct Drawing {
+    job: Job,
+    stage: Stage,
+    /// Frames back.
+    back: u32,
+    /// Frames that didn't come back.
+    missed: u32,
+}
+
+/// Draws every asset of a content folder, one after another, and saves
+/// each thumbnail (see the [module docs](self)).
+///
+/// On its first step it plans: every asset ([`plan`]), those drawn from
+/// the same as last time kept. Then each step: the frame back counted
+/// (the last of [`FRAMES`] saved), the next asset begun when one's done
+/// (pictures made small at once, no GPU), and a frame asked for. When
+/// none are left: the index written, pictures nothing names deleted, and
+/// `done` set (the program's main thread waits for it).
+#[derive(Ports)]
+pub struct Thumbnails {
+    content: PathBuf,
+    out: PathBuf,
+    clear: Vec4,
+    done: Arc<AtomicBool>,
+    report: Arc<Mutex<Report>>,
+    planned: bool,
+    finished: bool,
+    jobs: VecDeque<Job>,
+    index: Index,
+    /// Every asset's assets: one registry, so their keys never meet.
+    registry: Registry,
+    mail: Option<AssetMail>,
+    drawing: Option<Drawing>,
+    /// Deltas back from the renderer, emptied.
+    pool: Vec<RenderDelta>,
+    #[input(requests = FRAME)]
+    pub frame: In<Option<Image>>,
+    #[inbox(provides = DRAWN)]
+    pub returned: Inbox<RenderDelta>,
+    /// To [`AwaitThumbnail`]: a frame was asked for.
+    #[outbox]
+    pub asked: Outbox<()>,
+    #[outbox(requests = FRAME_DELTA)]
+    pub delta: Outbox<RenderDelta>,
+    #[outbox(provides = Texture::LOADED)]
+    pub textures: Outbox<Loaded<Texture>>,
+    #[outbox(provides = Font::LOADED)]
+    pub fonts: Outbox<Loaded<Font>>,
+    #[outbox(provides = Shader::LOADED)]
+    pub shaders: Outbox<Loaded<Shader>>,
+    #[outbox(provides = Mesh::LOADED)]
+    pub meshes: Outbox<Loaded<Mesh>>,
+    #[outbox(provides = Skeleton::LOADED)]
+    pub skeletons: Outbox<Loaded<Skeleton>>,
+    #[outbox(provides = Material::LOADED)]
+    pub materials: Outbox<Loaded<Material>>,
+    #[outbox(provides = Texture::RELEASE)]
+    pub texture_releases: Outbox<Release<Texture>>,
+    #[outbox(provides = Font::RELEASE)]
+    pub font_releases: Outbox<Release<Font>>,
+    #[outbox(provides = Shader::RELEASE)]
+    pub shader_releases: Outbox<Release<Shader>>,
+    #[outbox(provides = Mesh::RELEASE)]
+    pub mesh_releases: Outbox<Release<Mesh>>,
+    #[outbox(provides = Skeleton::RELEASE)]
+    pub skeleton_releases: Outbox<Release<Skeleton>>,
+    #[outbox(provides = Material::RELEASE)]
+    pub material_releases: Outbox<Release<Material>>,
+}
+
+impl Thumbnails {
+    /// The thumbnails of `content`, built into `out`; scenes on `clear`.
+    /// `done` is set when they're all saved, `report` says how it went.
+    pub fn new(content: &Path, out: &Path, clear: Vec4, done: Arc<AtomicBool>, report: Arc<Mutex<Report>>) -> Self {
+        Self {
+            content: content.to_owned(),
+            out: out.to_owned(),
+            clear,
+            done,
+            report,
+            planned: false,
+            finished: false,
+            jobs: VecDeque::new(),
+            index: Index { version: VERSION, ..Index::default() },
+            registry: Registry::new(),
+            mail: None,
+            drawing: None,
+            pool: Vec::new(),
+            frame: In::default(),
+            returned: Inbox::default(),
+            asked: Outbox::default(),
+            delta: Outbox::default(),
+            textures: Outbox::default(),
+            fonts: Outbox::default(),
+            shaders: Outbox::default(),
+            meshes: Outbox::default(),
+            skeletons: Outbox::default(),
+            materials: Outbox::default(),
+            texture_releases: Outbox::default(),
+            font_releases: Outbox::default(),
+            shader_releases: Outbox::default(),
+            mesh_releases: Outbox::default(),
+            skeleton_releases: Outbox::default(),
+            material_releases: Outbox::default(),
+        }
+    }
+
+    /// Its asset outboxes, as mail the stages send through (made once).
+    fn asset_mail(&self, io: &Io) -> AssetMail {
+        AssetMail {
+            textures: mail(io.forward(self.textures)),
+            fonts: mail(io.forward(self.fonts)),
+            shaders: mail(io.forward(self.shaders)),
+            meshes: mail(io.forward(self.meshes)),
+            skeletons: mail(io.forward(self.skeletons)),
+            materials: mail(io.forward(self.materials)),
+            texture_releases: mail(io.forward(self.texture_releases)),
+            font_releases: mail(io.forward(self.font_releases)),
+            shader_releases: mail(io.forward(self.shader_releases)),
+            mesh_releases: mail(io.forward(self.mesh_releases)),
+            skeleton_releases: mail(io.forward(self.skeleton_releases)),
+            material_releases: mail(io.forward(self.material_releases)),
+        }
+    }
+
+    /// Every asset, those up to date kept.
+    fn plan(&mut self) {
+        let old = read_index(&self.out);
+        let mut report = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        for job in plan(&self.content, &self.out) {
+            let item = job.item();
+            if old.items.get(&job.path) == Some(&item) && folder(&self.out).join(&item.file).is_file() {
+                self.index.items.insert(job.path, item);
+                report.kept += 1;
+            } else {
+                self.jobs.push_back(job);
+            }
+        }
+    }
+
+    /// `png` saved as `job`'s thumbnail.
+    fn save(&mut self, job: &Job, png: Result<Vec<u8>, String>) {
+        let dir = folder(&self.out);
+        let written = png.and_then(|png| {
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            std::fs::write(dir.join(job.file()), png).map_err(|err| err.to_string())
+        });
+        let mut report = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                self.index.items.insert(job.path.clone(), job.item());
+                report.drawn.push(job.path.clone());
+            }
+            Err(why) => report.failed.push((job.path.clone(), why)),
+        }
+    }
+
+    fn fail(&self, job: &Job, why: String) {
+        self.report.lock().unwrap_or_else(|p| p.into_inner()).failed.push((job.path.clone(), why));
+    }
+
+    /// The asset drawn now taken away (from the renderer's scene too).
+    fn put_away(&mut self, io: &Io) {
+        if let Some(mut drawing) = self.drawing.take() {
+            let mut delta = self.pool.pop().unwrap_or_default();
+            drawing.stage.clear(&mut delta);
+            io.send(self.delta, delta);
+            drop(drawing);
+            if let Some(mail) = &self.mail {
+                release_dropped(&self.registry, mail);
+            }
+        }
+    }
+
+    /// The next asset that needs the GPU begun (pictures done on the way).
+    fn next(&mut self) {
+        while self.drawing.is_none() {
+            let Some(job) = self.jobs.pop_front() else { return };
+            let mail = self.mail.clone().expect("made before planning");
+            let stage = match job.how {
+                How::Picture => {
+                    let png = picture_png(&self.content.join(&job.path));
+                    self.save(&job, png);
+                    continue;
+                }
+                How::Output => Preview::new_in(self.registry.clone(), mail, &self.content, &job.path)
+                    .map(|preview| Stage::Output(Box::new(preview))),
+                How::Scene => SceneView::new(&self.registry, &mail, &self.out, &job.path, self.clear).map(|scene| Stage::Scene(Box::new(scene))),
+            };
+            match stage {
+                Ok(stage) => self.drawing = Some(Drawing { job, stage, back: 0, missed: 0 }),
+                Err(why) => self.fail(&job, why),
+            }
+        }
+    }
+
+    /// None left: the index written, what nothing names deleted, done.
+    fn finish(&mut self) {
+        self.finished = true;
+        let dir = folder(&self.out);
+        let index = serde_json::to_string_pretty(&self.index).unwrap_or_default();
+        let wrote = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(INDEX), index));
+        let mut report = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(err) = wrote {
+            report.failed.push((INDEX.to_owned(), err.to_string()));
+        }
+        let named: std::collections::BTreeSet<&str> = self.index.items.values().map(|i| i.file.as_str()).collect();
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".png") && !named.contains(name.as_str()) && std::fs::remove_file(entry.path()).is_ok() {
+                report.removed += 1;
+            }
+        }
+        self.done.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Block for Thumbnails {
+    fn process(&mut self, io: &Io) {
+        self.pool.extend(io.receive(self.returned));
+        if self.finished {
+            return;
+        }
+        if !self.planned {
+            self.planned = true;
+            self.mail = Some(self.asset_mail(io));
+            self.plan();
+        }
+        let back = io.read(self.frame).clone();
+        if let Some(drawing) = &mut self.drawing {
+            match back {
+                Some(_) => drawing.back += 1,
+                None => drawing.missed += 1,
+            }
+            if drawing.back >= FRAMES {
+                let job = drawing.job.clone();
+                let png = small_png(back.as_ref().expect("counted above"));
+                self.save(&job, png);
+                self.put_away(io);
+            } else if drawing.missed > MISSES {
+                let job = drawing.job.clone();
+                self.fail(&job, "no frame came back from the renderer".into());
+                self.put_away(io);
+            }
+        }
+        self.next();
+        match &mut self.drawing {
+            Some(drawing) => {
+                let mut delta = self.pool.pop().unwrap_or_default();
+                drawing.stage.frame(&mut delta);
+                io.send(self.delta, delta);
+                io.send(self.asked, ());
+            }
+            None => self.finish(),
+        }
+    }
+}
+
+/// The thumbnails workstream's root.
+pub type ThumbnailsRoot = Phased<AwaitThumbnail, Thumbnails, Repeat>;

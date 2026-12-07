@@ -142,8 +142,9 @@ fn mailing<T: Asset>(mail: &Mail<Loaded<T>>) -> impl Fn(Loaded<T>) + Send + Sync
 impl Assets {
     /// Mailing through `mail`; textures (and source shaders) from
     /// `content`, fonts from `own` (the preview's content).
-    pub fn new(mail: AssetMail, content: &Path, own: &Path) -> Self {
-        let registry = Registry::new();
+    /// Its assets in `registry` (asset keys are a registry's: whatever
+    /// mails one renderer shares one).
+    pub fn new_in(registry: Registry, mail: AssetMail, content: &Path, own: &Path) -> Self {
         let load = LoadContext::new(registry.clone());
         load.set_port(ContentPort::direct_in::<ShaderImporter>(content, &load, mailing(&mail.shaders)));
         load.set_port(ContentPort::direct_in::<TextureImporter>(content, &load, mailing(&mail.textures)));
@@ -251,17 +252,22 @@ impl Assets {
 
     /// Announce what was dropped since the last call.
     pub fn release_dropped(&self) {
-        fn release<T: Asset>(registry: &Registry, mail: &Mail<Release<T>>) {
-            for release in registry.take_released::<T>() {
-                mail(release);
-            }
-        }
-        let (r, m) = (&self.registry, &self.mail);
-        release(r, &m.material_releases);
-        release(r, &m.texture_releases);
-        release(r, &m.font_releases);
-        release(r, &m.shader_releases);
-        release(r, &m.mesh_releases);
-        release(r, &m.skeleton_releases);
+        release_dropped(&self.registry, &self.mail);
     }
+}
+
+/// Announce what `registry` dropped since the last call, through `mail`.
+pub(crate) fn release_dropped(registry: &Registry, mail: &AssetMail) {
+    fn release<T: Asset>(registry: &Registry, mail: &Mail<Release<T>>) {
+        for release in registry.take_released::<T>() {
+            mail(release);
+        }
+    }
+    let (r, m) = (registry, mail);
+    release(r, &m.material_releases);
+    release(r, &m.texture_releases);
+    release(r, &m.font_releases);
+    release(r, &m.shader_releases);
+    release(r, &m.mesh_releases);
+    release(r, &m.skeleton_releases);
 }

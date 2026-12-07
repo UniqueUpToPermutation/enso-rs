@@ -1962,3 +1962,14 @@ an icon like the materials').** Agent's choices:
   TOML edits add tables at the end of the file. In VS Code a scene
   stays the scene editor's; its generators open in the inspector as an
   option (`enso.sceneInspector`).
+- **Thumbnails are a program of enso-preview's, run after the build**
+  (2026-12-07; owner picked "Builder and VS Code" and "Engine parts
+  only"). Asked for as a step of `enso-content-builder`, they're
+  `enso-thumbnails` instead: drawing needs the renderer and the
+  preview's stand-in scenes, and enso-preview already depends on
+  enso-content (the builder can't depend back). VS Code runs it on the
+  build terminal's next line, so it still happens on every VS Code build
+  and never in the app's startup build or the tests. Scenes are drawn
+  from the compiled content with the engine's components only (a game's
+  are skipped), as the owner chose; outputs by the preview, so a
+  thumbnail is what the inspector shows.

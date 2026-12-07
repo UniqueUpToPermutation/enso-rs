@@ -293,3 +293,51 @@ impl World {
         chain.iter().rev().fold(Mat4::IDENTITY, |above, local| above * *local)
     }
 }
+
+// ---- outside a workstream ------------------------------------------------------------
+
+/// Every [`WorldTransform`] from the hierarchy, as the sim's
+/// `PropagateTransforms` keeps them: its parent's (identity for a root)
+/// times its own `Transform` (identity if none), for whatever has a
+/// `Transform` or a parent; written only where it changed (deltas carry
+/// what moved), and stale ones removed.
+pub fn propagate_transforms(world: &mut World) {
+    let mut stack: Vec<(Entity, Mat4, bool)> = Vec::new();
+    let roots = |stack: &mut Vec<(Entity, Mat4, bool)>, entities: Vec<Entity>| {
+        stack.extend(entities.into_iter().map(|e| (e, Mat4::IDENTITY, false)));
+    };
+    let with_transform: Vec<Entity> =
+        world.storage::<Transform>().map(|s| s.iter().map(|(e, _)| e).collect()).unwrap_or_default();
+    let with_children: Vec<Entity> =
+        world.storage::<Children>().map(|s| s.iter().map(|(e, _)| e).collect()).unwrap_or_default();
+    let is_root = |e: &Entity| world.get::<Parent>(*e).is_none();
+    roots(&mut stack, with_transform.iter().copied().filter(is_root).collect());
+    roots(
+        &mut stack,
+        with_children.iter().copied().filter(is_root).filter(|&e| world.get::<Transform>(e).is_none()).collect(),
+    );
+    let mut computed: Vec<(Entity, Mat4)> = Vec::new();
+    while let Some((entity, parent, has_parent)) = stack.pop() {
+        let local = world.get::<Transform>(entity);
+        let matrix = local.map_or(parent, |t| parent * t.to_matrix());
+        if local.is_some() || has_parent {
+            computed.push((entity, matrix));
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            stack.extend(children.iter().map(|child| (child, matrix, true)));
+        }
+    }
+    for &(entity, matrix) in &computed {
+        if world.get::<WorldTransform>(entity).map(|w| w.matrix()) != Some(matrix) {
+            world.insert(entity, WorldTransform(matrix));
+        }
+    }
+    computed.sort_unstable_by_key(|&(e, _)| e);
+    let stale: Vec<Entity> = world
+        .storage::<WorldTransform>()
+        .map(|s| s.iter().map(|(e, _)| e).filter(|e| computed.binary_search_by_key(e, |&(c, _)| c).is_err()).collect())
+        .unwrap_or_default();
+    for entity in stale {
+        world.remove::<WorldTransform>(entity);
+    }
+}

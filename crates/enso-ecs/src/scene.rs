@@ -185,7 +185,25 @@ impl Importer for SceneImporter {
     }
 
     fn load(compiled: &[u8], cx: &LoadContext) -> Result<(Scene, DynamicDelta), ContentError> {
+        load_scene(compiled, cx, false).map(|(scene, delta, _)| (scene, delta))
+    }
+}
+
+impl SceneImporter {
+    /// [`load`](Importer::load), skipping the components the running
+    /// program doesn't know (a game's, in a tool that has only the
+    /// engine's: thumbnails); their names, in file order, without repeats.
+    pub fn load_known(compiled: &[u8], cx: &LoadContext) -> Result<(Scene, DynamicDelta, Vec<String>), ContentError> {
+        load_scene(compiled, cx, true)
+    }
+}
+
+/// A compiled scene, loaded; with `skip_unknown`, components nobody
+/// registered skipped (named) rather than failing it.
+fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(Scene, DynamicDelta, Vec<String>), ContentError> {
+    {
         let (_, file) = read(compiled)?;
+        let mut skipped: Vec<String> = Vec::new();
         let mut delta = DynamicDelta::new();
         let ids: Vec<Entity> = file.iter().map(|_| delta.spawn()).collect();
         let registry = ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner());
@@ -198,6 +216,12 @@ impl Importer for SceneImporter {
                     delta.set(id, Parent::new(ids[parent]));
                 }
                 for (component, value) in &item.components {
+                    if skip_unknown && !registry.contains(component) {
+                        if !skipped.contains(component) {
+                            skipped.push(component.clone());
+                        }
+                        continue;
+                    }
                     registry.set(&mut delta, id, component, value.clone()).map_err(|err| {
                         let who =
                             item.name.as_ref().map_or(format!("entity {}", entity + 1), |n| format!("entity `{n}`"));
@@ -209,7 +233,7 @@ impl Importer for SceneImporter {
         })?;
         let front =
             Scene { entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect() };
-        Ok((front, delta))
+        Ok((front, delta, skipped))
     }
 }
 

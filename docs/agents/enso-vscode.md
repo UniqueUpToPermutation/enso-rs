@@ -419,7 +419,11 @@ Click → `enso.openContent` (hidden from the palette) →
 `enso.buildContent` with `{ project, content: rel }` →
 `buildContentCommand(rel)`: `content` runs the builder with no folders
 (→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
-choice, 2026-11-30: output mirrors the source path). Crate content isn't
+choice, 2026-11-30: output mirrors the source path), then, on the
+terminal's next line (`inTerminal` sends each command as a line: every
+shell runs it once the build is done), `thumbnailsCommand(rel)`:
+enso-preview's `enso-thumbnails "<rel>" "target/<rel>"` (enso-preview.md,
+"Thumbnails"). Crate content isn't
 loaded by the `content` module yet. The schema is cached per project,
 panels per folder. Same wasm module, `<body data-app="content">` →
 `EnsoView.start(canvas, post, "content")` → `enso_webview::app`). One

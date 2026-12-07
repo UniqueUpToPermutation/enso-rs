@@ -84,6 +84,8 @@ test("content is built through the .enso link, by a relative path", () => {
     projects.buildContentCommand("crates/app/content"),
     /enso-content-builder -- "crates\/app\/content" "target\/crates\/app\/content"$/,
   );
+  // Then its thumbnails, into the same output folder.
+  assert.match(projects.thumbnailsCommand(), /--manifest-path \.enso\/Cargo\.toml -p enso-preview --bin enso-thumbnails -- "content" "target\/content"$/);
 });
 
 test("the enso source folder is its own enso: its content builds with its own Cargo.toml", () => {

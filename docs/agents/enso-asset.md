@@ -203,7 +203,10 @@ depend on this crate and find each other by its tags.
   `loaded` (with an empty `LoadContext`: files naming other assets
   fail); `direct_in::<I>(root, &cx, loaded)` loads those through `cx`,
   holding it weakly (`WeakLoadContext`: no cycle when the port is in
-  `cx` itself); `made_in_code(loaded)` passes inserts on and fails loads.
+  `cx` itself); `loading_in(&cx, load, loaded)` is the same with any
+  load function (`direct_in` is it with `load_file`; enso-preview's
+  thumbnails load the compiled content with `enso_content::load`);
+  `made_in_code(loaded)` passes inserts on and fails loads.
   `import::load_file::<I>(root, path, cx)` (public, for hot reload) is
   a direct load: it compiles with a `CompileContext::new(root)` (so a
   material reads its project functions) and keeps the shared outputs in

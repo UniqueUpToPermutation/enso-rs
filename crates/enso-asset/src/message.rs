@@ -254,6 +254,21 @@ impl<T: Asset> ContentPort<T> {
         I: Importer<Asset = T>,
     {
         let root = root.into();
+        Self::loading_in(cx, move |path, cx| load_source::<I>(&root, path, cx), loaded)
+    }
+
+    /// A port loading each path with `load` (the path, `cx` to load what
+    /// the file names through) when asked, and handing the [`Loaded`] to
+    /// `loaded`; inserts handed on as they are. Blocking, as
+    /// [`direct_in`](Self::direct_in) (which loads sources): for tools that
+    /// load content some other way (enso-preview's thumbnails read the
+    /// compiled content with `enso_content::load`). The port doesn't keep
+    /// `cx`'s ports alive.
+    pub fn loading_in(
+        cx: &LoadContext,
+        load: impl Fn(&str, &LoadContext) -> Result<(T, T::Data), import::ContentError> + Send + Sync + 'static,
+        loaded: impl Fn(Loaded<T>) + Send + Sync + 'static,
+    ) -> Self {
         let cx = cx.downgrade();
         Self::from_fn(move |request| match request {
             LoadRequest::Insert(resource, data) => {
@@ -265,7 +280,7 @@ impl<T: Asset> ContentPort<T> {
                 // Held until `loaded` has run, so a release can't overtake
                 // the load.
                 let Some(resource) = resource.upgrade() else { return };
-                let result = load_source::<I>(&root, resource.path(), &cx.upgrade()).map_err(|err| err.to_string());
+                let result = load(resource.path(), &cx.upgrade()).map_err(|err| err.to_string());
                 loaded(Loaded::settle(&resource, result));
             }
         })

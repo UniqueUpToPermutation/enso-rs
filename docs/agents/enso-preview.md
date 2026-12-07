@@ -195,6 +195,46 @@ everything, which stdin can't do portably).
   workstream, no address: the extension routes these lines to a session
   of its own (enso-vscode.md, "Piped sessions").
 
+## Thumbnails (`src/thumbnails/`, `enso-thumbnails`)
+
+`enso-thumbnails <content> <out>` draws a 128-pixel picture of every
+asset of a **built** content folder into `<out>/@thumbnails/`, for the
+content browser (owner, 2026-12-07: "the content manager should have
+small visual renders of all assets in an output folder"). VS Code runs it
+after every content build (`projects.thumbnailsCommand`, the build
+terminal's second line); the app's startup build and the tests don't.
+
+- **What:** `plan(content, out)` lists every asset: pictures (made small
+  on the CPU, `picture_png`), every generator output as the build made it
+  (the scene's or library's compiled redirect, `<file>#<gen.out>`), and
+  scenes. An output is drawn by a `Preview` (`Preview::new_in`: the
+  inspector's stand-in, a material on its domain's scene, a texture on a
+  card, a mesh in clay); a scene by `SceneView` (`thumbnails/scene.rs`):
+  its compiled entities loaded from `out` (`enso_content::load` through
+  `ContentPort::loading_in` ports), **the engine's components only**
+  (`enso_visual::register_components`; a game's skipped,
+  `SceneImporter::load_known`: owner's pick, "Engine parts only"), nested
+  scenes not expanded, seen through its own camera, else a three-quarter
+  view of everything, on the project's `clear_color` (`config/engine.toml`).
+  Drawn at 256 pixels, made 128 (`small_png`).
+- **Keys:** each asset's key is what it's drawn from (an output's shared
+  file, named by what it computes; a picture's MD5; a scene's compiled
+  files and the content manifest) plus `VERSION`; its file is
+  `<md5 of the key>.png`, so only what changed is drawn again and the
+  same asset twice is one picture. `index.json` (`Index { version, items:
+  path → Item { key, file, kind } }`, kind `picture`, `texture`,
+  `material`, `mesh` or `scene`); pictures nothing names are deleted.
+- **Blocks** (`thumbnails/blocks.rs`): a `thumbnails` workstream,
+  `AwaitThumbnail` (Begin: while a frame is out, waits for `Readback`, 5 s
+  at most) → `Thumbnails` (Parallel: plans once, draws the asset at hand
+  `FRAMES` = 6 times at time 1.0 and keeps the last, then clears its
+  entities from the renderer's scene (a delta despawning them:
+  `Preview::clear`) and begins the next; every stage's assets in **one
+  registry**, since asset keys are a registry's) → `Repeat`; `render`
+  (`add_render`). The main thread starts both and waits for `done`.
+- Tests: `tests/thumbnails.rs` (static_mesh built, every kind indexed,
+  128 × 128, the scene drawn, a second run draws nothing).
+
 ## Under Workstreams
 
 The binary publishes its block engine (all its workstreams) when it

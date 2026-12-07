@@ -55,7 +55,8 @@ use enso_visual::{RenderDelta, enso_asset::Asset, runtime::FRAME_DELTA};
 
 pub use blocks::{AwaitEditor, DrawGizmo, EditScene, EditorParallel};
 pub use camera::OrbitCamera;
-pub use editor::{Editor, Image, Overlay, propagate_transforms};
+pub use editor::{Editor, Image, Overlay};
+pub use enso_ecs::propagate_transforms;
 pub use gizmo::{Gizmo, Handle};
 pub use module::{EditorIo, EditorModule, SIZE};
 pub use enso_preview::viewport::{MAX_SIZE, Readback, Viewport};

@@ -66,7 +66,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `Parent` (parent's × own, identity for what's missing); writes only
   changed values (exact `Mat4` equality: recomputing unchanged inputs
   gives the same bits), removes stale ones. Reads the start-of-step
-  world: one step behind the game's writes.
+  world: one step behind the game's writes. `propagate_transforms(world)`
+  does the same to a world outside a workstream (enso-editor's world,
+  enso-preview's scene thumbnails).
 - `dynamic.rs`: `DynamicDelta` (entities numbered `0..n`, generation 0,
   `Entity::numbered`; one type-erased `Column` per type, a boxed
   `Changes<T>`, in first-set order; `set`, `get` (last set), `changes`,
@@ -92,8 +94,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
   Vec<SceneEntity { name, parent }>`, `find(name)`; `Asset` with data
   `DynamicDelta`, tags `enso_ecs::scene::*`), `SceneImporter`
   (`scene.toml` → `scene`, config `scenes.toml`; `read` checks the shape:
-  only `[[entity]]`, names unique, `parent` by name, components are
-  tables, no cycles; compiled = the table re-serialised; `load` spawns
+  `[[entity]]` (and the scene's generators, `[generators]`/`[parameters]`,
+  built by the generator importer, left out here), names unique, `parent`
+  by name, components are tables, no cycles; compiled = the entities
+  re-serialised; `SceneImporter::load_known` loads skipping components
+  nobody registered (named), for tools with only the engine's
+  (thumbnails); `load` spawns
   one delta entity per file entity, sets `Name`, `Parent`, then each
   component through `ComponentRegistry::global()` inside
   `cx.enter(..)`; errors name the entity), `Prefab { scene }`

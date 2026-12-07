@@ -92,7 +92,7 @@ pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
 pub use dynamic::DynamicDelta;
 pub use entity::Entity;
-pub use hierarchy::{Children, Name, Parent, PropagateTransforms, WorldTransform};
+pub use hierarchy::{Children, Name, Parent, PropagateTransforms, WorldTransform, propagate_transforms};
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
 pub use registry::{ComponentError, ComponentRegistry};
 pub use scene::{MAX_SCENE_DEPTH, Prefab, Scene, SceneBackend, SceneUploader, SceneEntity, SceneImporter, SceneParams};

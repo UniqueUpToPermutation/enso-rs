@@ -34,6 +34,7 @@ pub mod blocks;
 pub mod encode;
 pub mod network;
 mod stage;
+pub mod thumbnails;
 pub mod viewport;
 
 use std::{
@@ -48,7 +49,7 @@ use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
     TextString,
     enso_asset::{
-        Font, Material, Resource, ShaderKind,
+        Font, Material, Registry, Resource, ShaderKind,
         graph::{Domain, Folder, GeneratorFile, Library, Made, Part, Split, inline_call, view_node},
         import::{CompileContext, ContentError, GeneratorBuild},
         mesh::MeshGeometry,
@@ -322,7 +323,14 @@ impl Preview {
     /// (`#<generator>.<output>` after it: that output first, else the
     /// file's first), its assets mailed to the renderer through `mail`.
     pub fn new(mail: AssetMail, content: &Path, path: &str) -> Result<Self, String> {
-        let assets = Assets::new(mail, content, &own_content());
+        Self::new_in(Registry::new(), mail, content, path)
+    }
+
+    /// [`new`](Self::new), its assets in `registry`: previews made one
+    /// after another for one renderer share one (thumbnails), so their
+    /// assets' keys never meet.
+    pub fn new_in(registry: Registry, mail: AssetMail, content: &Path, path: &str) -> Result<Self, String> {
+        let assets = Assets::new_in(registry, mail, content, &own_content());
         let props = Props::new(&assets, &own_content())?;
         let mut cards = Cards::new(&assets)?;
         let (file, output) = match path.split_once('#') {
@@ -490,6 +498,13 @@ impl Preview {
             world.collect(delta);
         }
         self.assets.release_dropped();
+    }
+
+    /// Everything it put in the scene taken away, into `delta`: the
+    /// renderer keeps what deltas made, so a preview that's done with
+    /// (thumbnails draw one after another) says so before it's dropped.
+    pub fn clear(&mut self, delta: &mut RenderDelta) {
+        clear_world(&mut self.sim.world_mut(), delta);
     }
 
     /// The values set in the inspector, as the renderer takes them: the
@@ -707,6 +722,15 @@ fn world_transforms(world: &mut World) {
     for (entity, matrix) in moved {
         world.insert(entity, WorldTransform(matrix));
     }
+}
+
+/// Every entity of `world` despawned, into `delta`.
+pub(crate) fn clear_world(world: &mut World, delta: &mut RenderDelta) {
+    let all: Vec<Entity> = world.entities().collect();
+    for entity in all {
+        world.despawn(entity);
+    }
+    world.collect(delta);
 }
 
 /// The name of a domain, as graph files write it.

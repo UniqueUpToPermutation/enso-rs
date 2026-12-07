@@ -1414,6 +1414,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "enso-block",
+ "enso-content",
  "enso-ecs",
  "enso-protocol",
  "enso-visual",
@@ -1421,8 +1422,10 @@ dependencies = [
  "glam 0.34.2",
  "image",
  "log",
+ "md-5",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

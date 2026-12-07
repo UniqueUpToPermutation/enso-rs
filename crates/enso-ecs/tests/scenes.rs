@@ -84,9 +84,15 @@ fn loading_reads_components_and_the_assets_they_name() {
     assert_eq!(data.get::<Transform>(ids[0]).unwrap().translation, Vec3::Y * 2.0);
     assert_eq!(data.get::<Model>(ids[1]).unwrap().mesh.get().unwrap().indices, 36, "loaded through the context");
 
-    let unknown = "[[entity]]\nname = \"x\"\n[entity.Teapot]\n";
+    let unknown = "[[entity]]\nname = \"x\"\n[entity.Teapot]\n[entity.Transform]\ntranslation = [1.0, 0.0, 0.0]\n\
+                   [[entity]]\n[entity.Teapot]\nspout = 1\n";
     let err = SceneImporter::load(&compile(unknown).unwrap(), &cx).unwrap_err().to_string();
     assert!(err.contains("entity `x`") && err.contains("Teapot"), "{err}");
+    // A tool knowing only the engine's components skips the rest (thumbnails).
+    let (scene, data, skipped) = SceneImporter::load_known(&compile(unknown).unwrap(), &cx).unwrap();
+    assert_eq!((scene.entities.len(), skipped), (2, vec!["Teapot".to_owned()]));
+    let x = data.entities().next().unwrap();
+    assert_eq!(data.get::<Transform>(x).unwrap().translation, Vec3::X);
 }
 
 // ---- instances ------------------------------------------------------------------------

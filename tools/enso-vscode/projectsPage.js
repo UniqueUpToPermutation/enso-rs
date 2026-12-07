@@ -389,10 +389,16 @@ async function projectOrPick(dir, verb) {
 }
 
 /** Run `command` in a terminal named after the project, in its folder. */
-function inTerminal(dir, what, command) {
+/**
+ * Run `commands` in a new terminal in `dir`, one after another (each a
+ * line of its own: the shell runs the next when the last is done, in
+ * every shell VS Code opens).
+ * @param {string} dir @param {string} what @param {...string} commands
+ */
+function inTerminal(dir, what, ...commands) {
   const terminal = vscode.window.createTerminal({ name: `enso: ${projects.describe(dir).name}${what}`, cwd: dir });
   terminal.show();
-  terminal.sendText(command);
+  for (const command of commands) terminal.sendText(command);
 }
 
 async function runProject(dir) {
@@ -419,7 +425,8 @@ async function buildContent(dir, rel = projects.CONTENT_DIR) {
     return;
   }
   const what = rel === projects.CONTENT_DIR ? " (content)" : ` (${rel})`;
-  inTerminal(dir, what, projects.buildContentCommand(rel, dir));
+  // Then its thumbnails, for the content browser.
+  inTerminal(dir, what, projects.buildContentCommand(rel, dir), projects.thumbnailsCommand(rel, dir));
 }
 
 // ---- the page -----------------------------------------------------------------------
