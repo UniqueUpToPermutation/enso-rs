@@ -65,13 +65,14 @@ fn a_scene_file_is_checked_when_it_builds() {
 fn loading_reads_components_and_the_assets_they_name() {
     register_model();
     let root = folder("load");
-    write(&root, "box.mesh.toml", "primitive = \"cube\"\nsize = 1.0");
+    // The scene's mesh is an output of the generator file beside it.
+    write(&root, "room.gen.toml", "[generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n");
     let file = "[[entity]]\nname = \"ring\"\n[entity.Transform]\ntranslation = [0.0, 2.0, 0.0]\n\
-                [[entity]]\nname = \"box\"\nparent = \"ring\"\n[entity.Model]\nmesh = \"box.mesh.toml\"\n";
+                [[entity]]\nname = \"box\"\nparent = \"ring\"\n[entity.Model]\nmesh = \"#box.mesh\"\n";
     let cx = LoadContext::new(Registry::new());
     cx.set_port(ContentPort::direct_in::<MeshImporter>(&root, &cx, |_| {}));
 
-    let (scene, data) = SceneImporter::load(&compile(file).unwrap(), &cx).unwrap();
+    let (scene, data) = cx.within("room.scene.toml", || SceneImporter::load(&compile(file).unwrap(), &cx)).unwrap();
     assert_eq!(scene.find("box"), Some(1));
     assert_eq!(scene.entities[1].parent, Some(0));
     let ids: Vec<Entity> = data.entities().collect();

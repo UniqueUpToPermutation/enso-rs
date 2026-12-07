@@ -1,6 +1,6 @@
 //! The scene's lights (`Light` components, materials.md §6) and mesh
 //! tangents (§8), drawn by the static mesh pass with a material graph
-//! (`examples/materials/lights.material.toml`, a `for_each` over the
+//! (`examples/materials.gen.toml`\'s `lights`, a `for_each` over the
 //! lights; it reloads when saved):
 //!
 //! * a floor, a ball and a cube, with ridges across their `u` direction
@@ -40,8 +40,8 @@ impl Example for LightsExample {
         let floor_mesh = setup.mesh("floor", MeshData::quad(8.0));
         let ball_mesh = setup.mesh("ball", MeshData::uv_sphere(1.0, 64, 32));
         let cube_mesh = setup.mesh("cube", MeshData::cube(1.0));
-        let floor_material = setup.graph_material("floor", "lights.material.toml", |m| m.with_param("bumps", 8.0f32));
-        let bumpy = setup.graph_material("bumpy", "lights.material.toml", |m| m.with_param("bumps", 3.0f32));
+        let floor_material = setup.graph_material("floor", "lights", |m| m.with_param("bumps", 8.0f32));
+        let bumpy = setup.graph_material("bumpy", "lights", |m| m.with_param("bumps", 3.0f32));
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.01, 0.01, 0.02, 1.0);

@@ -6,11 +6,13 @@ use enso_protocol::content::{ContentKind, ContentSchema, PropertyEditor, Propert
 use serde::Serialize;
 
 use enso_asset::import::{
-    FontImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, SkeletonImporter, TextureImporter,
+    FontImporter, GeneratorImporter, Importer, MaterialImporter, MeshImporter, ShaderImporter, SkeletonImporter,
+    TextureImporter,
 };
 
 /// Nothing to set: the file says everything.
 impl ImporterProperties for MaterialImporter {}
+impl ImporterProperties for GeneratorImporter {}
 impl ImporterProperties for ShaderImporter {}
 impl ImporterProperties for MeshImporter {}
 impl ImporterProperties for SkeletonImporter {}
@@ -166,16 +168,17 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font", "shader", "material", "mesh", "skeleton", "scene"]);
+        assert_eq!(kinds, ["texture", "font", "shader", "material", "generator", "mesh", "skeleton", "scene"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);
             }
         }
         assert_eq!(schema.kind_for_extension("PNG").unwrap().config, "textures.toml");
-        assert_eq!(schema.kind_for_file("crate.mesh.toml").unwrap().kind, "mesh");
-        assert!(schema.kind_for_file("meshes.toml").is_none(), "a folder's settings");
-        assert!(schema.kind_for_file("a.mesh.toml.toml").is_none(), "a file's settings");
+        assert_eq!(schema.kind_for_file("rock.gen.toml").unwrap().kind, "generator");
+        assert!(schema.kind_for_file("crate.mesh.toml").is_none(), "meshes are generators' outputs");
+        assert!(schema.kind_for_file("generators.toml").is_none(), "a folder's settings");
+        assert!(schema.kind_for_file("a.gen.toml.toml").is_none(), "a file's settings");
         assert!(schema.kind_for_extension("wgsl").is_none(), "shaders are generated, not sources");
     }
 }

@@ -56,6 +56,8 @@ pub struct EditorIo {
     pub output: Box<dyn Write + Send>,
     /// The name VS Code shows.
     pub app: String,
+    /// The scene's path in the content folder (`ENSO_EDITOR`).
+    pub scene: String,
     /// The scenes' background (linear RGB): the sim's `clear_color`.
     pub clear_color: [f32; 3],
     /// Set when the scene editor says `quit` (or stdin closes).
@@ -100,7 +102,8 @@ impl Module for EditorModule {
         }
 
         // Content is configured already: the editor loads through it.
-        let editor = Editor::new(&engine, viewport, io.clear_color);
+        let mut editor = Editor::new(&engine, viewport, io.clear_color);
+        editor.set_path(&io.scene);
         let root = Phased::new(AwaitEditor::new(io.quit), EditorParallel::new(editor), Repeat::default())
             .named(Phase::Begin, "await work")
             .named(Phase::Parallel, "edit");

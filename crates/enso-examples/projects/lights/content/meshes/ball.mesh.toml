@@ -1,4 +1,0 @@
-primitive = "sphere"
-radius = 0.8
-segments = 64
-rings = 32

@@ -36,6 +36,7 @@ impl Importers {
         importers.add::<enso_asset::import::FontImporter>();
         importers.add::<enso_asset::import::ShaderImporter>();
         importers.add::<enso_asset::import::MaterialImporter>();
+        importers.add::<enso_asset::import::GeneratorImporter>();
         importers.add::<enso_asset::import::MeshImporter>();
         importers.add::<enso_asset::import::SkeletonImporter>();
         importers.add::<enso_ecs::SceneImporter>();

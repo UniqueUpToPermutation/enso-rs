@@ -1,11 +1,14 @@
-//! Materials: `.material.toml` files, each a **material graph**
-//! (docs/design/materials.md: `domain`, parameters, nodes, outputs),
-//! compiled by the material compiler ([`crate::graph`]), which reads the
-//! project's function files through the compile's context. Its shader goes
-//! to the **registry**: shared into `@shaders/<key>.shader`, written once
-//! however many materials compute the same thing.
+//! Materials: a generator's material outputs (`kind = "material"` in a
+//! `.gen.toml`, docs/design/scene-generators.md), each a **material
+//! graph** (docs/design/materials.md: `domain`, parameters, nodes,
+//! outputs) compiled by the material compiler ([`crate::graph`]), which
+//! reads the project's function files through the compile's context. Its
+//! shader goes to the **registry**: shared into `@shaders/<key>.shader`,
+//! written once however many materials compute the same thing. Materials
+//! have no source files of their own: the generator importer builds them
+//! into `@materials/<key>.material`, and this loads them.
 //!
-//! The compiled file names it, and holds the material's bindings:
+//! The compiled file names its shader, and holds the material's bindings:
 //!
 //! ```toml
 //! shader = "@shaders/9876adeda977428a"
@@ -51,7 +54,7 @@ pub struct MaterialParams {}
 /// The compiled file: see the [module docs](self).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MaterialFile {
+pub(crate) struct MaterialFile {
     shader: String,
     /// By slot; `""`: none.
     #[serde(default)]
@@ -86,13 +89,6 @@ impl MaterialFile {
     }
 }
 
-/// A graph material: compiled, its shader shared into the registry, and
-/// its material file made.
-fn compile_graph(text: &str, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
-    let material = MaterialGraph::parse(text).map_err(broken)?;
-    compile_parsed(&material, cx)
-}
-
 fn broken(errors: Vec<GraphError>) -> ContentError {
     let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
     ContentError::Invalid(list.join("\n"))
@@ -100,12 +96,9 @@ fn broken(errors: Vec<GraphError>) -> ContentError {
 
 /// A material graph already parsed (perhaps changed: [`load_graph`]):
 /// compiled, its shader shared, its material file made.
-fn compile_parsed(material: &MaterialGraph, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
+pub(crate) fn compile_parsed(material: &MaterialGraph, cx: &CompileContext) -> Result<MaterialFile, ContentError> {
     let Some(kind) = material.domain.shader() else {
-        return Err(ContentError::Invalid(format!(
-            "domain `{}` makes a texture: name the file `.texture.toml`",
-            material.domain
-        )));
+        return Err(ContentError::Invalid(format!("domain `{}` makes a texture, not a material", material.domain)));
     };
     let compiled = graph::compile_material(material, &Library::new(ContextFunctions(cx))).map_err(broken)?;
     let shader = format!("{SHADERS}/{}", compiled.key);
@@ -209,31 +202,16 @@ impl Importer for MaterialImporter {
 
     const KIND: &'static str = "material";
     const CONFIG: &'static str = "materials.toml";
-    const EXTENSIONS: &'static [&'static str] = &["material.toml"];
+    /// None: materials are generators' outputs.
+    const EXTENSIONS: &'static [&'static str] = &[];
     const OUTPUT: &'static str = "material";
     const VERSION: u32 = 1;
     const READS: &'static [&'static str] = &["function.toml"];
 
-    fn compile(source: &[u8], params: &MaterialParams) -> Result<Vec<u8>, ContentError> {
-        Self::compile_in(source, params, &CompileContext::detached())
-    }
-
-    fn compile_in(source: &[u8], _params: &MaterialParams, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
-        let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
-        let table = text.parse::<toml::Table>().map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
-        if !table.contains_key("domain") {
-            let hint = if table.contains_key("shader") {
-                ": hand-written shaders are gone (materials.md M7); write the shader's work as the material's graph"
-            } else {
-                ""
-            };
-            return Err(ContentError::Invalid(format!(
-                "a material is a graph: it needs a `domain` (mesh, skinned, sky, sprite or text){hint}"
-            )));
-        }
-        let file = compile_graph(text, cx)?;
-        let text = toml::to_string(&file).map_err(|err| ContentError::Invalid(err.to_string()))?;
-        Ok(text.into_bytes())
+    fn compile(_source: &[u8], _params: &MaterialParams) -> Result<Vec<u8>, ContentError> {
+        Err(ContentError::Invalid(
+            "a material is a generator's output (`kind = \"material\"` in a `.gen.toml`), not a file of its own".into(),
+        ))
     }
 
     fn load(compiled: &[u8], cx: &LoadContext) -> Result<(Material, MaterialData), ContentError> {
@@ -275,18 +253,18 @@ pub fn load_graph(root: &std::path::Path, material: &MaterialGraph, cx: &LoadCon
 mod tests {
     use super::*;
 
+    /// A material graph's text compiled into its material file, as a
+    /// generator's material output is.
     fn compile(text: &str) -> Result<Vec<u8>, ContentError> {
-        MaterialImporter::compile(text.as_bytes(), &MaterialParams::default())
+        let graph = MaterialGraph::parse(text).map_err(broken)?;
+        let file = compile_parsed(&graph, &CompileContext::detached())?;
+        Ok(toml::to_string(&file).unwrap().into_bytes())
     }
 
     #[test]
-    fn a_material_is_a_graph() {
-        let err = |text: &str| compile(text).unwrap_err().to_string();
-        assert!(err("shader = \"a.wgsl\"").contains("hand-written shaders are gone"));
-        assert!(err("blend = \"alpha\"").contains("needs a `domain`"));
-        let bad_blend = err("domain = \"mesh\"\nblend = \"glow\"\n[output]\ncolor = [1.0, 0.0, 0.0]");
-        assert!(bad_blend.contains("`blend` is"), "{bad_blend}");
-        assert!(compile("domain = \"mesh\"\n[output]\ncolor = [1.0, 0.0, 0.0]").is_ok());
+    fn a_material_is_a_generators_output() {
+        let err = MaterialImporter::compile(b"domain = \"mesh\"", &MaterialParams::default()).unwrap_err().to_string();
+        assert!(err.contains("generator's output"), "{err}");
     }
 
     #[test]

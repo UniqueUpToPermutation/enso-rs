@@ -1,7 +1,0 @@
-# Skinned to the chain skeleton: the same joints and length.
-primitive = "tube"
-radius = 0.18
-length = 3.0
-joints = 10
-around = 16
-along = 40

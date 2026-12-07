@@ -98,6 +98,9 @@ pub struct Editor {
     /// The text drawn now, and its entities: `entities[i]` is the file's
     /// `[[entity]]` `i`, all children of `root`.
     text: Option<String>,
+    /// The scene's path in the content folder: its `#gen.out` names its
+    /// companion generator file's outputs.
+    path: Option<String>,
     root: Option<Entity>,
     entities: Vec<Entity>,
     /// The scene's own camera (the first in the file), where Home goes.
@@ -143,6 +146,7 @@ impl Editor {
             world,
             camera,
             text: None,
+            path: None,
             root: None,
             entities: Vec::new(),
             scene_camera: None,
@@ -201,6 +205,12 @@ impl Editor {
         &self.world
     }
 
+    /// The scene's path in the content folder (`scenes/main.scene.toml`):
+    /// what its `#gen.out` parts are of (its companion generator file).
+    pub fn set_path(&mut self, path: &str) {
+        self.path = Some(path.to_owned());
+    }
+
     /// Draw `text` (a scene file) instead of the scene drawn now; the
     /// number of its entities. A text that doesn't load isn't drawn (the
     /// last good one stays): why, as an error. The same text again changes
@@ -209,7 +219,12 @@ impl Editor {
         if self.text.as_deref() == Some(text) {
             return Ok(self.entities.len());
         }
-        let (_, data) = SceneImporter::load(text.as_bytes(), &self.load).map_err(|err| err.to_string())?;
+        let load = || SceneImporter::load(text.as_bytes(), &self.load);
+        let loaded = match &self.path {
+            Some(path) => self.load.within(path, load),
+            None => load(),
+        };
+        let (_, data) = loaded.map_err(|err| err.to_string())?;
         // The new one first, then the old one away: what both use stays
         // loaded (no release and load again).
         let root = self.world.spawn();

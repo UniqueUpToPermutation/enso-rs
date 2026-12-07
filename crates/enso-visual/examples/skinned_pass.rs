@@ -5,7 +5,7 @@
 //!
 //! Run with:   cargo run -p enso-visual --example skinned_pass
 //!
-//! `examples/materials/skinned_lit.material.toml` reloads when saved.
+//! `examples/materials.gen.toml`\'s `skinned_lit` reloads when saved.
 
 mod common;
 
@@ -40,7 +40,7 @@ impl Example for SkinnedPassExample {
         let rest_pose = chain.rest_pose.clone();
         let mesh = setup.mesh("tube", SkinnedMeshData::tube(0.2, LENGTH, 16, 32, JOINTS));
         let skeleton = setup.skeleton("chain", chain);
-        let material = setup.graph_material("tube", "skinned_lit.material.toml", |m| m);
+        let material = setup.graph_material("tube", "skinned_lit", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.03, 0.03, 0.05, 1.0);

@@ -13,7 +13,7 @@ const WIDTH: u32 = 200;
 const HEIGHT: u32 = 150;
 
 /// A camera, and a red cube at the origin (with the game's component).
-const SCENE: &str = r#"
+const SCENE: &str = r##"
 [[entity]]
 name = "camera"
 [entity.Camera]
@@ -24,12 +24,12 @@ name = "cube"
 [entity.Transform]
 translation = [0, 0, 0]
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0, 0, 1]
 [entity.Orbit]
 index = 0
-"#;
+"##;
 
 fn session() -> Session {
     let mut registry = enso_engine::Registry::new();
@@ -40,6 +40,7 @@ fn session() -> Session {
     let mut session =
         Session::start(&enso_examples::project_dir("static_mesh"), &registry, Some(&out)).expect("the helper starts");
     session.editor.resize(WIDTH, HEIGHT);
+    session.editor.set_path("scenes/main.scene.toml");
     session
 }
 

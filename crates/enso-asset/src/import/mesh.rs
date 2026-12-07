@@ -1,15 +1,17 @@
-//! Meshes (scenes.md S9): a source describes a mesh, and compiles to a
-//! `.mesh` file that loads with a copy, no parsing.
+//! Meshes (scenes.md S9): a generator's mesh output (a primitive, for
+//! now; glTF later) compiles to a `.mesh` file that loads with a copy, no
+//! parsing. Meshes have no source files of their own: a generator file
+//! (`.gen.toml`) makes them, into `@meshes/<key>.mesh`, and this loads them.
 //!
-//! The source, for now, is a primitive and its sizes (glTF later):
+//! A mesh output's `value` is a primitive node:
 //!
 //! ```toml
-//! # crate.mesh.toml
-//! primitive = "cube"      # cube, quad, sphere or tube
-//! size = 0.8
+//! [generators.crate.outputs.mesh]
+//! kind = "mesh"
+//! value = { op = "cube", size = 0.8 }   # cube, quad, sphere or tube
 //! ```
 //!
-//! | `primitive` | Fields |
+//! | `op` | Inputs |
 //! |---|---|
 //! | `cube`, `quad` | `size` |
 //! | `sphere` | `radius`, `segments` (32), `rings` (16) |
@@ -38,13 +40,13 @@ use crate::{
 /// Meshes: see the [module docs](self).
 pub struct MeshImporter;
 
-/// Nothing to set yet: the source file says everything.
+/// Nothing to set: the generator says everything.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MeshParams {}
 
-/// A `.mesh.toml` file; a generator's mesh output (a primitive node,
-/// docs/design/scene-generators.md).
+/// A generator's mesh output: a primitive and its sizes
+/// (docs/design/scene-generators.md).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "primitive", rename_all = "lowercase", deny_unknown_fields)]
 pub enum MeshSource {
@@ -184,14 +186,15 @@ impl Importer for MeshImporter {
 
     const KIND: &'static str = "mesh";
     const CONFIG: &'static str = "meshes.toml";
-    const EXTENSIONS: &'static [&'static str] = &["mesh.toml"];
+    /// None: meshes are generators' outputs.
+    const EXTENSIONS: &'static [&'static str] = &[];
     const OUTPUT: &'static str = "mesh";
     const VERSION: u32 = 2; // 2: vertices with tangents (the `.mesh` FORMAT)
 
-    fn compile(source: &[u8], _params: &MeshParams) -> Result<Vec<u8>, ContentError> {
-        let text = std::str::from_utf8(source).map_err(|err| ContentError::Invalid(format!("not UTF-8: {err}")))?;
-        let source: MeshSource = toml::from_str(text).map_err(|err| ContentError::Invalid(err.message().to_owned()))?;
-        Ok(write_mesh(&source.geometry()?))
+    fn compile(_source: &[u8], _params: &MeshParams) -> Result<Vec<u8>, ContentError> {
+        Err(ContentError::Invalid(
+            "a mesh is a generator's output (`kind = \"mesh\"` in a `.gen.toml`), not a file of its own".into(),
+        ))
     }
 
     fn load(compiled: &[u8], _cx: &LoadContext) -> Result<(Mesh, MeshGeometry), ContentError> {
@@ -203,10 +206,11 @@ impl Importer for MeshImporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::import::import;
 
+    /// A primitive (as a table), built and loaded as a generator's is.
     fn mesh(text: &str) -> Result<(Mesh, MeshGeometry), ContentError> {
-        import::<MeshImporter>(text.as_bytes(), &MeshParams::default(), &LoadContext::default())
+        let source = MeshSource::from_table(text.parse().unwrap()).map_err(ContentError::Invalid)?;
+        MeshImporter::load(&write_mesh(&source.geometry()?), &LoadContext::default())
     }
 
     #[test]

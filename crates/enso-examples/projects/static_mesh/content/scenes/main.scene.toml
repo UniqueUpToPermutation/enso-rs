@@ -8,14 +8,14 @@ name = "camera"
 [[entity]]
 name = "blob"
 [entity.MeshDraw]
-mesh = "meshes/sphere.mesh.toml"
-material = "materials/blob.material.toml"
+mesh = "#sphere.mesh"
+material = "#blob.material"
 
 [[entity]]
 name = "cube 0"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0, 0, 1]
 [entity.Orbit]
 index = 0
@@ -23,8 +23,8 @@ index = 0
 [[entity]]
 name = "cube 1"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0.5, 0, 1]
 [entity.Orbit]
 index = 1
@@ -32,8 +32,8 @@ index = 1
 [[entity]]
 name = "cube 2"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 1, 0, 1]
 [entity.Orbit]
 index = 2
@@ -41,8 +41,8 @@ index = 2
 [[entity]]
 name = "cube 3"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.5, 1, 0, 1]
 [entity.Orbit]
 index = 3
@@ -50,8 +50,8 @@ index = 3
 [[entity]]
 name = "cube 4"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0, 1, 0, 1]
 [entity.Orbit]
 index = 4
@@ -59,8 +59,8 @@ index = 4
 [[entity]]
 name = "cube 5"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0, 1, 0.5, 1]
 [entity.Orbit]
 index = 5
@@ -68,8 +68,8 @@ index = 5
 [[entity]]
 name = "cube 6"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0, 1, 1, 1]
 [entity.Orbit]
 index = 6
@@ -77,8 +77,8 @@ index = 6
 [[entity]]
 name = "cube 7"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0, 0.5, 1, 1]
 [entity.Orbit]
 index = 7
@@ -86,8 +86,8 @@ index = 7
 [[entity]]
 name = "cube 8"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0, 0, 1, 1]
 [entity.Orbit]
 index = 8
@@ -95,8 +95,8 @@ index = 8
 [[entity]]
 name = "cube 9"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.5, 0, 1, 1]
 [entity.Orbit]
 index = 9
@@ -104,8 +104,8 @@ index = 9
 [[entity]]
 name = "cube 10"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0, 1, 1]
 [entity.Orbit]
 index = 10
@@ -113,8 +113,8 @@ index = 10
 [[entity]]
 name = "cube 11"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0, 0.5, 1]
 [entity.Orbit]
 index = 11

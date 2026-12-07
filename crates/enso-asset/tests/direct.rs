@@ -123,22 +123,40 @@ fn a_material_keeps_its_shader_alive() {
     assert_eq!(released, vec!["gen:water".into()]);
 }
 
-/// A graph material, as a project writes it, using a function of its own.
+/// A generator making a material, as a project writes it, using a
+/// function of its own: `a`, and `b` (its tint another).
 const GLOWING: &str = r#"
-domain = "mesh"
-blend = "additive"
-[parameters]
+[generators.a.parameters]
 tint  = { type = "vec3", default = [0.1, 0.2, 0.3] }
 decal = { type = "texture" }
 skin  = { type = "texture", default = "green.png" }
-[nodes]
+[generators.a.nodes]
 both = { op = "mul", a = { op = "sample", texture = "decal", uv = "uv" }, b = { op = "sample", texture = "skin", uv = "uv" } }
-[output]
+[generators.a.outputs.material]
+kind = "material"
+domain = "mesh"
+blend = "additive"
 color = { op = "functions/glow", x = "both.rgb", tint = "tint" }
+
+[generators.b.parameters]
+tint  = { type = "vec3", default = [0.9, 0.9, 0.9] }
+decal = { type = "texture" }
+skin  = { type = "texture", default = "green.png" }
+[generators.b.nodes]
+both = { op = "mul", a = { op = "sample", texture = "decal", uv = "uv" }, b = { op = "sample", texture = "skin", uv = "uv" } }
+[generators.b.outputs.material]
+kind = "material"
+domain = "mesh"
+blend = "additive"
+color = { op = "functions/glow", x = "both.rgb", tint = "tint" }
+
+[generators.crate.outputs.mesh]
+kind = "mesh"
+value = { op = "cube", size = 0.5 }
 "#;
 
 #[test]
-fn a_material_graph_loads_directly_with_its_generated_shader() {
+fn a_generators_material_loads_directly_with_its_generated_shader() {
     let root = folder("material_file");
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])).save(root.join("green.png")).unwrap();
     write(
@@ -146,8 +164,7 @@ fn a_material_graph_loads_directly_with_its_generated_shader() {
         "functions/glow.function.toml",
         "[inputs]\nx = \"vec3\"\ntint = \"vec3\"\n[outputs]\ny = \"vec3\"\n[output]\ny = { op = \"mul\", a = \"x\", b = \"tint\" }\n",
     );
-    write(&root, "materials/a.material.toml", GLOWING);
-    write(&root, "materials/b.material.toml", &GLOWING.replace("[0.1, 0.2, 0.3]", "[0.9, 0.9, 0.9]"));
+    write(&root, "materials.gen.toml", GLOWING);
 
     let registry = Registry::new();
     let cx = LoadContext::new(registry.clone());
@@ -157,8 +174,8 @@ fn a_material_graph_loads_directly_with_its_generated_shader() {
     let (materials, sink) = keep::<Material>();
     cx.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &cx, sink));
 
-    let a = cx.load::<Material>("materials/a.material.toml").unwrap();
-    let b = cx.load::<Material>("materials/b.material.toml").unwrap();
+    let a = cx.load::<Material>("materials.gen.toml#a.material").unwrap();
+    let b = cx.load::<Material>("materials.gen.toml#b.material").unwrap();
     let (a, b) = (a.get().unwrap_or_else(|| panic!("{:?}", a.error())), b.get().expect("loaded"));
     assert!(a.shader.path().starts_with("@shaders/"), "{}", a.shader.path());
     assert_eq!(a.shader.get().unwrap().kind, ShaderKind::Mesh);
@@ -185,18 +202,18 @@ fn a_material_graph_loads_directly_with_its_generated_shader() {
     // Without a port for shaders, a material fails, saying why.
     let bare = LoadContext::new(Registry::new());
     bare.set_port(ContentPort::direct_in::<MaterialImporter>(&root, &bare, |_| {}));
-    let failed = bare.load::<Material>("materials/a.material.toml").unwrap();
+    let failed = bare.load::<Material>("materials.gen.toml#a.material").unwrap();
     assert!(failed.error().unwrap().contains("nothing loads a shader"), "{:?}", failed.error());
 }
 
 #[test]
-fn a_mesh_file_loads_like_one_made_in_code() {
+fn a_generators_mesh_loads_like_one_made_in_code() {
     let root = folder("mesh_file");
-    write(&root, "crate.mesh.toml", "primitive = \"cube\"\nsize = 0.5");
+    write(&root, "things.gen.toml", "[generators.crate.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 0.5 }\n");
     let registry = Registry::new();
     let port = ContentPort::direct::<MeshImporter>(&root, |_| {});
-    let mesh = registry.load(&port, "crate.mesh.toml");
-    assert_eq!(*mesh.get().unwrap(), MeshGeometry::from(MeshData::cube(0.5)).front());
+    let mesh = registry.load(&port, "things.gen.toml#crate.mesh");
+    assert_eq!(*mesh.get().unwrap_or_else(|| panic!("{:?}", mesh.error())), MeshGeometry::from(MeshData::cube(0.5)).front());
 }
 
 #[test]
@@ -206,13 +223,18 @@ fn a_resource_reads_from_a_path_through_the_current_context() {
         mesh: enso_asset::Resource<Mesh>,
     }
     let root = folder("serde");
-    write(&root, "box.mesh.toml", "primitive = \"cube\"\nsize = 1.0");
+    write(&root, "scenes/a.gen.toml", "[generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n");
     let cx = LoadContext::new(Registry::new());
     cx.set_port(ContentPort::direct_in::<MeshImporter>(&root, &cx, |_| {}));
 
-    assert!(toml::from_str::<Draw>("mesh = \"box.mesh.toml\"").is_err(), "no context entered");
-    let draw: Draw = cx.enter(|| toml::from_str("mesh = \"box.mesh.toml\"")).unwrap();
+    assert!(toml::from_str::<Draw>("mesh = \"scenes/a.gen.toml#box.mesh\"").is_err(), "no context entered");
+    let draw: Draw = cx.enter(|| toml::from_str("mesh = \"scenes/a.gen.toml#box.mesh\"")).unwrap();
     assert_eq!(draw.mesh.get().unwrap().indices, 36);
+    // In a scene, `#` names a part of the generator file beside it.
+    let draw: Draw = cx.within("scenes/a.scene.toml", || cx.enter(|| toml::from_str("mesh = \"#box.mesh\""))).unwrap();
+    assert_eq!(draw.mesh.path(), "scenes/a.gen.toml#box.mesh");
+    let err = cx.enter(|| toml::from_str::<Draw>("mesh = \"#box.mesh\"")).err().unwrap();
+    assert!(err.to_string().contains("a part of which file"), "{err}");
     assert!(LoadContext::current().is_none(), "left again");
     let err = cx.enter(|| toml::from_str::<Draw>("mesh = \"../x\"")).err().unwrap();
     assert!(err.to_string().contains("content folder"), "{err}");

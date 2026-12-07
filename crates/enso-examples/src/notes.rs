@@ -47,9 +47,9 @@ impl Component for Spark {}
 pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
     crate::register_component::<Orbit>("Orbit")?;
     let play = Play::new(
-        crate::load::<Mesh>(game, "meshes/spark.mesh.toml")?,
-        crate::load::<Material>(game, "materials/spark.material.toml")?,
-        crate::load::<Material>(game, "materials/key.material.toml")?,
+        crate::load::<Mesh>(game, "scenes/main.gen.toml#spark.mesh")?,
+        crate::load::<Material>(game, "scenes/main.gen.toml#spark.material")?,
+        crate::load::<Material>(game, "scenes/main.gen.toml#key.material")?,
     );
     game.add("play", play);
     Ok(())
@@ -97,12 +97,12 @@ pub struct Play {
     /// The next melody step to strike.
     melody_step: u64,
     last_strike: [Option<Strike>; KEYS],
-    // key.material.toml's parameters (the last two per instance).
+    // key.material's parameters (scenes/main.gen.toml) (the last two per instance).
     glow_color: Param<Vec3>,
     decay: Param<f32>,
     velocity: Param<f32>,
     age: Param<f32>,
-    // spark.material.toml's per-instance parameters.
+    // spark.material's per-instance parameters.
     tint: Param<Vec3>,
     energy: Param<f32>,
 }

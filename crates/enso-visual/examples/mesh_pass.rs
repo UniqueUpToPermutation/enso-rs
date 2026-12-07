@@ -1,14 +1,14 @@
 //! The static mesh pass on its own (`MeshPass`), and the GPU uploader's
 //! materials:
 //!
-//! * a row of **opaque** textured cubes (`lit.material.toml`, a checkerboard made
+//! * a row of **opaque** textured cubes (`lit` in `materials.gen.toml`, a checkerboard made
 //!   in code), and one whose texture **failed to load** (a missing file):
 //!   drawn with the magenta/black checker, impossible to miss;
-//! * a sphere with **material parameters** (`wobble.material.toml`: glow colour
+//! * a sphere with **material parameters** (`wobble` in `materials.gen.toml`: glow colour
 //!   and wobble, set by name every frame);
-//! * **alpha-blended**, double-sided glass cubes (`glass.material.toml`:
+//! * **alpha-blended**, double-sided glass cubes (`glass` in `materials.gen.toml`:
 //!   opacity from the instance colour, more edge-on);
-//! * **additive** sparks with **instance parameters** (`note_spark.material.toml`:
+//! * **additive** sparks with **instance parameters** (`note_spark` in `materials.gen.toml`:
 //!   tint and energy per spark, from one material).
 //!
 //! Run with:   cargo run -p enso-visual --example mesh_pass
@@ -56,12 +56,12 @@ impl Example for MeshPassExample {
 
         // One graph, two materials: a texture each, by its parameter's name.
         let textured =
-            setup.graph_material("textured", "lit.material.toml", move |m| m.with_texture_named("albedo", checker.clone()));
+            setup.graph_material("textured", "lit", move |m| m.with_texture_named("albedo", checker.clone()));
         let failed =
-            setup.graph_material("failed", "lit.material.toml", move |m| m.with_texture_named("albedo", missing.clone()));
-        let blob = setup.graph_material("blob", "wobble.material.toml", |m| m);
-        let see_through = setup.graph_material("glass", "glass.material.toml", |m| m);
-        let sparks_material = setup.graph_material("sparks", "note_spark.material.toml", |m| m);
+            setup.graph_material("failed", "lit", move |m| m.with_texture_named("albedo", missing.clone()));
+        let blob = setup.graph_material("blob", "wobble", |m| m);
+        let see_through = setup.graph_material("glass", "glass", |m| m);
+        let sparks_material = setup.graph_material("sparks", "note_spark", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.02, 0.04, 1.0);

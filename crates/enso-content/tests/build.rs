@@ -325,34 +325,32 @@ fn the_build_shows_up_in_vscode_like_an_engine() {
 }
 
 #[test]
-fn materials_and_meshes_build_from_files_and_load_what_they_name() {
+fn generators_build_materials_and_meshes_and_load_what_they_name() {
     let root = scratch("materials");
     let content = root.join("content");
     let out = root.join("out");
     write(
-        &content.join("materials/red.material.toml"),
-        "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [1.0, 0.0, 0.0] }\n[output]\ncolor = \"tint\"\n",
+        &content.join("things.gen.toml"),
+        "[generators.red.parameters]\ntint = { type = \"vec3\", default = [1.0, 0.0, 0.0] }\n\
+         [generators.red.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = \"tint\"\n\
+         [generators.crate.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 0.5 }\n",
     );
-    write(&content.join("materials/bad.material.toml"), "domain = \"mesh\"\nblend = \"glow\"\n[output]\ncolor = [1.0, 0.0, 0.0]\n");
-    write(&content.join("meshes/crate.mesh.toml"), "primitive = \"cube\"\nsize = 0.5\n");
+    write(
+        &content.join("bad.gen.toml"),
+        "[generators.bad.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\nblend = \"glow\"\ncolor = [1.0, 0.0, 0.0]\n",
+    );
+    write(&content.join("meshes/old.mesh.toml"), "primitive = \"cube\"\nsize = 0.5\n");
 
     let report = run(&content, &out);
-    assert_eq!(report.compiled, ["materials/red.material.toml", "meshes/crate.mesh.toml"]);
-    assert_eq!(report.failed.len(), 1, "bad.material.toml: {:?}", report.failed);
-    assert!(report.warnings.is_empty(), "material and mesh files aren't stray settings: {:?}", report.warnings);
-    // `<name>.<kind>.toml` compiles to `<name>.<kind>`, not `<name>.<kind>.toml.<kind>`.
-    assert!(out.join("meshes/crate.mesh").is_file() && out.join("materials/red.material").is_file());
-    assert_eq!(report.shared_written.len(), 1, "its shader, in the registry");
-
-    // An output under the name it had before: rebuilt under the new one,
-    // the old file deleted.
-    std::fs::rename(out.join("meshes/crate.mesh"), out.join("meshes/crate.mesh.toml.mesh")).unwrap();
-    let manifest = std::fs::read_to_string(out.join(MANIFEST)).unwrap();
-    let renamed = manifest.replace("\"meshes/crate.mesh\"", "\"meshes/crate.mesh.toml.mesh\"");
-    assert_ne!(manifest, renamed, "the manifest records the output");
-    write(&out.join(MANIFEST), &renamed);
-    assert_eq!(run(&content, &out).compiled, ["meshes/crate.mesh.toml"]);
-    assert!(out.join("meshes/crate.mesh").is_file() && !out.join("meshes/crate.mesh.toml.mesh").exists());
+    assert_eq!(report.compiled, ["things.gen.toml"]);
+    assert_eq!(report.failed.len(), 1, "bad.gen.toml: {:?}", report.failed);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("`.mesh.toml` files are gone"), "{:?}", report.warnings);
+    // `<name>.gen.toml` compiles to `<name>.gen`: a part per output.
+    assert!(out.join("things.gen").is_file());
+    let mut written = report.shared_written.clone();
+    written.iter_mut().for_each(|w| *w = w.split('/').next().unwrap().to_owned());
+    assert_eq!(written, ["@materials", "@meshes", "@shaders"], "{:?}", report.shared_written);
 
     let registry = Registry::new();
     let mut engine = Engine::new();
@@ -362,13 +360,14 @@ fn materials_and_meshes_build_from_files_and_load_what_they_name() {
     let meshes = ContentPort::<Mesh>::from_engine(&engine).unwrap();
     let shaders_loaded = engine.listen_tag(Shader::LOADED, Delivery::Queue(8)).unwrap();
 
-    let red = registry.load(&materials, "materials/red.material.toml");
-    let crate_mesh = registry.load(&meshes, "meshes/crate.mesh.toml");
+    let red = registry.load(&materials, "things.gen.toml#red.material");
+    let crate_mesh = registry.load(&meshes, "things.gen.toml#crate.mesh");
     engine.step_all();
     engine.step_all(); // the shader, requested while the material loaded, may wait a step
-    let material = red.get().expect("the material");
+    let material = red.get().unwrap_or_else(|| panic!("{:?}", red.error()));
     assert!(material.shader.is_loaded(), "its shader was loaded by the content workstream");
-    assert_eq!(shaders_loaded.drain().map(|l| format!("{}.shader", l.path)).collect::<Vec<_>>(), report.shared_written);
+    let shaders: Vec<_> = report.shared_written.iter().filter(|w| w.starts_with("@shaders/")).cloned().collect();
+    assert_eq!(shaders_loaded.drain().map(|l| format!("{}.shader", l.path)).collect::<Vec<_>>(), shaders);
     assert_eq!(crate_mesh.get().unwrap().indices, 36);
 }
 
@@ -444,11 +443,12 @@ fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
     let root = scratch("scene-waits");
     let content = root.join("content");
     let out = root.join("out");
-    write(&content.join("meshes/box.mesh.toml"), "primitive = \"cube\"\nsize = 1.0\n");
+    // Its meshes are its companion generator file's outputs, named `#..`.
+    write(&content.join("scenes/room.gen.toml"), "[generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n");
     write(
         &content.join("scenes/room.scene.toml"),
-        "[[entity]]\n[entity.Model]\nmesh = \"meshes/box.mesh.toml\"\n\
-         [[entity]]\n[entity.Model]\nmesh = \"meshes/missing.mesh.toml\"\n",
+        "[[entity]]\n[entity.Model]\nmesh = \"#box.mesh\"\n\
+         [[entity]]\n[entity.Model]\nmesh = \"#missing.mesh\"\n",
     );
     assert!(run(&content, &out).failed.is_empty());
 
@@ -472,18 +472,20 @@ fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
     // loaded, one failed: failures don't hold a scene back).
     let meshes: Vec<_> = mesh_mail.drain().map(|l| (l.path, l.result.is_ok())).collect();
     assert_eq!(meshes.len(), 2, "{meshes:?}");
-    assert!(meshes.iter().any(|(p, ok)| &**p == "meshes/box.mesh.toml" && *ok));
-    assert!(meshes.iter().any(|(p, ok)| &**p == "meshes/missing.mesh.toml" && !*ok));
+    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.gen.toml#box.mesh" && *ok));
+    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.gen.toml#missing.mesh" && !*ok));
     assert_eq!(scene_mail.drain().count(), 1);
 }
 
-/// A graph material (`domain = ...`) using a function of the project's own.
-fn graph_material(tint: &str, function: &str, input: &str) -> String {
+/// A generator file of one generator, `name`, making a material that uses
+/// a function of the project's own.
+fn graph_material(name: &str, tint: &str, function: &str, input: &str) -> String {
     format!(
-        "domain = \"mesh\"\n\
-         [parameters]\n\
+        "[generators.{name}.parameters]\n\
          tint = {{ type = \"vec3\", default = {tint} }}\n\
-         [output]\n\
+         [generators.{name}.outputs.material]\n\
+         kind = \"material\"\n\
+         domain = \"mesh\"\n\
          color = {{ op = \"{function}\", {input} = \"tint\" }}\n"
     )
 }
@@ -492,32 +494,48 @@ fn glow(scale: f32) -> String {
     format!("[inputs]\nx = {{ type = \"vec3\" }}\n[outputs]\ny = \"vec3\"\n[output]\ny = {{ op = \"mul\", a = \"x\", b = {scale:?} }}\n")
 }
 
-/// The `@shaders/...` files in `out`, sorted.
-fn registry(out: &Path) -> Vec<String> {
-    let mut files: Vec<String> = std::fs::read_dir(out.join("@shaders"))
-        .map(|dir| dir.map(|e| format!("@shaders/{}", e.unwrap().file_name().to_string_lossy())).collect())
+/// The files in `out`'s generated folder `folder` (`@shaders`), sorted.
+fn generated(out: &Path, folder: &str) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(out.join(folder))
+        .map(|dir| dir.map(|e| format!("{folder}/{}", e.unwrap().file_name().to_string_lossy())).collect())
         .unwrap_or_default();
     files.sort();
     files
 }
 
+/// The `@shaders/...` files in `out`, sorted.
+fn registry(out: &Path) -> Vec<String> {
+    generated(out, "@shaders")
+}
+
+/// Those of `paths` that are shaders.
+fn shaders(paths: &[String]) -> Vec<String> {
+    paths.iter().filter(|p| p.starts_with("@shaders/")).cloned().collect()
+}
+
+/// The shared file `source`'s part `part` was built into.
+fn built(out: &Path, source: &str, part: &str) -> String {
+    let own = std::fs::read(out.join(source.replace(".gen.toml", ".gen"))).unwrap();
+    enso_asset::import::redirect(&own, Some(part)).unwrap().unwrap()
+}
+
 #[test]
-fn graph_materials_computing_the_same_thing_share_one_shader() {
+fn materials_computing_the_same_thing_share_one_shader() {
     let root = scratch("registry");
     let content = root.join("content");
     let out = root.join("out");
     write(&content.join("functions/glow.function.toml"), &glow(2.0));
-    write(&content.join("materials/red.material.toml"), &graph_material("[1.0, 0.0, 0.0]", "functions/glow", "x"));
-    write(&content.join("materials/blue.material.toml"), &graph_material("[0.0, 0.0, 1.0]", "functions/glow", "x"));
+    write(&content.join("materials/red.gen.toml"), &graph_material("red", "[1.0, 0.0, 0.0]", "functions/glow", "x"));
+    write(&content.join("materials/blue.gen.toml"), &graph_material("blue", "[0.0, 0.0, 1.0]", "functions/glow", "x"));
 
     let report = run(&content, &out);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.warnings.is_empty(), "a function file isn't a stray setting: {:?}", report.warnings);
-    let shaders = registry(&out);
-    assert_eq!(shaders.len(), 1, "one shader for both: {shaders:?}");
-    assert_eq!(report.shared_written, shaders);
-    let red = std::fs::read_to_string(out.join("materials/red.material")).unwrap();
-    let name = shaders[0].strip_suffix(".shader").unwrap();
+    let shaders_now = registry(&out);
+    assert_eq!(shaders_now.len(), 1, "one shader for both: {shaders_now:?}");
+    assert_eq!(shaders(&report.shared_written), shaders_now);
+    let red = std::fs::read_to_string(out.join(built(&out, "materials/red.gen.toml", "red.material"))).unwrap();
+    let name = shaders_now[0].strip_suffix(".shader").unwrap();
     assert!(red.contains(&format!("shader = \"{name}\"")), "{red}");
 
     // Nothing changed: nothing compiled, nothing written.
@@ -525,11 +543,12 @@ fn graph_materials_computing_the_same_thing_share_one_shader() {
     assert!(again.compiled.is_empty() && again.shared_written.is_empty(), "{again:?}");
 
     // Only a value changed: the material is rebuilt, its shader isn't.
-    write(&content.join("materials/red.material.toml"), &graph_material("[0.9, 0.1, 0.0]", "functions/glow", "x"));
+    write(&content.join("materials/red.gen.toml"), &graph_material("red", "[0.9, 0.1, 0.0]", "functions/glow", "x"));
     let value = run(&content, &out);
-    assert_eq!(value.compiled, ["materials/red.material.toml"]);
-    assert!(value.shared_written.is_empty() && value.shared_removed.is_empty(), "{value:?}");
-    assert_eq!(registry(&out), shaders);
+    assert_eq!(value.compiled, ["materials/red.gen.toml"]);
+    assert!(shaders(&value.shared_written).is_empty() && shaders(&value.shared_removed).is_empty(), "{value:?}");
+    assert_eq!(value.shared_removed.len(), 1, "the old material file: {value:?}");
+    assert_eq!(registry(&out), shaders_now);
 
     // The materials load, and so does the shader they name.
     let registry_ = Registry::new();
@@ -537,7 +556,7 @@ fn graph_materials_computing_the_same_thing_share_one_shader() {
     let root = Content::new(&out, Importers::builtin()).with_registry(registry_.clone());
     engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
     let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
-    let red = registry_.load(&materials, "materials/red.material.toml");
+    let red = registry_.load(&materials, "materials/red.gen.toml#red.material");
     engine.step_all();
     engine.step_all();
     let material = red.get().expect("the material");
@@ -545,31 +564,32 @@ fn graph_materials_computing_the_same_thing_share_one_shader() {
 }
 
 #[test]
-fn changing_a_function_rebuilds_the_materials_that_read_it() {
+fn changing_a_function_rebuilds_the_generators_that_read_it() {
     let root = scratch("dependencies");
     let content = root.join("content");
     let out = root.join("out");
     write(&content.join("functions/glow.function.toml"), &glow(2.0));
-    write(&content.join("materials/red.material.toml"), &graph_material("[1.0, 0.0, 0.0]", "functions/glow", "x"));
-    write(&content.join("plain.material.toml"), &graph_material("[1.0, 1.0, 1.0]", "engine:functions/srgb_to_linear", "color"));
+    write(&content.join("materials/red.gen.toml"), &graph_material("red", "[1.0, 0.0, 0.0]", "functions/glow", "x"));
+    write(&content.join("plain.gen.toml"), &graph_material("plain", "[1.0, 1.0, 1.0]", "engine:functions/srgb_to_linear", "color"));
     run(&content, &out);
     let before = registry(&out);
     assert_eq!(before.len(), 2);
 
     write(&content.join("functions/glow.function.toml"), &glow(3.0));
     let report = run(&content, &out);
-    assert_eq!(report.compiled, ["materials/red.material.toml"], "only the material that read it");
-    assert_eq!(report.shared_written.len(), 1);
-    assert_eq!(report.shared_removed.len(), 1, "the old shader, named by nothing now");
-    assert!(before.contains(&report.shared_removed[0]));
+    assert_eq!(report.compiled, ["materials/red.gen.toml"], "only the file that read it");
+    assert_eq!(shaders(&report.shared_written).len(), 1);
+    let removed = shaders(&report.shared_removed);
+    assert_eq!(removed.len(), 1, "the old shader, named by nothing now");
+    assert!(before.contains(&removed[0]));
     assert_eq!(registry(&out).len(), 2);
 
     // A deleted shader is rebuilt.
-    std::fs::remove_file(out.join(&report.shared_written[0])).unwrap();
-    assert_eq!(run(&content, &out).compiled, ["materials/red.material.toml"]);
+    std::fs::remove_file(out.join(&shaders(&report.shared_written)[0])).unwrap();
+    assert_eq!(run(&content, &out).compiled, ["materials/red.gen.toml"]);
 
-    // The function gone: the material fails, and keeps its shader until
-    // it builds again.
+    // The function gone: the file fails, and keeps its shader until it
+    // builds again.
     std::fs::remove_file(content.join("functions/glow.function.toml")).unwrap();
     let report = run(&content, &out);
     assert_eq!(report.failed.len(), 1, "{report:?}");
@@ -583,60 +603,57 @@ fn a_shader_is_deleted_once_no_material_names_it() {
     let root = scratch("registry-gc");
     let content = root.join("content");
     let out = root.join("out");
-    let text = graph_material("[1.0, 0.0, 0.0]", "engine:functions/srgb_to_linear", "color");
-    write(&content.join("a.material.toml"), &text);
-    write(&content.join("b.material.toml"), &text);
+    let text = graph_material("same", "[1.0, 0.0, 0.0]", "engine:functions/srgb_to_linear", "color");
+    write(&content.join("a.gen.toml"), &text);
+    write(&content.join("b.gen.toml"), &text);
     run(&content, &out);
     assert_eq!(registry(&out).len(), 1);
 
-    std::fs::remove_file(content.join("a.material.toml")).unwrap();
+    std::fs::remove_file(content.join("a.gen.toml")).unwrap();
     let report = run(&content, &out);
-    assert_eq!(report.removed, ["a.material.toml"]);
-    assert!(report.shared_removed.is_empty(), "b still names it");
+    assert_eq!(report.removed, ["a.gen.toml"]);
+    assert!(report.shared_removed.is_empty(), "b still names them");
     assert_eq!(registry(&out).len(), 1);
 
-    std::fs::remove_file(content.join("b.material.toml")).unwrap();
+    std::fs::remove_file(content.join("b.gen.toml")).unwrap();
     let report = run(&content, &out);
-    assert_eq!(report.shared_removed.len(), 1);
-    assert!(registry(&out).is_empty());
+    assert_eq!(shaders(&report.shared_removed).len(), 1);
+    assert!(registry(&out).is_empty() && generated(&out, "@materials").is_empty());
 }
 
 #[test]
 fn a_source_cant_be_named_like_a_generated_file() {
     let root = scratch("at-names");
     let content = root.join("content");
-    write(&content.join("@shaders/x.material.toml"), "shader = \"x\"\n");
+    write(&content.join("@shaders/x.gen.toml"), "");
     let err = build(&content, &root.join("out"), &Importers::builtin(), &BuildOptions::default()).unwrap_err();
     assert!(err.to_string().contains("kept for generated files"), "{err}");
 }
 
-/// A texture graph: a `checker` of `cells` squares, `size` texels across.
-fn checker_texture(cells: f32, size: u32) -> String {
+/// A generator file of generator `name`: a `checker` texture of `cells`
+/// squares, `size` texels across.
+fn checker_texture(name: &str, cells: f32, size: u32) -> String {
     format!(
-        "domain = \"texture\"\nsize = {size}\nmips = false\n[nodes]\nboard = {{ op = \"engine:functions/checker\", cells = [{cells:.1}, {cells:.1}] }}\n[output]\ncolor = {{ op = \"vec3\", x = \"board.value\", y = \"board.value\", z = \"board.value\" }}\n"
+        "[generators.{name}]\nsize = {size}\nmips = false\n[generators.{name}.nodes]\nboard = {{ op = \"engine:functions/checker\", cells = [{cells:.1}, {cells:.1}] }}\n[generators.{name}.outputs.color]\nkind = \"texture\"\nvalue = {{ op = \"vec3\", x = \"board.value\", y = \"board.value\", z = \"board.value\" }}\n"
     )
 }
 
 /// The `@textures/...` files in `out`, sorted.
 fn baked(out: &Path) -> Vec<String> {
-    let mut files: Vec<String> = std::fs::read_dir(out.join("@textures"))
-        .map(|dir| dir.map(|e| format!("@textures/{}", e.unwrap().file_name().to_string_lossy())).collect())
-        .unwrap_or_default();
-    files.sort();
-    files
+    generated(out, "@textures")
 }
 
 #[test]
-fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
+fn textures_bake_once_per_texture_and_load_like_pictures() {
     let root = scratch("texture-graphs");
     let content = root.join("content");
     let out = root.join("out");
-    write(&content.join("textures/board.texture.toml"), &checker_texture(2.0, 8));
-    write(&content.join("other/same.texture.toml"), &checker_texture(2.0, 8));
-    write(&content.join("textures/fine.texture.toml"), &checker_texture(4.0, 8));
+    write(&content.join("textures/board.gen.toml"), &checker_texture("board", 2.0, 8));
+    write(&content.join("other/same.gen.toml"), &checker_texture("same", 2.0, 8));
+    write(&content.join("textures/fine.gen.toml"), &checker_texture("fine", 4.0, 8));
     write(
-        &content.join("materials/floor.material.toml"),
-        "domain = \"mesh\"\n[parameters]\nimage = { type = \"texture\", default = \"textures/board.texture.toml\" }\n[output]\ncolor = { op = \"sample\", texture = \"image\", uv = \"uv\" }\n",
+        &content.join("floor.gen.toml"),
+        "[generators.floor.parameters]\nimage = { type = \"texture\", default = \"textures/board.gen.toml#board.color\" }\n[generators.floor.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = { op = \"sample\", texture = \"image\", uv = \"uv\" }\n",
     );
 
     let report = run(&content, &out);
@@ -646,29 +663,29 @@ fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
     assert_eq!(textures.len(), 2, "board and same compute the same texture: {textures:?}");
     assert!(report.shared_written.iter().filter(|w| w.starts_with("@textures/")).count() == 2, "{report:?}");
 
-    // Loaded by its own name, through the redirect: the checker's texels.
-    let (width, height, mips, srgb, first) = texture(&out, "textures/board.texture.toml");
+    // Loaded by its part, through the redirect: the checker's texels.
+    let (width, height, mips, srgb, first) = texture(&out, "textures/board.gen.toml#board.color");
     assert_eq!((width, height, mips, srgb, first), (8, 8, 1, true, 0), "the top-left square is black");
-    let (_, data) = load::<TextureImporter>(&out, "other/same.texture.toml", &Default::default()).unwrap();
+    let (_, data) = load::<TextureImporter>(&out, "other/same.gen.toml#same.color", &Default::default()).unwrap();
     assert_eq!(data.levels[0][4 * 4], 255, "the next square across is white");
 
-    // Nothing changed: nothing baked again. A graph deleted: its texture
+    // Nothing changed: nothing baked again. A file deleted: its texture
     // stays while another names it.
     let again = run(&content, &out);
     assert!(again.compiled.is_empty() && again.shared_written.is_empty(), "{again:?}");
-    std::fs::remove_file(content.join("other/same.texture.toml")).unwrap();
+    std::fs::remove_file(content.join("other/same.gen.toml")).unwrap();
     assert!(run(&content, &out).shared_removed.is_empty());
-    std::fs::remove_file(content.join("textures/fine.texture.toml")).unwrap();
+    std::fs::remove_file(content.join("textures/fine.gen.toml")).unwrap();
     assert_eq!(run(&content, &out).shared_removed.len(), 1, "fine's texture, named by nothing now");
     assert_eq!(baked(&out).len(), 1);
 
-    // A material samples it, loaded by the content workstream.
+    // A material in another file samples it, loaded by the content workstream.
     let registry = Registry::new();
     let mut engine = Engine::new();
     let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
     engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
     let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
-    let floor = registry.load(&materials, "materials/floor.material.toml");
+    let floor = registry.load(&materials, "floor.gen.toml#floor.material");
     engine.step_all();
     engine.step_all();
     let material = floor.get().expect("the material");
@@ -678,64 +695,66 @@ fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
 }
 
 #[test]
-fn a_texture_graphs_outputs_are_textures_of_their_own_named_after_a_hash() {
+fn each_texture_output_is_a_texture_of_its_own_and_a_material_beside_it_binds_one() {
     let root = scratch("texture-graph-outputs");
     let content = root.join("content");
     let out = root.join("out");
     write(
-        &content.join("textures/rock.texture.toml"),
-        "domain = \"texture\"\nsize = 8\nmips = false\n[nodes]\nh = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n[output]\nalbedo = { op = \"vec3\", x = \"h\", y = \"h\", z = \"h\" }\nnormal = { op = \"height_normal\", height = \"h\", strength = 0.5 }\nroughness = \"h\"\n[textures]\nnormal = { srgb = false }\nroughness = { srgb = false, size = 4 }\n",
-    );
-    write(
-        &content.join("materials/rock.material.toml"),
-        "domain = \"mesh\"\n[parameters]\nnormals = { type = \"texture\", default = \"textures/rock.texture.toml#normal\" }\n[output]\ncolor = { op = \"sample\", texture = \"normals\", uv = \"uv\" }\n",
+        &content.join("textures/rock.gen.toml"),
+        "[generators.rock]\nsize = 8\nmips = false\n[generators.rock.nodes]\nh = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n\
+         [generators.rock.outputs.albedo]\nkind = \"texture\"\nvalue = { op = \"vec3\", x = \"h\", y = \"h\", z = \"h\" }\n\
+         [generators.rock.outputs.normal]\nkind = \"texture\"\nsrgb = false\nvalue = { op = \"height_normal\", height = \"h\", strength = 0.5 }\n\
+         [generators.rock.outputs.roughness]\nkind = \"texture\"\nsrgb = false\nsize = 4\nvalue = \"h\"\n\
+         [generators.look.nodes]\nbumps = { op = \"sample\", texture = \"#rock.normal\", uv = \"uv\" }\n\
+         [generators.look.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = \"bumps.rgb\"\n",
     );
     let report = run(&content, &out);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(baked(&out).len(), 3, "a texture per output");
 
-    let (width, _, _, srgb, _) = texture(&out, "textures/rock.texture.toml#roughness");
+    let (width, _, _, srgb, _) = texture(&out, "textures/rock.gen.toml#rock.roughness");
     assert_eq!((width, srgb), (4, false));
-    let (_, _, _, srgb, _) = texture(&out, "textures/rock.texture.toml#albedo");
+    let (_, _, _, srgb, _) = texture(&out, "textures/rock.gen.toml#rock.albedo");
     assert!(srgb);
-    let err = load::<TextureImporter>(&out, "textures/rock.texture.toml", &Default::default()).err().unwrap();
-    assert!(err.to_string().contains("name one"), "no `color`: {err}");
+    let err = load::<TextureImporter>(&out, "textures/rock.gen.toml", &Default::default()).err().unwrap();
+    assert!(err.to_string().contains("name one"), "{err}");
 
-    // A material names one, loaded by the content workstream.
+    // The material binds the baked normal, loaded by the content workstream.
     let registry = Registry::new();
     let mut engine = Engine::new();
     let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
     engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
     let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
-    let rock = registry.load(&materials, "materials/rock.material.toml");
+    let look = registry.load(&materials, "textures/rock.gen.toml#look.material");
     engine.step_all();
     engine.step_all();
-    let material = rock.get().expect("the material");
+    let material = look.get().unwrap_or_else(|| panic!("{:?}", look.error()));
     let image = material.textures[0].as_ref().expect("its texture");
     assert!(image.is_loaded(), "{:?}", image.state());
+    assert!(image.path().starts_with("@textures/"), "{}", image.path());
     assert_eq!(image.get().unwrap().format, enso_asset::TextureFormat::Rgba8Unorm, "the normal map: data");
 }
 
 #[test]
-fn a_texture_graph_reading_a_picture_is_rebuilt_when_it_changes() {
+fn a_generator_reading_a_picture_is_rebuilt_when_it_changes() {
     let root = scratch("texture-graph-picture");
     let content = root.join("content");
     let out = root.join("out");
     png(&content.join("textures/photo.png"), 4, 4, 40);
     write(
-        &content.join("textures/blurred.texture.toml"),
-        "domain = \"texture\"\nsize = 8\nmips = false\n[parameters]\nphoto = { type = \"texture\", default = \"textures/photo.png\" }\n[nodes]\nread = { op = \"sample\", texture = \"photo\", uv = \"uv\" }\nsoft = { op = \"blur\", x = \"read\", radius = 0.1 }\n[output]\ncolor = \"soft\"\n",
+        &content.join("textures/blurred.gen.toml"),
+        "[generators.blurred]\nsize = 8\nmips = false\n[generators.blurred.parameters]\nphoto = { type = \"texture\", default = \"textures/photo.png\" }\n[generators.blurred.nodes]\nread = { op = \"sample\", texture = \"photo\", uv = \"uv\" }\nsoft = { op = \"blur\", x = \"read\", radius = 0.1 }\n[generators.blurred.outputs.color]\nkind = \"texture\"\nvalue = \"soft\"\n",
     );
     let report = run(&content, &out);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    let (width, _, _, _, red) = texture(&out, "textures/blurred.texture.toml");
-    assert_eq!(width, 8, "the graph's size, not the picture's");
+    let (width, _, _, _, red) = texture(&out, "textures/blurred.gen.toml#blurred.color");
+    assert_eq!(width, 8, "the output's size, not the picture's");
     assert!(red.abs_diff(40) <= 1, "a flat picture blurred is itself: {red}");
     let before = baked(&out);
 
     png(&content.join("textures/photo.png"), 4, 4, 200);
     let report = run(&content, &out);
-    assert!(report.compiled.contains(&"textures/blurred.texture.toml".to_owned()), "it read the picture: {report:?}");
+    assert!(report.compiled.contains(&"textures/blurred.gen.toml".to_owned()), "it read the picture: {report:?}");
     assert_ne!(baked(&out), before, "another texture");
-    assert!(texture(&out, "textures/blurred.texture.toml").4.abs_diff(200) <= 1);
+    assert!(texture(&out, "textures/blurred.gen.toml#blurred.color").4.abs_diff(200) <= 1);
 }

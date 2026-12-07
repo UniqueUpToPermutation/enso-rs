@@ -6,7 +6,7 @@ name = "camera"
 [entity.Camera]
 target = [0.0, 0.1, 0.0]
 [entity.Sky]
-material = "materials/sky.material.toml"
+material = "#sky.material"
 
 [[entity]]
 name = "title"
@@ -14,7 +14,7 @@ name = "title"
 translation = [0.0, 1.0, 0.0]
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/title.material.toml"
+material = "#title.material"
 size = 1.6
 align = "center"
 color = [1.0, 0.85, 0.6, 1.0]
@@ -27,7 +27,7 @@ name = "subtitle"
 translation = [0.0, 0.5, 0.0]
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.32
 align = "center"
 color = [0.85, 0.85, 1.0, 1.0]
@@ -38,7 +38,7 @@ text = "improvise · listen · play"
 name = "note C"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [1, 0.4, 0.4, 1]
@@ -51,7 +51,7 @@ index = 0
 name = "note C#"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [1, 0.7, 0.4, 1]
@@ -64,7 +64,7 @@ index = 1
 name = "note D"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [1, 1, 0.4, 1]
@@ -77,7 +77,7 @@ index = 2
 name = "note D#"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.7, 1, 0.4, 1]
@@ -90,7 +90,7 @@ index = 3
 name = "note E"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.4, 1, 0.4, 1]
@@ -103,7 +103,7 @@ index = 4
 name = "note F"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.4, 1, 0.7, 1]
@@ -116,7 +116,7 @@ index = 5
 name = "note F#"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.4, 1, 1, 1]
@@ -129,7 +129,7 @@ index = 6
 name = "note G"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.4, 0.7, 1, 1]
@@ -142,7 +142,7 @@ index = 7
 name = "note G#"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.4, 0.4, 1, 1]
@@ -155,7 +155,7 @@ index = 8
 name = "note A"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [0.7, 0.4, 1, 1]
@@ -168,7 +168,7 @@ index = 9
 name = "note A#"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [1, 0.4, 1, 1]
@@ -181,7 +181,7 @@ index = 10
 name = "note B"
 [entity.TextDraw]
 font = "fonts/NotoSans-Regular.ttf"
-material = "materials/small.material.toml"
+material = "#small.material"
 size = 0.5
 align = "center"
 color = [1, 0.4, 0.7, 1]

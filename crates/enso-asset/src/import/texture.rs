@@ -9,32 +9,23 @@
 //! max_size = 0      # scale down so neither side exceeds this; 0: no limit
 //! ```
 //!
-//! **Texture graphs** (`.texture.toml`, docs/design/asset-graphs.md) are
-//! textures too: a graph of domain `texture`, **baked** on the CPU a
-//! texture at a time, every node a block making a texture from those it
-//! reads ([`graph::plan_bake`]). Its own `size`, `srgb` and `mips` say
-//! how (the settings above don't apply to it); it may read pictures
-//! (texture parameters). Each of its `[output]`s is a texture (`albedo`,
-//! `normal`, `roughness` ..., with its own settings in `[textures]`), its
-//! texels in the **registry**, `@textures/<key>.ktx2`, keyed by what it
-//! computes (its canonical text: ops, sizes, values, pictures; not names):
-//! however many graphs make the same texture, one file holds it. The
-//! graph's own output is a [redirect](super::redirect) to them: an output
-//! is loaded as `textures/rock.texture.toml#normal`, and the graph's own
-//! name loads its `color`, or its only output.
+//! **Generated textures** are a generator's texture outputs (`kind =
+//! "texture"` in a `.gen.toml`, docs/design/scene-generators.md), **baked**
+//! on the CPU a texture at a time, every node a block making a texture
+//! from those it reads ([`graph::plan_bake`]), by the generator importer,
+//! into the **registry**, `@textures/<key>.ktx2`, keyed by what each
+//! computes; this loads them as it loads pictures.
 
 use image::{RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CompileContext, ContentError, Importer,
+    ContentError, Importer,
     ktx::{self, Rgba8},
-    material::ContextFunctions,
-    redirect_parts,
 };
 use crate::{
     Texture, TextureData, TextureFormat,
-    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, Library, MaterialGraph, PlannedTexture, TextureSettings},
+    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, MaterialGraph, PlannedTexture, TextureSettings},
 };
 
 /// The registry's folder of baked textures in the output: texture
@@ -70,24 +61,12 @@ impl Importer for TextureImporter {
 
     const KIND: &'static str = "texture";
     const CONFIG: &'static str = "textures.toml";
-    const EXTENSIONS: &'static [&'static str] = &["png", "jpg", "jpeg", "texture.toml"];
+    const EXTENSIONS: &'static [&'static str] = &["png", "jpg", "jpeg"];
     const OUTPUT: &'static str = "ktx2";
     const VERSION: u32 = 2;
-    /// A texture graph calls function files.
-    const READS: &'static [&'static str] = &["function.toml"];
 
+    /// A picture.
     fn compile(source: &[u8], params: &TextureParams) -> Result<Vec<u8>, ContentError> {
-        Self::compile_in(source, params, &CompileContext::detached())
-    }
-
-    /// A picture, or a texture graph (told apart by the bytes: a picture's
-    /// format is recognised from its first ones).
-    fn compile_in(source: &[u8], params: &TextureParams, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
-        if image::guess_format(source).is_err() {
-            let text =
-                std::str::from_utf8(source).map_err(|_| ContentError::Invalid("not a picture, nor a texture graph".into()))?;
-            return compile_graph(text, cx);
-        }
         let decoded = image::load_from_memory(source).map_err(|err| ContentError::Invalid(err.to_string()))?;
         let mut image = decoded.to_rgba8();
         let (w, h) = image.dimensions();
@@ -118,7 +97,7 @@ fn ktx_file(image: RgbaImage, mips: bool, srgb: bool) -> Result<Vec<u8>, Content
 }
 
 /// `image`'s texels, then (if `mips`) each smaller level's.
-fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
+pub(crate) fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
     let (width, height) = image.dimensions();
     let mut levels = vec![image];
     if mips {
@@ -132,23 +111,6 @@ fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
         }
     }
     levels.into_iter().map(RgbaImage::into_raw).collect()
-}
-
-/// A texture graph: planned, each output baked into the registry, and its
-/// own output a redirect there. The pictures it reads are read through
-/// `cx` (so a change to one rebuilds it).
-fn compile_graph(text: &str, cx: &CompileContext) -> Result<Vec<u8>, ContentError> {
-    let pictures = |path: &str| cx.read(path).map_err(|err| err.to_string()).and_then(|bytes| picture_field(&bytes));
-    let plan = plan_texture_graph(text, &Library::new(ContextFunctions(cx)), &[], &pictures)?;
-    let mut parts = Vec::new();
-    for baked in bake_plan(&plan)? {
-        let path = format!("{TEXTURES}/{}.ktx2", baked.key);
-        let TextureSettings { width, height, srgb, .. } = baked.settings;
-        cx.share(&path, ktx::write(&Rgba8 { width, height, srgb, levels: baked.data.levels })?)?;
-        parts.push((baked.name, path));
-    }
-    let whole = whole(plan.textures()).map(|k| parts[k].1.clone());
-    Ok(redirect_parts(whole.as_deref(), &parts))
 }
 
 /// Which of a graph's textures its own name loads: `color`, or its only

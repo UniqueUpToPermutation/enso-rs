@@ -14,26 +14,26 @@ use enso_visual::{
     text::{TextAlign, TextDraw},
 };
 
-const SCENE: &str = r#"
+const SCENE: &str = r##"
 [[entity]]
 name = "cube"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/lit.material.toml"
+mesh = "assets.gen.toml#cube.mesh"
+material = "assets.gen.toml#lit.material"
 color = [1.0, 0.5, 0.0, 1.0]
 
 [[entity]]
 name = "tentacle"
 [entity.SkinnedDraw]
-mesh = "meshes/tube.mesh.toml"
+mesh = "assets.gen.toml#tube.mesh"
 skeleton = "skeletons/chain.skeleton.toml"
-material = "materials/skin.material.toml"
+material = "assets.gen.toml#skin.material"
 [entity.Pose]
 
 [[entity]]
 name = "tree"
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "assets.gen.toml#tree.material"
 size = [0.5, 1.0]
 anchor = [0.5, 0.0]
 billboard = "upright"
@@ -42,12 +42,12 @@ billboard = "upright"
 name = "title"
 [entity.TextDraw]
 font = "fonts/noto.ttf"
-material = "materials/title.material.toml"
+material = "assets.gen.toml#title.material"
 size = 1.6
 align = "center"
 [entity.TextString]
 text = "enso"
-"#;
+"##;
 
 #[test]
 fn draws_read_from_a_scene_file() {
@@ -64,7 +64,7 @@ fn draws_read_from_a_scene_file() {
     let id = |name: &str| data.entities().nth(scene.find(name).unwrap()).unwrap();
 
     let cube = data.get::<MeshDraw>(id("cube")).unwrap();
-    assert_eq!((cube.mesh.path(), cube.color), ("meshes/cube.mesh.toml", Vec4::new(1.0, 0.5, 0.0, 1.0)));
+    assert_eq!((cube.mesh.path(), cube.color), ("assets.gen.toml#cube.mesh", Vec4::new(1.0, 0.5, 0.0, 1.0)));
     let tentacle = data.get::<SkinnedDraw>(id("tentacle")).unwrap();
     assert_eq!((tentacle.skeleton.path(), tentacle.color), ("skeletons/chain.skeleton.toml", Vec4::ONE));
     assert_eq!(data.get::<Pose>(id("tentacle")), Some(&Pose::default()));
@@ -77,7 +77,7 @@ fn draws_read_from_a_scene_file() {
     assert_eq!((title.size, title.align, title.color), (1.6, TextAlign::Center, Vec4::ONE));
     assert_eq!(data.get::<TextString>(id("title")), Some(&TextString::new("enso")));
 
-    let typo = "[[entity]]\n[entity.MeshDraw]\nmesh = \"a.mesh.toml\"\nmaterial = \"b.material.toml\"\ncolour = [1.0, 1.0, 1.0, 1.0]\n";
+    let typo = "[[entity]]\n[entity.MeshDraw]\nmesh = \"a.gen.toml#a.mesh\"\nmaterial = \"a.gen.toml#b.material\"\ncolour = [1.0, 1.0, 1.0, 1.0]\n";
     let compiled = SceneImporter::compile(typo.as_bytes(), &SceneParams::default()).unwrap();
     let err = SceneImporter::load(&compiled, &cx).unwrap_err().to_string();
     assert!(err.contains("colour"), "{err}");

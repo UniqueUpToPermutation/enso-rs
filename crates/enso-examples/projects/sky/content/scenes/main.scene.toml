@@ -6,13 +6,13 @@ name = "camera"
 [entity.Camera]
 target = [0.0, 1.0, 0.0]
 [entity.Sky]
-material = "materials/sky.material.toml"
+material = "#sky.material"
 
 [[entity]]
 name = "cube 0"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0.2, 0.2, 1]
 [entity.Orbit]
 index = 0
@@ -20,8 +20,8 @@ index = 0
 [[entity]]
 name = "cube 1"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0.8, 0.2, 1]
 [entity.Orbit]
 index = 1
@@ -29,8 +29,8 @@ index = 1
 [[entity]]
 name = "cube 2"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.6, 1, 0.2, 1]
 [entity.Orbit]
 index = 2
@@ -38,8 +38,8 @@ index = 2
 [[entity]]
 name = "cube 3"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.2, 1, 0.4, 1]
 [entity.Orbit]
 index = 3
@@ -47,8 +47,8 @@ index = 3
 [[entity]]
 name = "cube 4"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.2, 1, 1, 1]
 [entity.Orbit]
 index = 4
@@ -56,8 +56,8 @@ index = 4
 [[entity]]
 name = "cube 5"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.2, 0.4, 1, 1]
 [entity.Orbit]
 index = 5
@@ -65,8 +65,8 @@ index = 5
 [[entity]]
 name = "cube 6"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [0.6, 0.2, 1, 1]
 [entity.Orbit]
 index = 6
@@ -74,8 +74,8 @@ index = 6
 [[entity]]
 name = "cube 7"
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 color = [1, 0.2, 0.8, 1]
 [entity.Orbit]
 index = 7

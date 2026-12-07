@@ -7,7 +7,7 @@
 //!
 //! Run with:   cargo run -p enso-visual --example sprite_pass
 //!
-//! `examples/materials/sprite.material.toml` reloads when saved.
+//! `examples/materials.gen.toml`\'s `sprite` reloads when saved.
 
 mod common;
 
@@ -43,7 +43,7 @@ impl Example for SpritePassExample {
 
         // One graph (one shader), four materials: each its image, values
         // and blend.
-        let file = "sprite.material.toml";
+        let file = "sprite";
         let tree = setup.graph_material("tree", file, move |m| {
             m.with_texture_named("image", tree_texture.clone()).with_param("cutoff", 0.5f32)
         });

@@ -53,15 +53,16 @@ pub fn load<I: Importer>(
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
     let (source, part) = enso_asset::import::split_part(source);
     enso_asset::import::check_path(source)?;
-    let path = compiled_path(out, source, I::OUTPUT);
+    // A generator file's outputs are read through its own compiled file.
+    let path = compiled_path(out, source, enso_asset::import::compiled_extension(source, I::OUTPUT));
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;
-    if let Some(target) = enso_asset::import::redirect(&bytes, part)? {
+    if let Some(target) = enso_asset::import::redirect(&bytes, part)?.filter(|_| I::REDIRECTS) {
         let mut shared = out.to_path_buf();
         shared.extend(target.split('/'));
         let bytes = std::fs::read(&shared).map_err(ContentError::io(&shared))?;
-        return I::load(&bytes, cx);
+        return cx.within(source, || I::load(&bytes, cx));
     }
-    I::load(&bytes, cx)
+    cx.within(source, || I::load(&bytes, cx))
 }
 
 /// Requests made inside the content workstream (a file naming another

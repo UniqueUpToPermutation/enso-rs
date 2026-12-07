@@ -21,7 +21,7 @@ const CUBES: u32 = 8;
 /// The game: [`Motion`].
 pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
     crate::register_component::<Orbit>("Orbit")?;
-    let sky = crate::load::<Material>(game, "materials/sky.material.toml")?;
+    let sky = crate::load::<Material>(game, "scenes/main.gen.toml#sky.material")?;
     game.add("motion", Motion::new(sky));
     Ok(())
 }

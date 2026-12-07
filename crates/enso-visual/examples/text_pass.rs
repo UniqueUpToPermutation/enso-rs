@@ -4,7 +4,7 @@
 //! Run with:   cargo run -p enso-visual --example text_pass
 //!
 //! The font (Noto Sans, SIL Open Font License) is built into an atlas at
-//! startup by enso-content's font builder. `examples/materials/text_glow.material.toml`
+//! startup by enso-content's font builder. `examples/materials.gen.toml`\'s `text_glow`
 //! reloads when saved.
 
 mod common;
@@ -35,10 +35,10 @@ impl Example for TextPassExample {
     fn init(setup: &mut Setup<'_>) -> Self {
         let atlas = enso_content::font::build_atlas(FONT, &Default::default()).unwrap();
         let font = setup.font("Noto Sans", atlas);
-        let outlined = setup.graph_material("outlined", "text_glow.material.toml", |m| {
+        let outlined = setup.graph_material("outlined", "text_glow", |m| {
             m.with_param("outline_color", Vec3::new(0.25, 0.05, 0.15)).with_param("outline_px", 2.5f32)
         });
-        let plain = setup.graph_material("plain", "text_glow.material.toml", |m| m);
+        let plain = setup.graph_material("plain", "text_glow", |m| m);
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.05, 0.06, 0.10, 1.0);

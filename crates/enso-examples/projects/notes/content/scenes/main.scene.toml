@@ -12,8 +12,8 @@ name = "key 0"
 translation = [-4.675, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 0
 
@@ -23,8 +23,8 @@ name = "key 1"
 translation = [-3.825, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 1
 
@@ -34,8 +34,8 @@ name = "key 2"
 translation = [-2.975, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 2
 
@@ -45,8 +45,8 @@ name = "key 3"
 translation = [-2.125, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 3
 
@@ -56,8 +56,8 @@ name = "key 4"
 translation = [-1.275, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 4
 
@@ -67,8 +67,8 @@ name = "key 5"
 translation = [-0.425, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 5
 
@@ -78,8 +78,8 @@ name = "key 6"
 translation = [0.425, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 6
 
@@ -89,8 +89,8 @@ name = "key 7"
 translation = [1.275, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 7
 
@@ -100,8 +100,8 @@ name = "key 8"
 translation = [2.125, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 8
 
@@ -111,8 +111,8 @@ name = "key 9"
 translation = [2.975, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 9
 
@@ -122,8 +122,8 @@ name = "key 10"
 translation = [3.825, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 10
 
@@ -133,8 +133,8 @@ name = "key 11"
 translation = [4.675, 0.0, 0.0]
 scale = [0.7, 0.3, 2.4]
 [entity.MeshDraw]
-mesh = "meshes/key.mesh.toml"
-material = "materials/key.material.toml"
+mesh = "#key.mesh"
+material = "#key.material"
 [entity.Orbit]
 index = 11
 

@@ -14,7 +14,7 @@ use std::{
 };
 
 /// A camera and a cube (with the game's component).
-const SCENE: &str = r#"
+const SCENE: &str = r##"
 [[entity]]
 name = "camera"
 [entity.Camera]
@@ -25,11 +25,11 @@ name = "cube"
 [entity.Transform]
 translation = [0, 0, 0]
 [entity.MeshDraw]
-mesh = "meshes/cube.mesh.toml"
-material = "materials/cube.material.toml"
+mesh = "#cube.mesh"
+material = "#cube.material"
 [entity.Orbit]
 index = 0
-"#;
+"##;
 
 /// What the helper wrote, shared with the test.
 #[derive(Clone, Default)]

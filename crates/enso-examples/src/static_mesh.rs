@@ -21,7 +21,7 @@ const CUBES: u32 = 12;
 /// The game: its component, and [`Motion`].
 pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
     crate::register_component::<Orbit>("Orbit")?;
-    let blob = crate::load::<Material>(game, "materials/blob.material.toml")?;
+    let blob = crate::load::<Material>(game, "scenes/main.gen.toml#blob.material")?;
     game.add("motion", Motion::new(blob));
     Ok(())
 }
@@ -50,7 +50,7 @@ pub struct Motion {
     #[output]
     pub set_values: Out<Store<MaterialValues>>,
     blob: Resource<Material>,
-    /// Parameters of blob.material.toml.
+    /// Parameters of blob.material (scenes/main.gen.toml).
     glow_color: Param<Vec3>,
     wobble: Param<f32>,
 }

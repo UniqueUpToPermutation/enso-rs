@@ -124,7 +124,7 @@ pub fn run_helper(
     };
     let quit = Arc::new(AtomicBool::new(false));
     let app = format!("{} · scene editor · {scene}", project.name());
-    let io = EditorIo { input, output, app, clear_color, quit: quit.clone() };
+    let io = EditorIo { input, output, app, scene: scene.to_owned(), clear_color, quit: quit.clone() };
     registry.add(module::KIND, EditorModule::factory(io));
     let mut config = project.engine().clone();
     config.modules.push(ModuleConfig { name: module::KIND.into(), kind: module::KIND.into(), settings: Settings::default() });

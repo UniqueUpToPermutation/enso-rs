@@ -1,0 +1,61 @@
+# The static_mesh scene's generators: its materials and meshes, each an output the
+# scene beside it names as `#<generator>.<output>` (docs/design/scene-generators.md).
+
+# ------------------------------------------------------------------------
+[generators.blob]
+# A breathing sphere: displaced along its normal, with a rim glow. Its glow
+# colour and wobble are set by the game (src/static_mesh.rs).
+
+[generators.blob.parameters]
+glow_color = { type = "vec3", default = [0.0, 0.0, 0.0] }
+wobble     = { type = "f32", default = 0.0 }   # displacement amount
+
+[generators.blob.nodes]
+wave = { op = "mul", a = { op = "sin", x = { op = "add", a = { op = "mul", a = "time", b = 3.0 }, b = { op = "mul", a = "position.y", b = 8.0 } } }, b = "wobble" }
+rim  = { op = "pow", a = { op = "sub", a = 1.0, b = { op = "max", a = { op = "dot", a = "world_normal", b = "view_dir" }, b = 0.0 } }, b = 3.0 }
+
+[generators.blob.comments]
+# Notes shown in the material inspector: on a node, or free.
+what = { text = "A breathing sphere: displaced along its normal, with a rim glow. The game sets the glow colour and wobble: src/static_mesh.rs." }
+breathing = { text = "Waves running up the sphere over time; wobble sets how far it moves.", node = "wave" }
+silhouette = { text = "Brightest where the surface turns away from the eye.", node = "rim" }
+displace = { text = "Moved along the normal, in the object's space.", node = "output" }
+
+[generators.blob.outputs.material]
+kind = "material"
+domain = "mesh"
+offset = { op = "mul", a = "normal", b = "wave" }
+color  = { op = "add", a = [0.05, 0.05, 0.08], b = { op = "mul", a = { op = "mul", a = "glow_color", b = "rim" }, b = 2.0 } }
+
+# ------------------------------------------------------------------------
+[generators.cube]
+# Textured, lit by a fixed light; tinted by the draw's colour.
+
+[generators.cube.parameters]
+albedo = { type = "texture", default = "textures/checker.png" }
+
+[generators.cube.nodes]
+# A fixed light from above, never quite dark.
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "world_normal", b = { op = "normalize", x = [0.4, 1.0, 0.3] } }, b = 0.0 }, b = 0.8 }, b = 0.2 }
+texel   = { op = "sample", texture = "albedo", uv = "uv" }
+
+[generators.cube.comments]
+# Notes shown in the material inspector: on a node, or free.
+what = { text = "Textured (a checker), lit by a fixed light, tinted by the draw's colour." }
+fixed_light = { text = "A fixed light from above, never quite dark (0.2 ambient).", node = "diffuse" }
+
+[generators.cube.outputs.material]
+kind = "material"
+domain = "mesh"
+color = { op = "mul", a = { op = "mul", a = "texel.rgb", b = "vertex_color.rgb" }, b = "diffuse" }
+
+[generators.cube.outputs.mesh]
+kind = "mesh"
+value = { op = "cube", size = 0.8 }
+
+# ------------------------------------------------------------------------
+[generators.sphere]
+
+[generators.sphere.outputs.mesh]
+kind = "mesh"
+value = { op = "sphere", radius = 1.2, segments = 64, rings = 32 }

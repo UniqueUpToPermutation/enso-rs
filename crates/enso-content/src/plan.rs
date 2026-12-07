@@ -131,8 +131,20 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
             "{rel}: not used: shaders aren't written by hand any more (materials.md M7); a material's graph makes its own"
         ));
     }
+    // Generated assets were files of their own before generator files.
+    let moved = |rel: &str| {
+        let name = file_name(rel).to_ascii_lowercase();
+        ["material.toml", "texture.toml", "mesh.toml"].into_iter().find(|kind| name.ends_with(&format!(".{kind}")))
+    };
+    for rel in files.iter() {
+        if let Some(kind) = moved(rel) {
+            warnings.push(format!(
+                "{rel}: not used: `.{kind}` files are gone. A generated asset is an output of a generator in a `.gen.toml` (docs/design/scene-generators.md): beside the scene that uses it, or in a library"
+            ));
+        }
+    }
     for rel in files.iter().filter(|f| extension(f).is_some_and(|e| e.eq_ignore_ascii_case("toml"))) {
-        if !nodes.iter().any(|n| &n.key == rel) && !read_by_compiles(rel) {
+        if !nodes.iter().any(|n| &n.key == rel) && !read_by_compiles(rel) && moved(rel).is_none() {
             let configs: Vec<&str> = importers.iter().map(|i| i.config()).collect();
             warnings.push(format!(
                 "{rel}: not used (a folder's settings are named {}; a file's are the file's name + .toml)",

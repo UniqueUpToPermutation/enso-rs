@@ -17,6 +17,9 @@ type Generated = Mutex<HashMap<String, Arc<[u8]>>>;
 thread_local! {
     /// The context `Resource`s read with serde load through.
     static CURRENT: RefCell<Option<LoadContext>> = const { RefCell::new(None) };
+    /// The file being loaded ([`LoadContext::within`]): what a path
+    /// starting with `#` is a part of.
+    static WITHIN: RefCell<Option<String>> = const { RefCell::new(None) };
     /// What [`LoadContext::load`] hands out inside [`LoadContext::recording`].
     static RECORDING: RefCell<Option<Vec<Dependency>>> = const { RefCell::new(None) };
 }
@@ -104,7 +107,19 @@ impl LoadContext {
     /// The asset at `path` (in the content folder): the live resource, or
     /// one requested now. An error if the path isn't one, or no port loads
     /// `T`.
+    ///
+    /// A path starting with `#` is a part of the file being loaded
+    /// ([`within`](Self::within)): in a scene, of its companion generator
+    /// file (`scenes/main.scene.toml`'s `#rock.mesh` is
+    /// `scenes/main.gen.toml#rock.mesh`).
     pub fn load<T: Asset>(&self, path: &str) -> Result<Resource<T>, ContentError> {
+        let resolved;
+        let path = if path.starts_with('#') {
+            resolved = Self::resolve(path)?;
+            resolved.as_str()
+        } else {
+            path
+        };
         check_path(path)?;
         // Cloned out: loading may load (a direct port runs its importer
         // here), and that takes the lock again.
@@ -152,6 +167,36 @@ impl LoadContext {
         }
         let _restore = Restore(CURRENT.with(|c| c.borrow_mut().replace(self.clone())));
         f()
+    }
+
+    /// Run `f` (loading the file at `path`, in the content folder) with
+    /// `path` as what a `#part` names a part of. Nests.
+    pub fn within<R>(&self, path: &str, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<String>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WITHIN.with(|w| *w.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(WITHIN.with(|w| w.borrow_mut().replace(path.to_owned())));
+        f()
+    }
+
+    /// `#gen.out` as the full path it names, inside [`within`](Self::within):
+    /// a part of the generator file being loaded, or of a scene's companion.
+    pub fn resolve(part: &str) -> Result<String, ContentError> {
+        let file = WITHIN.with(|w| w.borrow().clone()).ok_or_else(|| {
+            ContentError::Invalid(format!("{part}: a part of which file? (`#` names one of the file being loaded)"))
+        })?;
+        let file = super::split_part(&file).0;
+        let generators = if super::is_generator_file(file) {
+            file.to_owned()
+        } else {
+            crate::graph::GeneratorFile::companion(file).ok_or_else(|| {
+                ContentError::Invalid(format!("{part}: `{file}` has no generator file beside it (only a scene does)"))
+            })?
+        };
+        Ok(format!("{generators}{part}"))
     }
 
     /// This thread's current context ([`enter`](Self::enter)), if any.

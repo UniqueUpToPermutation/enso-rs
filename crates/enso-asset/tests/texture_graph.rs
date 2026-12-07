@@ -1,15 +1,16 @@
-//! Texture graphs (`.texture.toml`, docs/design/asset-graphs.md): baked
+//! Baking textures (docs/design/asset-graphs.md): what a generator's
+//! texture output splits into is a texture graph (domain `texture`), baked
 //! on the CPU a texture at a time (every node a block making a texture, at
 //! its own resolution), the same graph always the same texels and key,
 //! whatever its names; whole-texture ops; what a texture can't read
-//! refused.
+//! refused. The graphs here are written as that split graph.
 
 use enso_asset::{
     TextureFormat,
     graph::{Constant, EngineOnly, Field, Library, MaterialGraph, Type, compile_material},
     import::{
-        CompileContext, Importer, LoadContext, TextureImporter, TextureParams, import, import_part, redirect,
-        texture::plan_texture_graph,
+        CompileContext, GeneratorImporter, GeneratorParams, Importer, LoadContext, TextureImporter, redirect,
+        texture::{bake_plan, plan_texture_graph},
     },
 };
 
@@ -34,9 +35,10 @@ color = {{ op = "vec3", x = {{ op = "mul", a = "{parity}", b = 2.0 }}, y = 0.0, 
 }
 
 fn texels(source: &str) -> (enso_asset::Texture, Vec<u8>) {
-    let (texture, data) = import::<TextureImporter>(source.as_bytes(), &TextureParams::default(), &LoadContext::default())
-        .expect("it bakes");
-    (texture, data.levels[0].clone())
+    let plan = plan_texture_graph(source, &Library::new(EngineOnly), &[], &|_| Err("none".into())).expect("it plans");
+    let mut baked = bake_plan(&plan).expect("it bakes");
+    let first = baked.remove(0);
+    (first.texture, first.data.levels[0].clone())
 }
 
 #[test]
@@ -52,20 +54,10 @@ fn a_texture_graph_bakes_into_a_texture() {
 }
 
 #[test]
-fn its_own_output_redirects_to_one_shared_file_whatever_its_names() {
-    let compile = |source: String| {
-        let cx = CompileContext::detached();
-        let own = TextureImporter::compile_in(source.as_bytes(), &TextureParams::default(), &cx).unwrap();
-        (redirect(&own, None).unwrap().expect("a redirect").to_owned(), cx.finish().shared)
-    };
-    let (a, shared) = compile(checker(2, ("cells", "parity")));
-    let (b, _) = compile(checker(2, ("squares", "odd")));
-    let (c, _) = compile(checker(4, ("cells", "parity")));
-    assert!(a.starts_with("@textures/") && a.ends_with(".ktx2"), "{a}");
-    assert_eq!(a, b, "names don't count");
-    assert_ne!(a, c, "another texture, another file");
-    assert_eq!(shared.len(), 1);
-    assert_eq!(shared[0].0, a);
+fn a_texture_is_keyed_by_what_it_computes_whatever_its_names() {
+    let a = key(&checker(2, ("cells", "parity")));
+    assert_eq!(a, key(&checker(2, ("squares", "odd"))), "names don't count");
+    assert_ne!(a, key(&checker(4, ("cells", "parity"))), "another texture, another key");
 }
 
 /// The plan's key for `source` (no pictures), with `values`.
@@ -94,27 +86,15 @@ fn settings_resolutions_and_parameter_values_are_part_of_the_key() {
 
 #[test]
 fn what_a_texture_has_no_value_for_is_refused() {
+    let plan = |source: &str| plan_texture_graph(source, &Library::new(EngineOnly), &[], &|_| Err("none".into()));
     let refused = |output: &str| {
         let source = format!("domain = \"texture\"\n[output]\ncolor = {output}\n");
-        let err = import::<TextureImporter>(source.as_bytes(), &TextureParams::default(), &LoadContext::default())
-            .expect_err("refused");
-        err.to_string()
+        plan(&source).err().expect("refused").to_string()
     };
     assert!(refused("\"world_normal\"").contains("isn't available in a texture graph"), "{}", refused("\"world_normal\""));
     assert!(refused("\"time\"").contains("isn't available in a texture graph"));
-    let blend = import::<TextureImporter>(
-        b"domain = \"texture\"\nblend = \"alpha\"\n[output]\ncolor = \"uv.x\"\n",
-        &TextureParams::default(),
-        &LoadContext::default(),
-    );
-    assert!(blend.expect_err("refused").to_string().contains("`blend` is a material's"));
-}
-
-#[test]
-fn a_material_in_a_texture_file_is_refused_and_the_other_way_round() {
-    let material = b"domain = \"sprite\"\n[output]\ncolor = \"uv.x\"\n";
-    let err = import::<TextureImporter>(material, &TextureParams::default(), &LoadContext::default()).err().unwrap();
-    assert!(err.to_string().contains("makes a shader"), "{err}");
+    let blend = plan("domain = \"texture\"\nblend = \"alpha\"\n[output]\ncolor = \"uv.x\"\n");
+    assert!(blend.err().expect("refused").to_string().contains("`blend` is a material's"));
 }
 
 /// How long a 512² texture of four octaves of noise takes (run by hand:
@@ -276,28 +256,55 @@ fn a_texture_graph_makes_a_texture_per_output() {
     assert_eq!(key(alone), keys[2]);
 }
 
-#[test]
-fn an_output_is_loaded_by_its_name_after_a_hash() {
-    let cx = CompileContext::detached();
-    let own = TextureImporter::compile_in(ROCK.as_bytes(), &TextureParams::default(), &cx).unwrap();
-    assert_eq!(cx.finish().shared.len(), 3);
-    let normal = redirect(&own, Some("normal")).unwrap().unwrap();
-    assert_ne!(normal, redirect(&own, Some("albedo")).unwrap().unwrap());
-    // No `color`: its own name doesn't say which.
-    let err = redirect(&own, None).unwrap_err().to_string();
-    assert!(err.contains("`#albedo`") && err.contains("`#roughness`"), "{err}");
-    let err = redirect(&own, Some("metal")).unwrap_err().to_string();
-    assert!(err.contains("no part `#metal`"), "{err}");
+/// [`ROCK`] as a generator file's generator `rock`.
+const ROCK_GENERATOR: &str = r#"
+[generators.rock]
+size = 8
+mips = false
+[generators.rock.nodes]
+h = { op = "step", edge = 0.5, x = "uv.x" }
+[generators.rock.outputs.albedo]
+kind = "texture"
+value = { op = "mix", a = [0.1, 0.1, 0.1], b = [0.5, 0.4, 0.3], t = "h" }
+[generators.rock.outputs.normal]
+kind = "texture"
+srgb = false
+value = { op = "height_normal", height = "h", strength = 0.5 }
+[generators.rock.outputs.roughness]
+kind = "texture"
+srgb = false
+size = [4, 2]
+value = { op = "sub", a = 1.0, b = "h" }
+"#;
 
-    let load = |part| import_part::<TextureImporter>(ROCK.as_bytes(), Some(part), &TextureParams::default(), &LoadContext::default());
-    let (texture, _) = load("normal").unwrap();
-    assert_eq!(texture.format, TextureFormat::Rgba8Unorm, "data");
-    let (texture, _) = load("roughness").unwrap();
-    assert_eq!((texture.width, texture.height), (4, 2));
-    let (texture, _) = load("albedo").unwrap();
-    assert_eq!(texture.format, TextureFormat::Rgba8UnormSrgb);
+#[test]
+fn an_output_is_loaded_by_its_part() {
+    let cx = CompileContext::detached();
+    let own = GeneratorImporter::compile_in(ROCK_GENERATOR.as_bytes(), &GeneratorParams::default(), &cx).unwrap();
+    let shared = cx.finish().shared;
+    assert_eq!(shared.len(), 3);
+    let normal = redirect(&own, Some("rock.normal")).unwrap().unwrap();
+    assert_ne!(normal, redirect(&own, Some("rock.albedo")).unwrap().unwrap());
+    // Its own name doesn't say which.
+    let err = redirect(&own, None).unwrap_err().to_string();
+    assert!(err.contains("`#rock.albedo`") && err.contains("`#rock.roughness`"), "{err}");
+    let err = redirect(&own, Some("rock.metal")).unwrap_err().to_string();
+    assert!(err.contains("no part `#rock.metal`"), "{err}");
+
+    let load = |part| {
+        let path = redirect(&own, Some(part)).unwrap().unwrap();
+        let bytes = &shared.iter().find(|(p, _)| *p == path).unwrap().1;
+        TextureImporter::load(bytes, &LoadContext::default()).unwrap().0
+    };
+    assert_eq!(load("rock.normal").format, TextureFormat::Rgba8Unorm, "data");
+    assert_eq!((load("rock.roughness").width, load("rock.roughness").height), (4, 2));
+    assert_eq!(load("rock.albedo").format, TextureFormat::Rgba8UnormSrgb);
     // A picture has no parts.
     assert!(redirect(b"\x89PNG", Some("normal")).is_err());
+    // The same roughness as the texture graph's: one file.
+    let plan = plan_texture_graph(ROCK, &Library::new(EngineOnly), &[], &|_| Err("none".into())).unwrap();
+    let roughness = redirect(&own, Some("rock.roughness")).unwrap().unwrap();
+    assert_eq!(roughness, format!("@textures/{}.ktx2", plan.textures()[2].key()));
 }
 
 #[test]

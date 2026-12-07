@@ -127,9 +127,12 @@ impl Sim<'_> {
     }
 }
 
+/// The examples' materials: a generator file, a `material` output each.
+const MATERIALS: &str = "materials.gen.toml";
+
 impl Setup<'_> {
-    /// The material graph `examples/materials/<file>`, compiled (its
-    /// shader generated, as content would), given what code adds by `edit`
+    /// Generator `generator`'s material in `examples/materials.gen.toml`,
+    /// built (its shader generated, as content would), given what code adds by `edit`
     /// (textures made in code, by parameter name; values), as material
     /// `name`. In the window the file is compiled again whenever saved, and
     /// the material mailed again (through `edit` again); a broken edit logs
@@ -137,13 +140,13 @@ impl Setup<'_> {
     pub fn graph_material(
         &mut self,
         name: &str,
-        file: &str,
+        generator: &str,
         edit: impl Fn(Material) -> Material + 'static,
     ) -> Resource<Material> {
-        let path = format!("materials/{file}");
+        let path = format!("{MATERIALS}#{generator}.material");
         let loaded = self.assets.compile(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
         let material = self.material(name, edit(loaded));
-        let modified = modified_time(&examples_dir().join(&path));
+        let modified = modified_time(&examples_dir().join(MATERIALS));
         self.assets.watched.push(WatchedGraph { path, modified, material: material.clone(), edit: Box::new(edit), current: None });
         material
     }
@@ -289,7 +292,7 @@ impl Assets {
         self.last_check = Some(Instant::now());
         for i in 0..self.watched.len() {
             let path = self.watched[i].path.clone();
-            let modified = modified_time(&examples_dir().join(&path));
+            let modified = modified_time(&examples_dir().join(MATERIALS));
             if modified == self.watched[i].modified {
                 continue;
             }

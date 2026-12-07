@@ -7,6 +7,7 @@
 mod compile_context;
 mod context;
 pub mod font;
+pub mod generator;
 pub mod ktx;
 pub mod material;
 pub mod mesh;
@@ -24,6 +25,7 @@ use crate::Asset;
 pub use compile_context::{CompileContext, CompileExtras};
 pub use context::LoadContext;
 pub use font::{FontImporter, FontParams};
+pub use generator::{GeneratorImporter, GeneratorParams, Generators};
 pub use material::{MaterialImporter, MaterialParams};
 pub use mesh::{MeshImporter, MeshParams};
 pub use params::{apply_overrides, params_for};
@@ -89,6 +91,10 @@ pub trait Importer: Send + Sync + 'static {
     /// ([`CompileContext::read`]): materials read `function.toml` files.
     /// They aren't sources, and a build doesn't warn about them.
     const READS: &'static [&'static str] = &[];
+    /// Whether its compiled file may be a [redirect](redirect) that loading
+    /// follows (to a shared output, by part). A generator file's is one,
+    /// but loading it as itself lists its parts instead: `false`.
+    const REDIRECTS: bool = true;
 
     /// Offline: the compiled file's bytes, from the source file's.
     fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
@@ -221,7 +227,7 @@ pub fn import_part<I: Importer>(
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
     let compile = CompileContext::detached();
     let compiled = I::compile_in(source, params, &compile)?;
-    if let Some(target) = redirect(&compiled, part)? {
+    if let Some(target) = redirect(&compiled, part).map(|t| t.filter(|_| I::REDIRECTS))? {
         let shared = compile.finish().shared;
         let (_, bytes) = shared
             .iter()
@@ -255,20 +261,36 @@ pub fn load_file<I: Importer>(
         })?;
         return I::load(&bytes, cx);
     }
-    let params = params_for::<I>(root, path)?;
     let file = root.join(path);
     let source = std::fs::read(&file).map_err(ContentError::io(&file))?;
     let compile = CompileContext::new(root);
-    let compiled = I::compile_in(&source, &params, &compile)?;
+    // A generator file is compiled as one, whatever is loaded from it.
+    let compiled = if is_generator_file(path) && I::KIND != GeneratorImporter::KIND {
+        GeneratorImporter::compile_in(&source, &GeneratorParams::default(), &compile)?
+    } else {
+        I::compile_in(&source, &params_for::<I>(root, path)?, &compile)?
+    };
     for (path, bytes) in compile.finish().shared {
         cx.add_generated(&path, bytes);
     }
-    // A baked texture: the shared output it names, just made.
-    if let Some(target) = redirect(&compiled, part)? {
+    // A generated asset: the shared output it names, just made.
+    if let Some(target) = redirect(&compiled, part).map(|t| t.filter(|_| I::REDIRECTS))? {
         let bytes = cx.generated(&target).ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
-        return I::load(&bytes, cx);
+        return cx.within(path, || I::load(&bytes, cx));
     }
-    I::load(&compiled, cx)
+    cx.within(path, || I::load(&compiled, cx))
+}
+
+/// Whether `path` is a generator file (`.gen.toml`), whose compiled file
+/// every kind it makes is loaded through (by part).
+pub fn is_generator_file(path: &str) -> bool {
+    has_extension(split_part(path).0, GeneratorImporter::EXTENSIONS)
+}
+
+/// The compiled file's extension to read for `source` when loading an
+/// `own` kind: a generator file's (`gen`) for one, else `own`'s.
+pub fn compiled_extension(source: &str, own: &'static str) -> &'static str {
+    if is_generator_file(source) { GeneratorImporter::OUTPUT } else { own }
 }
 
 /// `Ok` if `path` names a file in the content folder: relative, not

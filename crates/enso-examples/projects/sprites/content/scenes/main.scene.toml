@@ -12,7 +12,7 @@ name = "ring"
 [entity.Transform]
 rotation_degrees = [-90.0, 0.0, 0.0]
 [entity.SpriteDraw]
-material = "materials/decal.material.toml"
+material = "#decal.material"
 size = [6.5, 6.5]
 color = [0.4, 0.8, 1.0, 0.8]
 
@@ -21,7 +21,7 @@ name = "tree 0"
 [entity.Transform]
 translation = [2.600000, 0.0, 0.000000]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.8, 1.6]
@@ -31,7 +31,7 @@ name = "tree 1"
 [entity.Transform]
 translation = [2.103444, 0.0, 1.528242]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.925, 1.85]
@@ -41,7 +41,7 @@ name = "tree 2"
 [entity.Transform]
 translation = [0.803444, 0.0, 2.472747]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [1.05, 2.1]
@@ -51,7 +51,7 @@ name = "tree 3"
 [entity.Transform]
 translation = [-0.803444, 0.0, 2.472747]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.8625, 1.725]
@@ -61,7 +61,7 @@ name = "tree 4"
 [entity.Transform]
 translation = [-2.103444, 0.0, 1.528242]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.9875, 1.975]
@@ -71,7 +71,7 @@ name = "tree 5"
 [entity.Transform]
 translation = [-2.600000, 0.0, 0.000000]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.8, 1.6]
@@ -81,7 +81,7 @@ name = "tree 6"
 [entity.Transform]
 translation = [-2.103444, 0.0, -1.528242]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.925, 1.85]
@@ -91,7 +91,7 @@ name = "tree 7"
 [entity.Transform]
 translation = [-0.803444, 0.0, -2.472747]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [1.05, 2.1]
@@ -101,7 +101,7 @@ name = "tree 8"
 [entity.Transform]
 translation = [0.803444, 0.0, -2.472747]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.8625, 1.725]
@@ -111,7 +111,7 @@ name = "tree 9"
 [entity.Transform]
 translation = [2.103444, 0.0, -1.528242]
 [entity.SpriteDraw]
-material = "materials/tree.material.toml"
+material = "#tree.material"
 billboard = "upright"
 anchor = [0.5, 0.0]
 size = [0.9875, 1.975]
@@ -119,7 +119,7 @@ size = [0.9875, 1.975]
 [[entity]]
 name = "orb 0"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [1, 0, 0, 1]
 [entity.Orbit]
@@ -128,7 +128,7 @@ index = 0
 [[entity]]
 name = "orb 1"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [1, 0.428571, 0, 1]
 [entity.Orbit]
@@ -137,7 +137,7 @@ index = 1
 [[entity]]
 name = "orb 2"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [1, 0.857143, 0, 1]
 [entity.Orbit]
@@ -146,7 +146,7 @@ index = 2
 [[entity]]
 name = "orb 3"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0.714286, 1, 0, 1]
 [entity.Orbit]
@@ -155,7 +155,7 @@ index = 3
 [[entity]]
 name = "orb 4"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0.285714, 1, 0, 1]
 [entity.Orbit]
@@ -164,7 +164,7 @@ index = 4
 [[entity]]
 name = "orb 5"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0, 1, 0.142857, 1]
 [entity.Orbit]
@@ -173,7 +173,7 @@ index = 5
 [[entity]]
 name = "orb 6"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0, 1, 0.571429, 1]
 [entity.Orbit]
@@ -182,7 +182,7 @@ index = 6
 [[entity]]
 name = "orb 7"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0, 1, 1, 1]
 [entity.Orbit]
@@ -191,7 +191,7 @@ index = 7
 [[entity]]
 name = "orb 8"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0, 0.571429, 1, 1]
 [entity.Orbit]
@@ -200,7 +200,7 @@ index = 8
 [[entity]]
 name = "orb 9"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0, 0.142857, 1, 1]
 [entity.Orbit]
@@ -209,7 +209,7 @@ index = 9
 [[entity]]
 name = "orb 10"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0.285714, 0, 1, 1]
 [entity.Orbit]
@@ -218,7 +218,7 @@ index = 10
 [[entity]]
 name = "orb 11"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [0.714286, 0, 1, 1]
 [entity.Orbit]
@@ -227,7 +227,7 @@ index = 11
 [[entity]]
 name = "orb 12"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [1, 0, 0.857143, 1]
 [entity.Orbit]
@@ -236,7 +236,7 @@ index = 12
 [[entity]]
 name = "orb 13"
 [entity.SpriteDraw]
-material = "materials/orb.material.toml"
+material = "#orb.material"
 billboard = "camera"
 color = [1, 0, 0.428571, 1]
 [entity.Orbit]
