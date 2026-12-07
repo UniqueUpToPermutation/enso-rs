@@ -1,13 +1,14 @@
-//! The preview drawing the example projects' materials, one per domain,
-//! offscreen (a GPU adapter is needed, as for the golden tests); hot
-//! reload, parameter values, and another domain after a reload.
+//! The preview drawing the example projects' generator outputs (a
+//! material per domain, textures, meshes) offscreen (a GPU adapter is
+//! needed, as for the golden tests); hot reload, parameter values, another
+//! domain after a reload, another output, nodes.
 //!
 //! `ENSO_PREVIEW_OUT=<dir>` saves each frame there as a PNG, to look at.
 
 use std::path::{Path, PathBuf};
 
 use enso_block::{Engine, MailReceiver, MailSender, WorkstreamId};
-use enso_preview::{AssetMail, Command, Image, Preview, domain_name, viewport::{Viewport, add_render}};
+use enso_preview::{AssetMail, Command, Event, Image, Preview, domain_name, viewport::{Viewport, add_render}};
 use enso_visual::{RenderDelta, runtime::FRAME_DELTA};
 
 const SIZE: (u32, u32) = (256, 256);
@@ -45,13 +46,13 @@ impl Previewing {
     }
 }
 
-fn preview(content: &Path, material: &str) -> Result<Previewing, String> {
+fn preview(content: &Path, output: &str) -> Result<Previewing, String> {
     let mut engine = Engine::new();
     let viewport = Viewport::new(SIZE)?;
     let (render, readback) = add_render(&mut engine, &viewport)?;
     let deltas = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
     let frames = engine.listen(readback, enso_block::Delivery::default()).map_err(|err| err.to_string())?;
-    let preview = Preview::new(AssetMail::to_uploader(&engine, render)?, content, material)?;
+    let preview = Preview::new(AssetMail::to_uploader(&engine, render)?, content, output)?;
     Ok(Previewing { engine, render, deltas, frames, preview })
 }
 
@@ -90,18 +91,38 @@ fn differs(a: [u8; 3], b: [u8; 3]) -> u32 {
     a.iter().zip(b).map(|(x, y)| x.abs_diff(y) as u32).sum()
 }
 
+/// A content folder of its own in the temp folder, `files` written in it.
+fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("enso-preview-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    dir
+}
+
+/// The output shown, and the file's outputs (`name:kind`), as `loaded` says.
+fn loaded(p: &Previewing) -> (String, Vec<String>) {
+    let Event::Loaded { output, outputs, .. } = p.preview.loaded() else { panic!("not loaded") };
+    (output, outputs.into_iter().map(|o| format!("{}:{}", o.name, o.kind)).collect())
+}
+
 #[test]
 fn each_domain_draws_its_stand_in_scene() {
-    for (name, project, material, domain) in [
-        ("mesh", "static_mesh", "materials/blob.material.toml", "mesh"),
-        ("lit_mesh", "lights", "materials/ridged.material.toml", "mesh"),
-        ("skinned", "tentacles", "materials/tentacle.material.toml", "skinned"),
-        ("sprite", "sprites", "materials/orb.material.toml", "sprite"),
-        ("text", "text", "materials/title.material.toml", "text"),
-        ("sky", "sky", "materials/sky.material.toml", "sky"),
+    for (name, project, output, domain) in [
+        ("mesh", "static_mesh", "blob.material", "mesh"),
+        ("lit_mesh", "lights", "ridged.material", "mesh"),
+        ("skinned", "tentacles", "tentacle.material", "skinned"),
+        ("sprite", "sprites", "orb.material", "sprite"),
+        ("text", "text", "title.material", "text"),
+        ("sky", "sky", "sky.material", "sky"),
     ] {
-        let mut p = preview(&content(project), material).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let path = format!("scenes/main.gen.toml#{output}");
+        let mut p = preview(&content(project), &path).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(domain_name(p.preview.domain()), domain);
+        assert_eq!(loaded(&p).0, output);
         let image = settle(&mut p);
         save(name, &image);
         if domain == "sky" {
@@ -117,10 +138,55 @@ fn each_domain_draws_its_stand_in_scene() {
     }
 }
 
+/// A mesh output stands on the floor in clay: a static one, and a skinned
+/// one (the tentacles' tube) swaying on a chain.
+#[test]
+fn a_mesh_output_is_drawn_in_clay() {
+    for (name, project, output, domain) in [
+        ("mesh_cube", "static_mesh", "cube.mesh", "mesh"),
+        ("mesh_sphere", "static_mesh", "sphere.mesh", "mesh"),
+        ("mesh_tube", "tentacles", "tube.mesh", "skinned"),
+    ] {
+        let mut p = preview(&content(project), &format!("scenes/main.gen.toml#{output}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(domain_name(p.preview.domain()), domain, "{name}");
+        let image = settle(&mut p);
+        save(name, &image);
+        // In the middle of the frame: the mesh, not the backdrop.
+        let drawn = drawn_above_the_horizon(&image);
+        assert!(drawn > 0.01 || differs(at(&image, 0.5, 0.45), at(&image, 0.01, 0.45)) > 30, "{name}: nothing drawn?");
+    }
+}
+
+/// With no output named, the file's first is shown; `show` another, of
+/// any kind, and the scene is that kind's.
+#[test]
+fn any_output_of_the_file_is_shown() {
+    let mut p = preview(&content("static_mesh"), "scenes/main.gen.toml").unwrap();
+    let (output, outputs) = loaded(&p);
+    assert_eq!(output, "blob.material");
+    assert_eq!(outputs, ["blob.material:material", "cube.material:material", "cube.mesh:mesh", "sphere.mesh:mesh"]);
+    settle(&mut p);
+    p.preview.command(Command::Show { output: Some("cube.mesh".into()), node: None });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    assert_eq!(loaded(&p).0, "cube.mesh");
+    let cube = settle(&mut p);
+    save("show_cube_mesh", &cube);
+    p.preview.command(Command::Show { output: Some("sphere.mesh".into()), node: None });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    let sphere = settle(&mut p);
+    save("show_sphere_mesh", &sphere);
+    assert!(cube.pixels != sphere.pixels, "another mesh");
+    // A name the file doesn't make: its first.
+    p.preview.command(Command::Show { output: Some("nope.nothing".into()), node: None });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    assert_eq!(loaded(&p).0, "blob.material");
+    assert_eq!(domain_name(p.preview.domain()), "mesh");
+}
+
 #[test]
 fn values_set_in_the_inspector_change_the_frame() {
     // The blob's glow colour: green.
-    let mut p = preview(&content("static_mesh"), "materials/blob.material.toml").unwrap();
+    let mut p = preview(&content("static_mesh"), "scenes/main.gen.toml#blob.material").unwrap();
     let before = settle(&mut p);
     p.preview.command(Command::Set { name: "glow_color".into(), value: vec![0.0, 1.0, 0.0] });
     let after = settle(&mut p);
@@ -134,16 +200,20 @@ fn values_set_in_the_inspector_change_the_frame() {
     assert!(left < changed / 10, "{left} pixels still differ");
 }
 
+/// One generator `m` making a material: `domain`, its `[parameters]`
+/// table's lines, and its colour.
+fn material(domain: &str, parameters: &str, color: &str) -> String {
+    format!(
+        "[generators.m.parameters]\n{parameters}\n[generators.m.outputs.material]\nkind = \"material\"\ndomain = \"{domain}\"\ncolor = {color}\n"
+    )
+}
+
 #[test]
 fn a_changed_file_is_drawn_again_even_as_another_domain() {
-    let dir = std::env::temp_dir().join(format!("enso-preview-{}", std::process::id()));
-    let materials = dir.join("materials");
-    std::fs::create_dir_all(&materials).unwrap();
-    let file = materials.join("m.material.toml");
-    let mesh = |color: &str| format!("domain = \"mesh\"\n[output]\ncolor = {color}\n");
-    std::fs::write(&file, mesh("[1.0, 0.0, 0.0]")).unwrap();
+    let dir = folder("reload", &[("m.gen.toml", &material("mesh", "", "[1.0, 0.0, 0.0]"))]);
+    let file = dir.join("m.gen.toml");
 
-    let mut p = preview(&dir, "materials/m.material.toml").unwrap();
+    let mut p = preview(&dir, "m.gen.toml").unwrap();
     assert_eq!(p.preview.reload_if_changed(), None, "nothing changed yet");
     let red = settle(&mut p);
     save("reload_red", &red);
@@ -152,9 +222,7 @@ fn a_changed_file_is_drawn_again_even_as_another_domain() {
     assert!(r > 150 && g < 60, "{:?}", at(&red, 0.5, 0.45));
 
     // Another structure (a parameter: another shader), saved.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let param = "domain = \"mesh\"\n[parameters]\ntint = { type = \"vec3\", default = [0.0, 0.0, 1.0] }\n[output]\ncolor = \"tint\"\n";
-    std::fs::write(&file, param).unwrap();
+    std::fs::write(&file, material("mesh", "tint = { type = \"vec3\", default = [0.0, 0.0, 1.0] }", "\"tint\"")).unwrap();
     touch_later(&file);
     assert_eq!(p.preview.reload_if_changed(), Some(Ok(())));
     let blue = settle(&mut p);
@@ -163,13 +231,13 @@ fn a_changed_file_is_drawn_again_even_as_another_domain() {
     assert!(b > 150 && r < 60, "{:?}", at(&blue, 0.5, 0.45));
 
     // Broken: an error, the last good one still drawn.
-    std::fs::write(&file, "domain = \"mesh\"\n[output]\ncolor = \"nowhere\"\n").unwrap();
+    std::fs::write(&file, material("mesh", "", "\"nowhere\"")).unwrap();
     touch_later(&file);
     assert!(matches!(p.preview.reload_if_changed(), Some(Err(_))));
     assert_eq!(at(&settle(&mut p), 0.5, 0.45), at(&blue, 0.5, 0.45));
 
     // Another domain: the sky's scene.
-    std::fs::write(&file, "domain = \"sky\"\n[output]\ncolor = [0.0, 1.0, 0.0]\n").unwrap();
+    std::fs::write(&file, material("sky", "", "[0.0, 1.0, 0.0]")).unwrap();
     touch_later(&file);
     assert_eq!(p.preview.reload_if_changed(), Some(Ok(())));
     assert_eq!(domain_name(p.preview.domain()), "sky");
@@ -188,26 +256,26 @@ fn touch_later(file: &Path) {
 }
 
 #[test]
-fn a_texture_graph_is_baked_onto_a_card_and_baked_again_for_its_values() {
-    let dir = std::env::temp_dir().join(format!("enso-preview-texture-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("textures")).unwrap();
+fn a_texture_is_baked_onto_a_card_and_baked_again_for_its_values() {
     // The top half `top`, the bottom green: which way up it's drawn shows.
-    std::fs::write(
-        dir.join("textures/halves.texture.toml"),
-        r#"
-domain = "texture"
+    let dir = folder(
+        "texture",
+        &[(
+            "halves.gen.toml",
+            r#"
+[generators.halves]
 size = [64, 32]
 
-[parameters]
+[generators.halves.parameters]
 top = { type = "vec3", default = [1.0, 0.0, 0.0] }
 
-[output]
-color = { op = "select", if = { op = "lt", a = "uv.y", b = 0.5 }, then = "top", else = [0.0, 1.0, 0.0] }
+[generators.halves.outputs.color]
+kind = "texture"
+value = { op = "select", if = { op = "lt", a = "uv.y", b = 0.5 }, then = "top", else = [0.0, 1.0, 0.0] }
 "#,
-    )
-    .unwrap();
-    let mut p = preview(&dir, "textures/halves.texture.toml").unwrap();
+        )],
+    );
+    let mut p = preview(&dir, "halves.gen.toml").unwrap();
     assert_eq!(domain_name(p.preview.domain()), "texture");
     let image = settle(&mut p);
     save("texture", &image);
@@ -226,54 +294,45 @@ color = { op = "select", if = { op = "lt", a = "uv.y", b = 0.5 }, then = "top", 
     save("texture_blue", &image);
     let [r, g, b] = at(&image, 0.5, 0.42);
     assert!(b > 200 && r < 40 && g < 40, "blue on top now: {:?}", [r, g, b]);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The example projects' texture graphs bake and are drawn (look at them
-/// with `ENSO_PREVIEW_OUT`).
+/// The example project's textures bake and are drawn (look at them with
+/// `ENSO_PREVIEW_OUT`).
 #[test]
-fn the_example_texture_graphs_draw() {
-    for name in ["cobbles", "bricks", "clouds", "rock"] {
-        let mut p = preview(&content("static_mesh"), &format!("textures/{name}.texture.toml")).unwrap_or_else(|e| panic!("{name}: {e}"));
+fn the_example_textures_draw() {
+    for output in ["cobbles.color", "bricks.color", "clouds.color", "rock.albedo", "rock.normal", "rock.roughness"] {
+        let mut p = preview(&content("static_mesh"), &format!("textures.gen.toml#{output}")).unwrap_or_else(|e| panic!("{output}: {e}"));
         let image = settle(&mut p);
-        save(&format!("texture_{name}"), &image);
+        save(&format!("texture_{}", output.replace('.', "_")), &image);
         // Somewhere on the card (a grid over it) isn't the backdrop.
         let backdrop = at(&image, 0.01, 0.5);
         let grid = (0..64).map(|k| (0.2 + (k % 8) as f32 * 0.08, 0.2 + (k / 8) as f32 * 0.08));
-        assert!(grid.map(|(x, y)| differs(at(&image, x, y), backdrop)).max() > Some(60), "{name}: the card is drawn");
+        assert!(grid.map(|(x, y)| differs(at(&image, x, y), backdrop)).max() > Some(60), "{output}: the card is drawn");
     }
 }
 
-/// A texture graph's outputs: each on a card, or one alone (`show`).
+/// The normal map: blue (straight up) on the whole.
 #[test]
-fn one_output_of_a_texture_graph_can_be_shown_alone() {
-    let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
-    assert_eq!(p.preview.outputs(), ["albedo", "normal", "roughness"]);
-    settle(&mut p);
-    p.preview.command(Command::Show { output: Some("normal".into()), node: None });
+fn a_data_texture_is_shown_as_stored() {
+    let mut p = preview(&content("static_mesh"), "textures.gen.toml#rock.normal").unwrap();
     let image = settle(&mut p);
-    save("texture_rock_normal", &image);
-    // The normal map fills the middle: blue (straight up) on the whole.
     let grid = (0..64).map(|k| at(&image, 0.3 + (k % 8) as f32 * 0.05, 0.3 + (k / 8) as f32 * 0.05));
     let [r, g, b] = grid.fold([0u32; 3], |sum, p| [sum[0] + p[0] as u32, sum[1] + p[1] as u32, sum[2] + p[2] as u32]).map(|s| s / 64);
-    assert!(b > 180 && b > r && b > g, "the normal map, big: {:?}", [r, g, b]);
-    p.preview.command(Command::Show { output: None, node: None });
-    let all = settle(&mut p);
-    save("texture_rock_all", &all);
-    let [r, g, b] = at(&all, 0.5, 0.5);
-    assert!(differs([r, g, b], [0, 0, 255]) > 0, "between the cards again");
+    assert!(b > 180 && b > r && b > g, "the normal map: {:?}", [r, g, b]);
 }
 
-/// A texture graph's node: baked on its own when asked, a card per output
-/// of it; one making no texture is said, and the last bake stays.
+/// A texture's node: baked on its own when asked, a card per output of
+/// it; one making no texture is said, and the last bake stays.
 #[test]
-fn a_texture_graphs_node_is_seen() {
-    let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
+fn a_textures_node_is_seen() {
+    let mut p = preview(&content("static_mesh"), "textures.gen.toml#rock.albedo").unwrap();
     let all = settle(&mut p);
     p.preview.command(Command::Show { output: None, node: Some("cells".into()) });
     assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "baked on the fly");
     let image = settle(&mut p);
     save("texture_rock_node_cells", &image);
-    assert!(image.pixels != all.pixels, "the node's cards, not the outputs'");
+    assert!(image.pixels != all.pixels, "the node's cards, not the output's");
     p.preview.command(Command::Show { output: None, node: Some("cells".into()) });
     assert_eq!(p.preview.bake_if_asked(), None, "the same node: not again");
     p.preview.command(Command::Show { output: None, node: Some("stone".into()) });
@@ -288,22 +347,25 @@ fn a_texture_graphs_node_is_seen() {
     p.preview.command(Command::Show { output: None, node: Some("cells/nope".into()) });
     let err = p.preview.bake_if_asked().unwrap().unwrap_err();
     assert!(err.contains("has no node `nope`"), "{err}");
+    // A node only another output reads (the normal's blurred height):
+    // baked as that output reads it.
+    p.preview.command(Command::Show { output: None, node: Some("soft".into()) });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "soft, from rock.normal");
     p.preview.command(Command::Show { output: None, node: None });
-    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "the outputs again");
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "the output again");
 }
 
 /// A material's node: the material drawn with it as its colour.
 #[test]
 fn a_materials_node_is_seen() {
-    let root = std::env::temp_dir().join(format!("enso-preview-view-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("materials")).unwrap();
-    std::fs::write(
-        root.join("materials/view.material.toml"),
-        "domain = \"mesh\"\n[nodes]\npaint = { op = \"vec3\", x = 0.0, y = 0.0, z = 1.0 }\ndim = { op = \"mul\", a = \"paint\", b = 0.05 }\n[output]\ncolor = \"dim\"\n",
-    )
-    .unwrap();
-    let mut p = preview(&root, "materials/view.material.toml").unwrap();
+    let root = folder(
+        "view",
+        &[(
+            "view.gen.toml",
+            "[generators.m.nodes]\npaint = { op = \"vec3\", x = 0.0, y = 0.0, z = 1.0 }\ndim = { op = \"mul\", a = \"paint\", b = 0.05 }\n[generators.m.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = \"dim\"\n",
+        )],
+    );
+    let mut p = preview(&root, "view.gen.toml").unwrap();
     let dim = settle(&mut p);
     let ball = |image: &Image| at(image, 0.5, 0.45);
     assert!(ball(&dim)[2] < 120, "dim: {:?}", ball(&dim));
@@ -319,5 +381,38 @@ fn a_materials_node_is_seen() {
     p.preview.command(Command::Show { output: None, node: None });
     assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
     assert!(ball(&settle(&mut p))[2] < 120);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A material reading its file's textures: they're baked first, and bound.
+#[test]
+fn a_material_reading_its_files_texture_draws_it() {
+    let root = folder(
+        "bound",
+        &[(
+            "m.gen.toml",
+            r##"
+[generators.paint]
+size = 8
+
+[generators.paint.outputs.color]
+kind = "texture"
+value = [0.0, 0.0, 1.0]
+
+[generators.m.nodes]
+texel = { op = "sample", texture = "#paint.color", uv = "uv" }
+
+[generators.m.outputs.material]
+kind = "material"
+domain = "mesh"
+color = "texel.rgb"
+"##,
+        )],
+    );
+    let mut p = preview(&root, "m.gen.toml#m.material").unwrap();
+    let image = settle(&mut p);
+    save("material_bound_texture", &image);
+    let [r, g, b] = at(&image, 0.5, 0.45);
+    assert!(b > 200 && r < 40 && g < 40, "the baked blue: {:?}", [r, g, b]);
     let _ = std::fs::remove_dir_all(&root);
 }

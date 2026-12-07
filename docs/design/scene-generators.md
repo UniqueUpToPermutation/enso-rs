@@ -1,7 +1,9 @@
 # Design: scenes made of generators
 
-**Status:** draft (2026-12-07), step 1 built (§10: the file read,
-checked and split; nothing builds from it yet). Changes
+**Status:** draft (2026-12-07); steps 1 and 2 built, 3 and 4 in part
+(§10): every generated texture, material and mesh is a generator's
+output, built by content, and the inspector and preview show any output
+of a `.gen.toml`. Changes
 [asset-graphs.md](asset-graphs.md) (generated assets stop being files of
 their own) and builds on [scenes.md](scenes.md) (the scene format,
 prefabs), [materials.md](materials.md) (the graph format, the compiler),
@@ -316,15 +318,29 @@ One graph, three ways a value is computed:
    `[generators]`), typed outputs, `#part` and `scene.` references, read
    and checked (kinds, cycles, the texture-to-shader rule) and split per
    output, with errors naming generator and node
-   (`enso_asset::graph::GeneratorFile`, `tests/generators.rs`). Nothing
-   uses it yet.
-2. **Build:** the generator importer builds each output (textures,
-   materials, meshes), dedupes by key; the scene importer replaces parts
-   with what they became. Migrate one example and keep its golden image.
-3. **Mixed generators:** one generator of several kinds; meshes sampling
-   textures. Migrate the other examples and the engine's own content;
-   refuse the old file kinds.
-4. **Editor:** the helper builds generators from the companion's text
-   (cached); the Scene panel's groups; the graph editor on a `.gen.toml`'s
-   generator; asset previews in Properties.
+   (`enso_asset::graph::GeneratorFile`, `tests/generators.rs`).
+2. **Built** (owner, 2026-12-07: "convert everything to a generator? No
+   more standalone materials or generated textures"): the generator
+   importer (`enso_asset::import::GeneratorImporter`) builds each output
+   into `@textures/`, `@materials/`, `@meshes/` by what it computes; the
+   file's own output is a redirect a part per output, and a `#part` in
+   what a file loads resolves against it (a scene: its companion). Every
+   example converted (each project's `scenes/main.gen.toml`, static_mesh's
+   `textures.gen.toml` library, enso-visual's `examples/materials.gen.toml`),
+   golden images unchanged; the material, texture-graph and mesh source
+   kinds are gone (a leftover one is warned about).
+3. **Mixed generators:** one generator of several kinds (**built**: any
+   kinds, a material sampling its generator's textures); meshes sampling
+   textures (not yet). The engine's own content (the preview's
+   `preview.gen.toml`) converted.
+4. **Editor:** **one viewer for every kind** (built, 2026-12-07, owner: "a
+   unified single viewer for all of these generated asset types"): the
+   inspector opens a `.gen.toml` and shows one output at a time, picked
+   in its header (the graph making it, its blocks, bindings, shader), its
+   places and comments saved into that generator's tables; the preview
+   in Properties draws the output (a material on its stand-in scene, a
+   texture on a card, a mesh in clay; `enso_asset::import::GeneratorBuild`
+   builds one output on demand). Still to come: the helper builds
+   generators from the companion's text (cached); the Scene panel's
+   groups; editing a whole generator (every output) as one graph.
 5. **Placement parameters** (§6).

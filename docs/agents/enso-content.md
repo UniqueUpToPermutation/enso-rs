@@ -18,10 +18,12 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `Font`, and its data, `TextureData` or `FontData`),
   `ContentError`, `Importers` (`builtin()` = texture, font, shader (no
   sources: it loads the registry's generated shaders),
-  material, mesh, skeleton, scene (`enso_ecs::SceneImporter`: content depends on
+  material and mesh (no sources: generators' outputs), skeleton,
+  generator (`.gen.toml`: every generated texture, material and mesh is
+  an output of one, scene-generators.md), scene (`enso_ecs::SceneImporter`: content depends on
   enso-ecs for it); `add::<I>()`). `AnyImporter::handles(file_name)`
   matches a **name suffix** (`enso_asset::import::handles`), so an
-  extension may have several parts (`material.toml`). An
+  extension may have several parts (`gen.toml`). An
   `Importer` gets its four blocks for free through `AnyImporter` (the
   importer with its types erased, so one build holds many kinds).
 - `params.rs`: the build blocks, generic over the importer. `Defaults<I>`
@@ -66,11 +68,14 @@ library and the `enso-content-builder` executable (`src/bin/`).
   (`BuildReport::shared_written`); ones the old manifest names but the
   new one doesn't are deleted (`shared_removed`). A failed source keeps
   its old `shared` list (its last good output still names them).
-  Shared outputs are `@shaders/<key>.shader` (materials) and
-  `@textures/<key>.ktx2` (texture graphs, asset-graphs.md: baked by
-  the texture importer, a file per output; the graph's own output is a
-  redirect, which `load` follows, to a part after a `#`:
-  `textures/rock.texture.toml#normal`).
+  Shared outputs are `@shaders/<key>.shader` (materials' shaders),
+  `@textures/<key>.ktx2`, `@materials/<key>.material` and
+  `@meshes/<key>.mesh` (a generator's outputs, by what each computes:
+  the generator file's own output is a redirect, a part per output,
+  which `load` follows to the part after a `#`:
+  `textures.gen.toml#rock.normal`). A leftover `.material.toml`,
+  `.texture.toml` or `.mesh.toml` is warned about (plan.rs: they're
+  generators' outputs now).
 - `describe.rs`: parameters described for editors: `ImporterProperties`
   (an `Importer` extension trait, since the schema is protocol types;
   `Importers::add` needs it; implemented here for the built-in importers).
@@ -81,16 +86,21 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `enso_protocol::content::ContentSchema`, printed by
   `enso-content-builder --describe` for the VS Code content browser. A
   test requires every built-in property to have a doc.
-- `inspect_material.rs`: `inspect_material(content, out, path)` →
-  `enso_protocol::material::MaterialInspection`; `inspect_function(content,
-  path)` for a `.function.toml` (signature, graph, calls, errors; not
-  compiled); `inspect` picks by name. Printed by
-  `enso-content-builder --inspect <file> [<content> <out>]` for the
-  material inspector (docs/agents/enso-vscode.md). Never fails (errors
+- `inspect_material.rs`: `inspect_generator(content, out, "a.gen.toml#gen.out")`
+  → `enso_protocol::material::MaterialInspection` of one output (no
+  part, or one it doesn't make: the first; `output`, `kind`, `outputs`:
+  every output with its kind; the graph making it, split out with
+  `split_partly` so another generator's problem isn't this one's, given
+  its generator's layout and comments, then described as a material
+  (compiled) or a texture (its bake's blocks); a mesh's generator as
+  written); `inspect_function(content, path)` for a `.function.toml`
+  (signature, graph, calls, errors; not compiled); `inspect` picks by
+  name. Printed by `enso-content-builder --inspect <file[#output]>
+  [<content> <out>]` for the inspector (docs/agents/enso-vscode.md). Never fails (errors
   go in the inspection). Reads functions through a `graph::Folder`;
   *shared with* from `out`'s manifest. Carries the file's compile
   workstream (`blocks`, an `EngineGraph` through `enso_vscode::graph`,
-  labelled by the file's name) and each node's block id, found by path
+  labelled by the generator's name) and each node's block id, found by path
   (`blocks()`; material-blocks.md step 3). `tests/inspect.rs`.
 - `manifest.rs`: `<out>/content-manifest.toml`: `checksums` (key → MD5
   hex; keys are content paths, or `@defaults/<kind>` = MD5 of kind,
@@ -100,8 +110,8 @@ library and the `enso-content-builder` executable (`src/bin/`).
   Unreadable → empty (rebuild everything).
 - `load.rs`: `compiled_path(out, "a/b.png", "ktx2")` = `out/a/b.png.ktx2`
   (keeps the source extension: `a.png` and `a.jpg` stay apart), but a
-  `<name>.<output>.toml` source drops its `.toml` (`cube.mesh.toml` →
-  `cube.mesh`, not `cube.mesh.toml.mesh`; owner, 2026-12-03). A source
+  `<name>.<output>.toml` source drops its `.toml` (`main.gen.toml` →
+  `main.gen`, not `main.gen.toml.gen`; owner, 2026-12-03). A source
   whose recorded output differs from its new one has the old file
   deleted when it's rebuilt (`build.rs`). `load::<I>(out,
   path, cx)` → `(front, data)` (refuses `..`, absolute paths and anything with a
@@ -200,6 +210,6 @@ file), incremental rebuilds (file TOML, folder TOML, source, deleted
 output, removed source, `--force`), failures named and retried, and the
 `content` workstream loading through the registry (loaded, failed,
 escaping, generated, released before loading) and announcing releases;
-texture graphs (two computing the same texture share one baked file,
-deleted once nothing names it; a material samples one; a graph's outputs
-each a texture, a material naming one by `#part`).
+generators (two computing the same texture share one baked file,
+deleted once nothing names it; a material samples one; a file's outputs
+each a shared file, loaded by `#part`).

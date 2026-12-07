@@ -1,10 +1,13 @@
-//! The material inspector's **live preview**: frames of the material drawn
-//! by the real renderer, from a process the extension runs beside the
-//! inspector (`enso-material-preview`, crates/enso-preview). The engine
+//! The inspector's **live preview**: frames of a generator's output (a
+//! material, a texture, a mesh) drawn by the real renderer, from a process
+//! the extension runs beside the inspector (`enso-material-preview`,
+//! crates/enso-preview). The engine
 //! can't run in the webview (the webview draws with WebGL2; the renderer
 //! needs wgpu's native backends, and threads), so it draws offscreen there
 //! and streams JPEG frames. The Properties tab shows them, turns the camera
-//! and picks what's shown ([`crate::properties`]); the inspector sends the
+//! and shows the selected node instead ([`crate::properties`]); which
+//! output is the inspector's to pick (the extension tells the process). The
+//! inspector sends the
 //! parameter values edited in Bindings (the preview's only: nothing is
 //! written to the file). Both use a `LivePreview`: the inspector's for its
 //! values only.
@@ -28,12 +31,14 @@ use serde::{Deserialize, Serialize};
 pub enum PreviewEvent {
     /// The process was started (the first time, cargo builds it first).
     Starting,
-    /// The material was (re)loaded, drawn as `domain` (`mesh`, `sky`, ...);
-    /// a texture graph's `outputs` (their names).
+    /// The file was (re)built: `output` shown (`rock.albedo`), drawn as
+    /// `domain` (`mesh`, `sky`, `texture`, ...); every output it makes.
     Loaded {
         domain: String,
         #[serde(default)]
-        outputs: Vec<String>,
+        output: String,
+        #[serde(default)]
+        outputs: Vec<PreviewOutput>,
     },
     /// A frame: `jpeg`, base64.
     Frame { width: u32, height: u32, jpeg: String },
@@ -53,6 +58,15 @@ pub enum PreviewEvent {
     Unknown,
 }
 
+/// One of the file's outputs, as the process lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct PreviewOutput {
+    pub name: String,
+    /// `texture`, `material` or `mesh`.
+    pub kind: String,
+}
+
 /// What this side asks of the preview process.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -70,9 +84,9 @@ pub enum PreviewCommand {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
-    /// What to show: node `node`'s value (a material drawn with it as its
-    /// colour; a texture graph's node's textures), or a texture graph's
-    /// output `output` alone; neither: the material, or every output.
+    /// What to show: output `output` (none: the one shown), and in it node
+    /// `node`'s value (a material drawn with it as its colour; a texture's
+    /// node's textures); no node: the output.
     Show {
         #[serde(skip_serializing_if = "Option::is_none")]
         output: Option<String>,
@@ -89,17 +103,15 @@ enum Status {
     Stopped(Option<String>),
 }
 
-/// What the preview shows (its dropdown).
+/// What the preview shows of the output.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Showing {
-    /// The material; a texture graph's every output.
+    /// The output itself.
     #[default]
     All,
-    /// A texture graph's output, alone.
-    Output(String),
     /// The node selected in the graph, computed then: a material drawn
-    /// with its value as its colour, or a texture graph's node baked on
-    /// its own ([`LivePreview::pin`]).
+    /// with its value as its colour, or a texture's node baked on its own
+    /// ([`LivePreview::pin`]).
     Node(String),
 }
 
@@ -134,10 +146,9 @@ pub struct LivePreview {
     error: Option<String>,
     /// Parameter values set in Bindings, by name.
     values: BTreeMap<String, Vec<f32>>,
-    /// A texture graph's outputs; what's shown (picked in the dropdown over
-    /// the frame, or a node previewed from the graph); and what the process
-    /// was last told to show.
-    outputs: Vec<String>,
+    /// The output shown (as the process last said); what of it's shown;
+    /// and what the process was last told to show.
+    output: String,
     showing: Showing,
     /// What's shown instead, while a node is selected ([`Self::pin`]).
     pinned: Option<Showing>,
@@ -158,7 +169,7 @@ impl Default for LivePreview {
             texture: None,
             error: None,
             values: BTreeMap::new(),
-            outputs: Vec::new(),
+            output: String::new(),
             showing: Showing::All,
             pinned: None,
             working: false,
@@ -209,16 +220,11 @@ impl LivePreview {
                 self.told = (None, None);
                 self.tell();
             }
-            PreviewEvent::Loaded { outputs, .. } => {
+            PreviewEvent::Loaded { output, .. } => {
                 self.status = Status::Running;
                 self.error = None;
                 self.working = false;
-                // An output gone (renamed in the file): all of them again
-                // (as the process shows them).
-                if matches!(&self.showing, Showing::Output(name) if !outputs.contains(name)) {
-                    self.showing = Showing::All;
-                }
-                self.outputs = outputs;
+                self.output = output;
                 self.tell();
             }
             PreviewEvent::Frame { jpeg, .. } => match base64::engine::general_purpose::STANDARD.decode(jpeg) {
@@ -253,16 +259,14 @@ impl LivePreview {
         }
     }
 
-    /// Show `showing` (the dropdown's choice): the whole, or an output
-    /// alone.
+    /// Show `showing`: the output, or a node of it.
     pub fn show(&mut self, showing: Showing) {
         self.showing = showing;
         self.tell();
     }
 
-    /// Show `pinned` instead of the dropdown's choice (the node selected in
-    /// the graph, or its output), until unpinned (`None`: the choice
-    /// again).
+    /// Show `pinned` instead (the node selected in the graph, or its
+    /// output), until unpinned (`None`: what was shown again).
     pub fn pin(&mut self, pinned: Option<Showing>) {
         if self.pinned != pinned {
             self.pinned = pinned;
@@ -270,7 +274,7 @@ impl LivePreview {
         }
     }
 
-    /// What's shown: the pinned node, or the dropdown's choice.
+    /// What's shown: the pinned node, or what was asked.
     pub fn shown(&self) -> &Showing {
         self.pinned.as_ref().unwrap_or(&self.showing)
     }
@@ -279,7 +283,6 @@ impl LivePreview {
     fn tell(&mut self) {
         let wanted = match self.shown() {
             Showing::All => (None, None),
-            Showing::Output(name) => (Some(name.clone()), None),
             Showing::Node(node) => (None, Some(node.clone())),
         };
         if wanted != self.told {
@@ -405,37 +408,21 @@ impl LivePreview {
             }
         }
 
-        // What to look at: the material (a texture graph's outputs, or
-        // one); a node previewed (from the graph's right-click menu).
-        if self.pinned.is_none() && self.status == Status::Running {
+        // What it is: the output, or the node shown instead.
+        if self.status == Status::Running && !self.output.is_empty() {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
             top.set_clip_rect(rect.intersect(ui.clip_rect()));
-            let mut chosen = self.showing.clone();
-            let whole = if self.outputs.is_empty() { "Material" } else { "All outputs" };
-            let text = match &chosen {
-                Showing::All => whole.to_owned(),
-                Showing::Output(name) => name.clone(),
-                Showing::Node(node) => format!("Node: {node}"),
+            let text = match self.shown() {
+                Showing::All => self.output.clone(),
+                Showing::Node(node) => format!("{} · node {node}", self.output),
             };
-            egui::ComboBox::from_id_salt("material-preview-output")
-                .selected_text(text)
-                .show_ui(&mut top, |ui| {
-                    ui.selectable_value(&mut chosen, Showing::All, whole);
-                    if self.outputs.len() > 1 {
-                        for name in &self.outputs {
-                            ui.selectable_value(&mut chosen, Showing::Output(name.clone()), name);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "What the preview shows: the whole or one output. Select a node in the graph to \
-                     see it instead (a material drawn with the node's value as its colour; a texture \
-                     graph's node baked on its own)",
+            overlay(&mut top, |ui| {
+                ui.label(RichText::new(text).small()).on_hover_text(
+                    "The output the inspector shows (pick another there). Select a node in the graph to \
+                     see it instead (a material drawn with the node's value as its colour; a texture's \
+                     node baked on its own)",
                 );
-            if chosen != self.showing {
-                self.show(chosen);
-            }
+            });
         }
 
         again
@@ -521,32 +508,31 @@ mod tests {
     }
 
     #[test]
-    fn a_texture_graphs_outputs_are_picked_one_at_a_time() {
+    fn the_output_shown_or_a_node_of_it() {
         let ctx = egui::Context::default();
         let mut live = LivePreview::default();
         live.turn_on();
-        live.receive(event(r#"{"type":"loaded","domain":"texture","outputs":["albedo","normal"]}"#));
-        assert_eq!(live.outputs, ["albedo", "normal"]);
+        live.receive(event(
+            r#"{"type":"loaded","domain":"texture","output":"rock.albedo","outputs":[{"name":"rock.albedo","kind":"texture"},{"name":"rock.mesh","kind":"mesh"}]}"#,
+        ));
+        assert_eq!(live.output, "rock.albedo");
         let show = |output: Option<&str>, node: Option<&str>| PreviewCommand::Show {
             output: output.map(str::to_owned),
             node: node.map(str::to_owned),
         };
-        live.show(Showing::Output("normal".into()));
-        live.show(Showing::Output("normal".into()));
-        assert_eq!(live.take_commands(), [show(Some("normal"), None)]);
-        assert_eq!(serde_json::to_string(&show(None, None)).unwrap(), r#"{"type":"show"}"#, "every one");
-        // A new process is told again; a renamed output: all again.
-        live.receive(PreviewEvent::Starting);
-        assert_eq!(live.take_commands(), [show(Some("normal"), None)]);
-        live.receive(event(r#"{"type":"loaded","domain":"texture","outputs":["albedo","bump"]}"#));
-        assert_eq!(live.showing, Showing::All);
-        assert_eq!(live.take_commands(), [show(None, None)]);
-        // A node previewed, then another, then the whole again.
+        assert_eq!(serde_json::to_string(&show(None, None)).unwrap(), r#"{"type":"show"}"#, "the output");
+        // A node previewed, then another, then the output again.
+        live.show(Showing::Node("cells".into()));
         live.show(Showing::Node("cells".into()));
         live.show(Showing::Node("grain".into()));
         live.show(Showing::All);
         assert_eq!(live.take_commands(), [show(None, Some("cells")), show(None, Some("grain")), show(None, None)]);
-        // The dropdown is drawn (and asks nothing by itself).
+        // A new process is told again.
+        live.show(Showing::Node("cells".into()));
+        live.take_commands();
+        live.receive(PreviewEvent::Starting);
+        assert_eq!(live.take_commands(), [show(None, Some("cells"))]);
+        // Drawn with its label (and asks nothing by itself).
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             live.ui(ui, 300.0);
         });

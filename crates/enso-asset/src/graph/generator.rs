@@ -49,8 +49,9 @@
 //!   are numbers, for now.
 //!
 //! Errors name the generator, and the node and input when they're about
-//! one ([`GeneratorError`]). Nothing builds from this yet (step 1 of the
-//! design's build order).
+//! one ([`GeneratorError`]). Content builds every output
+//! (`import::GeneratorImporter`); a preview one at a time
+//! (`import::GeneratorBuild`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -119,7 +120,7 @@ pub struct GeneratorOutput {
 pub enum OutputKind {
     /// Baked, a texture at a time; its settings over the generator's.
     Texture(TextureOverride),
-    /// A shader for a pass, as a `.material.toml` makes.
+    /// A shader for a pass.
     Material { domain: ShaderKind, blend: BlendMode, double_sided: bool },
     /// Built when the content builds.
     Mesh,
@@ -505,6 +506,14 @@ impl GeneratorFile {
     /// gives the functions the graphs call. Every problem found is
     /// returned.
     pub fn split(&self, functions: &dyn Functions) -> Result<Vec<SplitOutput>, Vec<GeneratorError>> {
+        let (made, errors) = self.split_partly(functions);
+        if errors.is_empty() { Ok(made) } else { Err(errors) }
+    }
+
+    /// As [`split`](Self::split), but what did split is kept beside the
+    /// problems (an inspector shows one generator while another is
+    /// broken).
+    pub fn split_partly(&self, functions: &dyn Functions) -> (Vec<SplitOutput>, Vec<GeneratorError>) {
         let mut errors = Vec::new();
         let mut made = Vec::new();
         for generator in &self.generators {
@@ -517,7 +526,7 @@ impl GeneratorFile {
                 unique.push(error);
             }
         }
-        if unique.is_empty() { Ok(ordered.into_iter().map(|i| made[i].clone()).collect()) } else { Err(unique) }
+        (ordered.into_iter().map(|i| made[i].clone()).collect(), unique)
     }
 
     fn split_generator(

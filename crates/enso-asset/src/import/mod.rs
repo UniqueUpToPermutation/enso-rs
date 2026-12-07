@@ -25,7 +25,7 @@ use crate::Asset;
 pub use compile_context::{CompileContext, CompileExtras};
 pub use context::LoadContext;
 pub use font::{FontImporter, FontParams};
-pub use generator::{GeneratorImporter, GeneratorParams, Generators};
+pub use generator::{Built, GeneratorBuild, GeneratorImporter, GeneratorParams, Generators};
 pub use material::{MaterialImporter, MaterialParams};
 pub use mesh::{MeshImporter, MeshParams};
 pub use params::{apply_overrides, params_for};
@@ -78,11 +78,11 @@ pub trait Importer: Send + Sync + 'static {
     /// A folder's override file for this kind: `"textures.toml"`.
     const CONFIG: &'static str;
     /// Source file extensions, lowercase, without the first dot:
-    /// `["png", "jpg"]`. Several parts are fine: `["material.toml"]`
-    /// takes `lit.material.toml`.
+    /// `["png", "jpg"]`. Several parts are fine: `["gen.toml"]` takes
+    /// `main.gen.toml`.
     const EXTENSIONS: &'static [&'static str];
     /// The compiled file's extension: `"ktx2"` (`a.png` → `a.png.ktx2`;
-    /// `cube.mesh.toml` → `cube.mesh`, see enso-content's `compiled_path`).
+    /// `main.gen.toml` → `main.gen`, see enso-content's `compiled_path`).
     const OUTPUT: &'static str;
     /// Bump when `compile`'s output changes, to rebuild everything of this
     /// kind.
@@ -116,10 +116,11 @@ pub trait Importer: Send + Sync + 'static {
 }
 
 /// The first bytes of a **redirect**: a source's compiled output that is
-/// a shared one (`@textures/<key>.ktx2`, what a texture graph bakes), so
-/// however many sources make the same thing, the output folder holds it
-/// once. Each line is this, then a shared output's path, then (for one of
-/// several, a **part**: a texture graph's `normal`) ` #` and its name:
+/// a shared one (`@textures/<key>.ktx2`, what a generator's texture output
+/// bakes), so however many sources make the same thing, the output folder
+/// holds it once. Each line is this, then a shared output's path, then
+/// (for one of several, a **part**: a generator file's `rock.normal`) ` #`
+/// and its name:
 ///
 /// ```text
 /// enso-redirect @textures/0123456789abcdef.ktx2
@@ -147,8 +148,8 @@ pub fn redirect_parts(whole: Option<&str>, parts: &[(String, String)]) -> Vec<u8
     text.into_bytes()
 }
 
-/// `path` split at its part: `textures/rock.texture.toml#normal` is
-/// `textures/rock.texture.toml` and `normal`.
+/// `path` split at its part: `textures.gen.toml#rock.normal` is
+/// `textures.gen.toml` and `rock.normal`.
 pub fn split_part(path: &str) -> (&str, Option<&str>) {
     match path.split_once('#') {
         Some((file, part)) => (file, Some(part)),
@@ -208,7 +209,7 @@ pub fn has_extension(file_name: &str, extensions: &[&str]) -> bool {
 /// result, in memory: an asset without the content machinery (no build
 /// folder, no `content` workstream). The compile can't read other content
 /// files, and shared outputs are dropped (but a redirect to one is
-/// followed: a texture graph loads as its baked texture).
+/// followed, for an importer that follows them).
 pub fn import<I: Importer>(
     source: &[u8],
     params: &I::Params,
@@ -217,8 +218,8 @@ pub fn import<I: Importer>(
     import_part::<I>(source, None, params, cx)
 }
 
-/// As [`import`], `part` of what it makes (a texture graph's `normal`;
-/// `None`: what its own name loads).
+/// As [`import`], `part` of what it makes (a generator file's
+/// `rock.normal`; `None`: what its own name loads).
 pub fn import_part<I: Importer>(
     source: &[u8],
     part: Option<&str>,
@@ -249,7 +250,7 @@ pub fn load_file<I: Importer>(
     path: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
-    // One of several (a texture graph's `#normal`): a part of the file.
+    // One of several (a generator file's `#rock.normal`): a part of the file.
     let (path, part) = split_part(path);
     check_path(path)?;
     // A generated file (`@shaders/<key>`): what a compile through this

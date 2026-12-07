@@ -1,5 +1,7 @@
-//! The **material inspector** (docs/design/materials.md §9): one material's
-//! graph, bindings, shader and errors, from an
+//! The **inspector** (docs/design/materials.md §9,
+//! docs/design/scene-generators.md): one output of a generator file (a
+//! material, a texture or a mesh; its header picks which): the graph making
+//! it, bindings, shader and errors, from an
 //! [`enso_protocol::material::MaterialInspection`] the extension gets from
 //! `enso-content-builder --inspect`. Read-only. It shows a function file
 //! too (`function` set): its graph, inputs and outputs, and errors; no
@@ -18,6 +20,8 @@
 //!                    (`open` takes a `.function.toml` too: "Inspect" on a
 //!                    function's graph)
 //!                    refresh                       (inspect it again now)
+//!                    output { output }             (inspect and preview the generator
+//!                                                   file's output `output` instead)
 //!                    read { path }                 (a texture's bytes, for a parameter's
 //!                                                   picture; answered by `bytes`)
 //! extension → view   bytes { path, mtime, data?, error? }
@@ -177,6 +181,11 @@ pub enum MaterialRequest {
     Preview {
         command: PreviewCommand,
     },
+    /// Inspect (and preview) the file's output `output` instead
+    /// (`rock.normal`), picked in the header.
+    Output {
+        output: String,
+    },
     /// The selected block (its id in the inspection's blocks), shown in
     /// the Properties tab; `None`: nothing selected. `preview`: the
     /// selected node, previewed there too.
@@ -194,7 +203,7 @@ pub struct NodePreview {
     /// A node of the file's own graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
-    /// A texture graph's output (its node selected).
+    /// Another output to show (none: the one the inspector shows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
 }
@@ -320,18 +329,97 @@ enum FileChange {
 }
 
 impl FileChange {
-    fn apply(&self, text: &str) -> Result<String, String> {
+    /// `text` changed, its places and comments where `tables` says.
+    fn apply(&self, text: &str, tables: &Tables) -> Result<String, String> {
         match self {
-            FileChange::Layout(layout) => with_layout(text, layout),
+            FileChange::Layout(layout) => with_layout(text, tables, layout),
             FileChange::SetComment { id, place, text: body, node, at } => {
-                let text = with_comment(text, id, Some((body, node.as_deref())))?;
+                let text = with_comment(text, tables, id, Some((body, node.as_deref())))?;
                 match at {
-                    Some(at) => with_layout(&text, &[(place.clone(), *at)]),
-                    None => without_layout(&text, place),
+                    Some(at) => with_layout(&text, tables, &[(place.clone(), *at)]),
+                    None => without_layout(&text, tables, place),
                 }
             }
-            FileChange::RemoveComment { id, place } => without_layout(&with_comment(text, id, None)?, place),
-            FileChange::ResetLayout { prefix } => without_layout_under(text, prefix),
+            FileChange::RemoveComment { id, place } => {
+                without_layout(&with_comment(text, tables, id, None)?, tables, place)
+            }
+            FileChange::ResetLayout { prefix } => without_layout_under(text, tables, prefix),
+        }
+    }
+}
+
+/// Where a file keeps a graph's `layout` and `comments` tables: at its top
+/// (a function file), or a generator's (`[generators.<name>.layout]`),
+/// whose output `output` the graph draws as its `output` (saved as
+/// `output.<output>`; its other outputs' entries aren't this graph's).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Tables {
+    generator: Option<String>,
+    output: String,
+}
+
+impl Tables {
+    /// A name as the graph has it, as the file writes it.
+    fn in_file(&self, name: &str) -> String {
+        match (&self.generator, name) {
+            (Some(_), "output") => format!("output.{}", self.output),
+            _ => name.to_owned(),
+        }
+    }
+
+    /// A name as the file writes it, as the graph has it; `None`: another
+    /// output's.
+    fn in_graph(&self, name: &str) -> Option<String> {
+        if self.generator.is_none() {
+            return Some(name.to_owned());
+        }
+        match name.strip_prefix("output.") {
+            Some(rest) if rest == self.output || rest.starts_with(&format!("{}.", self.output)) => Some("output".to_owned()),
+            Some(_) => None,
+            None => Some(name.to_owned()),
+        }
+    }
+
+    /// Table `name` (`layout`, `comments`) in `doc`, if it's there.
+    fn get<'a>(&self, doc: &'a toml_edit::DocumentMut, name: &str) -> Option<&'a dyn toml_edit::TableLike> {
+        match &self.generator {
+            None => doc.get(name)?.as_table_like(),
+            Some(generator) => doc.get("generators")?.get(generator)?.get(name)?.as_table_like(),
+        }
+    }
+
+    /// Table `name` in `doc`, made (at the end) if it isn't there.
+    fn get_mut<'a>(&self, doc: &'a mut toml_edit::DocumentMut, name: &str) -> Result<&'a mut toml_edit::Table, String> {
+        let parent: &mut toml_edit::Table = match &self.generator {
+            None => doc.as_table_mut(),
+            Some(generator) => doc
+                .get_mut("generators")
+                .and_then(|g| g.as_table_mut())
+                .and_then(|g| g.get_mut(generator))
+                .and_then(|g| g.as_table_mut())
+                .ok_or_else(|| format!("no `[generators.{generator}]` table"))?,
+        };
+        parent
+            .entry(name)
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("`{name}` isn't a table"))
+    }
+
+    /// Table `name` in `doc` taken away, if it's empty.
+    fn drop_if_empty(&self, doc: &mut toml_edit::DocumentMut, name: &str) {
+        let parent = match &self.generator {
+            None => Some(doc.as_table_mut()),
+            Some(generator) => doc
+                .get_mut("generators")
+                .and_then(|g| g.as_table_mut())
+                .and_then(|g| g.get_mut(generator))
+                .and_then(|g| g.as_table_mut()),
+        };
+        if let Some(parent) = parent
+            && parent.get(name).and_then(|t| t.as_table()).is_some_and(|t| t.is_empty())
+        {
+            parent.remove(name);
         }
     }
 }
@@ -378,7 +466,9 @@ impl MaterialInspector {
     pub fn receive(&mut self, json: &str) {
         match serde_json::from_str::<MaterialMessage>(json) {
             Ok(MaterialMessage::Inspection { inspection, text }) => {
-                let same = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
+                let same_file = self.inspection.as_ref().is_some_and(|old| old.path == inspection.path);
+                // Another output of the file is another graph.
+                let same = same_file && self.inspection.as_ref().is_some_and(|old| old.output == inspection.output);
                 if self.text != text && !self.undo.is_empty() {
                     // Not as last held here (changed where no `text` said):
                     // the history no longer applies.
@@ -390,10 +480,12 @@ impl MaterialInspector {
                 }
                 self.text = text;
                 if !same {
-                    // Another material: start at its top, fitted.
+                    // Another file or output: start at its top, fitted.
                     self.mode = Mode::Authored;
                     self.crumbs.clear();
                     self.marked = None;
+                }
+                if !same_file {
                     self.files.clear();
                     self.undo.clear();
                     self.redo.clear();
@@ -626,9 +718,8 @@ impl MaterialInspector {
                 let preview = self.view.selected_preview().zip(prefix).and_then(|(previewed, prefix)| match previewed {
                     // Inside an opened function: the path through the calls.
                     Previewed::Node(node) => Some(NodePreview { node: Some(format!("{prefix}{node}")), output: None }),
-                    Previewed::Output(output) if prefix.is_empty() => {
-                        Some(NodePreview { node: None, output: Some(output) })
-                    }
+                    // The output's own box: the output.
+                    Previewed::Output(_) if prefix.is_empty() => Some(NodePreview { node: None, output: None }),
                     Previewed::Output(_) => None,
                 });
                 (block, preview)
@@ -665,8 +756,30 @@ impl MaterialInspector {
         };
         let errors = inspection.errors.len();
         let function = inspection.function.is_some();
+        let (output, outputs) = (inspection.output.clone(), inspection.outputs.clone());
+        let mut picked = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&path).strong());
+            // A generator file: which of its outputs (any kind) is shown.
+            if !outputs.is_empty() {
+                let shown = |name: &str, kind: &str| format!("{name}  ·  {kind}");
+                let kind = outputs.iter().find(|o| o.name == output).map_or("", |o| o.kind.as_str());
+                egui::ComboBox::from_id_salt("generator-output")
+                    .selected_text(shown(&output, kind))
+                    .show_ui(ui, |ui| {
+                        for o in &outputs {
+                            if ui.selectable_label(o.name == output, shown(&o.name, &o.kind)).clicked() && o.name != output {
+                                picked = Some(o.name.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "The output shown: the graph making it (only the nodes it reads), and in the \
+                         preview (Properties) a material on its stand-in scene, a texture on a card, a \
+                         mesh in clay",
+                    );
+            }
             ui.weak(facts.join(" · "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
@@ -688,6 +801,10 @@ impl MaterialInspector {
                 }
             });
         });
+        if let Some(output) = picked {
+            self.busy = true;
+            self.post(&MaterialRequest::Output { output });
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
             ui.selectable_value(&mut self.tab, Tab::Blocks, "Blocks").on_hover_text(
@@ -916,7 +1033,8 @@ impl MaterialInspector {
     fn change_file(&mut self, file: Option<String>, change: FileChange) {
         let Some(path) = file else {
             let Some(before) = self.text.clone() else { return };
-            if let Some(after) = self.changed_or_error(&before, &change) {
+            let tables = self.tables();
+            if let Some(after) = self.changed_or_error(&before, &change, &tables) {
                 self.text = Some(after.clone());
                 self.made(Change { file: None, before: before.clone(), after: after.clone() });
                 self.post(&MaterialRequest::Edit { path: None, before, after });
@@ -1003,8 +1121,8 @@ impl MaterialInspector {
     }
 
     /// `before` with `change`, if that changes it; an error is shown.
-    fn changed_or_error(&mut self, before: &str, change: &FileChange) -> Option<String> {
-        match change.apply(before) {
+    fn changed_or_error(&mut self, before: &str, change: &FileChange, tables: &Tables) -> Option<String> {
+        match change.apply(before, tables) {
             Ok(after) => (after != before).then_some(after),
             Err(err) => {
                 self.error = Some(format!("couldn't save the change: {err}"));
@@ -1016,7 +1134,7 @@ impl MaterialInspector {
     /// Make `change` to function file `path`, read.
     fn change_read(&mut self, path: &str, change: &FileChange) {
         let Some(before) = self.files.get(path).cloned() else { return };
-        if let Some(after) = self.changed_or_error(&before, change) {
+        if let Some(after) = self.changed_or_error(&before, change, &Tables::default()) {
             self.files.insert(path.to_owned(), after.clone());
             self.made(Change { file: Some(path.to_owned()), before: before.clone(), after: after.clone() });
             self.post(&MaterialRequest::Edit { path: Some(path.to_owned()), before, after });
@@ -1073,15 +1191,27 @@ impl MaterialInspector {
     /// one; else a function's): from its text as edited, when there is one
     /// that reads; else as inspected.
     fn places(&self, file: Option<&str>) -> Option<Places> {
-        let text = match file {
-            None => self.text.as_deref(),
-            Some(file) => self.files.get(file).map(String::as_str),
+        let (text, tables) = match file {
+            None => (self.text.as_deref(), self.tables()),
+            Some(file) => (self.files.get(file).map(String::as_str), Tables::default()),
         };
-        if let Some(places) = text.and_then(places_in) {
+        if let Some(places) = text.and_then(|text| places_in(text, &tables)) {
             return Some(places);
         }
         let graph = self.file_graph(file)?;
         Some((graph.layout.clone(), graph.comments.clone()))
+    }
+
+    /// Where the inspected file keeps the graph's places: a generator
+    /// file's output's generator's tables.
+    fn tables(&self) -> Tables {
+        match self.inspection.as_ref() {
+            Some(i) if !i.output.is_empty() => Tables {
+                generator: i.output.split_once('.').map(|(g, _)| g.to_owned()),
+                output: i.output.split_once('.').map_or(String::new(), |(_, o)| o.to_owned()),
+            },
+            _ => Tables::default(),
+        }
     }
 
     fn file_graph(&self, file: Option<&str>) -> Option<&InspectedGraph> {
@@ -1098,8 +1228,8 @@ impl MaterialInspector {
     /// The name of the graph shown, for the view (the same name: the same
     /// graph, its nodes where they were left).
     fn identity(&self) -> String {
-        let path = self.inspection.as_ref().map_or("", |i| i.path.as_str());
-        format!("{path} {:?} {:?}", self.mode, self.crumbs)
+        let (path, output) = self.inspection.as_ref().map_or(("", ""), |i| (i.path.as_str(), i.output.as_str()));
+        format!("{path}#{output} {:?} {:?}", self.mode, self.crumbs)
     }
 
     /// What the graph shown names as parameters: the material's (or the
@@ -1325,49 +1455,43 @@ impl MaterialInspector {
 }
 
 /// `(x: vec3, k: f32) → y: vec3`.
-/// `text` (a material or function file) with `layout`'s entries in its
-/// `[layout]` table (made at the end if there's none; other entries kept),
-/// everything else as written.
-fn with_layout(text: &str, layout: &[(String, [f32; 2])]) -> Result<String, String> {
+/// `text` (a generator or function file) with `layout`'s entries in its
+/// `layout` table (where `tables` says; made at the end if there's none;
+/// other entries kept), everything else as written.
+fn with_layout(text: &str, tables: &Tables, layout: &[(String, [f32; 2])]) -> Result<String, String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
-    let table = doc
-        .entry("layout")
-        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-        .as_table_mut()
-        .ok_or("`layout` isn't a table")?;
+    let table = tables.get_mut(&mut doc, "layout")?;
     for (name, [x, y]) in layout {
+        let name = tables.in_file(name);
         // A parameter's copy (`tint@base.a`) replaces where the parameter
         // was saved when it was drawn once (`tint`).
         if let Some((copied, _)) = name.split_once('@') {
             table.remove(copied);
         }
-        let same = table.get(name).and_then(|item| item.as_array()).is_some_and(|old| {
+        let same = table.get(&name).and_then(|item| item.as_array()).is_some_and(|old| {
             let at: Vec<f64> = old.iter().filter_map(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).collect();
             at == [f64::from(*x), f64::from(*y)]
         });
         if !same {
             let at: toml_edit::Array = [f64::from(*x), f64::from(*y)].into_iter().collect();
-            table.insert(name, toml_edit::value(at));
+            table.insert(&name, toml_edit::value(at));
         }
     }
     Ok(doc.to_string())
 }
 
-/// `text` with comment `id` in its `[comments]` set to `(text, node)` (an
-/// inline table; the table made at the end if there's none), or removed.
-fn with_comment(text: &str, id: &str, comment: Option<(&String, Option<&str>)>) -> Result<String, String> {
+/// `text` with comment `id` in its `comments` table set to `(text, node)`
+/// (an inline table; the table made at the end if there's none), or
+/// removed.
+fn with_comment(text: &str, tables: &Tables, id: &str, comment: Option<(&String, Option<&str>)>) -> Result<String, String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
-    let table = doc
-        .entry("comments")
-        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-        .as_table_mut()
-        .ok_or("`comments` isn't a table")?;
+    let table = tables.get_mut(&mut doc, "comments")?;
     match comment {
         Some((body, node)) => {
             let mut fields = toml_edit::InlineTable::new();
             fields.insert("text", body.as_str().into());
             if let Some(node) = node {
-                fields.insert("node", node.into());
+                fields.insert("node", tables.in_file(node).into());
             }
             table.insert(id, toml_edit::value(fields));
         }
@@ -1375,31 +1499,28 @@ fn with_comment(text: &str, id: &str, comment: Option<(&String, Option<&str>)>) 
             table.remove(id);
         }
     }
-    if table.is_empty() {
-        doc.remove("comments");
-    }
+    tables.drop_if_empty(&mut doc, "comments");
     Ok(doc.to_string())
 }
 
-/// `text` without `[layout]` entry `name` (if it has it).
-fn without_layout(text: &str, name: &str) -> Result<String, String> {
+/// `text` without `layout` entry `name` (if it has it).
+fn without_layout(text: &str, tables: &Tables, name: &str) -> Result<String, String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
-    if let Some(table) = doc.get_mut("layout").and_then(|item| item.as_table_mut()) {
-        table.remove(name);
+    if tables.get(&doc, "layout").is_some() {
+        tables.get_mut(&mut doc, "layout")?.remove(&tables.in_file(name));
     }
     Ok(doc.to_string())
 }
 
-/// `text` without the `[layout]` entries of the graph under `prefix`
+/// `text` without the `layout` entries of the graph under `prefix`
 /// (`light/`, a body's; `""` the file's own), keeping a body's inside; the
 /// table goes when nothing's left.
-fn without_layout_under(text: &str, prefix: &str) -> Result<String, String> {
+fn without_layout_under(text: &str, tables: &Tables, prefix: &str) -> Result<String, String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| err.message().to_owned())?;
-    if let Some(table) = doc.get_mut("layout").and_then(|item| item.as_table_mut()) {
+    if tables.get(&doc, "layout").is_some() {
+        let table = tables.get_mut(&mut doc, "layout")?;
         table.retain(|name, _| name.strip_prefix(prefix).is_none_or(|rest| rest.contains('/')));
-        if table.is_empty() {
-            doc.remove("layout");
-        }
+        tables.drop_if_empty(&mut doc, "layout");
     }
     Ok(doc.to_string())
 }
@@ -1434,27 +1555,34 @@ fn typed(ui: &mut Ui, ty: &str) {
 /// `[comments]`.
 type Places = (Vec<(String, [f32; 2])>, Vec<InspectedComment>);
 
-/// A file's `[layout]` (in order) and `[comments]`, read from its text;
-/// `None` if it doesn't parse.
-fn places_in(text: &str) -> Option<Places> {
+/// A file's `layout` (in order) and `comments` (where `tables` says), read
+/// from its text, named as the graph names them; `None` if it doesn't
+/// parse.
+fn places_in(text: &str, tables: &Tables) -> Option<Places> {
     let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
     let number = |v: &toml_edit::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).map(|f| f as f32);
     let mut layout = Vec::new();
-    if let Some(table) = doc.get("layout").and_then(|t| t.as_table_like()) {
+    if let Some(table) = tables.get(&doc, "layout") {
         for (name, item) in table.iter() {
             let Some(array) = item.as_array() else { continue };
             let xy: Vec<f32> = array.iter().filter_map(number).collect();
-            if let [x, y] = xy[..] {
-                layout.push((name.to_owned(), [x, y]));
+            if let (&[x, y], Some(name)) = (&xy[..], tables.in_graph(name)) {
+                layout.push((name, [x, y]));
             }
         }
     }
     let mut comments = Vec::new();
-    if let Some(table) = doc.get("comments").and_then(|t| t.as_table_like()) {
+    if let Some(table) = tables.get(&doc, "comments") {
         for (id, item) in table.iter() {
             let Some(fields) = item.as_table_like() else { continue };
             let Some(text) = fields.get("text").and_then(|t| t.as_str()) else { continue };
-            let node = fields.get("node").and_then(|n| n.as_str()).map(str::to_owned);
+            let node = match fields.get("node").and_then(|n| n.as_str()) {
+                Some(node) => match tables.in_graph(node) {
+                    Some(node) => Some(node),
+                    None => continue, // on another output
+                },
+                None => None,
+            };
             comments.push(InspectedComment { id: id.to_owned(), text: text.to_owned(), node });
         }
     }
@@ -1812,19 +1940,19 @@ mod tests {
     #[test]
     fn moving_nodes_saves_the_layout_keeping_the_file() {
         let text = "# a brick\ndomain = \"mesh\" # comment kept\n\n[layout]\nkeep = [1.0, 2.0]\nbase = [0.0, 0.0]\n";
-        let after = with_layout(text, &[("base".into(), [10.0, -5.0]), ("base.b".into(), [3.0, 4.0])]).unwrap();
+        let after = with_layout(text, &Tables::default(), &[("base".into(), [10.0, -5.0]), ("base.b".into(), [3.0, 4.0])]).unwrap();
         assert_eq!(
             after,
             "# a brick\ndomain = \"mesh\" # comment kept\n\n[layout]\nkeep = [1.0, 2.0]\nbase = [10.0, -5.0]\n\"base.b\" = [3.0, 4.0]\n"
         );
         // What the file can read back: `base.b` a name, not a table.
-        let made = with_layout("domain = \"mesh\"\n", &[("uv.x".into(), [1.0, 2.0])]).unwrap();
+        let made = with_layout("domain = \"mesh\"\n", &Tables::default(), &[("uv.x".into(), [1.0, 2.0])]).unwrap();
         assert!(made.ends_with("[layout]\n\"uv.x\" = [1.0, 2.0]\n"), "{made}");
         let read: toml_edit::DocumentMut = made.parse().unwrap();
         assert!(read["layout"]["uv.x"].is_array());
-        assert!(with_layout("layout = 3\n", &[("a".into(), [0.0, 0.0])]).is_err());
+        assert!(with_layout("layout = 3\n", &Tables::default(), &[("a".into(), [0.0, 0.0])]).is_err());
         // A parameter's copies take over its old single place.
-        let copied = with_layout("[layout]\ntint = [1.0, 2.0]\n", &[("tint@base.a".into(), [3.0, 4.0])]).unwrap();
+        let copied = with_layout("[layout]\ntint = [1.0, 2.0]\n", &Tables::default(), &[("tint@base.a".into(), [3.0, 4.0])]).unwrap();
         assert_eq!(copied, "[layout]\n\"tint@base.a\" = [3.0, 4.0]\n");
 
         // The view's move: an edit, from the text it was given.
@@ -1876,16 +2004,54 @@ mod tests {
         assert_eq!(app.take_outgoing(), Vec::<String>::new());
     }
 
+    /// A generator file's output: its places and comments in its
+    /// generator's tables, its output box saved as `output.<output>`, its
+    /// other outputs' left alone.
+    #[test]
+    fn a_generator_outputs_places_go_in_its_generators_tables() {
+        let text = "[generators.rock.nodes]\nface = { op = \"step\", edge = 0.5, x = \"uv.x\" }\n\n\
+                    [generators.rock.layout]\nface = [1.0, 2.0]\n\"output.normal\" = [9.0, 9.0]\n\n\
+                    [generators.rock.comments]\nwhat = { text = \"rock\" }\nn = { text = \"normal\", node = \"output.normal\" }\n\
+                    a = { text = \"albedo\", node = \"output.albedo.value\" }\n\n\
+                    [generators.rock.outputs.albedo]\nkind = \"texture\"\nvalue = \"face\"\n";
+        let tables = Tables { generator: Some("rock".into()), output: "albedo".into() };
+        let (layout, comments) = places_in(text, &tables).unwrap();
+        assert_eq!(layout, [("face".to_owned(), [1.0, 2.0])], "not the normal's box");
+        let on: Vec<_> = comments.iter().map(|c| (c.id.as_str(), c.node.as_deref())).collect();
+        assert_eq!(on, [("what", None), ("a", Some("output"))]);
+
+        let moved = with_layout(text, &tables, &[("output".into(), [5.0, 6.0]), ("face".into(), [3.0, 4.0])]).unwrap();
+        let doc: toml_edit::DocumentMut = moved.parse().unwrap();
+        let layout = &doc["generators"]["rock"]["layout"];
+        assert_eq!(layout["output.albedo"].as_array().unwrap().len(), 2);
+        assert_eq!(layout["face"][0].as_float(), Some(3.0));
+        assert!(layout.get("output.normal").is_some(), "kept");
+        assert!(moved.contains("kind = \"texture\""), "the rest as written");
+
+        let noted = FileChange::SetComment { id: "why".into(), place: "#why".into(), text: "here".into(), node: Some("output".into()), at: None }
+            .apply(text, &tables)
+            .unwrap();
+        let doc: toml_edit::DocumentMut = noted.parse().unwrap();
+        assert_eq!(doc["generators"]["rock"]["comments"]["why"]["node"].as_str(), Some("output.albedo"));
+        // A generator with no layout yet: made, under it.
+        let bare = "[generators.sky.outputs.material]\nkind = \"material\"\ndomain = \"sky\"\ncolor = [0.0, 0.0, 1.0]\n";
+        let sky = Tables { generator: Some("sky".into()), output: "material".into() };
+        let made = with_layout(bare, &sky, &[("output".into(), [1.0, 1.0])]).unwrap();
+        let doc: toml_edit::DocumentMut = made.parse().unwrap();
+        assert!(doc["generators"]["sky"]["layout"].get("output.material").is_some(), "{made}");
+        assert!(without_layout_under(&made, &sky, "").unwrap().parse::<toml_edit::DocumentMut>().unwrap()["generators"]["sky"].get("layout").is_none());
+    }
+
     #[test]
     fn resetting_the_layout_takes_the_graphs_places_out_of_the_file() {
         let text =
             "domain = \"mesh\"\n\n[layout]\nbase = [1.0, 2.0]\n\"#why\" = [3.0, 4.0]\n\"light/diffuse\" = [5.0, 6.0]\n";
         // The file's own graph: its places go, a body's stay.
-        let reset = without_layout_under(text, "").unwrap();
+        let reset = without_layout_under(text, &Tables::default(), "").unwrap();
         assert_eq!(reset, "domain = \"mesh\"\n\n[layout]\n\"light/diffuse\" = [5.0, 6.0]\n");
         // The body's: the rest stays; nothing left, no table.
-        assert!(!without_layout_under(text, "light/").unwrap().contains("light/diffuse"));
-        assert_eq!(without_layout_under(&reset, "light/").unwrap(), "domain = \"mesh\"\n");
+        assert!(!without_layout_under(text, &Tables::default(), "light/").unwrap().contains("light/diffuse"));
+        assert_eq!(without_layout_under(&reset, &Tables::default(), "light/").unwrap(), "domain = \"mesh\"\n");
 
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
@@ -1900,14 +2066,14 @@ mod tests {
     fn changes_wait_unsaved_in_the_text_and_are_drawn_from_it() {
         let text = "domain = \"mesh\"\n\n[layout]\nbase = [1.0, 2.0]\n\n[comments]\nwhy = { text = \"Because\", node = \"base\" }\n";
         assert_eq!(
-            places_in(text),
+            places_in(text, &Tables::default()),
             Some((
                 vec![("base".to_owned(), [1.0, 2.0])],
                 vec![InspectedComment { id: "why".into(), text: "Because".into(), node: Some("base".into()) }]
             ))
         );
-        assert_eq!(places_in("[layout]\nbase = [1, 2]\n").unwrap().0, [("base".to_owned(), [1.0, 2.0])], "integers too");
-        assert_eq!(places_in("not = = toml"), None);
+        assert_eq!(places_in("[layout]\nbase = [1, 2]\n", &Tables::default()).unwrap().0, [("base".to_owned(), [1.0, 2.0])], "integers too");
+        assert_eq!(places_in("not = = toml", &Tables::default()), None);
 
         let ctx = egui::Context::default();
         let mut app = MaterialInspector::new();
@@ -2084,16 +2250,16 @@ mod tests {
             node: node.map(Into::into),
             at,
         };
-        let free = set("why", None, Some([1.0, 2.0])).apply(text).unwrap();
+        let free = set("why", None, Some([1.0, 2.0])).apply(text, &Tables::default()).unwrap();
         let read: toml_edit::DocumentMut = free.parse().unwrap();
         assert_eq!(read["comments"]["why"]["text"].as_str(), Some("Half as \"bright\"\nhere"), "{free}");
         assert!(free.contains("\"#why\" = [1.0, 2.0]"), "{free}");
         // Put on a node: no place of its own any more.
-        let on = set("why", Some("base"), None).apply(&free).unwrap();
+        let on = set("why", Some("base"), None).apply(&free, &Tables::default()).unwrap();
         assert!(on.contains("node = \"base\""), "{on}");
         assert!(!on.contains("#why"), "{on}");
         // Removed: the table goes with its last comment.
-        let gone = FileChange::RemoveComment { id: "why".into(), place: "#why".into() }.apply(&free).unwrap();
+        let gone = FileChange::RemoveComment { id: "why".into(), place: "#why".into() }.apply(&free, &Tables::default()).unwrap();
         assert_eq!(gone, text);
 
         // In a body: ids and nodes after the body's node's, read back without.

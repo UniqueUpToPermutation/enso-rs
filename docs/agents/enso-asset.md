@@ -104,8 +104,8 @@ depend on this crate and find each other by its tags.
     `apply_op(op, args, ty)`: one built-in op on values (the baker's
     per-texel ops). For tests, previews and baking; it panics on an op it
     doesn't know, so add each new op there too.
-  - `bake.rs` (asset-graphs.md): **a texture graph baked a texture at a
-    time.** `plan_bake(graph, functions, values, pictures)` → `BakePlan`
+  - `bake.rs` (asset-graphs.md): **a texture graph (a generator's texture
+    output, split out) baked a texture at a time.** `plan_bake(graph, functions, values, pictures)` → `BakePlan`
     (checked as a material, then planned from the output: per node a
     `Kind` (texel-wise `Op`, `Call` (the function compiled once as a
     texture graph of one call, its outputs the function's, run per texel
@@ -152,6 +152,8 @@ depend on this crate and find each other by its tags.
     part is read only where `read_nodes_with(.., parts = true)`
     (`Ref::parse_part`: base `<path>#<gen>`, path the output).
     Errors: `GeneratorError { generator, error: GraphError }`.
+    `split_partly` keeps what did split beside the errors (the inspector
+    shows one generator while another is broken).
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
     `MAX_TEXTURES`) and `generate`. Its names are the preludes'
@@ -268,20 +270,45 @@ depend on this crate and find each other by its tags.
   - `compile_context.rs`: `CompileContext` (materials.md M14): `read(path)`
   reads a content file and records it as a dependency; `share(path,
   bytes)` adds a shared output (path starts with `@`; same path, other
-  bytes = error); `finish()` → `CompileExtras { reads, shared }`. Not
+  bytes = error); `shared()` what's shared so far; `finish()` →
+  `CompileExtras { reads, shared }`. Not
   `Sync` (`RefCell`s): one per compile, and compiles never write, so a
   build graph can run them in parallel. `detached()` (no folder: reads
   fail) for `import`.
-  - `material.rs`: `MaterialImporter` (`material.toml` → `material`,
-  config `materials.toml`, no params, `READS = ["function.toml"]`): a
-  file with `domain` is a graph: `compile_in` compiles it (functions
-  read through the context), shares `@shaders/<key>.shader` (WGSL +
-  canonical text as comments) and writes a `.material` naming
+  - `generator.rs`: **`GeneratorImporter`** (`gen.toml` → `gen`, config
+  `generators.toml`, no params, `READS = ["function.toml"]`,
+  `REDIRECTS = false`: its compiled file is the redirect, a part per
+  output, and loading it gives a `Generators` front end listing them).
+  Every generated asset is a generator's output (owner, 2026-12-07: "No
+  more standalone materials or generated textures"): `build(text, cx)`
+  splits the file and makes each output in build order through a private
+  `Baker`, sharing it by what it computes: a texture baked (`plan_bake`
+  with the file's pictures, and this file's textures as their baked
+  8-bit texels, `texels_field`; another file's texture baked again here,
+  at most `MAX_DEPTH` files deep) into `@textures/<key>.ktx2`, a material
+  (its texture defaults naming this file's outputs bound to
+  `@textures/<key>`, `bind_baked`) compiled into `@materials/<fnv>.material`
+  (+ its shader), a mesh into `@meshes/<fnv>.mesh`. **`GeneratorBuild`**
+  builds one output on demand, for the preview: `new(text, cx, values)`
+  (values for parameters' defaults, baked into textures), `outputs()`,
+  `output(part)`, `build(part)` (shared into its context), `made(part)`
+  (what makes it, the textures it reads baked first and a material's
+  defaults bound), `plan(part, graph)` (a texture's graph, maybe with a
+  call inlined, planned as its bake: for a node's bake), `shared()`.
+  Loading: `load_file`/enso-content's `load` compile a `.gen.toml` with
+  it whatever kind is loaded, follow the part's redirect, and load inside
+  `LoadContext::within(path, ..)`, so `#gen.out` in what loads resolves
+  against that file (or a scene's companion `A.gen.toml`).
+  - `material.rs`: `MaterialImporter` (no source extensions: a material is
+  a generator's output; loads `material` files, `@materials/<key>`):
+  `compile_parsed(graph, cx)` compiles a split graph (functions read
+  through the context), shares `@shaders/<key>.shader` (WGSL +
+  canonical text as comments) and gives the `MaterialFile` naming
   `@shaders/<key>`, `textures` in slot order, `defaults` (`s<n>`),
   `instance` (`i<n>`) and `parameters` (name → slot). `textures` are by
-  slot, `""` for one without a default (white): slots may have gaps. A
-  source without `domain` is refused (hand-written shaders are gone,
-  M7); `load` checks the compiled file (fields, paths, values: a number
+  slot, `""` for one without a default (white): slots may have gaps.
+  `load_graph(root, graph, cx)` compiles and loads a graph in one go (the
+  preview's node views). `load` checks the compiled file (fields, paths, values: a number
   or 2–4 numbers → `ParamValue`), loads the shader and textures through
   the context, and gives the `Material` its `parameters` (name → field)
   and `instance_defaults`.
@@ -290,10 +317,10 @@ depend on this crate and find each other by its tags.
   config `skeletons.toml`): `primitive = "chain"`, `joints`, `length`
   (`Skeleton::chain`, pairs with the `tube` mesh); compiling checks and
   keeps the TOML, loading builds the skeleton and its `data()`.
-  - `mesh.rs`: `MeshImporter` (`mesh.toml` → `mesh`, config
-  `meshes.toml`): the source is a primitive (`primitive = "cube" |
-  "quad" | "sphere" | "tube"`, internally tagged, unknown fields
-  refused); compiled with `write_mesh`: `ENSOMESH`, format 1, kind
+  - `mesh.rs`: `MeshImporter` (no source extensions: a mesh is a
+  generator's output; loads `mesh` files, `@meshes/<key>`): `MeshSource`
+  is a primitive (`cube | quad | sphere | tube`, unknown fields refused;
+  `geometry()`), written with `write_mesh`: `ENSOMESH`, format 1, kind
   (0 static, 1 skinned), vertex and index counts (`u32`, native
   order), then the `Pod` vertex bytes and `u32` indices; `read_mesh`
   checks counts against the length, copies out with
@@ -314,23 +341,18 @@ depend on this crate and find each other by its tags.
   has no whole-file writer, so `write` lays out header, level index, DFD
   (prefixed with its total size), then levels smallest first, 4-byte
   aligned. Tests validate output through `ktx2::Reader`.
-  - `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` and
-  `texture.toml` → `ktx2`; `TextureParams { mips, srgb, max_size }`,
-  pictures only); loads `(Texture, TextureData)` (format from `srgb`, a
-  buffer per mip, checked). Mips by halving with a triangle filter, in
-  sRGB values (not linear light). A source `image` can't recognise is a
-  **texture graph**: `plan_texture_graph(text, functions, values,
-  pictures)` (parse, domain check, `plan_bake`), `bake_plan` (→ a
-  `BakedTexture { name, texture, data, settings, key }` per output, used
-  by the preview too), each shared as `@textures/<key>.ktx2`; its own
-  output is a redirect there, a line per output (`whole`: what its own
-  name loads, `color` or its only output). Its pictures are read through the `CompileContext` (a
-  dependency), decoded by `picture_field` (sRGB → linear RGBA).
+  - `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` → `ktx2`;
+  `TextureParams { mips, srgb, max_size }`); loads `(Texture,
+  TextureData)` (format from `srgb`, a buffer per mip, checked), baked
+  ones (`@textures/<key>.ktx2`) too. Mips by halving with a triangle
+  filter, in sRGB values (not linear light), `mip_levels` shared with the
+  generator importer. `picture_field` decodes a picture as a texture graph
+  reads it (sRGB → linear RGBA).
   - `mod.rs`: **redirects** (`REDIRECT`, `redirect_to`, `redirect_parts`,
   `redirect(compiled, part)`): an output whose lines are `enso-redirect
   @<path>` (what its own name loads) and `enso-redirect @<path> #<part>`
   (one of several) means "load that shared file instead". A **part** is
-  named after a `#` (`textures/rock.texture.toml#normal`, `split_part`);
+  named after a `#` (`textures.gen.toml#rock.normal`, `split_part`);
   `load_file`, `import_part` and enso-content's `load` split it off and
   follow the redirect (the target must start with `@`; a part of what
   isn't a redirect, a missing part, or the bare name of what makes

@@ -591,13 +591,13 @@ mod tests {
         let commands = network.listen(&mut engine).unwrap();
         network.mail.send(NetworkMail::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
         network.mail.send(NetworkMail::Line("nonsense".into()));
-        network.mail.send(NetworkMail::event(&Event::Loaded { domain: "mesh".into(), outputs: Vec::new() }));
+        network.mail.send(NetworkMail::event(&Event::Loaded { domain: "mesh".into(), output: "ball.material".into(), outputs: Vec::new() }));
         engine.step_all();
         assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
         let lines = out.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with(r#"{"type":"error","message":"a command that can't be read"#), "{lines:?}");
-        assert_eq!(lines[1], r#"{"type":"loaded","domain":"mesh"}"#);
+        assert_eq!(lines[1], r#"{"type":"loaded","domain":"mesh","output":"ball.material","outputs":[]}"#);
 
         // Stdin closed: `quit`, once.
         network.mail.send(NetworkMail::Closed);

@@ -1,9 +1,9 @@
-//! `inspect_material`: a material described for its inspector
-//! (`enso-content-builder --inspect`).
+//! `inspect_generator`: a generator file's output described for its
+//! inspector (`enso-content-builder --inspect`); `inspect`, a function's.
 
 use std::path::{Path, PathBuf};
 
-use enso_content::{BuildOptions, Importers, build, inspect_material};
+use enso_content::{BuildOptions, Importers, build, inspect_generator as inspect_material};
 use enso_protocol::material::{InspectedComment, InspectedOutput, InspectedValue, PortSource};
 
 fn scratch(name: &str) -> PathBuf {
@@ -11,6 +11,30 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A material file's text (`domain = ...`, `[parameters]`, `[nodes]`,
+/// `[output]`, `[layout]`, `[comments]`) as generator `name`'s, its output
+/// `material`.
+fn generator(name: &str, material: &str) -> String {
+    let mut settings = Vec::new();
+    let mut out = String::new();
+    let mut header = false;
+    for line in material.lines() {
+        if let Some(table) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            header = true;
+            if table == "output" {
+                out.push_str(&format!("[generators.{name}.outputs.material]\nkind = \"material\"\n{}", settings.join("")));
+            } else {
+                out.push_str(&format!("[generators.{name}.{table}]\n"));
+            }
+        } else if !header {
+            settings.push(format!("{line}\n"));
+        } else {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
+    out
 }
 
 fn write(path: &Path, text: &str) {
@@ -43,13 +67,14 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     let content = root.join("content");
     let out = root.join("out");
     write(&content.join("functions/glow.function.toml"), GLOW);
-    write(&content.join("materials/lit.material.toml"), LIT);
-    write(&content.join("materials/twin.material.toml"), &LIT.replace("[1.0, 0.5, 0.0]", "[0.0, 0.0, 1.0]"));
+    write(&content.join("materials/lit.gen.toml"), &generator("lit", LIT));
+    write(&content.join("materials/twin.gen.toml"), &generator("twin", &LIT.replace("[1.0, 0.5, 0.0]", "[0.0, 0.0, 1.0]")));
     let report = build(&content, &out, &Importers::builtin(), &BuildOptions::default()).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 
-    let inspection = inspect_material(&content, &out, "materials/lit.material.toml");
+    let inspection = inspect_material(&content, &out, "materials/lit.gen.toml");
     assert!(inspection.errors.is_empty(), "{:?}", inspection.errors);
+    assert_eq!((inspection.path.as_str(), inspection.output.as_str(), inspection.kind.as_str()), ("materials/lit.gen.toml", "lit.material", "material"));
     assert_eq!((inspection.domain.as_str(), inspection.blend.as_str()), ("mesh", "opaque"));
     assert_eq!(inspection.parameters[0].name, "tint");
     assert_eq!(inspection.parameters[0].default, "[1.0, 0.5, 0.0]");
@@ -81,10 +106,10 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(value.from, Some(PortSource::Node { node: "pre".into(), output: "y".into(), path: vec![] }));
     // A constant, with its value.
     write(
-        &content.join("materials/swatch.material.toml"),
-        "domain = \"mesh\"\n[output]\ncolor = { op = \"mul\", a = [1.0, 0.5, 0.0], b = \"uv.x\" }\n",
+        &content.join("materials/swatch.gen.toml"),
+        &generator("swatch", "domain = \"mesh\"\n[output]\ncolor = { op = \"mul\", a = [1.0, 0.5, 0.0], b = \"uv.x\" }\n"),
     );
-    let swatch = inspect_material(&content, &out, "materials/swatch.material.toml");
+    let swatch = inspect_material(&content, &out, "materials/swatch.gen.toml");
     let mul = &swatch.graph.as_ref().unwrap().nodes[0];
     assert_eq!(
         mul.inputs[0].from,
@@ -105,7 +130,7 @@ fn a_material_is_described_with_its_functions_stages_and_bindings() {
     assert_eq!(glow.graph.as_ref().unwrap().layout, [("x".to_owned(), [5.0, 6.0])]);
 
     let compiled = inspection.compiled.as_ref().expect("it compiles");
-    assert_eq!(compiled.shared_with, ["materials/twin.material.toml"]);
+    assert_eq!(compiled.shared_with, ["materials/twin.gen.toml"]);
     let stage_names: Vec<&str> = compiled.stages.iter().map(|(s, _)| s.as_str()).collect();
     assert_eq!(stage_names, ["vertex", "fragment"]);
     assert!(compiled.slots.iter().any(|s| s.parameter.as_deref() == Some("tint") && s.ty == "vec3"));
@@ -127,21 +152,21 @@ fn a_broken_material_still_shows_what_it_can() {
     let content = root.join("content");
     let out = root.join("out");
     write(
-        &content.join("broken.material.toml"),
-        "domain = \"mesh\"\n[nodes]\nbase = { op = \"mul\", a = \"nowhere\", b = 2.0 }\n[output]\ncolor = \"base\"\n",
+        &content.join("broken.gen.toml"),
+        &generator("broken", "domain = \"mesh\"\n[nodes]\nbase = { op = \"mul\", a = \"nowhere\", b = 2.0 }\n[output]\ncolor = \"base\"\n"),
     );
-    let inspection = inspect_material(&content, &out, "broken.material.toml");
+    let inspection = inspect_material(&content, &out, "broken.gen.toml");
     assert!(inspection.graph.is_some(), "the graph is drawn even so");
     assert!(inspection.compiled.is_none());
     assert!(inspection.errors.iter().any(|e| e.node.as_deref() == Some("base")), "{:?}", inspection.errors);
 
-    let missing = inspect_material(&content, &out, "nothing.material.toml");
+    let missing = inspect_material(&content, &out, "nothing.gen.toml");
     assert!(missing.graph.is_none());
     assert_eq!(missing.errors.len(), 1);
     assert!(missing.errors[0].message.contains("can't read"), "{:?}", missing.errors);
 
-    write(&content.join("unparsed.material.toml"), "domain = \"mesh\"\n[output]\ncolor = 3\n[nope]\n");
-    let unparsed = inspect_material(&content, &out, "unparsed.material.toml");
+    write(&content.join("unparsed.gen.toml"), "[generators.u.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = 3\n[nope]\n");
+    let unparsed = inspect_material(&content, &out, "unparsed.gen.toml");
     assert!(unparsed.graph.is_none() && !unparsed.errors.is_empty(), "{unparsed:?}");
 }
 
@@ -180,9 +205,10 @@ fn a_function_is_described_with_its_signature_and_the_functions_it_calls() {
     let bad = enso_content::inspect(&content, &out, "functions/bad.function.toml");
     assert!(bad.function.is_some() && bad.graph.is_some());
     assert!(!bad.errors.is_empty());
-    // A material still goes to the material inspection.
-    write(&content.join("m.material.toml"), LIT);
-    assert!(enso_content::inspect(&content, &out, "m.material.toml").function.is_none());
+    // A generator file goes to the generator inspection.
+    write(&content.join("m.gen.toml"), &generator("m", LIT));
+    let m = enso_content::inspect(&content, &out, "m.gen.toml");
+    assert!(m.function.is_none() && m.output == "m.material", "{m:?}");
 }
 
 /// A `for_each` whose body's result is a node named `next`: its block's
@@ -208,14 +234,14 @@ fn each_node_names_its_block_in_the_compile_workstream() {
     let root = scratch("blocks");
     let content = root.join("content");
     let out = root.join("out");
-    write(&content.join("materials/summed.material.toml"), SUMMED);
-    let inspection = inspect_material(&content, &out, "materials/summed.material.toml");
+    write(&content.join("materials/summed.gen.toml"), &generator("summed", SUMMED));
+    let inspection = inspect_material(&content, &out, "materials/summed.gen.toml");
     assert!(inspection.errors.is_empty(), "{:?}", inspection.errors);
 
     let blocks = inspection.blocks.as_ref().expect("the compile workstream");
     assert_eq!(blocks.workstreams.len(), 1);
     let ws = &blocks.workstreams[0];
-    assert_eq!(ws.label, "summed", "labelled by the file's name");
+    assert_eq!(ws.label, "summed", "labelled by the generator's name");
     let path_of = |id: &str| ws.blocks.iter().find(|b| b.id == id).map(|b| b.path.as_str());
     let has = |path: &str| ws.blocks.iter().any(|b| b.path == path);
     for path in ["tint", "lights", "light/for each", "light/next run", "output", "compile"] {
@@ -230,4 +256,82 @@ fn each_node_names_its_block_in_the_compile_workstream() {
     assert_eq!(path_of(&body.node("next").unwrap().block), Some("light/next"), "the node, not the tail");
     // Only one block has each node's path.
     assert_eq!(ws.blocks.iter().filter(|b| b.path == "light/next").count(), 1);
+}
+
+/// One file, every kind: the output asked for (or the first), the file's
+/// outputs listed, a texture's bake blocks, a mesh's generator as written,
+/// another generator's problem not this one's.
+#[test]
+fn any_output_of_a_generator_file_is_inspected() {
+    let root = scratch("outputs");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(
+        &content.join("rock.gen.toml"),
+        r##"
+[generators.rock]
+size = 8
+
+[generators.rock.nodes]
+face = { op = "step", edge = 0.5, x = "uv.x" }
+texel = { op = "sample", texture = "albedo", uv = "uv" }
+
+[generators.rock.layout]
+face = [1.0, 2.0]
+
+[generators.rock.outputs.albedo]
+kind = "texture"
+value = { op = "mix", a = [0.1, 0.1, 0.1], b = [0.5, 0.4, 0.3], t = "face" }
+
+[generators.rock.outputs.material]
+kind = "material"
+domain = "mesh"
+color = "texel.rgb"
+
+[generators.rock.outputs.mesh]
+kind = "mesh"
+value = "ball"
+
+[generators.rock.nodes.ball]
+op = "sphere"
+radius = 0.5
+"##,
+    );
+    let first = inspect_material(&content, &out, "rock.gen.toml");
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    assert_eq!(first.output, "rock.albedo", "the first");
+    let listed: Vec<_> = first.outputs.iter().map(|o| format!("{}:{}", o.name, o.kind)).collect();
+    assert_eq!(listed, ["rock.albedo:texture", "rock.material:material", "rock.mesh:mesh"]);
+    assert_eq!((first.kind.as_str(), first.domain.as_str()), ("texture", "texture"));
+    let graph = first.graph.as_ref().unwrap();
+    assert!(graph.node("face").is_some() && graph.node("texel").is_none(), "only what the albedo reads");
+    assert_eq!(graph.layout, [("face".to_owned(), [1.0, 2.0])], "its generator's layout");
+    let ws = &first.blocks.as_ref().expect("the bake's blocks").workstreams[0];
+    assert!(ws.blocks.iter().any(|b| b.path == "bake/face"), "{:?}", ws.blocks.iter().map(|b| &b.path).collect::<Vec<_>>());
+
+    let material = inspect_material(&content, &out, "rock.gen.toml#rock.material");
+    assert!(material.errors.is_empty(), "{:?}", material.errors);
+    assert_eq!((material.kind.as_str(), material.domain.as_str()), ("material", "mesh"));
+    assert!(material.compiled.is_some(), "compiled");
+    let albedo = material.parameters.iter().find(|p| p.name == "albedo").expect("the texture it reads, a parameter");
+    assert_eq!((albedo.ty.as_str(), albedo.default.as_str()), ("texture", "#rock.albedo"));
+
+    let mesh = inspect_material(&content, &out, "rock.gen.toml#rock.mesh");
+    assert_eq!(mesh.kind, "mesh");
+    assert!(mesh.graph.as_ref().unwrap().node("ball").is_some(), "its generator as written");
+    assert!(mesh.compiled.is_none() && mesh.blocks.is_none());
+
+    // Not an output: the first. Another generator broken: not this one's
+    // errors.
+    assert_eq!(inspect_material(&content, &out, "rock.gen.toml#rock.nope").output, "rock.albedo");
+    let text = std::fs::read_to_string(content.join("rock.gen.toml")).unwrap();
+    write(
+        &content.join("rock.gen.toml"),
+        &format!("{text}\n[generators.bad.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\ncolor = \"nowhere\"\n"),
+    );
+    let rock = inspect_material(&content, &out, "rock.gen.toml#rock.albedo");
+    assert!(rock.errors.is_empty(), "{:?}", rock.errors);
+    assert!(rock.blocks.is_some(), "split even so: its bake's blocks");
+    let bad = inspect_material(&content, &out, "rock.gen.toml#bad.material");
+    assert!(!bad.errors.is_empty() && bad.compiled.is_none());
 }

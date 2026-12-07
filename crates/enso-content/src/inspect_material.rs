@@ -1,10 +1,12 @@
-//! A material or a function described for its inspector
-//! (docs/design/materials.md §9): [`inspect_material`] reads a material file
-//! and its functions, compiles it, and describes all of it as a
-//! [`MaterialInspection`]; [`inspect_function`] does the same for a
-//! function file, short of compiling (a function compiles only inside a
-//! material). [`inspect`] picks by the file's name
-//! (`enso-content-builder --inspect` prints it as JSON).
+//! A generator file's output or a function described for its inspector
+//! (docs/design/materials.md §9, docs/design/scene-generators.md):
+//! [`inspect_generator`] reads a generator file and its functions, splits
+//! out the graph making one output, compiles (a material) or plans (a
+//! texture) it, and describes all of it as a [`MaterialInspection`];
+//! [`inspect_function`] does the same for a function file, short of
+//! compiling (a function compiles only inside a material). [`inspect`]
+//! picks by the file's name (`enso-content-builder --inspect` prints it as
+//! JSON).
 //!
 //! Both carry the blocks compiling the file builds (its compile
 //! workstream, snapshotted as an `EngineGraph`), each node of the graph
@@ -21,28 +23,28 @@ use std::{
 
 use enso_asset::{
     graph::{
-        self, Base, CompiledMaterial, Constant, FunctionGraph, FunctionGraphs, FunctionSource, Graph, GraphError,
+        self, Base, CompiledMaterial, Constant, Field, FunctionGraph, GeneratorError, GeneratorFile, Split, FunctionGraphs, FunctionSource, Graph, GraphError,
         Input, InputDefault, Instr, InstrKind, Library, MaterialGraph, Node, OUT, Operand, ParamDefault, Per, Ref,
         Stage, StageGraph, Type, Typed, check_function_partly, check_material_partly, operand_text, ops, output_stage,
     },
     import::{material::SHADERS, texture::picture_field},
 };
 use enso_protocol::material::{
-    CompiledInspection, InspectedComment, InspectedFunction, InspectedGraph, InspectedNode, InspectedOutput,
+    CompiledInspection, InspectedComment, InspectedFunction, InspectedGeneratorOutput, InspectedGraph, InspectedNode, InspectedOutput,
     InspectedParameter, InspectedPort, InspectedSlot, InspectedTexture, InspectedValue, InspectionError,
     MaterialInspection, PortSource,
 };
 
 use crate::manifest::Manifest;
 
-/// Describe the material or function at `path` (relative to `content`,
-/// `/` separated): a `.function.toml` is a function, anything else a
-/// material. `out`: see [`inspect_material`].
+/// Describe the function or generator output at `path` (relative to
+/// `content`, `/` separated): a `.function.toml` is a function, anything
+/// else a generator file's output. `out`: see [`inspect_generator`].
 pub fn inspect(content: &Path, out: &Path, path: &str) -> MaterialInspection {
     if path.to_ascii_lowercase().ends_with(graph::EXTENSION) {
         inspect_function(content, path)
     } else {
-        inspect_material(content, out, path)
+        inspect_generator(content, out, path)
     }
 }
 
@@ -104,37 +106,127 @@ pub fn inspect_function(content: &Path, path: &str) -> MaterialInspection {
     inspection
 }
 
-/// Describe the material at `path` (relative to `content`, `/`
-/// separated). `out` is the build's output folder: its manifest says which
-/// other materials share the shader, as of the last build.
-pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspection {
-    let mut inspection = MaterialInspection { path: path.to_owned(), ..Default::default() };
-    let file = path.split('/').fold(content.to_path_buf(), |dir, part| dir.join(part));
-    let text = match std::fs::read_to_string(&file) {
+/// Describe output `#<generator>.<output>` of the generator file at
+/// `path` (relative to `content`, `/` separated; `scenes/main.gen.toml#blob.material`;
+/// no output named, or one it doesn't make: its first), with every output
+/// the file makes: the graph making it (only the nodes it reads), typed; a
+/// material's compile (its blocks and shader), a texture's bake (its
+/// blocks); a mesh's generator as written. `out` is the build's output
+/// folder: its manifest says which other files share a material's shader,
+/// as of the last build.
+pub fn inspect_generator(content: &Path, out: &Path, path: &str) -> MaterialInspection {
+    let (file, asked) = match path.split_once('#') {
+        Some((file, output)) => (file, Some(output)),
+        None => (path, None),
+    };
+    let mut inspection = MaterialInspection { path: file.to_owned(), ..Default::default() };
+    let full = file.split('/').fold(content.to_path_buf(), |dir, part| dir.join(part));
+    let text = match std::fs::read_to_string(&full) {
         Ok(text) => text,
         Err(err) => {
-            inspection.errors.push(error(format!("can't read {}: {err}", file.display())));
+            inspection.errors.push(error(format!("can't read {}: {err}", full.display())));
             return inspection;
         }
     };
-    let material = match MaterialGraph::parse(&text) {
-        Ok(material) => material,
+    let parsed = match GeneratorFile::parse(&text) {
+        Ok(parsed) => parsed,
         Err(errors) => {
-            inspection.errors.extend(errors.iter().map(inspection_error));
+            inspection.errors.extend(errors.iter().map(generator_error));
             return inspection;
         }
     };
+    inspection.outputs = parsed
+        .generators
+        .iter()
+        .flat_map(|g| {
+            g.outputs.iter().map(|o| InspectedGeneratorOutput {
+                name: format!("{}.{}", g.name, o.name),
+                kind: o.kind.name().to_owned(),
+            })
+        })
+        .collect();
+    let shown = asked
+        .and_then(|asked| inspection.outputs.iter().find(|o| o.name == asked))
+        .or(inspection.outputs.first())
+        .cloned();
+    let Some(shown) = shown else {
+        inspection.errors.push(error("it makes nothing: no generator has an output".into()));
+        return inspection;
+    };
+    (inspection.output, inspection.kind) = (shown.name.clone(), shown.kind.clone());
+    let (name, output) = shown.name.split_once('.').expect("named <generator>.<output>");
+    let generator = parsed.generator(name).expect("one of its outputs");
+    let library = Library::new(graph::Folder(content.to_path_buf()));
+    // The file's and this generator's problems (another's aren't this
+    // output's); what didn't split, its graph as written.
+    let (split, errors) = parsed.split_partly(&library);
+    let here: Vec<_> = errors.iter().filter(|e| e.generator.as_deref().is_none_or(|g| g == name)).collect();
+    inspection.errors.extend(here.iter().map(|e| generator_error(e)));
+    let made = split
+        .into_iter()
+        .find(|o| o.part.generator == name && o.part.output == output)
+        .filter(|_| here.is_empty())
+        .map(|o| o.made);
+    match made {
+        Some(Split::Material(mut graph) | Split::Texture(mut graph)) => {
+            graph.layout = generator.layout.clone();
+            graph.comments = generator.comments.clone();
+            describe_graph(&mut inspection, &graph, &library, content, out, name);
+        }
+        // A mesh (a primitive node), or a graph that didn't split: the
+        // generator's nodes as written, typed as far as they check.
+        Some(Split::Mesh(_)) | None => {
+            let as_written = MaterialGraph {
+                domain: graph::Domain::Texture,
+                blend: enso_asset::BlendMode::default(),
+                double_sided: false,
+                texture: generator.texture,
+                texture_outputs: Default::default(),
+                parameters: generator.parameters.clone(),
+                graph: generator.graph.clone(),
+                layout: Vec::new(),
+                comments: Vec::new(),
+            };
+            let (typed, _) = check_material_partly(&as_written, &library);
+            let names = generator.parameters.iter().map(|p| p.name.clone()).collect();
+            let mut graph = described(&generator.graph, &Describe { typed: &typed, names, functions: &library }, "");
+            graph.layout = generator.layout.clone();
+            graph.comments = generator.comments.iter().map(comment).collect();
+            inspection.parameters = generator.parameters.iter().map(parameter).collect();
+            inspection.functions = functions(&generator.graph, &library);
+            inspection.graph = Some(graph);
+        }
+    }
+    inspection
+}
+
+/// A generator file's problem, as the inspector shows one.
+fn generator_error(err: &GeneratorError) -> InspectionError {
+    inspection_error(&err.error)
+}
+
+/// The material or texture graph `material` (an output's, split out of
+/// generator `name`) described into `inspection`: its settings,
+/// parameters, typed graph, functions, its blocks (a texture's bake, a
+/// material's compile) and a material's shader.
+fn describe_graph(
+    inspection: &mut MaterialInspection,
+    material: &MaterialGraph,
+    library: &Library<graph::Folder>,
+    content: &Path,
+    out: &Path,
+    name: &str,
+) {
     inspection.domain = material.domain.name().to_owned();
-    inspection.blend = blend_name(&material);
+    inspection.blend = blend_name(material);
     inspection.double_sided = material.double_sided;
     inspection.parameters = material.parameters.iter().map(parameter).collect();
 
-    let library = Library::new(graph::Folder(content.to_path_buf()));
     // Types, as far as it checks (the errors come from compiling, below).
-    let (typed, _) = check_material_partly(&material, &library);
+    let (typed, _) = check_material_partly(material, library);
     let names = material.parameters.iter().map(|p| p.name.clone()).collect();
-    let mut authored = described(&material.graph, &Describe { typed: &typed, names, functions: &library }, "");
-    let placed = placement(&material);
+    let mut authored = described(&material.graph, &Describe { typed: &typed, names, functions: library }, "");
+    let placed = placement(material);
     for node in &mut authored.nodes {
         node.stages = placed.iter().filter(|(id, _)| *id == node.id).map(|(_, s)| s.name().to_owned()).collect();
         node.position = material.layout.iter().find(|(id, _)| *id == node.id).map(|(_, at)| *at);
@@ -142,41 +234,42 @@ pub fn inspect_material(content: &Path, out: &Path, path: &str) -> MaterialInspe
     authored.layout = material.layout.clone();
     authored.comments = material.comments.iter().map(comment).collect();
     if material.domain.is_texture() {
-        // A texture graph isn't compiled: it's planned, and its blocks are
-        // the bake's (a block per node, making its texture), or the
-        // checking ones when it doesn't plan.
+        // A texture isn't compiled: it's planned, and its blocks are the
+        // bake's (a block per node, making its texture), or the checking
+        // ones when it doesn't plan. (Another output it reads stands in as
+        // one white texel here: the blocks are what's shown.)
         let pictures = |picture: &str| {
+            if picture.contains('#') {
+                return Ok(Field { ty: Type::Vec4, width: 1, height: 1, data: [1.0; 4].into() });
+            }
             let file = picture.split('/').fold(content.to_path_buf(), |dir, part| dir.join(part));
             std::fs::read(&file).map_err(|err| format!("can't read {}: {err}", file.display())).and_then(|b| picture_field(&b))
         };
-        match graph::plan_bake(&material, &library, &[], &pictures) {
+        match graph::plan_bake(material, library, &[], &pictures) {
             Ok(plan) => {
-                inspection.blocks = blocks(plan.workstream(), &name_of(path), &mut authored, &mut inspection.errors, BAKE_NODES);
+                inspection.blocks = blocks(plan.workstream(), name, &mut authored, &mut inspection.errors, BAKE_NODES);
             }
             Err(errors) => {
                 inspection.errors.extend(errors.iter().map(inspection_error));
-                inspection.blocks =
-                    blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors, "");
+                inspection.blocks = blocks(graph::material_blocks(material, library), name, &mut authored, &mut inspection.errors, "");
             }
         }
         inspection.graph = Some(authored);
-        inspection.functions = functions(&material.graph, &library);
-        return inspection;
+        inspection.functions = functions(&material.graph, library);
+        return;
     }
-    inspection.blocks =
-        blocks(graph::material_blocks(&material, &library), &name_of(path), &mut authored, &mut inspection.errors, "");
+    inspection.blocks = blocks(graph::material_blocks(material, library), name, &mut authored, &mut inspection.errors, "");
     inspection.graph = Some(authored);
-    inspection.functions = functions(&material.graph, &library);
+    inspection.functions = functions(&material.graph, library);
 
-    match graph::compile_material(&material, &library) {
-        Ok(compiled) => inspection.compiled = Some(compiled_inspection(&compiled, out, path)),
+    match graph::compile_material(material, library) {
+        Ok(compiled) => inspection.compiled = Some(compiled_inspection(&compiled, out, &inspection.path)),
         Err(errors) => inspection.errors.extend(errors.iter().map(inspection_error)),
     }
-    inspection
 }
 
-/// A file's name without its folder and extensions (`cube` for
-/// `materials/cube.material.toml`): its compile workstream's label.
+/// A file's name without its folder and extensions (`rim` for
+/// `functions/rim.function.toml`): its compile workstream's label.
 fn name_of(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.split('.').next().unwrap_or(file).to_owned()
@@ -186,7 +279,7 @@ fn name_of(path: &str) -> String {
 /// an engine holding just it), and each of `graph`'s nodes (a body's too)
 /// given the id of its block, found by path: a node's block is labelled
 /// with its id, inside its `for_each`'s (`sum/glow`).
-/// Where a texture graph's node blocks are in its bake workstream: under
+/// Where a texture's node blocks are in its bake workstream: under
 /// the Parallel phase, labelled `bake`.
 const BAKE_NODES: &str = "bake/";
 
@@ -242,7 +335,7 @@ fn inspection_error(err: &GraphError) -> InspectionError {
     InspectionError { node: err.node.clone(), input: err.input.clone(), message: err.message.clone() }
 }
 
-/// How it's blended (`""` for a texture graph: it isn't drawn).
+/// How it's blended (`""` for a texture: it isn't drawn).
 fn blend_name(material: &MaterialGraph) -> String {
     if material.domain.is_texture() {
         return String::new();

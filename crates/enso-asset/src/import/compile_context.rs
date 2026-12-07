@@ -90,6 +90,11 @@ impl CompileContext {
         CompileExtras { reads: self.reads.into_inner(), shared: self.shared.into_inner() }
     }
 
+    /// The shared outputs so far (a path, its bytes), left in it.
+    pub fn shared(&self) -> Vec<(String, Vec<u8>)> {
+        self.shared.borrow().clone()
+    }
+
     /// The content folder, if compiling in a build.
     pub fn content(&self) -> Option<&Path> {
         self.content.as_deref()

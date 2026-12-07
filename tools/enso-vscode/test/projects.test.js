@@ -126,10 +126,10 @@ test("a file is located in its project's innermost content folder", () => {
     file: "functions/rim.function.toml",
   });
   // The example project is the nearer project, with its own content/.
-  assert.deepStrictEqual(projects.locateContent(path.join(example, "content", "materials", "floor.material.toml")), {
+  assert.deepStrictEqual(projects.locateContent(path.join(example, "content", "scenes", "main.gen.toml")), {
     dir: example,
     rel: "content",
-    file: "materials/floor.material.toml",
+    file: "scenes/main.gen.toml",
   });
   assert.strictEqual(projects.locateContent(path.join(asset, "src", "lib.rs")), null);
   // It uses the enso around it, without a link.

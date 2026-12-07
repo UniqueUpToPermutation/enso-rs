@@ -7,9 +7,9 @@
 //! edited here and written into the scene file there. For a material
 //! inspector, its **live preview** (owner, 2026-12-07: "move the preview
 //! window into the properties panel"): a [`LivePreview`] square, the frames
-//! of the process the extension runs for it, showing the material (a
-//! texture graph's outputs, or one, picked in its dropdown) or, while one
-//! is selected, the selected node; the selected block's details under it.
+//! of the process the extension runs for it, showing the output the
+//! inspector shows (a material, a texture, a mesh) or, while one is
+//! selected, the selected node; the selected block's details under it.
 //!
 //! ```text
 //! extension → view   inspect { model, source }       (a content browser's inspector; `source`
@@ -204,9 +204,9 @@ impl PropertiesApp {
                 if live && !self.preview.is_on() {
                     self.preview.turn_on();
                 }
-                self.preview.pin(preview.as_ref().map(|p| match (&p.node, &p.output) {
-                    (Some(node), _) => Showing::Node(node.clone()),
-                    (None, output) => Showing::Output(output.clone().unwrap_or_default()),
+                self.preview.pin(preview.as_ref().map(|p| match &p.node {
+                    Some(node) => Showing::Node(node.clone()),
+                    None => Showing::All,
                 }));
                 self.live = live;
                 self.previewing = preview;

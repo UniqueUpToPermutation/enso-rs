@@ -21,7 +21,7 @@ impl ContentSchema {
 
     /// The kind that compiles a file named `file_name`: it ends in `.` and
     /// one of the kind's extensions (any case; an extension may have
-    /// several parts: `lit.material.toml`).
+    /// several parts: `main.gen.toml`).
     pub fn kind_for_file(&self, file_name: &str) -> Option<&ContentKind> {
         let name = file_name.to_ascii_lowercase();
         self.kinds.iter().find(|k| {

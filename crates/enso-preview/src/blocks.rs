@@ -36,7 +36,7 @@ use enso_visual::{
     runtime::{DRAWN, FRAME_DELTA},
 };
 
-use crate::{AssetMail, Command, Event, Image, Preview, domain_name, mail, network::NetworkMail, watch};
+use crate::{AssetMail, Command, Event, Image, Preview, mail, network::NetworkMail, watch};
 
 /// At most this many frames a second (and only while fewer than
 /// [`IN_FLIGHT`] wait to be shown).
@@ -299,7 +299,7 @@ impl PreviewMaterial {
         self.say(io, Event::Working);
         match Preview::new(mail, &self.content, &self.path) {
             Ok(preview) => {
-                self.say(io, Event::Loaded { domain: domain_name(preview.domain()), outputs: preview.outputs() });
+                self.say(io, preview.loaded());
                 self.preview = Some(preview);
                 self.failed = None;
             }
@@ -331,14 +331,18 @@ impl Block for PreviewMaterial {
         for command in io.take(self.commands) {
             preview.command(command);
         }
-        // A texture graph's values changed: baked again now (not at the
-        // next watch), so dragging a value shows at once.
+        // A texture's values changed, another output or node is shown:
+        // built again now (not at the next watch), so dragging a value
+        // shows at once.
         // (`working` first, sent at once: the inspector's spinner turns
         // while it bakes.)
         if preview.asked() {
             io.send(self.events, NetworkMail::event(&Event::Working));
         }
+        let before = preview.loaded();
         match preview.bake_if_asked() {
+            // Another output: what it is said again.
+            Some(Ok(())) if preview.loaded() != before => io.send(self.events, NetworkMail::event(&preview.loaded())),
             Some(Ok(())) => io.send(self.events, NetworkMail::event(&Event::Done)),
             Some(Err(message)) => io.send(self.events, NetworkMail::event(&Event::Error { message })),
             None => {}
@@ -348,10 +352,7 @@ impl Block for PreviewMaterial {
         }
         if watch_due {
             match preview.reload_if_changed() {
-                Some(Ok(())) => {
-                    let (domain, outputs) = (domain_name(preview.domain()), preview.outputs());
-                    io.send(self.events, NetworkMail::event(&Event::Loaded { domain, outputs }));
-                }
+                Some(Ok(())) => io.send(self.events, NetworkMail::event(&preview.loaded())),
                 Some(Err(message)) => io.send(self.events, NetworkMail::event(&Event::Error { message })),
                 None => {}
             }

@@ -3,7 +3,9 @@
 Status: **step 1 built (textures, a texture at a time)**; meshes, scenes and mixing them still
 to come. **Being changed** (2026-12-07): generated assets stop being files of their own and
 become outputs of generators in `.gen.toml` files (a scene's companion, or a library): see
-[scene-generators.md](scene-generators.md).
+[scene-generators.md](scene-generators.md). **Done** for textures, materials and meshes: the
+`.texture.toml`, `.material.toml` and `.mesh.toml` files below are now a generator's outputs (the
+graph format inside is the same).
 
 ## The brief (owner, 2026-12-07)
 

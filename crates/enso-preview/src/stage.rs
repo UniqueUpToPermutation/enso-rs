@@ -1,8 +1,12 @@
 //! The stand-in scene a material is previewed on, by its domain (which pass
 //! draws it): a material ball on a floor (mesh), a swaying tube (skinned),
 //! sprites (sprite), sample text (text), or the sky itself (sky). Lit by
-//! a key and a fill light, before a soft studio backdrop. A texture graph
-//! is shown baked, on a card facing the camera.
+//! a key and a fill light, before a soft studio backdrop. A mesh output
+//! stands on the floor in clay ([`Model`]); a texture is shown on a card
+//! facing the camera.
+
+/// The preview's own generators (its content folder's).
+pub(crate) const OWN: &str = "preview.gen.toml";
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -12,7 +16,8 @@ use enso_visual::{
     enso_asset::{
         Material, Resource, ShaderKind, Skeleton,
         graph::Domain,
-        mesh::{MeshData, SkinnedMeshData, Vertex},
+        Mesh,
+        mesh::{MeshData, MeshGeometry, SkinnedMeshData, Vertex},
     },
     glam::{EulerRot, Quat, Vec2, Vec3, Vec4},
     skinned_mesh::SkinnedDraw,
@@ -80,30 +85,69 @@ pub(crate) struct Stage {
 pub(crate) struct Props {
     studio: Resource<Material>,
     floor: Resource<Material>,
-    floor_mesh: Resource<enso_visual::enso_asset::Mesh>,
-    ball: Resource<enso_visual::enso_asset::Mesh>,
+    floor_mesh: Resource<Mesh>,
+    ball: Resource<Mesh>,
+    /// What a mesh output is drawn with: static, skinned.
+    pub clay: Material,
+    pub clay_skinned: Material,
 }
 
 impl Props {
     pub fn new(assets: &Assets, own: &std::path::Path) -> Result<Self, String> {
-        let compile = |file: &str| {
-            assets.compile(own, &format!("materials/{file}")).map_err(|err| format!("the preview's {file}: {err}"))
-        };
+        let compile = |part: &str| own_material(assets, own, part);
         Ok(Self {
-            studio: assets.insert_material("studio", compile("studio.material.toml")?),
-            floor: assets.insert_material("floor", compile("floor.material.toml")?),
+            studio: assets.insert_material("studio", compile("studio.material")?),
+            floor: assets.insert_material("floor", compile("floor.material")?),
             floor_mesh: assets.mesh("floor", disc(6.0, 64)),
             ball: assets.mesh("ball", material_ball()),
+            clay: compile("clay.material")?,
+            clay_skinned: compile("clay.skinned")?,
         })
+    }
+}
+
+/// The preview's own material `part` (`studio.material`), compiled.
+pub(crate) fn own_material(assets: &Assets, own: &std::path::Path, part: &str) -> Result<Material, String> {
+    assets.compile(own, &format!("{OWN}#{part}")).map_err(|err| format!("the preview's {part}: {err}"))
+}
+
+/// A mesh output, shown: standing on the floor, in clay.
+pub(crate) struct Model {
+    pub mesh: Resource<Mesh>,
+    /// A skinned one's skeleton: a chain of `joints` over `length` up from
+    /// its foot, as its tube was made for.
+    pub chain: Option<(usize, f32)>,
+    /// Its lowest and highest point, and how far it reaches from the
+    /// vertical through its middle.
+    pub low: f32,
+    pub high: f32,
+    pub reach: f32,
+}
+
+impl Model {
+    /// `geometry`, mailed as `name`; a skinned one swaying on `chain`.
+    pub fn new(assets: &Assets, name: &str, geometry: MeshGeometry, chain: Option<(usize, f32)>) -> Self {
+        let points: Vec<[f32; 3]> = match &geometry {
+            MeshGeometry::Static(data) => data.vertices.iter().map(|v| v.position).collect(),
+            MeshGeometry::Skinned(data) => data.vertices.iter().map(|v| v.position).collect(),
+        };
+        let low = points.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        let high = points.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        let reach = points.iter().map(|p| Vec2::new(p[0], p[2]).length()).fold(0.0, f32::max);
+        let (low, high) = if low <= high { (low, high) } else { (0.0, 1.0) };
+        Self { mesh: assets.mesh(name, geometry), chain, low, high, reach }
     }
 }
 
 impl Stage {
     /// The scene for `material`, drawn as `domain` says, in `world`
-    /// (`scene`: the entity with what belongs to the whole scene).
+    /// (`scene`: the entity with what belongs to the whole scene); a mesh
+    /// output (`model`) in place of the ball, or the tube.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         domain: Domain,
         material: &Resource<Material>,
+        model: Option<&Model>,
         props: &Props,
         assets: &Assets,
         world: &mut World,
@@ -143,21 +187,33 @@ impl Stage {
         match kind {
             ShaderKind::Mesh => {
                 floor(world, &mut spawn);
-                let ball = spawn(world, Transform::IDENTITY);
-                world.insert(ball, MeshDraw::new(props.ball.clone(), material.clone()));
-                stage.drawn.push(ball);
-                (stage.focus, stage.distance) = (Vec3::new(0.0, 0.62, 0.0), 3.0);
+                let Some(model) = model else {
+                    let ball = spawn(world, Transform::IDENTITY);
+                    world.insert(ball, MeshDraw::new(props.ball.clone(), material.clone()));
+                    stage.drawn.push(ball);
+                    (stage.focus, stage.distance) = (Vec3::new(0.0, 0.62, 0.0), 3.0);
+                    return Ok(stage);
+                };
+                // A mesh output: its foot on the floor, the camera far
+                // enough back to see all of it.
+                let shown = spawn(world, Transform::from_translation(Vec3::Y * -model.low));
+                world.insert(shown, MeshDraw::new(model.mesh.clone(), material.clone()));
+                stage.drawn.push(shown);
+                let size = (model.high - model.low).max(2.0 * model.reach);
+                (stage.focus, stage.distance) = (Vec3::Y * (model.high - model.low) / 2.0, size * 2.2 + 0.8);
             }
             ShaderKind::Skinned => {
                 floor(world, &mut spawn);
-                let (joints, length) = (10, 2.4);
+                let ((joints, length), mesh, lift) = match model {
+                    Some(model) => (model.chain.unwrap_or((1, 1.0)), model.mesh.clone(), -model.low),
+                    None => ((10, 2.4), assets.mesh("tube", SkinnedMeshData::tube(0.2, 2.4, 24, 48, 10)), 0.0),
+                };
                 let skeleton = assets.skeleton("chain", Skeleton::chain(joints, length))?;
-                let mesh = assets.mesh("tube", SkinnedMeshData::tube(0.2, length, 24, 48, joints));
-                let tube = spawn(world, Transform::IDENTITY);
+                let tube = spawn(world, Transform::from_translation(Vec3::Y * lift));
                 world.insert(tube, SkinnedDraw::new(mesh, skeleton.clone(), material.clone()));
                 stage.drawn.push(tube);
                 stage.sway = Some((tube, skeleton));
-                (stage.focus, stage.distance) = (Vec3::new(0.0, 1.2, 0.0), 4.4);
+                (stage.focus, stage.distance) = (Vec3::new(0.0, length / 2.0, 0.0), length * if model.is_some() { 2.1 } else { 1.83 });
             }
             ShaderKind::Sprite => {
                 // One large, facing the camera; smaller ones beside and

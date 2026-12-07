@@ -1,22 +1,26 @@
-//! **The material preview** (owner, 2026-12-04): a material drawn by the
-//! real renderer on a stand-in scene for its domain, for the VS Code
-//! material inspector. The extension runs `enso-material-preview` (this
-//! crate's binary) per inspector; it draws offscreen and streams frames
-//! (JPEG) as JSON lines on stdout, and takes commands as JSON lines on
-//! stdin ([`Command`], [`Event`]).
+//! **The generator preview** (owner, 2026-12-04; every kind 2026-12-07):
+//! one output of a generator file (`.gen.toml`) drawn by the real renderer
+//! on a stand-in scene, for the VS Code inspector: a material on its
+//! domain's (a ball, a swaying tube, sprites, text, the sky), a texture on
+//! a card, a mesh standing in clay. The extension runs
+//! `enso-material-preview` (this crate's binary) per inspector; it draws
+//! offscreen and streams frames (JPEG) as JSON lines on stdout, and takes
+//! commands as JSON lines on stdin ([`Command`], [`Event`]).
 //!
 //! Everything runs as blocks ([`blocks`], [`app`]): the scene is kept in a
 //! sim ECS world by the `preview` workstream's [`PreviewMaterial`]
 //! block, and what changes in it each frame is mailed as a `RenderDelta`
 //! to a `render` workstream of its own, drawing offscreen
-//! ([`viewport`]). The material is compiled from the project's
-//! content folder (with its functions and textures) and mailed again when
-//! its file, or any function file, changes: **hot reload**, a new shader
-//! too when its structure changed (another domain: another scene).
+//! ([`viewport`]). The output is built from the project's content folder
+//! (`enso_asset::import::GeneratorBuild`: the textures it reads baked
+//! first) and mailed again when its file, a function file or another
+//! generator file changes: **hot reload**, a new shader too when its
+//! structure changed (another domain: another scene).
 //!
-//! A **texture graph** (`.texture.toml`) is baked (as content would) and
-//! shown on a card facing the camera; the values set in Bindings bake it
-//! again, at once.
+//! A texture is baked (as content would); the values set in Bindings bake
+//! it again, at once. A node ([`Command::Show`]) is shown as the output
+//! that reads it would show it: a material drawn with it as its colour, a
+//! texture's node baked on its own.
 //!
 //! Parameter values set in the inspector's Bindings ([`Command::Set`]) are
 //! the preview's only: a material's on the scene's `MaterialValues`, a
@@ -41,7 +45,12 @@ use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
     TextString,
-    enso_asset::{Font, Material, Resource, ShaderKind, graph::Domain},
+    enso_asset::{
+        Font, Material, Resource, ShaderKind,
+        graph::{Domain, Folder, GeneratorFile, Library, Part, Split, inline_call, view_node},
+        import::{CompileContext, ContentError, GeneratorBuild, mesh::MeshSource},
+        mesh::MeshGeometry,
+    },
     sprite::SpriteDraw,
     text::{TextAlign, TextDraw},
     glam::{Vec2, Vec3, Vec4},
@@ -52,9 +61,10 @@ use assets::{Assets, NamedTexture};
 pub use assets::{AssetMail, Mail, Post, mail};
 pub use blocks::{AwaitPreview, PreviewMaterial};
 pub use stage::Orbit;
-use stage::{Props, Stage};
+use stage::{Model, Props, Stage};
 
-/// The preview's own content: its backdrop and floor materials, its font.
+/// The preview's own content: its generators (`preview.gen.toml`: the
+/// backdrop, floor, cards, clay), its font.
 pub fn own_content() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("content")
 }
@@ -76,10 +86,10 @@ pub enum Command {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
-    /// What to show: node `node`'s value (a material drawn with it as its
-    /// colour; a texture graph's node's textures, a card each), or a
-    /// texture graph's output `output` alone; neither: the material, or
-    /// every output.
+    /// What to show: output `output` (`rock.albedo`; none: as before),
+    /// and in it node `node`'s value (a material drawn with it as its
+    /// colour; a texture's node's textures, a card each); no node: the
+    /// output.
     Show {
         #[serde(default)]
         output: Option<String>,
@@ -96,19 +106,16 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// The material was (re)loaded: drawn as `domain`; a texture graph's
-    /// `outputs` (their names, as `[output]` orders them).
-    Loaded {
-        domain: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        outputs: Vec<String>,
-    },
+    /// The file was (re)built: `output` shown (drawn as `domain`:
+    /// `texture` for a texture), and every output it makes, as it writes
+    /// them.
+    Loaded { domain: String, output: String, outputs: Vec<Output> },
     /// A frame: `jpeg`, base64.
     Frame { width: u32, height: u32, jpeg: String },
     /// Something went wrong; the last good version keeps being drawn.
     Error { message: String },
-    /// Baking or compiling started (a node to show, a texture graph's
-    /// values, a file changed): the inspector shows a spinner until
+    /// Baking or compiling started (a node or output to show, a
+    /// texture's values, a file changed): the inspector shows a spinner until
     /// `done`, `loaded` or `error`.
     Working,
     /// What `working` began is shown (no error).
@@ -135,39 +142,8 @@ impl Image {
     }
 }
 
-/// What's previewed: a material, drawn as it is, or a texture graph, baked
-/// and drawn on cards, one per output.
-enum Subject {
-    Material,
-    // Boxed: a material's subject is nothing (clippy: variants' sizes).
-    Texture(Box<Cards>),
-}
-
-impl Subject {
-    /// A texture graph for a `.texture.toml`, its card compiled.
-    fn of(path: &str, assets: &Assets) -> Result<Self, String> {
-        if !path.to_ascii_lowercase().ends_with(".texture.toml") {
-            return Ok(Self::Material);
-        }
-        let compile = |file: &str| {
-            assets.compile(&own_content(), &format!("materials/{file}")).map_err(|err| format!("the preview's {file}: {err}"))
-        };
-        Ok(Self::Texture(Box::new(Cards {
-            card: compile("texture_card.material.toml")?,
-            label: assets.insert_material("label", compile("label.material.toml")?),
-            font: assets.font("NotoSans-Regular.ttf"),
-            bakes: 0,
-            output: None,
-            baked: Vec::new(),
-            changed: false,
-            shown: Vec::new(),
-        })))
-    }
-}
-
-/// A texture graph's outputs, each on a card of its own (its name under
-/// it when there are several), in a grid facing the camera; or one output;
-/// or one node's textures (`Command::Show`).
+/// A texture output (or a node's textures) on cards facing the camera,
+/// in a grid with its name under each when there are several.
 struct Cards {
     /// The card's material, without the texture.
     card: Material,
@@ -176,15 +152,35 @@ struct Cards {
     font: Resource<Font>,
     /// How many times it was baked (each bake is textures of its own).
     bakes: u32,
-    /// The one output shown (`Command::Show`), if it's one of them;
-    /// `None`: every one.
-    output: Option<String>,
-    /// As last baked: each output's name, texture, settings (or, a node
-    /// previewed, each of the node's textures).
+    /// As last baked: each texture's name, texture, settings (none when
+    /// what's shown isn't a texture).
     baked: Vec<NamedTexture>,
     /// Baked since the cards were last put in the world.
     changed: bool,
     shown: Vec<Card>,
+}
+
+impl Cards {
+    fn new(assets: &Assets) -> Result<Self, String> {
+        let own = own_content();
+        Ok(Cards {
+            card: stage::own_material(assets, &own, "card.material")?,
+            label: assets.insert_material("label", stage::own_material(assets, &own, "label.material")?),
+            font: assets.font("NotoSans-Regular.ttf"),
+            bakes: 0,
+            baked: Vec::new(),
+            changed: false,
+            shown: Vec::new(),
+        })
+    }
+
+    /// Nothing on them (what's shown isn't a texture).
+    fn clear(&mut self) {
+        if !self.baked.is_empty() {
+            self.baked.clear();
+            self.changed = true;
+        }
+    }
 }
 
 /// One output's card in the world.
@@ -202,9 +198,7 @@ impl Cards {
         if !std::mem::take(&mut self.changed) {
             return;
         }
-        let only = self.output.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
-        let chosen: Vec<NamedTexture> =
-            self.baked.iter().filter(|(n, _, _)| only.is_none_or(|name| n == name)).cloned().collect();
+        let chosen = self.baked.clone();
         while self.shown.len() > chosen.len() {
             let gone = self.shown.pop().expect("more shown than baked");
             world.despawn(gone.card);
@@ -254,46 +248,94 @@ impl Cards {
     }
 }
 
-/// The preview of one material: its stand-in scene, in a world of its
-/// own, and what the inspector set. Each [`frame`](Self::frame) is what
-/// changed in it, for the renderer. Owned by [`PreviewMaterial`].
-pub struct Preview {
+/// What a build reads: the file, and what the inspector chose and set.
+struct Source {
     content: PathBuf,
+    /// The generator file, in `content`.
     path: String,
-    subject: Subject,
+    /// The output shown (`rock.albedo`); `None`, or one the file doesn't
+    /// make: its first.
+    output: Option<String>,
+    /// The node previewed (`Command::Show`), if one is: a material's drawn
+    /// as its colour, a texture's baked on its own (on the fly: only it
+    /// and what it reads).
+    viewing: Option<String>,
+    /// Values set in the inspector, by parameter name.
+    values: BTreeMap<String, Vec<f32>>,
+}
+
+/// One of the file's outputs, as [`Event::Loaded`] lists them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Output {
+    /// `<generator>.<output>`.
+    pub name: String,
+    /// `texture`, `material` or `mesh`.
+    pub kind: String,
+}
+
+/// What a build made to draw.
+struct Drawn {
+    material: Material,
+    domain: Domain,
+    model: Option<Model>,
+    /// The output shown, its kind, and every output of the file.
+    output: String,
+    kind: &'static str,
+    outputs: Vec<Output>,
+}
+
+/// The preview of one generator file's output: its stand-in scene, in a
+/// world of its own, and what the inspector set. Each
+/// [`frame`](Self::frame) is what changed in it, for the renderer. Owned
+/// by [`PreviewMaterial`].
+pub struct Preview {
+    source: Source,
     assets: Assets,
     sim: Ecs,
     /// The entity with what belongs to the whole scene.
     scene: Entity,
     props: Props,
+    cards: Cards,
     material: Resource<Material>,
     /// The material as last compiled (holds its shader and textures; the
     /// resource keeps the first).
     current: Material,
     stage: Stage,
+    /// The stage stands a mesh output (built again with it).
+    modelled: bool,
     orbit: Orbit,
-    /// Values set in the inspector, by parameter name.
-    values: BTreeMap<String, Vec<f32>>,
-    /// The files whose change reloads the material, as last seen.
+    /// As last built: the output shown, its kind, the file's outputs.
+    output: String,
+    kind: &'static str,
+    outputs: Vec<Output>,
+    /// The files whose change builds it again, as last seen.
     watched: Vec<(PathBuf, Option<SystemTime>)>,
-    /// The node previewed (`Command::Show`), if one is: a material's drawn
-    /// as its colour, a texture graph's baked on its own (on the fly: only
-    /// it and what it reads).
-    viewing: Option<String>,
-    /// Asked to draw it again (values baked in, a node to view): done by
-    /// [`bake_if_asked`](Self::bake_if_asked).
+    /// Asked to build it again (values baked in, a node to view, another
+    /// output): done by [`bake_if_asked`](Self::bake_if_asked).
     again: bool,
 }
 
 impl Preview {
-    /// Preview the material `path` of the content folder `content`, its
-    /// assets mailed to the renderer through `mail`.
+    /// Preview the generator file `path` of the content folder `content`
+    /// (`#<generator>.<output>` after it: that output first, else the
+    /// file's first), its assets mailed to the renderer through `mail`.
     pub fn new(mail: AssetMail, content: &Path, path: &str) -> Result<Self, String> {
         let assets = Assets::new(mail, content, &own_content());
         let props = Props::new(&assets, &own_content())?;
-        let mut subject = Subject::of(path, &assets)?;
-        let (current, kind) = drawn(&assets, content, path, &mut subject, &BTreeMap::new(), None)?;
-        let material = assets.insert_material("material", current.clone());
+        let mut cards = Cards::new(&assets)?;
+        let (file, output) = match path.split_once('#') {
+            Some((file, output)) => (file, Some(output.to_owned())),
+            None => (path, None),
+        };
+        let source = Source {
+            content: content.to_owned(),
+            path: file.to_owned(),
+            output,
+            viewing: None,
+            values: BTreeMap::new(),
+        };
+        let drawn = drawn(&source, &assets, &props, &mut cards)?;
+        let material = assets.insert_material("material", drawn.material.clone());
 
         let sim = Ecs::new();
         let (scene, stage) = {
@@ -301,35 +343,36 @@ impl Preview {
             let scene = world.spawn();
             world.insert(scene, RenderSceneGlobals::default());
             world.insert(scene, MaterialValues::default());
-            let stage = Stage::new(kind, &material, &props, &assets, &mut world, scene)?;
+            let stage = Stage::new(drawn.domain, &material, drawn.model.as_ref(), &props, &assets, &mut world, scene)?;
             (scene, stage)
         };
-        let mut preview = Self {
-            content: content.to_owned(),
-            path: path.to_owned(),
-            subject,
+        Ok(Self {
+            watched: watch(content, &source.path),
+            source,
             assets,
             sim,
             scene,
             props,
+            cards,
             material,
-            current,
+            current: drawn.material,
             stage,
-            orbit: Orbit::home(kind),
-            values: BTreeMap::new(),
-            watched: Vec::new(),
-            viewing: None,
+            modelled: drawn.model.is_some(),
+            orbit: Orbit::home(drawn.domain),
+            output: drawn.output,
+            kind: drawn.kind,
+            outputs: drawn.outputs,
             again: false,
-        };
-        preview.watched = watch(content, path);
-        Ok(preview)
+        })
     }
 
-    /// A texture graph's outputs, as last baked (none for a material).
-    pub fn outputs(&self) -> Vec<String> {
-        match &self.subject {
-            Subject::Texture(cards) => cards.baked.iter().map(|(name, _, _)| name.clone()).collect(),
-            Subject::Material => Vec::new(),
+    /// What was built, for the inspector: the domain it's drawn as, the
+    /// output shown and every output of the file.
+    pub fn loaded(&self) -> Event {
+        Event::Loaded {
+            domain: domain_name(self.stage.domain),
+            output: self.output.clone(),
+            outputs: self.outputs.clone(),
         }
     }
 
@@ -344,29 +387,29 @@ impl Preview {
 
     /// Do what the inspector asked (not [`Command::Frame`]: the caller's).
     pub fn command(&mut self, command: Command) {
-        // A texture graph's values are baked in: bake again.
-        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture(_)) = (&command, &self.subject) {
+        // A texture's values are baked in: bake again.
+        if matches!(command, Command::Set { .. } | Command::Reset { .. }) && self.kind == "texture" {
             self.again = true;
         }
+        let values = &mut self.source.values;
         match command {
             Command::Set { name, value } if (1..=4).contains(&value.len()) => {
-                self.values.insert(name, value);
+                values.insert(name, value);
             }
             Command::Reset { name: Some(name) } => {
-                self.values.remove(&name);
+                values.remove(&name);
             }
-            Command::Reset { name: None } => self.values.clear(),
+            Command::Reset { name: None } => values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
             Command::Home => self.orbit = Orbit::home(self.stage.domain),
             Command::Show { output, node } => {
-                // An output's texture is made: shown at the next frame.
-                if let Subject::Texture(cards) = &mut self.subject {
-                    cards.output = if node.is_some() { None } else { output };
-                    cards.changed = true;
+                // Another output, or a node (or none again): built now.
+                if output.is_some() && output != self.source.output {
+                    self.source.output = output;
+                    self.again = true;
                 }
-                // A node (or none again): made now, baked or compiled.
-                if self.viewing != node {
-                    self.viewing = node;
+                if self.source.viewing != node {
+                    self.source.viewing = node;
                     self.again = true;
                 }
             }
@@ -379,17 +422,18 @@ impl Preview {
         self.again
     }
 
-    /// Whether the material's file or a function file changed since last
-    /// reloaded ([`reload_if_changed`](Self::reload_if_changed) would reload).
+    /// Whether the file, a function file or another generator file changed
+    /// since last built ([`reload_if_changed`](Self::reload_if_changed)
+    /// would build it again).
     pub fn files_changed(&self) -> bool {
-        watch(&self.content, &self.path) != self.watched
+        watch(&self.source.content, &self.source.path) != self.watched
     }
 
-    /// If the material's file or a function file changed since last
-    /// asked: compiled again and mailed (a scene of another domain if it
-    /// changed domain). `None`: nothing changed.
+    /// If the file, a function file or another generator file changed
+    /// since last asked: built again and mailed (a scene of another domain
+    /// if it changed domain). `None`: nothing changed.
     pub fn reload_if_changed(&mut self) -> Option<Result<(), String>> {
-        let now = watch(&self.content, &self.path);
+        let now = watch(&self.source.content, &self.source.path);
         if now == self.watched {
             return None;
         }
@@ -397,29 +441,33 @@ impl Preview {
         Some(self.reload())
     }
 
-    /// A texture graph whose values were set since it was baked: baked
-    /// again (`None`: nothing to do).
+    /// Built again if asked since (values set for a texture, a node to
+    /// view, another output). `None`: nothing to do.
     pub fn bake_if_asked(&mut self) -> Option<Result<(), String>> {
-        // (A material's node to view, too: compiled again.)
         if !std::mem::take(&mut self.again) {
             return None;
         }
         Some(self.reload())
     }
 
-    /// The material compiled again (a texture graph baked again), and
-    /// drawn (a broken one isn't: the last good one stays).
+    /// The output built again, and drawn (a broken one isn't: the last
+    /// good one stays).
     pub fn reload(&mut self) -> Result<(), String> {
-        let (material, kind) =
-            drawn(&self.assets, &self.content, &self.path, &mut self.subject, &self.values, self.viewing.as_deref())?;
-        self.assets.replace_material(&self.material, &material);
-        self.current = material;
-        if kind != self.stage.domain {
+        let drawn = drawn(&self.source, &self.assets, &self.props, &mut self.cards)?;
+        self.assets.replace_material(&self.material, &drawn.material);
+        self.current = drawn.material;
+        let turned = drawn.domain != self.stage.domain || drawn.output != self.output;
+        if drawn.domain != self.stage.domain || drawn.model.is_some() || self.modelled {
             let mut world = self.sim.world_mut();
-            let stage = Stage::new(kind, &self.material, &self.props, &self.assets, &mut world, self.scene)?;
+            let stage =
+                Stage::new(drawn.domain, &self.material, drawn.model.as_ref(), &self.props, &self.assets, &mut world, self.scene)?;
             std::mem::replace(&mut self.stage, stage).remove(&mut world);
-            self.orbit = Orbit::home(kind);
+            self.modelled = drawn.model.is_some();
         }
+        if turned {
+            self.orbit = Orbit::home(drawn.domain);
+        }
+        (self.output, self.kind, self.outputs) = (drawn.output, drawn.kind, drawn.outputs);
         Ok(())
     }
 
@@ -433,9 +481,7 @@ impl Preview {
             if world.get::<MaterialValues>(self.scene) != Some(&material_values) {
                 world.insert(self.scene, material_values);
             }
-            if let Subject::Texture(cards) = &mut self.subject {
-                cards.show(&self.assets, &mut world);
-            }
+            self.cards.show(&self.assets, &mut world);
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
             world_transforms(&mut world);
@@ -450,14 +496,15 @@ impl Preview {
     fn values(&self) -> (MaterialValues, InstanceValues) {
         let mut material = MaterialValues::new();
         let mut instance = InstanceValues::new();
-        if let Subject::Texture(cards) = &self.subject {
-            // The values went into the bake; a card shows data as it is.
-            for card in &cards.shown {
+        if self.kind != "material" {
+            // A texture's values went into the bake; a card shows data as
+            // it is. (A mesh has none.)
+            for card in &self.cards.shown {
                 material.set(&card.material, Param::<f32>::new("raw"), if card.srgb { 0.0 } else { 1.0 });
             }
             return (material, instance);
         }
-        for (name, value) in &self.values {
+        for (name, value) in &self.source.values {
             let per_instance = self.current.parameters.iter().any(|(p, field)| p == name && field.starts_with('i'))
                 || self.current.instance_defaults.iter().any(|(p, _)| p == name);
             match (value.as_slice(), per_instance) {
@@ -474,51 +521,146 @@ impl Preview {
         }
         (material, instance)
     }
-
 }
 
-/// The files whose change reloads the material `path` of `content`, and
-/// when each last changed: the material's, and every function file of the
-/// content folder (which it calls is the compiler's to know; they're few
-/// and small).
+/// The files whose change builds the generator file `path` of `content`
+/// again, and when each last changed: it, and every function and
+/// generator file of the content folder (what it reads is the build's to
+/// know; they're few and small).
 pub fn watch(content: &Path, path: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let path = path.split_once('#').map_or(path, |(file, _)| file);
     let mut files = vec![content.join(path)];
-    function_files(content, &mut files);
+    graph_files(content, &mut files);
     files.sort();
+    files.dedup();
     files.into_iter().map(|file| (file.clone(), modified(&file))).collect()
 }
 
-/// What's drawn for `path` and as what: the material compiled, or the
-/// texture graph baked (with `values`) for its cards (the material: the
-/// card, bare; the cards are [`Cards::show`]'s).
-fn drawn(
-    assets: &Assets,
-    content: &Path,
-    path: &str,
-    subject: &mut Subject,
-    values: &BTreeMap<String, Vec<f32>>,
-    viewing: Option<&str>,
-) -> Result<(Material, Domain), String> {
-    match subject {
-        Subject::Material => {
-            let material = match viewing {
-                Some(node) => assets.compile_view(content, path, node)?,
-                None => assets.compile(content, path)?,
+/// The output `source` shows, built: a material compiled, a texture baked
+/// for the cards (the material: the card, bare; the cards are
+/// [`Cards::show`]'s), a mesh made to stand in clay; or the node viewed.
+fn drawn(source: &Source, assets: &Assets, props: &Props, cards: &mut Cards) -> Result<Drawn, String> {
+    let file = source.content.join(&source.path);
+    let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
+    let outputs = outputs_of(&text)?;
+    let shown = source.output.as_ref().filter(|o| outputs.iter().any(|x| &x.name == *o)).or(outputs.first().map(|o| &o.name));
+    let Some(output) = shown.cloned() else {
+        return Err(format!("{}: it makes nothing (no generator has an output)", source.path));
+    };
+    let kind_of_output = |output: &str| match outputs.iter().find(|o| o.name == output).map(|o| o.kind.as_str()) {
+        Some("texture") => "texture",
+        Some("mesh") => "mesh",
+        _ => "material",
+    };
+    let kind = kind_of_output(&output);
+    let text_error = |err: ContentError| err.to_string();
+    let mut build =
+        GeneratorBuild::new(&text, CompileContext::new(&source.content), assets::constants(&source.values))
+            .map_err(text_error)?;
+    let (generator, name) = output.split_once('.').expect("outputs are named <generator>.<output>");
+    let mut part = Part::here(generator, name);
+    let viewing = source.viewing.as_deref();
+    if let Some(node) = viewing {
+        part = reading(&build, &part, node);
+    }
+    let functions = Library::new(Folder(source.content.clone()));
+    let done = |material: Material, domain: Domain, model: Option<Model>| Drawn {
+        material,
+        domain,
+        model,
+        output: output.clone(),
+        kind,
+        outputs: outputs.clone(),
+    };
+    match build.made(&part).map_err(text_error)? {
+        Split::Material(graph) => {
+            cards.clear();
+            assets.add_shared(build.shared());
+            let graph = match viewing {
+                Some(node) => view_node(&graph, &functions, node, None)?,
+                None => graph,
             };
-            let kind = kind_of(&material)?;
-            Ok((material, kind.into()))
+            let material = assets.material(&source.content, &graph)?;
+            let domain = kind_of(&material)?.into();
+            Ok(done(material, domain, None))
         }
-        Subject::Texture(cards) => {
+        Split::Texture(graph) => {
             cards.bakes += 1;
             let name = format!("texture-{}", cards.bakes);
             cards.baked = match viewing {
-                Some(node) => assets.bake_node(content, path, values, node, &name)?,
-                None => assets.bake(content, path, values, &name)?,
+                Some(node) => {
+                    // A node inside a function (`call/node`): baked as that
+                    // call makes it (the call inlined first).
+                    let (graph, id) =
+                        if node.contains('/') { inline_call(&graph, &functions, node)? } else { (graph, node.to_owned()) };
+                    let plan = build.plan(&part, &graph).map_err(text_error)?;
+                    let baked = plan.bake_node(&id)?;
+                    let one = baked.outputs.len() == 1;
+                    baked
+                        .outputs
+                        .iter()
+                        .map(|(out, field)| {
+                            let (texture, settings) = assets.node_texture(&format!("{name}-{node}-{out}"), field);
+                            (if one { node.to_owned() } else { format!("{node}.{out}") }, texture, settings)
+                        })
+                        .collect()
+                }
+                None => {
+                    let built = build.build(&part).map_err(text_error)?;
+                    assets.add_shared(build.shared());
+                    let (texture, settings) = assets.built_texture(&built.path, &name)?;
+                    vec![(part.output.clone(), texture, settings)]
+                }
             };
             cards.changed = true;
-            Ok((cards.card.clone(), Domain::Texture))
+            Ok(done(cards.card.clone(), Domain::Texture, None))
+        }
+        Split::Mesh(mesh) => {
+            cards.clear();
+            let chain = match &mesh {
+                MeshSource::Tube { joints, length, .. } => Some((*joints, *length)),
+                _ => None,
+            };
+            let geometry = mesh.geometry().map_err(text_error)?;
+            let skinned = matches!(geometry, MeshGeometry::Skinned(_));
+            let model = Model::new(assets, "model", geometry, chain);
+            let (material, kind) =
+                if skinned { (props.clay_skinned.clone(), ShaderKind::Skinned) } else { (props.clay.clone(), ShaderKind::Mesh) };
+            Ok(done(material, kind.into(), Some(model)))
         }
     }
+}
+
+/// The file's outputs, in the order it writes them.
+fn outputs_of(text: &str) -> Result<Vec<Output>, String> {
+    let file = GeneratorFile::parse(text).map_err(|errors| list(&errors))?;
+    Ok(file
+        .generators
+        .iter()
+        .flat_map(|g| g.outputs.iter().map(|o| Output { name: format!("{}.{}", g.name, o.name), kind: o.kind.name().to_owned() }))
+        .collect())
+}
+
+/// The output a node is viewed in: `part`, if what makes it has the node;
+/// else the first of its generator's that does (a node feeds some of its
+/// generator's outputs, not every one); none does: `part` (which says
+/// what's wrong).
+fn reading(build: &GeneratorBuild, part: &Part, node: &str) -> Part {
+    let id = node.split('/').next().unwrap_or(node);
+    let has = |part: &Part| match build.output(part).map(|o| &o.made) {
+        Some(Split::Texture(graph) | Split::Material(graph)) => graph.graph.nodes.iter().any(|n| n.id == id),
+        _ => false,
+    };
+    let others = build.outputs().into_iter().map(|(p, _)| p).filter(|p| p.generator == part.generator);
+    std::iter::once(part.clone())
+        .chain(others)
+        .find(has)
+        .unwrap_or_else(|| part.clone())
+}
+
+/// Every error, a line each.
+fn list(errors: &[impl ToString]) -> String {
+    errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
 }
 
 /// Which pass draws `material`: its shader's kind.
@@ -526,13 +668,18 @@ fn kind_of(material: &Material) -> Result<ShaderKind, String> {
     material.shader.get().map(|s| s.kind).ok_or_else(|| "its shader didn't load".to_owned())
 }
 
-fn function_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every function and generator file under `dir`.
+fn graph_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            function_files(&path, out);
-        } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".function.toml")) {
+            graph_files(&path, out);
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".function.toml") || n.ends_with(".gen.toml"))
+        {
             out.push(path);
         }
     }

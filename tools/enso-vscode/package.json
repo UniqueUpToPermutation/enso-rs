@@ -93,7 +93,7 @@
       },
       {
         "command": "enso.inspectMaterial",
-        "title": "Inspect Material",
+        "title": "Inspect Generators",
         "category": "enso",
         "icon": "$(type-hierarchy-sub)"
       },
@@ -291,7 +291,7 @@
         },
         {
           "command": "enso.inspectMaterial",
-          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.(material|texture)\\.toml$/",
+          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.gen\\.toml$/",
           "group": "0_inspect"
         },
         {
@@ -527,12 +527,11 @@
       {
         "id": "enso-material",
         "aliases": [
-          "enso Material",
+          "enso Generators",
           "enso-material"
         ],
         "filenamePatterns": [
-          "*.material.toml",
-          "*.texture.toml"
+          "*.gen.toml"
         ],
         "configuration": "./syntaxes/toml-language-configuration.json",
         "icon": {
@@ -594,10 +593,7 @@
         "displayName": "enso Inspector",
         "selector": [
           {
-            "filenamePattern": "*.material.toml"
-          },
-          {
-            "filenamePattern": "*.texture.toml"
+            "filenamePattern": "*.gen.toml"
           },
           {
             "filenamePattern": "*.function.toml"

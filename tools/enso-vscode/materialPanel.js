@@ -1,15 +1,17 @@
 // @ts-check
-// The material inspector (docs/design/materials.md §9): the default editor
-// of `*.material.toml`, `*.texture.toml` (a texture graph: the same graph,
-// baked; docs/design/asset-graphs.md) and `*.function.toml` (a custom
-// editor, `enso.inspector`:
+// The inspector (docs/design/materials.md §9, docs/design/scene-generators.md):
+// the default editor of `*.gen.toml` (a generator file: one output at a
+// time, a material, texture or mesh, picked in its header) and
+// `*.function.toml` (a custom editor, `enso.inspector`:
 // clicking one in the Explorer opens it; *Reopen Editor With… → Text Editor*
 // shows the TOML), running enso-webview's MaterialInspector
 // (crates/enso-webview/src/material.rs). This side asks the project's enso
-// to describe the file (`enso-content-builder --inspect`, content.js) and
-// sends the result over, and asks again whenever it or a function file of
-// its content folder changes. A material's live preview is a process of
-// its own, run while the inspector is open (materialPreview.js). The
+// to describe the file's output (`enso-content-builder --inspect
+// file#output`, content.js) and sends the result over, and asks again
+// whenever it, a function file or another generator file of its content
+// folder changes. The output's live preview is a process of its own, run
+// while the inspector is open (materialPreview.js), told when another
+// output is picked. The
 // selected block (a node's, or one picked in Blocks) is shown in the
 // Properties tab (propertiesView.js): the inspector is one of its sources.
 // So is the live preview: its frames go there (the selected node's, while
@@ -196,8 +198,8 @@ function attach(context, panel, document, dir, rel, file, log) {
   };
 
   // The live preview, shown in the Properties tab (owner, 2026-12-07:
-  // "move the preview window into the properties panel"): a material's or
-  // a texture graph's (a function has none), run while the inspector is
+  // "move the preview window into the properties panel"): a generator
+  // file's output (a function has none), run while the inspector is
   // open. Its events go to the Properties tab while it follows this
   // inspector; else its frames are held (`HeldFrames`: not acknowledged,
   // so it waits, not stopped, so its session under Workstreams stays).
@@ -224,7 +226,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     toProperties({ type: "starting" });
     const handle = materialPreview.startPreview({
       command: "cargo",
-      args: materialPreview.previewArgs(file, root, dir),
+      args: materialPreview.previewArgs(output ? `${file}#${output}` : file, root, dir),
       cwd: dir,
       // Only the running one's (a stopped one's last words come late).
       onEvent: (event) => {
@@ -248,6 +250,11 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (e.webviewPanel.active) properties.follow(source);
   });
 
+  // The generator file's output inspected and previewed (`rock.albedo`;
+  // none yet: the file's first, as the inspection says).
+  /** @type {string | null} */
+  let output = null;
+
   // One inspection at a time; a change during one runs another after it.
   let ready = false;
   let running = false;
@@ -262,7 +269,8 @@ function attach(context, panel, document, dir, rel, file, log) {
     running = true;
     post({ type: "busy" });
     try {
-      const inspection = await content.inspectMaterial(dir, file, root, out);
+      const inspection = await content.inspectMaterial(dir, output ? `${file}#${output}` : file, root, out);
+      if (inspection && typeof inspection.output === "string" && inspection.output) output = inspection.output;
       if (!disposed) {
         post({ type: "inspection", inspection, text: textOf(document) });
         blocks = inspection.blocks || null;
@@ -270,7 +278,7 @@ function attach(context, panel, document, dir, rel, file, log) {
       }
     } catch (err) {
       const message = String(/** @type {Error} */ (err).message || err);
-      log.appendLine(`material inspector: ${file}: ${message}`);
+      log.appendLine(`inspector: ${file}: ${message}`);
       if (!disposed) post({ type: "error", message });
     }
     running = false;
@@ -280,18 +288,18 @@ function attach(context, panel, document, dir, rel, file, log) {
     }
   };
 
-  // Again when the material or a function changes (any function: which
-  // ones it reads is the compiler's to say, and they're small).
+  // Again when the file, a function or another generator file changes
+  // (any: which ones it reads is the build's to say, and they're small).
   /** @type {NodeJS.Timeout | undefined} */
   let timer;
   const changed = (/** @type {vscode.Uri} */ uri) => {
     const name = uri.fsPath.toLowerCase();
-    if (projects.pathKey(uri.fsPath) !== key && !name.endsWith(".function.toml")) return;
+    if (projects.pathKey(uri.fsPath) !== key && !name.endsWith(".function.toml") && !name.endsWith(".gen.toml")) return;
     clearTimeout(timer);
     timer = setTimeout(run, SETTLE_MS);
   };
   const watcher = vscode.workspace.createFileSystemWatcher(
-    new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{material,texture,function}.toml"),
+    new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{gen,function}.toml"),
   );
   watcher.onDidChange(changed);
   watcher.onDidCreate(changed);
@@ -307,7 +315,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     const documents = [document, ...touched.values()].filter((d) => d.isDirty);
     let saved = true;
     for (const d of documents) saved = (await d.save()) && saved;
-    if (!saved) log.appendLine(`material inspector: ${file}: couldn't save every change`);
+    if (!saved) log.appendLine(`inspector: ${file}: couldn't save every change`);
     if (!disposed) unsaved();
   };
   const inspector = { panel, save, post };
@@ -365,6 +373,14 @@ function attach(context, panel, document, dir, rel, file, log) {
       case "refresh":
         run();
         return;
+      case "output":
+        // Another output picked in the header: inspected, and previewed.
+        if (typeof message.output !== "string" || message.output === output) return;
+        output = message.output;
+        selected = null;
+        run();
+        if (previewing) previewing.send({ type: "show", output });
+        return;
       case "block":
         // The selected block: its details in the Properties tab (opened
         // beside, without focus, unless `enso.properties.revealOnSelect`
@@ -387,7 +403,7 @@ function attach(context, panel, document, dir, rel, file, log) {
         return;
       case "error":
       case "log":
-        log.appendLine(`material inspector: ${file}: ${message.message}`);
+        log.appendLine(`inspector: ${file}: ${message.message}`);
         return;
       case "open":
         // A material that shares the shader, or a function the graph
@@ -424,7 +440,7 @@ function attach(context, panel, document, dir, rel, file, log) {
           touched.set(message.path, target);
         }
         if (textOf(target) !== message.before) {
-          log.appendLine(`material inspector: ${message.path || file}: changed elsewhere since; inspecting it again`);
+          log.appendLine(`inspector: ${message.path || file}: changed elsewhere since; inspecting it again`);
           post(message.path ? { type: "text", path: message.path, text: textOf(target) } : { type: "text", text: textOf(target) });
           run();
           return;
@@ -437,7 +453,7 @@ function attach(context, panel, document, dir, rel, file, log) {
         echoes.set(target, expected);
         if (!(await vscode.workspace.applyEdit(edit))) {
           expected.splice(expected.indexOf(message.after), 1);
-          log.appendLine(`material inspector: ${message.path || file}: couldn't change the file`);
+          log.appendLine(`inspector: ${message.path || file}: couldn't change the file`);
         }
         return;
       }

@@ -3,7 +3,7 @@
 //! Code.
 //!
 //! ```sh
-//! enso-content-builder --inspect materials/cube.material.toml <content> <out> > inspection.json
+//! enso-content-builder --inspect "scenes/main.gen.toml#cube.material" <content> <out> > inspection.json
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png
 //! cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids to open…]
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png 847,353   # click first

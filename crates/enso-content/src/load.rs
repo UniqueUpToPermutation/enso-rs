@@ -17,10 +17,10 @@ use crate::{ContentError, Importer};
 /// separated, e.g. `textures/a.png`) is: `<out>/textures/a.png.ktx2`.
 /// Keeping the source's extension keeps `a.png` and `a.jpg` apart.
 ///
-/// A source written as `<name>.<output>.toml` (`meshes/cube.mesh.toml`,
-/// output `mesh`) loses its `.toml` instead: `<out>/meshes/cube.mesh`, not
-/// `cube.mesh.toml.mesh`. No other source can compile to that name (a
-/// `cube.mesh` source compiles to `cube.mesh.mesh`).
+/// A source written as `<name>.<output>.toml` (`scenes/main.gen.toml`,
+/// output `gen`) loses its `.toml` instead: `<out>/scenes/main.gen`, not
+/// `main.gen.toml.gen`. No other source can compile to that name (a
+/// `main.gen` source compiles to `main.gen.gen`).
 pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBuf {
     let mut path = out.to_path_buf();
     path.extend(source.split('/').filter(|part| !part.is_empty()));
@@ -43,9 +43,9 @@ pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBu
 /// content in `out`: its front end and its data. Refuses paths that leave
 /// the folder (`..`, absolute) and generated ones (`gen:cube`: nothing to
 /// read). Assets the file names load through `cx`. A compiled file that
-/// is a redirect (a texture graph's) is followed to the shared output it
-/// names (`@textures/<key>.ktx2`); `textures/rock.texture.toml#normal`
-/// to its part `normal`'s.
+/// is a redirect (a generator file's) is followed to the shared output it
+/// names (`@textures/<key>.ktx2`): `textures.gen.toml#rock.normal` to its
+/// part `rock.normal`'s.
 pub fn load<I: Importer>(
     out: &Path,
     source: &str,

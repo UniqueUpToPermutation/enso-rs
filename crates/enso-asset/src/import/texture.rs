@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     Texture, TextureData, TextureFormat,
-    graph::{self, BakePlan, Constant, Field, FunctionGraphs, GraphError, MaterialGraph, PlannedTexture, TextureSettings},
+    graph::{self, Field},
 };
 
 /// The registry's folder of baked textures in the output: texture
@@ -111,71 +111,6 @@ pub(crate) fn mip_levels(image: RgbaImage, mips: bool) -> Vec<Vec<u8>> {
         }
     }
     levels.into_iter().map(RgbaImage::into_raw).collect()
-}
-
-/// Which of a graph's textures its own name loads: `color`, or its only
-/// one (`None`: name one, `#albedo`).
-pub fn whole(textures: &[PlannedTexture]) -> Option<usize> {
-    textures.iter().position(|t| t.name == "color").or((textures.len() == 1).then_some(0))
-}
-
-/// A texture graph's text, parsed, checked and planned (its functions
-/// from `functions`, `values` for its parameters, its pictures read by
-/// `pictures`); not a texture graph (another domain) is an error.
-pub fn plan_texture_graph(
-    text: &str,
-    functions: &dyn FunctionGraphs,
-    values: &[(String, Constant)],
-    pictures: &dyn Fn(&str) -> Result<Field, String>,
-) -> Result<BakePlan, ContentError> {
-    let broken = |errors: Vec<GraphError>| {
-        let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        ContentError::Invalid(list.join("\n"))
-    };
-    let graph = MaterialGraph::parse(text).map_err(broken)?;
-    if !graph.domain.is_texture() {
-        return Err(ContentError::Invalid(format!(
-            "domain `{}` makes a shader: a `.texture.toml` has domain = \"texture\" (a material is a `.material.toml`)",
-            graph.domain
-        )));
-    }
-    graph::plan_bake(&graph, functions, values, pictures).map_err(broken)
-}
-
-/// One of a texture graph's outputs, baked: its name, the texture, its
-/// texels (its smaller levels too if its settings say), its settings, and
-/// its key.
-pub struct BakedTexture {
-    pub name: String,
-    pub texture: Texture,
-    pub data: TextureData,
-    pub settings: TextureSettings,
-    pub key: String,
-}
-
-/// Bake `plan` (its blocks stepped once): a texture per output, in
-/// [`BakePlan::textures`]' order.
-pub fn bake_plan(plan: &BakePlan) -> Result<Vec<BakedTexture>, ContentError> {
-    let baked = plan.bake().map_err(ContentError::Invalid)?;
-    textures_of(plan, baked)
-}
-
-/// `plan`'s outputs as textures, from what [`BakePlan::bake`] gave.
-pub fn textures_of(plan: &BakePlan, baked: Vec<Vec<u8>>) -> Result<Vec<BakedTexture>, ContentError> {
-    plan.textures()
-        .iter()
-        .zip(baked)
-        .map(|(planned, texels)| {
-            let settings = planned.settings;
-            let TextureSettings { width, height, srgb, mips } = settings;
-            let image = RgbaImage::from_raw(width, height, texels)
-                .ok_or_else(|| ContentError::Invalid(format!("`{}`: baked the wrong size", planned.name)))?;
-            let levels = mip_levels(image, mips);
-            let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
-            let texture = Texture::d2(format, width, height, levels.len() as u32);
-            Ok(BakedTexture { name: planned.name.clone(), texture, data: TextureData { levels }, settings, key: planned.key() })
-        })
-        .collect()
 }
 
 /// A picture's texels as a texture graph reads them: RGBA, the colour

@@ -6,13 +6,37 @@
 //! refused. The graphs here are written as that split graph.
 
 use enso_asset::{
-    TextureFormat,
-    graph::{Constant, EngineOnly, Field, Library, MaterialGraph, Type, compile_material},
-    import::{
-        CompileContext, GeneratorImporter, GeneratorParams, Importer, LoadContext, TextureImporter, redirect,
-        texture::{bake_plan, plan_texture_graph},
-    },
+    Texture, TextureFormat,
+    graph::{BakePlan, Constant, EngineOnly, Field, FunctionGraphs, Library, MaterialGraph, Type, compile_material, plan_bake},
+    import::{CompileContext, GeneratorImporter, GeneratorParams, Importer, LoadContext, TextureImporter, redirect},
 };
+
+/// A texture graph's text, parsed and planned (as a generator's texture
+/// output is, split out).
+fn plan_texture_graph(
+    text: &str,
+    functions: &dyn FunctionGraphs,
+    values: &[(String, Constant)],
+    pictures: &dyn Fn(&str) -> Result<Field, String>,
+) -> Result<BakePlan, String> {
+    let list = |errors: Vec<enso_asset::graph::GraphError>| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    let graph = MaterialGraph::parse(text).map_err(list)?;
+    plan_bake(&graph, functions, values, pictures).map_err(list)
+}
+
+/// `plan` baked: each texture (one level) and its texels.
+fn bake_plan(plan: &BakePlan) -> Result<Vec<(Texture, Vec<u8>)>, String> {
+    Ok(plan
+        .textures()
+        .iter()
+        .zip(plan.bake()?)
+        .map(|(planned, texels)| {
+            let s = planned.settings;
+            let format = if s.srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
+            (Texture::d2(format, s.width, s.height, 1), texels)
+        })
+        .collect())
+}
 
 /// Black and white squares, `n` across.
 fn checker(n: u32, names: (&str, &str)) -> String {
@@ -36,9 +60,7 @@ color = {{ op = "vec3", x = {{ op = "mul", a = "{parity}", b = 2.0 }}, y = 0.0, 
 
 fn texels(source: &str) -> (enso_asset::Texture, Vec<u8>) {
     let plan = plan_texture_graph(source, &Library::new(EngineOnly), &[], &|_| Err("none".into())).expect("it plans");
-    let mut baked = bake_plan(&plan).expect("it bakes");
-    let first = baked.remove(0);
-    (first.texture, first.data.levels[0].clone())
+    bake_plan(&plan).expect("it bakes").remove(0)
 }
 
 #[test]

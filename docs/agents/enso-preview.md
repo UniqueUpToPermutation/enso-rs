@@ -1,13 +1,16 @@
 # enso-preview
 
-**The material preview** (owner, 2026-12-04: "a material preview window …
+**The generator preview** (owner, 2026-12-04: "a material preview window …
 run the engine inside of it … the material ball for static mesh and other
 defaults for other subrenderers … modify the material's parameters in
-bindings … hot reload a shader if its structure changes"). A material
-drawn by the real renderer, offscreen, on a stand-in scene for its domain,
-streamed to the VS Code Properties tab while it follows a material inspector. A **texture
-graph** (`.texture.toml`, design/asset-graphs.md) is previewed too: baked,
-a card per output (albedo, normal, roughness ...).
+bindings … hot reload a shader if its structure changes"; 2026-12-07:
+"convert everything to a generator … use a unified single viewer for all
+of these generated asset types"). **One output of a generator file**
+(`.gen.toml`, design/scene-generators.md) drawn by the real renderer,
+offscreen, streamed to the VS Code Properties tab while it follows an
+inspector: a **material** on a stand-in scene for its domain, a
+**texture** baked, on a card, a **mesh** standing in clay on the floor.
+Which output is the inspector's to pick (`show { output }`).
 
 Why a process of its own: the inspector is a webview (enso-webview,
 WebAssembly drawing with WebGL2 through glow), and the renderer needs
@@ -17,7 +20,7 @@ project's cargo, like `enso-content-builder`, and the webview shows its
 frames (decision log, 2026-12-04).
 
 ```sh
-cargo run -p enso-preview --bin enso-material-preview -- <content folder> <material, content-relative>
+cargo run -p enso-preview --bin enso-material-preview -- <content folder> <file.gen.toml[#generator.output], content-relative>
 cargo test -p enso-preview                 # every domain's scene, values, hot reload, the program end to end (needs a GPU adapter)
 ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as a PNG, to look at
 ```
@@ -27,25 +30,30 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdin, commands** (`Command`): `frame` (the last frame was shown:
   draw the next), `set { name, value }` (1–4 numbers), `reset { name? }`
   (one, or all, back to the file's), `orbit { yaw, pitch }` (radians,
-  added), `home`, `show { output?, node? }` (a texture graph's output
-  alone, filling the frame; or **a node's value**: a material compiled
-  again with the node as its colour (`graph::view_node`, through
-  `import::material::load_graph`; `Preview::viewing`, done by
-  `bake_if_asked`), a texture graph's node baked on its own then, a card
-  per output of it (`Assets::bake_node`: `BakePlan::bake_node` bakes the
-  node and what it reads, nothing else; `Assets::node_texture`), also by
-  `bake_if_asked`, and again when a value is set; a node with no texture
-  of its own is an `error`, the last bake staying; a node inside a
-  function is `call/node`, as that call computes it (`graph::inline_call`
-  replaces the call by the function's nodes, `call__node`: `view_node`
-  does it for a material, `assets::plan` before a texture graph's bake);
-  none: the material, every output), `quit` (the
+  added), `home`, `show { output?, node? }` (`output`: another of the
+  file's outputs (`rock.normal`; none: the one shown; one it doesn't make:
+  its first), built and drawn as its kind is; and in it **a node's
+  value**: a material compiled again with the node as its colour
+  (`graph::view_node`, through `Assets::material` = `load_graph`), a
+  texture's node baked on its own, a card per output of it
+  (`BakePlan::bake_node` bakes the node and what it reads, nothing else;
+  `Assets::node_texture`), again when a value is set; a node only another
+  output of its generator reads is shown as that output reads it
+  (`reading`); a node with no texture of its own is an `error`, the last
+  bake staying; a node inside a function is `call/node`, as that call
+  computes it (`graph::inline_call` replaces the call by the function's
+  nodes, `call__node`: `view_node` does it for a material, `drawn` before
+  a texture's bake); a mesh's nodes aren't shown; all done by
+  `bake_if_asked`), `quit` (the
   network workstream says it when stdin
   closes; also accepted on stdin).
-- **stdout, events** (`Event`): `loaded { domain, outputs? }` (at the
-  start and after each reload; `outputs`: a texture graph's output names), `frame { width, height, jpeg }` (base64), `error {
-  message }`, `working` (a bake or compile begins: a node to show, a
-  texture graph's values, a changed file, the first load; sent before
+- **stdout, events** (`Event`): `loaded { domain, output, outputs }` (at
+  the start, after each reload and when another output is shown: the
+  output shown, drawn as `domain` (`texture` for a texture), and every
+  output of the file as `{ name, kind }`, in the order it writes them),
+  `frame { width, height, jpeg }` (base64), `error { message }`,
+  `working` (a bake or compile begins: a node or output to show, a
+  texture's values, a changed file, the first load; sent before
   it, and mail goes out at once, so the inspector shows a spinner while
   it runs) and `done` (what `working` began is shown; else `loaded` or
   `error` end it).
@@ -153,8 +161,8 @@ everything, which stdin can't do portably).
   tags the uploader requests) as `Forwarder`s (`Io::forward`), so the
   importers can mail from inside a compile (`AssetMail`). It applies
   the commands, reloads when the files changed, and when a frame is due
-  mails the delta (filled from the ones render returns). A material that
-  doesn't load is said (`error`) and tried again when its files change;
+  mails the delta (filled from the ones render returns). An output that
+  doesn't build is said (`error`) and tried again when its files change;
   until then nothing is drawn (the frame asked for times out after 2 s).
 - **render** (`src/viewport.rs`, shared with the scene editor's
   helper): `Viewport` (the GPU and an `OffscreenTarget`), `add_render`
@@ -194,21 +202,35 @@ changes (owner, 2026-12-04: "have the engine of this helper process
 displayed under workstreams"), on its stdout once the extension asks
 (`DescribeEngine`, above): no socket, so `ENSO_VSCODE` means nothing
 to it (the extension doesn't pass it on). Its app name is `material
-preview · <material>`; its session goes when it stops.
+preview · <file>`; its session goes when it stops.
 
 ## Files
 
 - `src/lib.rs`: `Preview` (`new(mail, content, path)`, `command`,
-  `reload_if_changed`, `reload`, `frame(time, &mut delta)`: the scene in
-  a sim `World`, each frame the `RenderDelta` of what changed),
-  `watch(content, path)`, `Command`, `Event`, `Image::jpeg`.
+  `loaded()` (the `loaded` event), `reload_if_changed`, `reload`,
+  `frame(time, &mut delta)`: the scene in a sim `World`, each frame the
+  `RenderDelta` of what changed), `watch(content, path)`, `Command`,
+  `Event`, `Output`, `Image::jpeg`. **`drawn`** builds what's shown: the
+  file read, its outputs listed (`outputs_of`, file order), a
+  `GeneratorBuild` (enso-asset: the textures the output reads baked
+  first, the values set in Bindings for its parameters' defaults), then
+  by kind: a material's graph (`made`: its texture defaults bound to the
+  baked `@textures/<key>`, shared into the `LoadContext` with
+  `Assets::add_shared`) compiled; a texture built and loaded
+  (`Assets::built_texture`) for a card; a mesh's geometry made into a
+  `Model` drawn with the clay material (static, or skinned on a chain of
+  the tube's joints).
 - `src/app.rs`: `build` (the engine, its workstreams added and linked)
   and `App::run`; `src/blocks.rs`, `src/viewport.rs`: above.
-- `src/assets.rs`: `Assets`: what content would do. The previewed
-  material is compiled with `load_file::<MaterialImporter>` from the
-  project's content folder (its functions, its textures through
-  `ContentPort::direct_in`), the preview's own materials and font from
-  `content/` here, meshes and the skeleton made in code; each `Loaded`
+- `src/assets.rs`: `Assets`: what content would do. What's previewed is
+  built from the project's content folder (its functions, its pictures
+  through `ContentPort::direct_in`, its baked textures from what the
+  build shared), the preview's own materials (`content/preview.gen.toml`:
+  `studio`, `floor`, `clay` (`material`, `skinned`), `card`, `label`)
+  and font from `content/` here, loaded as
+  `preview.gen.toml#<generator>.<output>`; meshes and skeletons made in
+  code, each at a path of its own (`unique`: the registry hands back the
+  live asset at a path in use); each `Loaded`
   mailed straight to the render workstream's `GpuUploader`, each dropped
   `Resource`'s `Release` too, through an `AssetMail` (a send function
   per kind: the block's forwarders, or `AssetMail::to_uploader`'s
@@ -216,48 +238,54 @@ preview · <material>`; its session goes when it stops.
 - `src/stage.rs`: the scenes (`Stage`) and the camera (`Orbit`):
   - **mesh:** our own material ball (a lathe: a base, a stem, a sphere;
     not Blender's asset, which isn't ours to ship) on a checker floor;
-  - **skinned:** a tube on a ten-joint chain, swaying;
+    a mesh output (`Model`) in its place, its foot on the floor, the
+    camera back by its size;
+  - **skinned:** a tube on a ten-joint chain, swaying (a tube output on
+    a chain of its own joints and length);
   - **sprite:** a big camera-facing sprite and three small tinted ones,
     no floor (an additive sprite on a light floor washes out);
   - **text:** two lines of Noto Sans;
   - **sky:** the material is the sky, the camera looks out (and turns)
     from the origin;
-  - **texture:** a camera-facing sprite per output, a card
-    (`content/materials/texture_card`: the texture sampled, unlit; `raw`
-    1 for a data texture, so its stored numbers show), sized to the
-    texture's shape (`card_size`), in a square grid as big as one card
-    alone (`CARDS` across: the camera just far enough that it fills the
-    frame, owner: "have the texture occupy the full preview window"), or
-    the one output `show` names, each named under it when there are several (Noto Sans,
-    `content/materials/label`); the camera straight on, not turned. The
+  - **texture:** a camera-facing sprite, a card (`card.material`: the
+    texture sampled, unlit; `raw` 1 for a data texture, so its stored
+    numbers show), sized to the texture's shape (`card_size`), as big as
+    the frame (`CARDS` across: the camera just far enough that it fills
+    it, owner: "have the texture occupy the full preview window"); a
+    node's several textures in a square grid, each named under it (Noto
+    Sans, `label.material`); the camera straight on, not turned. The
     cards are the preview's, not the stage's (`Cards` in lib.rs: made,
     changed or taken away by `Cards::show` after each bake, a material
     resource per card replaced in place).
-  Every other scene has the studio sky (`content/materials/studio`), a
+  Every other scene has the studio sky (`studio.material`), a
   key and a fill light. `Orbit::home(domain)` is each domain's start
   (the stage is by `enso_asset::graph::Domain`).
 - `src/network.rs`, `src/encode.rs`: the workstreams (above).
 - `src/bin/enso-material-preview.rs`: the arguments, the logger,
   `app::build(..).run()`.
 - `tests/preview.rs` (the `Preview` with a render workstream stepped by
-  hand): each example project's material per domain draws
-  something; a texture graph is drawn the right way up and shape, and
-  baked again for a value; the static_mesh project's texture graphs
-  draw; a `set` changes the frame and `reset` restores it; a file
-  changed to another structure (a parameter: another shader), broken
-  (an `error`, the last good one kept) and to another domain (another
-  scene) is drawn again.
+  hand): each example project's material output per domain draws
+  something; mesh outputs (cube, sphere, the tentacles' tube) stand in
+  clay; the file's first output by default, another (any kind) by
+  `show`; a texture is drawn the right way up and shape, and baked again
+  for a value; the static_mesh project's textures draw, a data texture
+  as stored; a texture's and a material's nodes; a material reading its
+  file's texture draws it baked; a `set` changes the frame and `reset`
+  restores it; a file changed to another structure (a parameter: another
+  shader), broken (an `error`, the last good one kept) and to another
+  domain (another scene) is drawn again.
 
 ## Hot reload
 
-Every 250 ms `PreviewMaterial` compares the modified times of the material and
-of every `*.function.toml` in the content folder (which functions it reads
-is the compiler's to say; they're few). A change compiles it again and
+Every 250 ms `PreviewMaterial` compares the modified times of the file and
+of every `*.function.toml` and `*.gen.toml` in the content folder (what it
+reads is the build's to say; they're few). A change builds it again and
 mails the new `Loaded<Material>` under the **same key**
 (`Assets::replace_material`): the uploader rebuilds the backend, so the
 same `Resource` on the scene now draws the new shader. A new domain
-removes the stage and builds the other one (and the camera goes home). A
-compile error is sent and the last good material stays.
+removes the stage and builds the other one (and the camera goes home); a
+mesh output builds its stage again each time. A build error is sent and
+the last good one stays.
 
 ## Parameter values
 
@@ -269,10 +297,9 @@ entities' `InstanceValues`. They're the preview's only: nothing is
 written to the file. They survive a reload; the inspector drops those
 whose parameter is gone or changed type.
 
-A texture graph's values aren't the renderer's: they're baked in. A `set`
-or `reset` marks it (`Subject::Texture { rebake }`), and `PreviewMaterial`
-bakes it again in the same step (`Preview::bake_if_asked`, through
-`Assets::bake`: `plan_texture_graph` with the values and the content
-folder's pictures, `bake_plan`), as new textures
-(`gen:preview/texture-<n>-<output>`), mailed with each card's material
-again; the old ones are released when dropped. Its file and the function files reload it as a material's do.
+A texture's values aren't the renderer's: they're baked in. A `set` or
+`reset` while a texture is shown marks it (`Preview::again`), and
+`PreviewMaterial` builds it again in the same step
+(`Preview::bake_if_asked`: a `GeneratorBuild` with the values), as new
+textures (`gen:preview/texture-<n>`), mailed with each card's material
+again; the old ones are released when dropped.

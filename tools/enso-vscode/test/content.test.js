@@ -78,8 +78,8 @@ test("describe runs the builder through the project's .enso link", () => {
 });
 
 test("a material is inspected by its path in the content folder", () => {
-  const args = content.inspectArgs("materials/lit.material.toml", "/p/content", "/p/target/content");
-  assert.deepStrictEqual(args.slice(-5), ["--", "--inspect", "materials/lit.material.toml", "/p/content", "/p/target/content"]);
+  const args = content.inspectArgs("scenes/main.gen.toml#lit.material", "/p/content", "/p/target/content");
+  assert.deepStrictEqual(args.slice(-5), ["--", "--inspect", "scenes/main.gen.toml#lit.material", "/p/content", "/p/target/content"]);
   assert.ok(args.includes(".enso/Cargo.toml"));
 });
 
@@ -87,12 +87,12 @@ test("the builder's last line is its answer", async () => {
   // A stand-in for cargo: prints a line of noise, then the JSON.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "enso-builder-"));
   const fake = path.join(dir, "cargo");
-  fs.writeFileSync(fake, '#!/bin/sh\necho "   Compiling something"\necho \'{"path":"m.material.toml","errors":[]}\'\n', { mode: 0o755 });
-  const inspection = await content.inspectMaterial(dir, "m.material.toml", dir, dir, fake);
-  assert.strictEqual(inspection.path, "m.material.toml");
+  fs.writeFileSync(fake, '#!/bin/sh\necho "   Compiling something"\necho \'{"path":"m.gen.toml","errors":[]}\'\n', { mode: 0o755 });
+  const inspection = await content.inspectMaterial(dir, "m.gen.toml", dir, dir, fake);
+  assert.strictEqual(inspection.path, "m.gen.toml");
   const failing = path.join(dir, "failing");
   fs.writeFileSync(failing, "#!/bin/sh\necho 'error: no such package' >&2\nexit 101\n", { mode: 0o755 });
-  await assert.rejects(content.inspectMaterial(dir, "m.material.toml", dir, dir, failing), /no such package/);
+  await assert.rejects(content.inspectMaterial(dir, "m.gen.toml", dir, dir, failing), /no such package/);
 });
 
 test("unique names put the number before the extension", () => {
@@ -217,10 +217,10 @@ test("content files: sorted, settings, notes and hidden files left out", () => {
 test("content files written in TOML are content, not settings", () => {
   const dir = scratch();
   write(dir, {
-    "lit.material.toml": "x",
+    "main.gen.toml": "x",
     "lambert.function.toml": "x",
-    "lit.material.toml.toml": "x", // the material's own settings
+    "main.gen.toml.toml": "x", // the file's own settings
     "materials.toml": "x",
   });
-  assert.deepStrictEqual(content.contentFiles(dir), ["lambert.function.toml", "lit.material.toml"]);
+  assert.deepStrictEqual(content.contentFiles(dir), ["lambert.function.toml", "main.gen.toml"]);
 });

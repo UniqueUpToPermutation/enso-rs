@@ -1,7 +1,8 @@
 //! [`Mesh`]: a mesh's front end, and its geometry ([`MeshGeometry`]).
 //!
-//! From a `.mesh.toml` file ([`MeshImporter`](crate::import::MeshImporter):
-//! a primitive, compiled to a binary `.mesh`), or made in code: build the
+//! A generator's mesh output (`.gen.toml`: a primitive, built into a binary
+//! `.mesh`, loaded by [`MeshImporter`](crate::import::MeshImporter)), or
+//! made in code: build the
 //! geometry ([`MeshData::cube`], [`SkinnedMeshData::tube`], or your own),
 //! then [`Mesh::insert`] it at a path such as `gen:cube`.
 

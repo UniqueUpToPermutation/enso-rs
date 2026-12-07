@@ -1,8 +1,10 @@
-//! **Material graphs** (docs/design/materials.md): materials and material
-//! functions as graphs of nodes, read from TOML and checked.
+//! **Material graphs** (docs/design/materials.md): materials, textures and
+//! material functions as graphs of nodes, read from TOML and checked. A
+//! generator file (`.gen.toml`, [`GeneratorFile`]) holds them as content
+//! writes them; each output splits into one of these graphs, whose text
+//! form (tests, views) is:
 //!
 //! ```toml
-//! # materials/brick.material.toml
 //! domain = "mesh"
 //!
 //! [parameters]

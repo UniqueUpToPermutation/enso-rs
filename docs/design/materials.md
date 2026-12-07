@@ -1,6 +1,9 @@
 # Design: materials as shader graphs
 
-**Status:** draft (2026-12-03). The owner's decisions are under
+**Status:** draft (2026-12-03). **Since 2026-12-07 a material is a
+generator's output** (`kind = "material"` in a `.gen.toml`,
+[scene-generators.md](scene-generators.md)), not a `.material.toml` of
+its own; the graph format and the compiler below are unchanged. The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Builds on [render-blocks.md](render-blocks.md)
 (materials and shaders are assets; a pass per kind) and

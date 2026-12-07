@@ -1,6 +1,6 @@
-//! [`Material`]: a shader plus its inputs. From a `.material.toml` file
-//! ([`MaterialImporter`](crate::import::MaterialImporter)) or made in code
-//! ([`Material::insert`]).
+//! [`Material`]: a shader plus its inputs. A generator's material output
+//! (`.gen.toml`, loaded by [`MaterialImporter`](crate::import::MaterialImporter))
+//! or made in code ([`Material::insert`]).
 
 use enso_block::Tag;
 use glam::{Vec2, Vec3, Vec4};

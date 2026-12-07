@@ -77,7 +77,7 @@ fn the_preview_runs_as_workstreams_with_nothing_outside_the_engine() {
     let output = Output::default();
     let app = enso_preview::app::build(
         &content,
-        "materials/blob.material.toml",
+        "scenes/main.gen.toml#blob.material",
         Some(Box::new(BufReader::new(input))),
         Box::new(output.clone()),
         "material preview · test".into(),

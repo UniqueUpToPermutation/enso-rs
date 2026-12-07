@@ -1,8 +1,10 @@
 // @ts-check
-// The material inspector's live preview: the project's enso run as
-// `enso-material-preview <content folder> <material>` (crates/enso-preview),
-// which draws the material with the real renderer offscreen and streams
-// frames back. JSON lines both ways: commands on its stdin, events on its
+// The inspector's live preview: the project's enso run as
+// `enso-material-preview <content folder> <file.gen.toml[#generator.output]>`
+// (crates/enso-preview), which draws one output of a generator file (a
+// material on its stand-in scene, a texture on a card, a mesh in clay)
+// with the real renderer offscreen and streams frames back; `show
+// { output }` picks another. JSON lines both ways: commands on its stdin, events on its
 // stdout (`loaded`, `frame`, `error`; see crates/enso-preview/src/lib.rs).
 // No `vscode` import, so it's testable with plain Node (`npm test`); the
 // panel side is materialPanel.js.
@@ -19,26 +21,25 @@ const INSPECTION = new Set(["hello", "snapshot"]);
 const STDERR_LINES = 12;
 
 /**
- * Whether the inspector of `file` has a live preview: a material's (drawn
- * on its stand-in scene) and a texture graph's (baked, on a card); a
- * function has none.
+ * Whether the inspector of `file` has a live preview: a generator file's
+ * (its outputs); a function has none.
  * @param {string} file
  */
 function hasPreview(file) {
-  const lower = file.toLowerCase();
-  return lower.endsWith(".material.toml") || lower.endsWith(".texture.toml");
+  return file.toLowerCase().endsWith(".gen.toml");
 }
 
 /**
- * The arguments of `cargo` that run the preview of `material` (its path in
- * the content folder `contentRoot`) with project `project`'s enso, run in
+ * The arguments of `cargo` that run the preview of `file` (a generator
+ * file's path in the content folder `contentRoot`, `#<generator>.<output>`
+ * after it for that output first) with project `project`'s enso, run in
  * the project.
- * @param {string} material @param {string} contentRoot @param {string} [project]
+ * @param {string} file @param {string} contentRoot @param {string} [project]
  */
-function previewArgs(material, contentRoot, project) {
+function previewArgs(file, contentRoot, project) {
   return [
     "run", "--quiet", "--manifest-path", cargoManifest(project),
-    "-p", "enso-preview", "--bin", "enso-material-preview", "--", contentRoot, material,
+    "-p", "enso-preview", "--bin", "enso-material-preview", "--", contentRoot, file,
   ];
 }
 

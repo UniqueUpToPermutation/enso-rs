@@ -93,7 +93,7 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   `wires` (by index) and makes `CanvasNode`s of them each frame.
   `set_graph(identity, graph, &GraphContext { parameters: &[ParamInfo],
   errors, marked, functions, split_outputs, .. })` keeps a copy and builds
-  the nodes (`split_outputs`: a texture graph's outputs a node each,
+  the nodes (`split_outputs`: a texture's outputs a node each,
   `outputs:<name>`, saved in `[layout]` as `output:<name>`, its block the
   bake's `output <name>`; a material's, one `outputs` node with a pin per
   output; keeping

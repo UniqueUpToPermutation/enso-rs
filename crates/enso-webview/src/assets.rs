@@ -195,8 +195,12 @@ pub fn kind_of(path: &str) -> String {
 
 /// Whether `value` (a text value in a scene) names an asset: a file in
 /// `listing`, or something with a folder and an extension (an asset that
-/// isn't there: shown as missing).
+/// isn't there: shown as missing). A generator's output
+/// (`#cube.mesh`, `textures.gen.toml#rock.albedo`) isn't a file: no.
 pub fn is_asset_path(value: &str, listing: &Listing) -> bool {
+    if value.contains('#') {
+        return false;
+    }
     if listing.contains(value) {
         return true;
     }
@@ -366,15 +370,14 @@ mod tests {
         serde_json::from_str(
             r#"{"root":"/p/content","dirs":["meshes","meshes/old","textures"],"files":[
                 {"path":"meshes/cube.mesh.toml","mtime":1},{"path":"meshes/old/ball.mesh.toml","mtime":1},
-                {"path":"textures/logo.png","mtime":2},{"path":"materials/a.material.toml"}]}"#,
+                {"path":"textures/logo.png","mtime":2},{"path":"scenes/a.gen.toml"}]}"#,
         )
         .unwrap()
     }
 
     #[test]
     fn kinds_by_name() {
-        assert_eq!(kind_of("meshes/cube.mesh.toml"), "mesh");
-        assert_eq!(kind_of("a.material.toml"), "material");
+        assert_eq!(kind_of("scenes/main.gen.toml"), "gen");
         assert_eq!(kind_of("ui/logo.PNG"), "texture");
         assert_eq!(kind_of("fonts/Noto.ttf"), "font");
         assert_eq!(kind_of("textures.toml"), "settings");
@@ -388,6 +391,7 @@ mod tests {
         assert!(is_asset_path("meshes/cube.mesh.toml", &l));
         assert!(is_asset_path("meshes/gone.mesh.toml", &l), "missing, but a path");
         assert!(!is_asset_path("camera", &l) && !is_asset_path("center", &l) && !is_asset_path("a b/c.d", &l));
+        assert!(!is_asset_path("scenes/main.gen.toml#cube.mesh", &l), "a generator's output: not a file");
         let (dirs, files) = entries(&l.dirs, &l.files, "meshes", "", |f| kind_of(f) == "mesh");
         assert_eq!((dirs, files), (vec!["meshes/old".to_owned()], vec!["meshes/cube.mesh.toml".to_owned()]));
         let (_, files) = entries(&l.dirs, &l.files, "meshes", "BALL", |_| true);

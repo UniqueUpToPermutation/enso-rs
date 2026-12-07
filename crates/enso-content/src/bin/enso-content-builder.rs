@@ -11,10 +11,10 @@
 //!
 //! `--describe` and `--inspect` are for editors: the VS Code content
 //! browser builds its property inspector from the first
-//! (`enso_protocol::content::ContentSchema`), the material inspector shows
-//! the second (`enso_protocol::material::MaterialInspection`; the
-//! file, a `.material.toml` or a `.function.toml`, is a path in the content
-//! folder). Both print one line
+//! (`enso_protocol::content::ContentSchema`), the inspector shows the
+//! second (`enso_protocol::material::MaterialInspection`; the file, a
+//! `.gen.toml` (`#<generator>.<output>` after it for that output) or a
+//! `.function.toml`, is a path in the content folder). Both print one line
 //! of JSON.
 //!
 //! Exits with 1 if any file failed (the others are still built).

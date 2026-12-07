@@ -29,12 +29,12 @@
 //!
 //! | Front end | Data | Made by |
 //! |---|---|---|
-//! | [`Texture`] | [`TextureData`]: texels per mip | `.png`/`.jpg` ([`import::TextureImporter`]) |
+//! | [`Texture`] | [`TextureData`]: texels per mip | `.png`/`.jpg`, or a generator's texture output, baked → `@textures/<key>.ktx2` ([`import::TextureImporter`]) |
 //! | [`Font`] | [`FontData`]: the MSDF atlas | `.ttf`/`.otf` ([`import::FontImporter`]) |
 //! | [`Shader`]: its [`ShaderKind`] | [`ShaderData`]: WGSL | generated from a material's graph (`@shaders/<key>`, [`import::ShaderImporter`]) |
-//! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | `.mesh.toml` → binary `.mesh` ([`import::MeshImporter`]), or code ([`Mesh::insert`]) |
+//! | [`Mesh`]: counts, bounds | [`MeshGeometry`] | a generator's mesh output (`.gen.toml`, [`import::GeneratorImporter`]) → binary `@meshes/<key>.mesh` ([`import::MeshImporter`]), or code ([`Mesh::insert`]) |
 //! | [`Skeleton`]: joints, rest pose | [`SkeletonData`]: inverse binds | code ([`Skeleton::insert`]) |
-//! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | `.material.toml` ([`import::MaterialImporter`]), or code ([`Material::insert`]) |
+//! | [`Material`]: shader, textures, blend, defaults | [`MaterialData`]: the same, by key | a generator's material output → `@materials/<key>.material` ([`import::MaterialImporter`]), or code ([`Material::insert`]) |
 //!
 //! A file can name other assets (a material its shader): loading it loads
 //! them through a [`LoadContext`](import::LoadContext), and its front end

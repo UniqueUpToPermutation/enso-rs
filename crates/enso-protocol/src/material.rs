@@ -1,9 +1,10 @@
-//! A material or a material function, described for its inspector
-//! (docs/design/materials.md §9).
+//! A generator file's output or a material function, described for its
+//! inspector (docs/design/materials.md §9, docs/design/scene-generators.md).
 //!
 //! `enso-content-builder --inspect <file>` prints a [`MaterialInspection`]
-//! as JSON (for a `.function.toml`, one with [`MaterialInspection::function`]
-//! set). The VS Code extension hands it to the
+//! as JSON: for a `.gen.toml` (`#<generator>.<output>` after it, or its
+//! first) the graph making that output; for a `.function.toml`, one with
+//! [`MaterialInspection::function`] set. The VS Code extension hands it to the
 //! material inspector (`enso-webview`'s `material` app), which draws the
 //! graph, the bindings, the shader and the errors. Plain data, so it builds
 //! for WebAssembly. Values are text, as the files write them: the inspector
@@ -16,8 +17,15 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct MaterialInspection {
     /// The file, relative to the content folder
-    /// (`materials/brick.material.toml`, `functions/rim.function.toml`).
+    /// (`scenes/main.gen.toml`, `functions/rim.function.toml`).
     pub path: String,
+    /// A generator file's output inspected (`rock.albedo`), its kind
+    /// (`texture`, `material`, `mesh`), and every output the file makes
+    /// (in the order it writes them): what can be inspected instead.
+    /// Empty for a function.
+    pub output: String,
+    pub kind: String,
+    pub outputs: Vec<InspectedGeneratorOutput>,
     /// Set when the file is a function: its path (`functions/rim`), inputs
     /// and outputs (and `error` if it doesn't check). Then `graph` is the
     /// function's, `parameters` its inputs (with their defaults), and
@@ -44,6 +52,16 @@ pub struct MaterialInspection {
     /// function's), stepped once. Each of `graph`'s nodes names its block
     /// ([`InspectedNode::block`]). `None` when the file didn't parse.
     pub blocks: Option<crate::EngineGraph>,
+}
+
+/// One output of a generator file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectedGeneratorOutput {
+    /// `<generator>.<output>`.
+    pub name: String,
+    /// `texture`, `material` or `mesh`.
+    pub kind: String,
 }
 
 /// One of a material's parameters.
@@ -288,7 +306,7 @@ mod tests {
     #[test]
     fn an_inspection_survives_json_and_missing_fields_default() {
         let inspection = MaterialInspection {
-            path: "materials/a.material.toml".into(),
+            path: "materials/a.gen.toml".into(),
             domain: "mesh".into(),
             graph: Some(InspectedGraph {
                 nodes: vec![InspectedNode {

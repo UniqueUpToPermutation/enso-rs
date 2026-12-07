@@ -61,7 +61,7 @@ impl Asset for Scene {
 /// name = "cube"
 /// parent = "ring"                 # by name
 /// [entity.MeshDraw]
-/// mesh = "meshes/cube.mesh.toml"  # assets by path
+/// mesh = "#cube.mesh"             # assets by path (here the scene's generators' output)
 ///
 /// [[entity]]
 /// [entity.Prefab]                 # another scene, instantiated here

@@ -11,7 +11,7 @@ components; `GpuUploader` turns what content mails into GPU backends.
 // Assets: loaded by content (or made in code), mailed as Loaded<T> / Release<T>
 // Materials are graphs (materials.md): content compiles each, sharing its
 // shader in the registry (`@shaders/<key>`); a material names its slots.
-let lit: Resource<Material> = registry.load(&material_port, "materials/lit.material.toml");
+let lit: Resource<Material> = registry.load(&material_port, "materials.gen.toml#lit.material"); // a generator's output
 let cube = Mesh::insert(&registry, &mesh_port, "gen:cube", MeshData::cube(1.0));
 let water = (*lit.get().unwrap()).clone()                // a material, changed in code
     .with_texture_named("albedo", checker).with_blend(BlendMode::Alpha)
@@ -85,11 +85,11 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes (and the default vertex stages), validated by naga (no GPU); the generated `VsOut` starts as the default's |
 | `src/*/vertex.wgsl` | Each pass's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
 | `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
-| `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials/lights.material.toml`: a `for_each` over the lights) |
+| `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials.gen.toml#lights.material`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
 | `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
-| `examples/materials/*.material.toml` | The examples' material graphs (no WGSL: each computes what its hand-written shader did; the golden images didn't change) |
+| `examples/materials.gen.toml` | The examples' materials, a generator each (`common::graph_material(name, generator, ..)` loads `materials.gen.toml#<generator>.material`; no WGSL: each computes what its hand-written shader did; the golden images didn't change) |
 | `examples/golden/*.png` | Committed golden images, one per example |
 | `examples/*_pass.rs` | The examples (the scenes moved to enso-examples, as engine projects): one per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
 | `examples/textures/` | Not there: `mesh_pass` loads `missing.png` from it, to show a failed load |

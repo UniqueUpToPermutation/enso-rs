@@ -5,19 +5,22 @@
 //! to the render workstream's `GpuUploader`, each `Release` once dropped
 //! ([`AssetMail`]: the preview block's outboxes, linked by tag).
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use enso_block::{Engine, Forwarder, MailSender, Message, WorkstreamId};
 use enso_visual::{
     enso_asset::{
         Asset, ContentPort, Contents, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
         Texture, TextureData, TextureFormat,
-        graph::{BakePlan, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, inline_call, plan_bake, view_node},
-        import::{
-            FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file,
-            material::load_graph,
-            texture::{picture_field, plan_texture_graph, textures_of},
-        },
+        graph::{Constant, Field, MaterialGraph, TextureSettings},
+        import::{FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file, material::load_graph},
         mesh::MeshGeometry,
     },
 };
@@ -106,12 +109,15 @@ pub(crate) struct Assets {
     /// (from the project's content folder).
     load: LoadContext,
     fonts: ContentPort<Font>,
-    /// Baked texture graphs.
+    /// Built textures, and nodes' textures baked.
     textures: ContentPort<Texture>,
     meshes: ContentPort<Mesh>,
     skeletons: ContentPort<Skeleton>,
     materials: ContentPort<Material>,
     mail: AssetMail,
+    /// How many meshes and skeletons were made: each made gets a path of
+    /// its own (the registry hands back the live asset at a path in use).
+    made: AtomicU32,
 }
 
 /// `value` (1 to 4 numbers set in the inspector) as a constant (`None`:
@@ -150,29 +156,48 @@ impl Assets {
             mail,
             registry,
             load,
+            made: AtomicU32::new(0),
         }
     }
 
-    /// The material graph `root/<path>`, compiled (each call compiles it
-    /// again: the file, and the functions it calls, as they are now).
+    /// The material `root/<path>` (a generator's output:
+    /// `preview.gen.toml#studio.material`), compiled.
     pub fn compile(&self, root: &Path, path: &str) -> Result<Material, String> {
         load_file::<MaterialImporter>(root, path, &self.load).map(|(m, _)| m).map_err(|e| e.to_string())
     }
 
-    /// The material graph `root/<path>` drawing its node `node` as its
-    /// colour (`graph::view_node`), compiled.
-    pub fn compile_view(&self, root: &Path, path: &str, node: &str) -> Result<Material, String> {
-        let file = root.join(path);
-        let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
-        let graph = MaterialGraph::parse(&text)
-            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
-        let view = view_node(&graph, &Library::new(Folder(root.to_owned())), node, None)?;
-        load_graph(root, &view, &self.load).map_err(|e| e.to_string())
+    /// `graph` (a generator's material, or a node of it viewed) compiled
+    /// with `root`'s functions; what it names of what was shared
+    /// ([`add_shared`](Self::add_shared)) found there.
+    pub fn material(&self, root: &Path, graph: &MaterialGraph) -> Result<Material, String> {
+        load_graph(root, graph, &self.load).map_err(|e| e.to_string())
     }
 
-    /// A texture a texture graph's node made, mailed to the renderer as
+    /// Files a generator build shared (`@textures/<key>.ktx2`), for what's
+    /// loaded next to find.
+    pub fn add_shared(&self, shared: Vec<(String, Vec<u8>)>) {
+        for (path, bytes) in shared {
+            self.load.add_generated(&path, bytes);
+        }
+    }
+
+    /// The built texture `path` (`@textures/<key>.ktx2`, shared first),
+    /// mailed to the renderer as `name`.
+    pub fn built_texture(&self, path: &str, name: &str) -> Result<(Resource<Texture>, TextureSettings), String> {
+        let stem = path.strip_suffix(".ktx2").unwrap_or(path);
+        let (texture, data) = load_file::<TextureImporter>(Path::new("."), stem, &self.load).map_err(|e| e.to_string())?;
+        let settings = TextureSettings {
+            width: texture.width,
+            height: texture.height,
+            srgb: texture.format == TextureFormat::Rgba8UnormSrgb,
+            mips: texture.mips > 1,
+        };
+        Ok((self.registry.insert(&self.textures, &format!("gen:preview/{name}"), texture, data), settings))
+    }
+
+    /// A texture a texture output's node made, mailed to the renderer as
     /// `name`: a colour (vec3, vec4) sRGB, a number or a vec2 as stored.
-    fn node_texture(&self, name: &str, field: &Field) -> (Resource<Texture>, TextureSettings) {
+    pub fn node_texture(&self, name: &str, field: &Field) -> (Resource<Texture>, TextureSettings) {
         let srgb = field.channels() >= 3;
         let format = if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
         let texture = Texture::d2(format, field.width, field.height, 1);
@@ -180,92 +205,12 @@ impl Assets {
         let resource = self.registry.insert(&self.textures, &format!("gen:preview/{name}"), texture, data);
         (resource, TextureSettings { width: field.width, height: field.height, srgb, mips: false })
     }
-
-    /// The texture graph `root/<path>` (calling `root`'s functions) baked,
-    /// its parameters' `values` (set in the inspector) for their defaults:
-    /// each output's texture mailed to the renderer as `<name>-<output>`,
-    /// with its name and settings.
-    pub fn bake(
-        &self,
-        root: &Path,
-        path: &str,
-        values: &BTreeMap<String, Vec<f32>>,
-        name: &str,
-    ) -> Result<Vec<NamedTexture>, String> {
-        let (plan, _) = plan(root, path, values, None)?;
-        let baked = textures_of(&plan, plan.bake()?).map_err(|e| e.to_string())?;
-        Ok(baked
-            .into_iter()
-            .map(|baked| {
-                let path = format!("gen:preview/{name}-{}", baked.name);
-                let texture = self.registry.insert(&self.textures, &path, baked.texture, baked.data);
-                (baked.name, texture, baked.settings)
-            })
-            .collect())
-    }
-
-    /// The texture graph's node `node` baked on its own (it and what it
-    /// reads, nothing else): each of its textures mailed as
-    /// `<name>-<node>-<out>`, named `node` (`node.out` when it makes several).
-    pub fn bake_node(
-        &self,
-        root: &Path,
-        path: &str,
-        values: &BTreeMap<String, Vec<f32>>,
-        node: &str,
-        name: &str,
-    ) -> Result<Vec<NamedTexture>, String> {
-        // A node inside a function (`call/node`): baked as that call
-        // makes it (the call inlined first).
-        let (plan, id) = plan(root, path, values, Some(node))?;
-        let baked = plan.bake_node(&id)?;
-        let one = baked.outputs.len() == 1;
-        Ok(baked
-            .outputs
-            .iter()
-            .map(|(out, field)| {
-                let (texture, settings) = self.node_texture(&format!("{name}-{node}-{out}"), field);
-                (if one { node.to_owned() } else { format!("{node}.{out}") }, texture, settings)
-            })
-            .collect())
-    }
 }
 
-/// The texture graph `root/<path>` planned, `values` for its parameters'
-/// defaults; with `node` a path into a call (`call/node`), the calls it
-/// goes through inlined first (`graph::inline_call`), and that node's id
-/// there.
-fn plan(
-    root: &Path,
-    path: &str,
-    values: &BTreeMap<String, Vec<f32>>,
-    node: Option<&str>,
-) -> Result<(BakePlan, String), String> {
-    let file = root.join(path);
-    let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
-    let values: Vec<(String, Constant)> =
-        values.iter().filter_map(|(name, v)| Some((name.clone(), constant(v)?))).collect();
-    let pictures = |picture: &str| {
-        let bytes = std::fs::read(root.join(picture)).map_err(|err| err.to_string())?;
-        picture_field(&bytes)
-    };
-    let functions = Library::new(Folder(root.to_owned()));
-    match node {
-        Some(node) if node.contains('/') => {
-            let graph = MaterialGraph::parse(&text).map_err(|errors| list(&errors))?;
-            let (graph, id) = inline_call(&graph, &functions, node)?;
-            Ok((plan_bake(&graph, &functions, &values, &pictures).map_err(|errors| list(&errors))?, id))
-        }
-        _ => {
-            let plan = plan_texture_graph(&text, &functions, &values, &pictures).map_err(|e| e.to_string())?;
-            Ok((plan, node.unwrap_or_default().to_owned()))
-        }
-    }
-}
-
-/// Every error, a line each.
-fn list(errors: &[impl ToString]) -> String {
-    errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+/// `values` (set in the inspector) as constants for a bake: each 1 to 4
+/// numbers.
+pub(crate) fn constants(values: &BTreeMap<String, Vec<f32>>) -> Vec<(String, Constant)> {
+    values.iter().filter_map(|(name, v)| Some((name.clone(), constant(v)?))).collect()
 }
 
 impl Assets {
@@ -285,12 +230,18 @@ impl Assets {
         });
     }
 
+    /// `geometry` mailed as a mesh named `name` (and a number: each one
+    /// made is new).
     pub fn mesh(&self, name: &str, geometry: impl Into<MeshGeometry>) -> Resource<Mesh> {
-        Mesh::insert(&self.registry, &self.meshes, &format!("gen:preview/{name}"), geometry)
+        Mesh::insert(&self.registry, &self.meshes, &self.unique(name), geometry)
     }
 
     pub fn skeleton(&self, name: &str, skeleton: Skeleton) -> Result<Resource<Skeleton>, String> {
-        skeleton.insert(&self.registry, &self.skeletons, &format!("gen:preview/{name}")).map_err(|e| e.to_string())
+        skeleton.insert(&self.registry, &self.skeletons, &self.unique(name)).map_err(|e| e.to_string())
+    }
+
+    fn unique(&self, name: &str) -> String {
+        format!("gen:preview/{name}-{}", self.made.fetch_add(1, Ordering::Relaxed))
     }
 
     /// A font of the preview's own content (`fonts/<file>`).

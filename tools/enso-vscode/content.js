@@ -127,10 +127,11 @@ function describeArgs(project) {
 }
 
 /**
- * The arguments of `cargo` that describe the material `material` (its
- * path in the content folder `contentRoot`) for the material inspector;
- * `out` is the build's output folder (which other materials share its
- * shader, as of the last build).
+ * The arguments of `cargo` that describe `material` (a generator file's
+ * path in the content folder `contentRoot`, `#<generator>.<output>` after
+ * it for that output, or a function file's) for the inspector; `out` is
+ * the build's output folder (which other files share a material's shader,
+ * as of the last build).
  * @param {string} material @param {string} contentRoot @param {string} out @param {string} [project]
  */
 function inspectArgs(material, contentRoot, out, project) {
@@ -149,7 +150,7 @@ function describe(project, cargo = "cargo") {
 }
 
 /**
- * Describe a material for the material inspector
+ * Describe a generator file's output or a function for the inspector
  * (`enso-content-builder --inspect`): an
  * `enso_protocol::material::MaterialInspection`.
  * @param {string} project @param {string} material @param {string} contentRoot @param {string} out
@@ -219,7 +220,7 @@ function isSettingsFile(name, here) {
  * The content files directly in `dir`, sorted: not hidden, not Markdown
  * (notes), not settings (edited in the browser's inspector): a folder's
  * (`textures.toml`) or a file's own (`a.png.toml` beside `a.png`). A
- * source written in TOML (`lit.material.toml`, `lambert.function.toml`)
+ * source written in TOML (`main.gen.toml`, `lambert.function.toml`)
  * is content.
  * @param {string} dir
  */

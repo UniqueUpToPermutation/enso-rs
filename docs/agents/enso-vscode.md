@@ -430,7 +430,7 @@ folders or files, else leaves) with `contentSubfolder` children
 (`content.subfolders`, hidden left out) and then `contentFile` children
 (`content.contentFiles`: not hidden, Markdown or settings (a one-part
 `textures.toml`, or `<file>.toml` beside its file): sources written in
-TOML, `lit.material.toml`, `lambert.function.toml`, are listed; icons from the
+TOML, `main.gen.toml`, `lambert.function.toml`, are listed; icons from the
 file icon theme via `resourceUri`), all carrying `{ project, content,
 folder, file? }` (`folder` `""` for the content folder, a file's own
 folder for a file). Click → `showContent(…, folder, file)`, which sends
@@ -481,7 +481,7 @@ in a project. Builds go to `target/<rel>` of the enso folder
   through the project's `.enso` link (first time: compiles the builder;
   cached per project for the session, "Try again" re-runs it). Not linked
   → a `schema_error` saying so. A file's kind is found by **name
-  suffix** (`kind_for_file`: `lit.material.toml` is a material, not a
+  suffix** (`kind_for_file`: `main.gen.toml` is a generator file, not a
   stray settings file), as the build does; `kind_for_extension` is for
   single-part extensions only.
 - **Layers** as the build's plan: defaults → `<kind config>` in each
@@ -590,25 +590,37 @@ in a project. Builds go to `target/<rel>` of the enso folder
   own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
   font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
   dot on a tile means it has its own `.toml`. Double-click opens a file,
-  right-click: Open / Reveal / *Inspect Material* (`.material.toml`:
-  `inspect_material { path }`, below) / open its settings file.
+  right-click: Open / Reveal / *Inspect Generators* (`.gen.toml`:
+  `inspect_material { path }`, below) / *Inspect Function* / open its
+  settings file.
 - Tests: `cargo test -p enso-webview` (layers, edits and comments,
   debounce, listing filter, previews incl. broken input, drawing headless),
   `npm test` (`test/content.test.js`).
 
-## The material inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
+## The inspector (`enso-webview/src/material.rs`, `materialPanel.js`)
 
-One editor tab per material or function (docs/design/materials.md §9),
-read-only but for where the nodes are (saved into `[layout]`, below). **It is their default editor** (owner, 2026-12-04): a custom
-editor, `customEditors` view type `enso.inspector`, `priority: "default"`
-for `*.material.toml`, `*.texture.toml` (texture graphs,
-design/asset-graphs.md: the same graph, domain `texture`; the header
-shows no blend, the Shader tab says it's baked, not a shader, Blocks is
-the bake's workstream (`--inspect` plans it: a block per node, under
-`bake/`) and the
-preview (`materialPreview.hasPreview`) shows the baked texture on a card;
-language `enso-material`, *Inspect Material* in the Projects view,
-*Inspect Texture Graph* on a content browser tile) and `*.function.toml`,
+One editor tab per generator file or function (docs/design/materials.md
+§9, docs/design/scene-generators.md), read-only but for where the nodes
+are (saved into `layout`, below). **It is their default editor** (owner,
+2026-12-04): a custom editor, `customEditors` view type `enso.inspector`,
+`priority: "default"` for `*.gen.toml` and `*.function.toml`. **A
+generator file shows one output at a time** (owner, 2026-12-07: "convert
+everything to a generator … a unified single viewer"): its header's
+dropdown lists every output of the file with its kind (`rock.albedo ·
+texture`, `rock.material · material`, `rock.mesh · mesh`; the
+inspection's `outputs`), the file's first by default; picking one posts
+`output { output }`, and the panel inspects `file#output` again and
+tells the preview `show { output }`. The graph shown is the one making
+that output (only the nodes it reads, split out of its generator); a
+texture's header shows no blend, the Shader tab says it's baked, not a
+shader, Blocks is the bake's workstream (`--inspect` plans it: a block
+per node, under `bake/`); a mesh's is its generator's nodes as written.
+Places and comments go into **that generator's tables**
+(`[generators.<name>.layout]`, `[generators.<name>.comments]`;
+`material.rs`'s `Tables`: the output's box is saved as
+`output.<output>`, other outputs' entries left alone). Language
+`enso-material` ("enso Generators"), *Inspect Generators* in the
+Projects view and on a content browser tile;
 so clicking one in VS Code's
 Explorer (or `vscode.open`, a content browser double-click) opens the
 inspector; *Reopen Editor With… → Text Editor* (or the inspector's *Open
@@ -636,19 +648,22 @@ required); no `compiled`. The app then shows the signature in the header,
 an *Inputs and outputs* tab instead of Bindings and Shader (each type with
 its graph icon, `enso_ui::type_icon`, as the Bindings tab's), and no stage
 colours (a function's stages are its caller's).
-Opened by *Inspect Material* on a `.material.toml`: the Projects view's
+Opened by *Inspect Generators* on a `.gen.toml`: the Projects view's
 file menu (`viewItem == contentFile` and `resourceFilename` ending
-`.material.toml`) or a content browser tile's (`inspect_material`, which
+`.gen.toml`) or a content browser tile's (`inspect_material`, which
 `contentPanel.js` turns into the command). Command `enso.inspectMaterial`,
 argument `{ project: { path }, content, file }`; hidden from the palette
-(it needs a file). The same material again reveals its tab.
+(it needs a file). The same file again reveals its tab.
 
 - **Data from Rust:** `content.inspectMaterial(project, file, contentRoot,
-  out)` runs `enso-content-builder --inspect <file> <content> <out>`
+  out)` runs `enso-content-builder --inspect <file[#output]> <content> <out>`
   through `.enso` (like `describe`; both go through `runBuilder`, which
   takes the last stdout line as JSON, cargo's noise before it) and gets an
   `enso_protocol::material::MaterialInspection`
-  (`enso_content::inspect_material`): the authored graph (each node's
+  (`enso_content::inspect_generator`: `output`, `kind`, `outputs`; the
+  output's graph as split out of its generator, typed, with the
+  generator's layout and comments; another generator's errors aren't
+  this one's): the authored graph (each node's
   outputs with their types, the stages it runs in, its `[layout]`
   position, a built-in op's doc; each input's type, source text, and
   `from`, a `PortSource`: a node's output (+ swizzle or field path), a
@@ -662,9 +677,9 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   build**), and every error with its node and input. It never fails: a
   broken material still shows what parsed.
 - **Again on change:** a `FileSystemWatcher` on
-  `**/*.{material,function}.toml` in the content folder; the material
-  itself or any function file (which ones it reads is the compiler's to
-  know) → inspect again after 300 ms. One run at a time; a change during
+  `**/*.{gen,function}.toml` in the content folder; the file itself, any
+  function file or another generator file (which ones it reads is the
+  build's to know) → inspect again after 300 ms. One run at a time; a change during
   one queues one more. `busy` shows a spinner; a failed run
   (`error { message }`, cargo's last lines) keeps the last inspection.
 - **The live preview** (owner, 2026-12-04; `materialPreview.js`,
@@ -673,10 +688,10 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   window into the properties panel"; it had been a movable, resizable
   `egui::Window` over the graph, then a second process previewed the
   selected node in the Properties tab: one process again, there).
-  materialPanel.js runs it for a material or texture graph (a function
-  has none) from the view's `ready` until the panel closes: `cargo run
-  --quiet --manifest-path <.enso's> -p enso-preview --bin
-  enso-material-preview -- <content folder> <file>` in the project; its
+  materialPanel.js runs it for a generator file (a function has none)
+  from the view's `ready` until the panel closes: `cargo run --quiet
+  --manifest-path <.enso's> -p enso-preview --bin enso-material-preview
+  -- <content folder> <file[#output]>` in the project; its
   engine shows under Workstreams as `material preview · <file>` through
   its pipes (a piped session, below) (`startPreview`: JSON lines each
   way, `Lines` splitting chunks). The inspector is a Properties source
@@ -709,21 +724,22 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   then acknowledges it (`frame`), so the process draws only as fast as
   frames are shown (not drawn, `begin_update`/`drawn`: nothing is
   acknowledged, so it waits); dragging the image sends `orbit`, a
-  double-click `home`. A dropdown over the frame's top left (owner: "a
-  drop down menu in the preview that will let me see all of the
-  different outputs") picks *Material* or *All outputs* (a card each),
-  or a texture graph's outputs one by one. **The selected node is shown
-  instead** (owner: "view the outputs of individual nodes in the
+  double-click `home`. A label over the frame's top left names the
+  output shown (`loaded`'s `output`), or the node shown in it; which
+  output is the inspector header's choice (the preview's own output
+  dropdown went with texture graphs, 2026-12-07: one picker). **The
+  selected node is shown instead** (owner: "view the outputs of individual nodes in the
   preview", "also do this for materials", "show this in the properties
   window when I select a node"): on the Graph tab, the one node selected
   (`GraphContext::previews`; an op, and a texture graph's outputs, each a
   node; `MaterialGraphView::selected_preview`, `enso_ui::Previewed`)
   goes with the block as
-  `preview { node? , output? }`, and `LivePreview::pin` shows it over
-  the dropdown's choice (hidden while pinned) until deselected: a
-  material drawn with the node's value as its colour, a texture graph's
-  node baked then (`show { output?, node? }`, told when it changes, again
-  to a restarted process; an output gone from the file: all again). A
+  `preview { node? }`, and `LivePreview::pin` shows it until
+  deselected (the output's own box: the output): a material drawn with
+  the node's value as its colour, a texture's node baked then (`show {
+  node? }`, told when it changes, again to a restarted process; a node
+  only another output of its generator reads is shown as that one reads
+  it). A
   node inside a function (owner: "I can't preview things in functions")
   is previewed as the call computes it: one expanded in place by its key's
   path (`lit/scaled`), one opened from its call node by the crumbs' calls
@@ -735,7 +751,7 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   shows the whole.
   The graph's old hint line (what the chevron and open icons do) is gone
   (owner: "get rid of this"). A
-  texture graph's graph shows each output as a node of its own
+  texture's graph shows its output as a node of its own
   (`GraphContext::split_outputs`; owner: "I don't want to hardcode
   specific texture types"), and its nodes' blocks are under `bake/`. In
   **Bindings** each `f32`/`vec2`/`vec3`/`vec4` parameter gets an editor

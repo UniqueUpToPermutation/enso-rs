@@ -12,7 +12,7 @@ pub enum Domain {
     /// A material: a shader for this pass, drawn every frame.
     Shader(ShaderKind),
     /// A texture: the graph run once per texel when the content builds,
-    /// its `color` the texel's (a `.texture.toml`).
+    /// its output the texel's (a generator's texture output, split out).
     Texture,
 }
 

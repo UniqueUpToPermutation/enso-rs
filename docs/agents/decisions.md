@@ -1915,3 +1915,21 @@ an icon like the materials').** Agent's choices:
   existing material check, so build and editor reuse one checker; the
   whole-texture refusal (the compiler's) is checked early for materials;
   a mesh is a primitive with numbers until mesh graphs come.
+- **Every generated asset is a generator's output; one viewer for all**
+  (owner, 2026-12-07: "convert everything to a generator? No more
+  standalone materials or generated textures … use a unified single
+  viewer for all of these generated asset types"). The material,
+  texture-graph and mesh source kinds are gone; content builds each
+  output of a `.gen.toml` into a shared file by what it computes. The
+  agent's choices: the inspector shows **one output at a time** (picked
+  in its header) rather than a whole generator as one graph, because
+  each output's graph is what's checked, compiled or baked (its blocks,
+  shader and errors are that graph's), and the view and its editing
+  (places, comments) stayed as they were, only saved into the
+  generator's tables; the preview shows whatever the inspector shows (its
+  own output dropdown removed, so there's one picker), a mesh standing
+  in a neutral clay; a node only another output of its generator reads
+  is previewed as that output reads it. A broken generator doesn't hide
+  the others in the inspector (`split_partly`). A scene value naming an
+  output (`#cube.mesh`) is edited as text for now: the asset picker
+  lists files, not outputs.

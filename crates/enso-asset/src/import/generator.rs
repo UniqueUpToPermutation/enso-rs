@@ -40,7 +40,7 @@ use super::{
 use crate::{
     Asset, LoadRequest, Loaded, Release,
     graph::{
-        self, Field, FunctionGraphs, GeneratorError, GeneratorFile, Library, MaterialGraph, ParamDefault, Part, Split,
+        self, BakePlan, Constant, Field, FunctionGraphs, GeneratorError, GeneratorFile, Library, MaterialGraph, ParamDefault, Part, Split,
         SplitOutput, TextureSettings, Type,
     },
 };
@@ -134,13 +134,134 @@ pub fn build(text: &str, cx: &CompileContext) -> Result<Vec<Built>, ContentError
     let file = GeneratorFile::parse(text).map_err(broken)?;
     let functions = Library::new(ContextFunctions(cx));
     let split = file.split(&functions).map_err(broken)?;
-    let baker = Baker { cx, functions: &functions, depth: 0, others: RefCell::default() };
+    let others = RefCell::default();
+    let baker = Baker { cx, functions: &functions, depth: 0, others: &others, values: &[] };
     let mut baked: HashMap<Part, Baked> = HashMap::new();
     let mut out = Vec::new();
     for output in split {
         out.push(baker.make(output, &mut baked)?);
     }
     Ok(out)
+}
+
+/// One generator file, its outputs built one at a time as asked (a
+/// preview's: the outputs shown, with values set for the file's
+/// parameters), each with the textures it reads baked first. What's built
+/// is shared into its [`CompileContext`] ([`shared`](Self::shared)).
+pub struct GeneratorBuild {
+    cx: CompileContext,
+    values: Vec<(String, Constant)>,
+    outputs: Vec<SplitOutput>,
+    baked: HashMap<Part, Baked>,
+    others: RefCell<HashMap<String, Baked>>,
+}
+
+impl GeneratorBuild {
+    /// The generator file `text`, checked and split; its functions,
+    /// pictures and other files read through `cx`; `values` for its
+    /// parameters' defaults (baked into textures; a material keeps its
+    /// parameters).
+    pub fn new(text: &str, cx: CompileContext, values: Vec<(String, Constant)>) -> Result<Self, ContentError> {
+        let file = GeneratorFile::parse(text).map_err(broken)?;
+        let outputs = file.split(&Library::new(ContextFunctions(&cx))).map_err(broken)?;
+        Ok(Self { cx, values, outputs, baked: HashMap::new(), others: RefCell::default() })
+    }
+
+    /// Every output and its kind (`texture`, `material`, `mesh`), in build
+    /// order.
+    pub fn outputs(&self) -> Vec<(Part, &'static str)> {
+        self.outputs.iter().map(|o| (o.part.clone(), kind(&o.made))).collect()
+    }
+
+    /// What makes the output `part` (this file's), as split; `None`: the
+    /// file has no such output.
+    pub fn output(&self, part: &Part) -> Option<&SplitOutput> {
+        self.outputs.iter().find(|o| o.part.generator == part.generator && o.part.output == part.output)
+    }
+
+    /// The output `part` (this file's, `Part::here`) built and shared.
+    pub fn build(&mut self, part: &Part) -> Result<Built, ContentError> {
+        let output = self.prepare(part)?;
+        let functions = Library::new(ContextFunctions(&self.cx));
+        let baker = Baker { cx: &self.cx, functions: &functions, depth: 0, others: &self.others, values: &self.values };
+        baker.make(output, &mut self.baked)
+    }
+
+    /// What makes `part`, the textures it reads baked: a material's graph
+    /// has its texture defaults naming them bound to the baked textures
+    /// (`@textures/<key>`, shared).
+    pub fn made(&mut self, part: &Part) -> Result<Split, ContentError> {
+        let output = self.prepare(part)?;
+        Ok(match output.made {
+            Split::Material(mut graph) => {
+                bind_baked(&mut graph, &self.baked);
+                Split::Material(graph)
+            }
+            made => made,
+        })
+    }
+
+    /// The texture graph `graph` (a texture output's, maybe changed: a call
+    /// inlined) planned as `part`'s bake is: its values, its pictures and
+    /// this file's textures as texels (those `part` reads baked first).
+    pub fn plan(&mut self, part: &Part, graph: &MaterialGraph) -> Result<BakePlan, ContentError> {
+        self.prepare(part)?;
+        let functions = Library::new(ContextFunctions(&self.cx));
+        let baker = self.baker(&functions);
+        let pictures = |path: &str| baker.picture(path, &self.baked);
+        graph::plan_bake(graph, &functions, &self.values, &pictures).map_err(|errors| {
+            ContentError::Invalid(errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
+        })
+    }
+
+    /// The shared outputs made so far: a path (`@textures/<key>.ktx2`) and
+    /// its bytes.
+    pub fn shared(&self) -> Vec<(String, Vec<u8>)> {
+        self.cx.shared()
+    }
+
+    fn baker<'a>(&'a self, functions: &'a dyn FunctionGraphs) -> Baker<'a> {
+        Baker { cx: &self.cx, functions, depth: 0, others: &self.others, values: &self.values }
+    }
+
+    /// `part`'s output, every texture of this file it reads (through
+    /// others) baked.
+    fn prepare(&mut self, part: &Part) -> Result<SplitOutput, ContentError> {
+        let here = Part::here(&part.generator, &part.output);
+        let Some(at) = self.outputs.iter().position(|o| o.part == here) else {
+            return Err(ContentError::Invalid(format!("no output `{}`", here.to_string().trim_start_matches('#'))));
+        };
+        // What it reads, through what those read (each before it: build order).
+        let mut needed: Vec<Part> = self.outputs[at].reads.clone();
+        for output in self.outputs[..at].iter().rev() {
+            if needed.contains(&output.part) {
+                needed.extend(output.reads.iter().cloned());
+            }
+        }
+        let functions = Library::new(ContextFunctions(&self.cx));
+        let baker = Baker { cx: &self.cx, functions: &functions, depth: 0, others: &self.others, values: &self.values };
+        for output in &self.outputs[..at] {
+            if let Split::Texture(graph) = &output.made
+                && needed.contains(&output.part)
+                && !self.baked.contains_key(&output.part)
+            {
+                let (texture, _) = baker
+                    .bake(graph, &self.baked)
+                    .map_err(|err| ContentError::Invalid(format!("`{}`: {err}", output.part)))?;
+                self.baked.insert(output.part.clone(), texture);
+            }
+        }
+        Ok(self.outputs[at].clone())
+    }
+}
+
+/// An output's kind, as its `kind` is written.
+fn kind(made: &Split) -> &'static str {
+    match made {
+        Split::Texture(_) => "texture",
+        Split::Material(_) => "material",
+        Split::Mesh(_) => "mesh",
+    }
 }
 
 fn broken(errors: Vec<GeneratorError>) -> ContentError {
@@ -162,7 +283,9 @@ struct Baker<'a> {
     /// How many generator files deep this is (reading another's texture).
     depth: usize,
     /// Other files' textures already baked here.
-    others: RefCell<HashMap<String, Baked>>,
+    others: &'a RefCell<HashMap<String, Baked>>,
+    /// Values for this file's parameters' defaults (a preview's).
+    values: &'a [(String, Constant)],
 }
 
 impl Baker<'_> {
@@ -193,7 +316,7 @@ impl Baker<'_> {
     /// A texture graph of one output: baked, shared, and its texels kept.
     fn bake(&self, graph: &MaterialGraph, baked: &HashMap<Part, Baked>) -> Result<(Baked, String), ContentError> {
         let pictures = |path: &str| self.picture(path, baked);
-        let plan = graph::plan_bake(graph, self.functions, &[], &pictures)
+        let plan = graph::plan_bake(graph, self.functions, self.values, &pictures)
             .map_err(|errors| ContentError::Invalid(errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")))?;
         let texels = plan.bake().map_err(ContentError::Invalid)?.into_iter().next().ok_or_else(|| {
             ContentError::Invalid("baked nothing".into())
@@ -239,7 +362,8 @@ impl Baker<'_> {
         let file = GeneratorFile::parse(&text).map_err(|e| broken(e).to_string())?;
         let split = file.split(self.functions).map_err(|e| broken(e).to_string())?;
         let here = Part::here(&part.generator, &part.output);
-        let inner = Baker { cx: self.cx, functions: self.functions, depth: self.depth + 1, others: RefCell::default() };
+        let others = RefCell::default();
+        let inner = Baker { cx: self.cx, functions: self.functions, depth: self.depth + 1, others: &others, values: &[] };
         let mut baked = HashMap::new();
         // Its outputs in order until the one asked for: the textures it reads come first.
         for output in split {
@@ -340,6 +464,43 @@ value = { op = "cube", size = 1.0 }
         assert_eq!(super::super::redirect(&redirect, Some("rock.mesh")).unwrap().as_deref(), Some(built[1].path.as_str()));
         let (front, ()) = GeneratorImporter::load(&redirect, &LoadContext::default()).unwrap();
         assert_eq!(front.outputs.len(), 3);
+    }
+
+    #[test]
+    fn one_output_is_built_on_demand_with_values() {
+        let text = r##"
+[generators.a.parameters]
+level = { type = "f32", default = 0.25 }
+[generators.a.outputs.grey]
+kind = "texture"
+size = 4
+srgb = false
+value = "level"
+[generators.b.nodes]
+texel = { op = "sample", texture = "#a.grey", uv = "uv" }
+[generators.b.outputs.material]
+kind = "material"
+domain = "mesh"
+color = "texel.rgb"
+[generators.b.outputs.ball]
+kind = "mesh"
+value = { op = "sphere", radius = 0.5 }
+"##;
+        let values = vec![("level".to_owned(), Constant::F32(1.0))];
+        let mut build = GeneratorBuild::new(text, CompileContext::detached(), values).unwrap();
+        let kinds: Vec<_> = build.outputs().into_iter().map(|(p, k)| (p.to_string(), k)).collect();
+        assert_eq!(kinds, [("#a.grey".into(), "texture"), ("#b.ball".into(), "mesh"), ("#b.material".into(), "material")]);
+        // The material: what it reads baked (with the value), its default bound.
+        let Split::Material(graph) = build.made(&Part::here("b", "material")).unwrap() else { panic!("a material") };
+        let default = graph.parameters.iter().find(|p| p.ty == Type::Texture).map(|p| p.default.clone());
+        let Some(ParamDefault::Texture(Some(bound))) = default else { panic!("{default:?}") };
+        assert!(bound.starts_with("@textures/"), "{bound}");
+        let shared = build.shared();
+        let (_, bytes) = shared.iter().find(|(p, _)| p.starts_with(&bound)).expect("baked and shared");
+        assert_eq!(ktx::read(bytes).unwrap().levels[0][0], 255, "the value given, not the default");
+        assert!(matches!(build.made(&Part::here("b", "ball")).unwrap(), Split::Mesh(_)));
+        assert!(build.build(&Part::here("b", "nope")).is_err());
+        assert!(build.output(&Part::here("a", "grey")).is_some());
     }
 
     #[test]

@@ -9,8 +9,10 @@ use std::fmt;
 use super::{Constant, Domain, GraphError, TextureOverride, TextureSettings, Type, ops};
 use crate::BlendMode;
 
-/// A `.material.toml` file, or a `.texture.toml`: a graph and what it
-/// makes (its domain).
+/// A material or texture graph: a graph and what it makes (its domain).
+/// A generator file's output splits into one (`GeneratorFile::split`);
+/// its text form (`domain`, `[parameters]`, `[nodes]`, `[output]`) is
+/// what tests and the preview's views write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialGraph {
     /// What it makes (`domain` in the file): a shader for a pass, or a
