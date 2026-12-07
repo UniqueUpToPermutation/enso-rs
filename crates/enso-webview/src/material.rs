@@ -658,7 +658,9 @@ impl MaterialInspector {
         let facts = match &inspection.function {
             Some(function) => vec!["function".to_owned(), signature(function)],
             None => {
-                let mut facts = vec![inspection.domain.clone(), inspection.blend.clone()];
+                // A texture graph has no blend: it isn't drawn, it's baked.
+                let mut facts: Vec<String> =
+                    [&inspection.domain, &inspection.blend].into_iter().filter(|f| !f.is_empty()).cloned().collect();
                 if inspection.double_sided {
                     facts.push("double-sided".to_owned());
                 }
@@ -1313,6 +1315,17 @@ impl MaterialInspector {
             ui.weak("Not compiled (see Errors).");
             return;
         };
+        if self.inspection.as_ref().is_some_and(|i| i.domain == "texture") {
+            ui.weak(
+                "A texture graph isn't a shader: it's run on the CPU once per texel when the content builds, and \
+                 the texels are saved as a texture (@textures/, shared by every graph that makes the same one). \
+                 Its preview shows them.",
+            );
+            egui::CollapsingHeader::new("Canonical graph").show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&compiled.text).monospace()).selectable(true));
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label("Key");
             ui.monospace(format!("@shaders/{}", compiled.key));

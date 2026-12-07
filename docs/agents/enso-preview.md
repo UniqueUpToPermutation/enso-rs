@@ -5,7 +5,9 @@ run the engine inside of it … the material ball for static mesh and other
 defaults for other subrenderers … modify the material's parameters in
 bindings … hot reload a shader if its structure changes"). A material
 drawn by the real renderer, offscreen, on a stand-in scene for its domain,
-streamed to the VS Code material inspector's Preview panel.
+streamed to the VS Code material inspector's Preview panel. A **texture
+graph** (`.texture.toml`, design/asset-graphs.md) is previewed too: baked,
+on a card.
 
 Why a process of its own: the inspector is a webview (enso-webview,
 WebAssembly drawing with WebGL2 through glow), and the renderer needs
@@ -202,15 +204,22 @@ preview · <material>`; its session goes when it stops.
     no floor (an additive sprite on a light floor washes out);
   - **text:** two lines of Noto Sans;
   - **sky:** the material is the sky, the camera looks out (and turns)
-    from the origin.
+    from the origin;
+  - **texture:** one camera-facing sprite, the card
+    (`content/materials/texture_card`: the texture sampled, unlit; `raw`
+    1 for a data texture, so its stored numbers show), sized to the
+    texture's shape (`card_size`); the camera straight on, not turned.
   Every other scene has the studio sky (`content/materials/studio`), a
-  key and a fill light. `Orbit::home(kind)` is each domain's start.
+  key and a fill light. `Orbit::home(domain)` is each domain's start
+  (the stage is by `enso_asset::graph::Domain`).
 - `src/network.rs`, `src/encode.rs`: the workstreams (above).
 - `src/bin/enso-material-preview.rs`: the arguments, the logger,
   `app::build(..).run()`.
 - `tests/preview.rs` (the `Preview` with a render workstream stepped by
   hand): each example project's material per domain draws
-  something; a `set` changes the frame and `reset` restores it; a file
+  something; a texture graph is drawn the right way up and shape, and
+  baked again for a value; the static_mesh project's texture graphs
+  draw; a `set` changes the frame and `reset` restores it; a file
   changed to another structure (a parameter: another shader), broken
   (an `error`, the last good one kept) and to another domain (another
   scene) is drawn again.
@@ -235,3 +244,11 @@ field starts with `i`, or it's in `instance_defaults`) on the drawn
 entities' `InstanceValues`. They're the preview's only: nothing is
 written to the file. They survive a reload; the inspector drops those
 whose parameter is gone or changed type.
+
+A texture graph's values aren't the renderer's: they're baked in. A `set`
+or `reset` marks it (`Subject::Texture { rebake }`), and `PreviewMaterial`
+bakes it again in the same step (`Preview::bake_if_asked`, through
+`Assets::bake`: the graph compiled, each slot whose parameter has a value
+given it, `bake_texture`), as a new texture (`gen:preview/texture-<n>`),
+mailed with the card's material again; the old one is released when
+dropped. Its file and the function files reload it as a material's do.

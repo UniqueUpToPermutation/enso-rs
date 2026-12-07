@@ -109,6 +109,31 @@ pub trait Importer: Send + Sync + 'static {
     fn load(compiled: &[u8], cx: &LoadContext) -> Result<(Self::Asset, <Self::Asset as Asset>::Data), ContentError>;
 }
 
+/// The first bytes of a **redirect**: a source's compiled output that is
+/// a shared one (`@textures/<key>.ktx2`, what a texture graph bakes), so
+/// however many sources make the same thing, the output folder holds it
+/// once. The file is this, then the shared output's path, then a newline.
+/// Loaders follow it ([`redirect`]).
+pub const REDIRECT: &str = "enso-redirect ";
+
+/// A compiled output redirecting to the shared output at `path`.
+pub fn redirect_to(path: &str) -> Vec<u8> {
+    format!("{REDIRECT}{path}\n").into_bytes()
+}
+
+/// The shared output `compiled` redirects to, if it's a redirect (checked:
+/// a path in the output folder's generated part). An `Err` for a redirect
+/// to anywhere else.
+pub fn redirect(compiled: &[u8]) -> Result<Option<&str>, ContentError> {
+    let Some(rest) = compiled.strip_prefix(REDIRECT.as_bytes()) else { return Ok(None) };
+    let path = std::str::from_utf8(rest).map_err(|_| ContentError::Invalid("a redirect that isn't text".into()))?.trim_end();
+    check_path(path)?;
+    if !path.starts_with('@') {
+        return Err(ContentError::Invalid(format!("a redirect to {path:?}, not to a shared output")));
+    }
+    Ok(Some(path))
+}
+
 /// Whether `file_name` is a source file of `I`: it ends in `.` and one of
 /// `I`'s extensions, case ignored.
 pub fn handles<I: Importer>(file_name: &str) -> bool {
@@ -126,13 +151,24 @@ pub fn has_extension(file_name: &str, extensions: &[&str]) -> bool {
 /// Compile `source` (a source file's bytes) with `params` and load the
 /// result, in memory: an asset without the content machinery (no build
 /// folder, no `content` workstream). The compile can't read other content
-/// files, and shared outputs are dropped.
+/// files, and shared outputs are dropped (but a redirect to one is
+/// followed: a texture graph loads as its baked texture).
 pub fn import<I: Importer>(
     source: &[u8],
     params: &I::Params,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
-    I::load(&I::compile_in(source, params, &CompileContext::detached())?, cx)
+    let compile = CompileContext::detached();
+    let compiled = I::compile_in(source, params, &compile)?;
+    if let Some(target) = redirect(&compiled)? {
+        let shared = compile.finish().shared;
+        let (_, bytes) = shared
+            .iter()
+            .find(|(path, _)| path == target)
+            .ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
+        return I::load(bytes, cx);
+    }
+    I::load(&compiled, cx)
 }
 
 /// The file at `path` in `root`, compiled with its TOML settings and
@@ -163,6 +199,11 @@ pub fn load_file<I: Importer>(
     let compiled = I::compile_in(&source, &params, &compile)?;
     for (path, bytes) in compile.finish().shared {
         cx.add_generated(&path, bytes);
+    }
+    // A baked texture: the shared output it names, just made.
+    if let Some(target) = redirect(&compiled)? {
+        let bytes = cx.generated(target).ok_or_else(|| ContentError::Invalid(format!("{target}: not made")))?;
+        return I::load(&bytes, cx);
     }
     I::load(&compiled, cx)
 }

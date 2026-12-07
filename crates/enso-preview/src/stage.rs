@@ -1,7 +1,8 @@
 //! The stand-in scene a material is previewed on, by its domain (which pass
 //! draws it): a material ball on a floor (mesh), a swaying tube (skinned),
 //! sprites (sprite), sample text (text), or the sky itself (sky). Lit by
-//! a key and a fill light, before a soft studio backdrop.
+//! a key and a fill light, before a soft studio backdrop. A texture graph
+//! is shown baked, on a card facing the camera.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -10,6 +11,7 @@ use enso_visual::{
     Camera, InstanceValues, Light, Pose, Sky, TextString, Transform,
     enso_asset::{
         Material, Resource, ShaderKind, Skeleton,
+        graph::Domain,
         mesh::{MeshData, SkinnedMeshData, Vertex},
     },
     glam::{EulerRot, Quat, Vec2, Vec3, Vec4},
@@ -34,12 +36,14 @@ pub struct Orbit {
 impl Orbit {
     /// Where the camera starts for a domain: a three-quarter view from
     /// above of a mesh; text and sprites straight on (text lies in a
-    /// plane); the sky, from the middle, looking a little up.
-    pub fn home(kind: ShaderKind) -> Self {
-        match kind {
-            ShaderKind::Mesh | ShaderKind::Skinned => Self { yaw: 0.6, pitch: 0.35 },
-            ShaderKind::Sprite | ShaderKind::Text => Self { yaw: 0.0, pitch: 0.08 },
-            ShaderKind::Sky => Self { yaw: 0.0, pitch: 0.25 },
+    /// plane); the sky, from the middle, looking a little up; a texture,
+    /// straight on.
+    pub fn home(domain: Domain) -> Self {
+        match domain {
+            Domain::Shader(ShaderKind::Mesh | ShaderKind::Skinned) => Self { yaw: 0.6, pitch: 0.35 },
+            Domain::Shader(ShaderKind::Sprite | ShaderKind::Text) => Self { yaw: 0.0, pitch: 0.08 },
+            Domain::Shader(ShaderKind::Sky) => Self { yaw: 0.0, pitch: 0.25 },
+            Domain::Texture => Self { yaw: 0.0, pitch: 0.0 },
         }
     }
 
@@ -60,7 +64,7 @@ impl Orbit {
 
 /// The scene for one material: the entities made for it, and what moves.
 pub(crate) struct Stage {
-    pub kind: ShaderKind,
+    pub domain: Domain,
     /// Everything spawned for it (despawned for another domain).
     entities: Vec<Entity>,
     /// What draws the material (instance values go on these).
@@ -95,10 +99,10 @@ impl Props {
 }
 
 impl Stage {
-    /// The scene for `material`, drawn by the pass of `kind`, in `world`
+    /// The scene for `material`, drawn as `domain` says, in `world`
     /// (`scene`: the entity with what belongs to the whole scene).
     pub fn new(
-        kind: ShaderKind,
+        domain: Domain,
         material: &Resource<Material>,
         props: &Props,
         assets: &Assets,
@@ -106,7 +110,7 @@ impl Stage {
         scene: Entity,
     ) -> Result<Self, String> {
         let mut stage =
-            Self { kind, entities: Vec::new(), drawn: Vec::new(), sway: None, focus: Vec3::ZERO, distance: 3.0 };
+            Self { domain, entities: Vec::new(), drawn: Vec::new(), sway: None, focus: Vec3::ZERO, distance: 3.0 };
         let mut spawn = |world: &mut World, transform: Transform| {
             let entity = world.spawn();
             world.insert(entity, transform);
@@ -114,7 +118,7 @@ impl Stage {
             entity
         };
         // The backdrop and lights (a sky material is its own backdrop).
-        if kind != ShaderKind::Sky {
+        if domain != ShaderKind::Sky {
             world.insert(scene, Sky::new(props.studio.clone()));
             // A warm key light from above and to the left, a cool fill
             // from the right: shading reads from every side.
@@ -126,6 +130,15 @@ impl Stage {
         let floor = |world: &mut World, spawn: &mut dyn FnMut(&mut World, Transform) -> Entity| {
             let floor = spawn(world, Transform::IDENTITY);
             world.insert(floor, MeshDraw::new(props.floor_mesh.clone(), props.floor.clone()));
+        };
+        let Domain::Shader(kind) = domain else {
+            // A texture: the card it's baked onto, facing the camera
+            // (sized to the texture's shape by the preview).
+            let card = spawn(world, Transform::from_translation(Vec3::new(0.0, 0.75, 0.0)));
+            world.insert(card, sprite(material, 1.5, Vec4::ONE));
+            stage.drawn.push(card);
+            (stage.focus, stage.distance) = (Vec3::new(0.0, 0.75, 0.0), 2.6);
+            return Ok(stage);
         };
         match kind {
             ShaderKind::Mesh => {
@@ -196,14 +209,21 @@ impl Stage {
     /// Move what moves at `time` (seconds), looking from `orbit`, with
     /// `instance` values on what draws the material.
     pub fn update(&self, world: &mut World, scene: Entity, time: f64, orbit: Orbit, instance: &InstanceValues) {
-        let camera = match self.kind {
+        let camera = match self.domain {
             // The sky: from the middle, looking out (up as the pitch grows);
             // dragging turns the view.
-            ShaderKind::Sky => {
+            Domain::Shader(ShaderKind::Sky) => {
                 let back = orbit.back();
                 let look = Vec3::new(-back.x, back.y, -back.z);
                 Camera { eye: Vec3::ZERO, target: look, fov_y: 70f32.to_radians(), ..Camera::default() }
             }
+            // A texture: straight on, always (turning shows nothing more).
+            Domain::Texture => Camera {
+                eye: self.focus + Vec3::Z * self.distance,
+                target: self.focus,
+                fov_y: 40f32.to_radians(),
+                ..Camera::default()
+            },
             _ => Camera {
                 eye: self.focus + orbit.back() * self.distance,
                 target: self.focus,
@@ -235,6 +255,12 @@ impl Stage {
             world.insert(*tube, Pose::new(joints));
         }
     }
+}
+
+/// The card of a texture `width` × `height`: the size it's drawn at, its
+/// longer side as the square card's.
+pub(crate) fn card_size(width: u32, height: u32) -> Vec2 {
+    Vec2::new(width as f32, height as f32) / width.max(height).max(1) as f32 * 1.5
 }
 
 fn sprite(material: &Resource<Material>, size: f32, color: Vec4) -> SpriteDraw {

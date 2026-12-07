@@ -32,6 +32,7 @@ use super::{
     blocks::{Arg, NodeTerm, Value},
     check_material, ops, wgsl,
 };
+use super::Domain;
 use crate::ShaderKind;
 
 /// A shader stage.
@@ -53,7 +54,7 @@ impl Stage {
 /// A material, compiled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledMaterial {
-    pub domain: ShaderKind,
+    pub domain: Domain,
     /// `None` for a domain without a vertex stage of its own (the sky), or
     /// when nothing runs per vertex (no vertex outputs, no varyings).
     pub vertex: Option<StageGraph>,
@@ -198,6 +199,9 @@ pub(crate) fn lower(
     let vertex_outputs = outputs.iter().any(|(n, _)| wgsl::output_stage(n) == Stage::Vertex);
     let vertex =
         (has_vertex && (vertex_outputs || !lowering.varyings.is_empty())).then(|| lowering.stage(Stage::Vertex));
+    if material.domain.is_texture() && !lowering.textures.is_empty() {
+        lowering.errors.push(GraphError::file("a texture graph can't sample textures yet"));
+    }
     if lowering.textures.len() > wgsl::MAX_TEXTURES {
         lowering.errors.push(GraphError::file(format!(
             "{} textures: a material has at most {}",
@@ -563,16 +567,22 @@ impl<'l, 'm> StageLowering<'l, 'm> {
     }
 
     fn stage_input(&mut self, name: &str, user: &str) -> Operand {
-        if name != "lights" && !wgsl::stage_input_available(self.l.material.domain, self.stage, name) {
+        let domain = self.l.material.domain;
+        let available = match name {
+            // Every pass has the lights; a texture has none.
+            "lights" => !domain.is_texture(),
+            _ => wgsl::stage_input_available(domain, self.stage, name),
+        };
+        if !available {
             let user = if user.is_empty() { "output" } else { user };
-            self.l.errors.push(GraphError::node(
-                user,
-                format!(
-                    "`{name}` isn't available in a {} material's {} stage",
-                    self.l.material.domain.name(),
-                    self.stage.name()
+            let message = match domain {
+                Domain::Texture => format!(
+                    "`{name}` isn't available in a texture graph (it has {})",
+                    wgsl::TEXTURE_INPUTS.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
                 ),
-            ));
+                _ => format!("`{name}` isn't available in a {} material's {} stage", domain.name(), self.stage.name()),
+            };
+            self.l.errors.push(GraphError::node(user, message));
         }
         Operand::of(Base::Stage(name.to_owned()))
     }
@@ -745,6 +755,6 @@ pub fn operand_text(operand: &Operand) -> String {
 
 /// FNV-1a, 64 bits: a stable hash (the registry compares the full text on
 /// a match, so collisions can't merge shaders).
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }

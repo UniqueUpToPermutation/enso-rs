@@ -274,6 +274,13 @@ fn every_built_in_function_validates() {
         ("rotate_uv", "f.uv.x", "angle = \"time\""),
         ("hash", "f.hash", "p = \"uv\""),
         ("noise", "f.gradient", "p = { op = \"mul\", a = \"uv\", b = 8.0 }"),
+        ("hash2", "f.hash.x", "p = \"uv\""),
+        ("fbm", "f.value", "p = { op = \"mul\", a = \"uv\", b = 4.0 }, gain = \"rough\""),
+        ("voronoi", "f.edge", "p = { op = \"mul\", a = \"uv\", b = 6.0 }"),
+        ("checker", "f.value", ""),
+        ("tile", "f.cell.y", "count = [3.0, 5.0]"),
+        ("bricks", "f.brick", "mortar = \"rough\""),
+        ("disc", "f.value", "radius = \"rough\""),
         ("srgb_to_linear", "f.color", "color = \"tint\""),
         ("linear_to_srgb", "f.color", "color = \"tint\""),
     ];

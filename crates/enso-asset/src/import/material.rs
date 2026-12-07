@@ -94,9 +94,15 @@ fn compile_graph(text: &str, cx: &CompileContext) -> Result<MaterialFile, Conten
         ContentError::Invalid(list.join("\n"))
     };
     let material = MaterialGraph::parse(text).map_err(broken)?;
+    let Some(kind) = material.domain.shader() else {
+        return Err(ContentError::Invalid(format!(
+            "domain `{}` makes a texture: name the file `.texture.toml`",
+            material.domain
+        )));
+    };
     let compiled = graph::compile_material(&material, &Library::new(ContextFunctions(cx))).map_err(broken)?;
     let shader = format!("{SHADERS}/{}", compiled.key);
-    cx.share(&format!("{shader}.shader"), shader::compiled_file(compiled.domain, registry_source(&compiled))?)?;
+    cx.share(&format!("{shader}.shader"), shader::compiled_file(kind, registry_source(&compiled))?)?;
 
     let mut file = MaterialFile {
         shader,
@@ -157,7 +163,7 @@ fn toml_value(value: &Constant) -> toml::Value {
 
 /// The project's functions, read through the build's context (so each is
 /// a dependency of the material).
-struct ContextFunctions<'a>(&'a CompileContext);
+pub(crate) struct ContextFunctions<'a>(pub(crate) &'a CompileContext);
 
 impl FunctionSource for ContextFunctions<'_> {
     fn read(&self, path: &str) -> Result<String, String> {

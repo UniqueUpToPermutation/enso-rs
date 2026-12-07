@@ -84,7 +84,7 @@ fn mesh(nodes: &str, color: &str) -> String {
 #[test]
 fn the_designs_example_reads_and_checks() {
     let m = material(BRICK);
-    assert_eq!((m.domain, m.blend, m.double_sided), (ShaderKind::Mesh, BlendMode::Opaque, false));
+    assert_eq!((m.domain, m.blend, m.double_sided), (ShaderKind::Mesh.into(), BlendMode::Opaque, false));
     let names: Vec<_> = m.parameters.iter().map(|p| (p.name.as_str(), p.ty)).collect();
     assert_eq!(
         names,
@@ -339,8 +339,8 @@ y = { op = "add", a = "1st", b = ["one", "two"] }
     assert_eq!(
         errors,
         [
-            "unknown key `colour` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout], [comments])",
-            "`domain` is one of \"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\"",
+            "unknown key `colour` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb and mips)",
+            "`domain` is one of \"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\", \"texture\"",
             // In the file's key order: TOML tables are sorted.
             "node `x`: no `op`: what the node does (`\"mul\"`, `\"functions/lambert\"`)",
             "node `y`, input `a`: `1st` isn't a reference (`node`, `node.output`, `param.xyz`)",
@@ -352,7 +352,7 @@ y = { op = "add", a = "1st", b = ["one", "two"] }
     );
     assert_eq!(
         errors_of("blend = \"opaque\"\n"),
-        ["no `domain`: which pass draws it (\"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\")"]
+        ["no `domain`: what it makes (\"mesh\", \"skinned\", \"sky\", \"sprite\", \"text\", \"texture\")"]
     );
     assert_eq!(errors_of("domain = \"mesh\"\nnodes = 1\n"), ["`[nodes]` is a table"]);
 }

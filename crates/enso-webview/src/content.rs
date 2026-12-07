@@ -156,8 +156,8 @@ pub enum ContentRequest {
     Open { path: String },
     /// Show it in VS Code's explorer.
     Reveal { path: String },
-    /// Open the material inspector on a `.material.toml` or
-    /// `.function.toml` file ([`crate::material`]).
+    /// Open the material inspector on a `.material.toml`,
+    /// `.texture.toml` or `.function.toml` file ([`crate::material`]).
     InspectMaterial { path: String },
     Build,
     /// Ask for the schema again.
@@ -178,6 +178,12 @@ pub fn file_name(path: &str) -> &str {
 /// Whether `path` is a material graph (`.material.toml`, any case).
 pub fn is_material(path: &str) -> bool {
     file_name(path).to_ascii_lowercase().ends_with(".material.toml")
+}
+
+/// Whether `path` is a texture graph (`.texture.toml`, any case): the
+/// material inspector shows it too.
+pub fn is_texture_graph(path: &str) -> bool {
+    file_name(path).to_ascii_lowercase().ends_with(".texture.toml")
 }
 
 /// Whether `path` is a material function (`.function.toml`, any case).
@@ -1085,7 +1091,8 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     if ui.button("Reveal in Explorer").clicked() {
                         s.post(&ContentRequest::Reveal { path: file.clone() });
                     }
-                    if is_material(file) && ui.button("Inspect Material").clicked() {
+                    let inspect = if is_texture_graph(file) { "Inspect Texture Graph" } else { "Inspect Material" };
+                    if (is_material(file) || is_texture_graph(file)) && ui.button(inspect).clicked() {
                         s.post(&ContentRequest::InspectMaterial { path: file.clone() });
                     }
                     if is_function(file) && ui.button("Inspect Function").clicked() {
@@ -1410,6 +1417,7 @@ mod tests {
         assert_eq!(extension("a/b.c/d.PNG"), Some("PNG"));
         assert!(is_material("m/Lit.Material.toml") && !is_material("m/lit.material.toml.bak"));
         assert!(!is_material("materials.toml"));
+        assert!(is_texture_graph("t/Bricks.Texture.toml") && !is_texture_graph("t/bricks.png"));
         assert!(is_function("functions/Rim.function.toml") && !is_function("functions.toml"));
     }
 

@@ -149,3 +149,9 @@ test("a hidden preview's frames are held, the newest shown when it's shown again
   assert.ok(held.pass({ type: "frame", jpeg: "d" }));
   assert.deepStrictEqual(held.show(), { newest: null, acknowledge: 0 });
 });
+
+test("materials and texture graphs have a preview, functions don't", () => {
+  assert.strictEqual(preview.hasPreview("materials/a.material.toml"), true);
+  assert.strictEqual(preview.hasPreview("textures/Bricks.Texture.toml"), true);
+  assert.strictEqual(preview.hasPreview("functions/f.function.toml"), false);
+});

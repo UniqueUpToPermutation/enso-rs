@@ -5,16 +5,20 @@
 
 use std::fmt;
 
-use super::{Constant, GraphError, Type, ops};
-use crate::{BlendMode, ShaderKind};
+use super::{Constant, Domain, GraphError, TextureSettings, Type, ops};
+use crate::BlendMode;
 
-/// A `.material.toml` file.
+/// A `.material.toml` file, or a `.texture.toml`: a graph and what it
+/// makes (its domain).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialGraph {
-    /// Which pass draws it (`domain` in the file).
-    pub domain: ShaderKind,
+    /// What it makes (`domain` in the file): a shader for a pass, or a
+    /// texture.
+    pub domain: Domain,
     pub blend: BlendMode,
     pub double_sided: bool,
+    /// A texture graph's `size`, `srgb` and `mips` (defaults otherwise).
+    pub texture: TextureSettings,
     pub parameters: Vec<Parameter>,
     /// The nodes, and the domain's outputs wired to them.
     pub graph: Graph,
@@ -219,27 +223,68 @@ impl MaterialGraph {
         let mut errors = Vec::new();
         let mut domain = None;
         let (mut blend, mut double_sided) = (BlendMode::default(), false);
+        let mut texture = TextureSettings::default();
+        // Keys that only one kind of graph has, to check against its domain.
+        let (mut shader_keys, mut texture_keys) = (Vec::new(), Vec::new());
         let mut parameters = Vec::new();
         let mut graph = Graph::default();
         let mut layout = Vec::new();
         let mut comments = Vec::new();
         for (key, value) in &table {
             match key.as_str() {
-                "domain" => match value.as_str().map(str::parse::<ShaderKind>) {
+                "domain" => match value.as_str().map(str::parse::<Domain>) {
                     Some(Ok(kind)) => domain = Some(kind),
                     _ => errors.push(GraphError::file(format!(
                         "`domain` is one of {}",
-                        quoted(ShaderKind::ALL.iter().map(|k| k.name()))
+                        quoted(Domain::ALL.iter().map(|k| k.name()))
                     ))),
                 },
-                "blend" => match value.clone().try_into::<BlendMode>() {
-                    Ok(b) => blend = b,
-                    Err(_) => errors.push(GraphError::file("`blend` is \"opaque\", \"alpha\" or \"additive\"")),
-                },
-                "double_sided" => match value.as_bool() {
-                    Some(b) => double_sided = b,
-                    None => errors.push(GraphError::file("`double_sided` is true or false")),
-                },
+                "blend" => {
+                    shader_keys.push("blend");
+                    match value.clone().try_into::<BlendMode>() {
+                        Ok(b) => blend = b,
+                        Err(_) => errors.push(GraphError::file("`blend` is \"opaque\", \"alpha\" or \"additive\"")),
+                    }
+                }
+                "double_sided" => {
+                    shader_keys.push("double_sided");
+                    match value.as_bool() {
+                        Some(b) => double_sided = b,
+                        None => errors.push(GraphError::file("`double_sided` is true or false")),
+                    }
+                }
+                "size" => {
+                    texture_keys.push("size");
+                    let side = |v: &toml::Value| {
+                        v.as_integer().filter(|&n| n >= 1 && n <= TextureSettings::MAX_SIZE as i64).map(|n| n as u32)
+                    };
+                    let size = match value {
+                        toml::Value::Integer(_) => side(value).map(|n| (n, n)),
+                        toml::Value::Array(a) if a.len() == 2 => side(&a[0]).zip(side(&a[1])),
+                        _ => None,
+                    };
+                    match size {
+                        Some((width, height)) => (texture.width, texture.height) = (width, height),
+                        None => errors.push(GraphError::file(format!(
+                            "`size` is texels on a side (256), or across and down ([512, 256]), each 1 to {}",
+                            TextureSettings::MAX_SIZE
+                        ))),
+                    }
+                }
+                "srgb" => {
+                    texture_keys.push("srgb");
+                    match value.as_bool() {
+                        Some(b) => texture.srgb = b,
+                        None => errors.push(GraphError::file("`srgb` is true (colour) or false (data)")),
+                    }
+                }
+                "mips" => {
+                    texture_keys.push("mips");
+                    match value.as_bool() {
+                        Some(b) => texture.mips = b,
+                        None => errors.push(GraphError::file("`mips` is true or false")),
+                    }
+                }
                 "parameters" => match value.as_table() {
                     Some(t) => parameters = read_parameters(t, &mut errors),
                     None => errors.push(GraphError::file("`[parameters]` is a table")),
@@ -261,19 +306,28 @@ impl MaterialGraph {
                     None => errors.push(GraphError::file("`[comments]` is a table")),
                 },
                 other => errors.push(GraphError::file(format!(
-                    "unknown key `{other}` (a material has domain, blend, double_sided, [parameters], [nodes], [output], [layout], [comments])"
+                    "unknown key `{other}` (a graph has domain, [parameters], [nodes], [output], [layout], [comments]; a material blend and double_sided; a texture size, srgb and mips)"
                 ))),
             }
         }
         if domain.is_none() && !errors.iter().any(|e| e.message.contains("`domain`")) {
             errors.push(GraphError::file(format!(
-                "no `domain`: which pass draws it ({})",
-                quoted(ShaderKind::ALL.iter().map(|k| k.name()))
+                "no `domain`: what it makes ({})",
+                quoted(Domain::ALL.iter().map(|k| k.name()))
             )));
+        }
+        let misplaced = match domain {
+            Some(Domain::Texture) => shader_keys,
+            Some(Domain::Shader(_)) => texture_keys,
+            None => Vec::new(),
+        };
+        for key in misplaced {
+            let what = if domain == Some(Domain::Texture) { "a material's" } else { "a texture's" };
+            errors.push(GraphError::file(format!("`{key}` is {what}, not a {} graph's", domain.expect("known").name())));
         }
         match domain {
             Some(domain) if errors.is_empty() => {
-                Ok(MaterialGraph { domain, blend, double_sided, parameters, graph, layout, comments })
+                Ok(MaterialGraph { domain, blend, double_sided, texture, parameters, graph, layout, comments })
             }
             _ => Err(errors),
         }

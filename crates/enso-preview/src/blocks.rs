@@ -330,6 +330,11 @@ impl Block for PreviewMaterial {
         for command in io.take(self.commands) {
             preview.command(command);
         }
+        // A texture graph's values changed: baked again now (not at the
+        // next watch), so dragging a value shows at once.
+        if let Some(Err(message)) = preview.bake_if_asked() {
+            io.send(self.events, NetworkMail::event(&Event::Error { message }));
+        }
         if watch_due {
             match preview.reload_if_changed() {
                 Some(Ok(())) => {

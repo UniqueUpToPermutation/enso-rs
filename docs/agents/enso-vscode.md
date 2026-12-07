@@ -599,7 +599,13 @@ in a project. Builds go to `target/<rel>` of the enso folder
 One editor tab per material or function (docs/design/materials.md §9),
 read-only but for where the nodes are (saved into `[layout]`, below). **It is their default editor** (owner, 2026-12-04): a custom
 editor, `customEditors` view type `enso.inspector`, `priority: "default"`
-for `*.material.toml` and `*.function.toml`, so clicking one in VS Code's
+for `*.material.toml`, `*.texture.toml` (texture graphs,
+design/asset-graphs.md: the same graph, domain `texture`; the header
+shows no blend, the Shader tab says it's baked, not a shader, and the
+preview (`materialPreview.hasPreview`) shows the baked texture on a card;
+language `enso-material`, *Inspect Material* in the Projects view,
+*Inspect Texture Graph* on a content browser tile) and `*.function.toml`,
+so clicking one in VS Code's
 Explorer (or `vscode.open`, a content browser double-click) opens the
 inspector; *Reopen Editor With… → Text Editor* (or the inspector's *Open
 file*, `vscode.openWith(uri, "default")`) shows the TOML. Every way in goes

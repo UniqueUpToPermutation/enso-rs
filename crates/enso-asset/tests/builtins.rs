@@ -29,6 +29,12 @@ fn call(call: &str, output: &str, point: &Point<'_>) -> Value {
     color_at("", &format!("f = {{ {call} }}"), &format!("\"f.{output}\""), point)
 }
 
+/// A call's vec2 output (a colour is a vec3: padded with 0).
+fn call2(call: &str, output: &str, point: &Point<'_>) -> Vec2 {
+    let padded = format!("{{ op = \"append\", a = \"f.{output}\", b = 0.0 }}");
+    color_at("", &format!("f = {{ {call} }}"), &padded, point).as_vec2()
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
@@ -238,4 +244,66 @@ fn shading_follows_the_lights() {
     assert!(close(lambert(&point).x, fade));
     point.lights[0].range = 1.0;
     assert!(close(lambert(&point).x, 0.0), "out of range");
+}
+
+/// `uv` at `x`, `y`.
+fn at(x: f32, y: f32) -> Point<'static> {
+    here().with("uv", Value::vec2(Vec2::new(x, y)))
+}
+
+#[test]
+fn checker_tile_and_disc_divide_the_square() {
+    let checker = |x, y| call("op = \"engine:functions/checker\", cells = [2.0, 2.0]", "value", &at(x, y)).as_f32();
+    assert_eq!([checker(0.1, 0.1), checker(0.6, 0.1), checker(0.6, 0.6), checker(0.1, 0.6)], [0.0, 1.0, 0.0, 1.0]);
+
+    let tile = |output| call2("op = \"engine:functions/tile\", count = [4.0, 2.0]", output, &at(0.3, 0.75));
+    assert!((tile("uv") - Vec2::new(0.2, 0.5)).length() < 1e-4, "{:?}", tile("uv"));
+    assert_eq!(tile("cell"), Vec2::new(1.0, 1.0));
+
+    let disc = |x, y| call("op = \"engine:functions/disc\", radius = 0.25", "value", &at(x, y)).as_f32();
+    assert!(close(disc(0.5, 0.5), 1.0) && close(disc(0.6, 0.5), 1.0));
+    assert!(close(disc(0.9, 0.5), 0.0) && close(disc(0.0, 0.0), 0.0));
+    assert!(close(disc(0.75, 0.5), 0.5), "half way at the edge: {}", disc(0.75, 0.5));
+}
+
+#[test]
+fn bricks_have_mortar_between_them_and_every_other_row_shifted() {
+    // 4 across, 8 down: a brick is 0.25 × 0.125 of uv.
+    let wall = |output, x, y| call("op = \"engine:functions/bricks\", softness = 0.0001", output, &at(x, y));
+    let cell = |x, y| call2("op = \"engine:functions/bricks\"", "cell", &at(x, y));
+    assert!(close(wall("brick", 0.125, 0.06).as_f32(), 1.0), "a brick's middle");
+    assert!(close(wall("brick", 0.25, 0.06).as_f32(), 0.0), "between two in a row");
+    assert!(close(wall("brick", 0.125, 0.125).as_f32(), 0.0), "between two rows");
+    // The second row is shifted half a brick: x 0.25 is a brick's middle.
+    assert!(close(wall("brick", 0.25, 0.19).as_f32(), 1.0), "shifted");
+    assert_eq!(cell(0.3, 0.06), Vec2::new(1.0, 0.0));
+    assert_eq!(cell(0.3, 0.19), Vec2::new(1.0, 1.0), "0.3 × 4 + 0.5");
+}
+
+#[test]
+fn fbm_and_voronoi_stay_in_range() {
+    for i in 0..50 {
+        let point = at(i as f32 * 0.37 - 4.0, i as f32 * 0.81 + 1.3);
+        let fbm = |output| call("op = \"engine:functions/fbm\", p = \"uv\"", output, &point).as_f32();
+        assert!((0.0..=1.0).contains(&fbm("value")), "{}", fbm("value"));
+        assert!((-1.0..=1.0).contains(&fbm("gradient")), "{}", fbm("gradient"));
+        let cells = |output| call("op = \"engine:functions/voronoi\", p = \"uv\"", output, &point);
+        let (distance, edge) = (cells("distance").as_f32(), cells("edge").as_f32());
+        assert!((0.0..1.5).contains(&distance) && edge >= 0.0, "{distance} {edge}");
+        let id = call2("op = \"engine:functions/voronoi\", p = \"uv\"", "id", &point);
+        assert!((0.0..1.0).contains(&id.x) && (0.0..1.0).contains(&id.y), "{id}");
+    }
+}
+
+#[test]
+fn voronoi_without_jitter_is_a_grid_of_centres() {
+    let cells = |output, x, y| call("op = \"engine:functions/voronoi\", p = \"uv\", jitter = 0.0", output, &at(x, y)).as_f32();
+    assert!(close(cells("distance", 2.5, 3.5), 0.0), "at a centre");
+    assert!(close(cells("distance", 2.5, 3.0), 0.5), "half way between two");
+    assert!(close(cells("edge", 2.5, 3.0), 0.0), "on the border");
+    assert!(close(cells("edge", 2.5, 3.5), 1.0), "at a centre: the next is a cell away");
+    // The nearest cell's id: the same anywhere in it, another in the next.
+    let id = |x, y| call2("op = \"engine:functions/voronoi\", p = \"uv\", jitter = 0.0", "id", &at(x, y));
+    assert_eq!(id(2.2, 3.3), id(2.8, 3.7));
+    assert_ne!(id(2.2, 3.3), id(3.2, 3.3));
 }

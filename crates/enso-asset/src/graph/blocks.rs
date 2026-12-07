@@ -49,7 +49,6 @@ use super::{
     Constant, FunctionGraph, FunctionGraphs, Functions, Graph, GraphError, Input, InputDefault, MaterialGraph,
     Signature, Type, Typed, check::domain_outputs, ops,
 };
-use crate::ShaderKind;
 
 // ---- what flows on the wires -----------------------------------------------------------
 
@@ -194,7 +193,7 @@ enum LeafKind {
 }
 
 enum OutputPlan {
-    Material { domain: ShaderKind, final_site: Sort, has_opacity: bool },
+    Material { domain: super::Domain, final_site: Sort, has_opacity: bool },
     Function { outputs: Vec<(String, Type)> },
 }
 

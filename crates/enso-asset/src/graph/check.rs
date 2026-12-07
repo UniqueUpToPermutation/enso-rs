@@ -12,6 +12,7 @@ use super::{
     blocks::{self, Calls, Subject},
 };
 use crate::ShaderKind;
+use super::Domain;
 
 /// What a function looks like from outside: its inputs (with whether each
 /// has a default) and outputs.
@@ -92,12 +93,16 @@ impl Typed {
 pub const OUT: &str = "out";
 
 /// A domain's outputs: each with the types it takes. `color` is required.
-pub fn domain_outputs(domain: ShaderKind) -> &'static [(&'static str, &'static [Type])] {
+pub fn domain_outputs(domain: Domain) -> &'static [(&'static str, &'static [Type])] {
     const COLOR: (&str, &[Type]) = ("color", &[Type::Vec3, Type::Vec4]);
     const OPACITY: (&str, &[Type]) = ("opacity", &[Type::F32]);
     const DISCARD: (&str, &[Type]) = ("discard", &[Type::Bool]);
     const OFFSET: (&str, &[Type]) = ("offset", &[Type::Vec3]);
-    match domain {
+    let Domain::Shader(kind) = domain else {
+        // A texel: its colour (vec3: opaque), or a colour and its opacity.
+        return &[COLOR, OPACITY];
+    };
+    match kind {
         ShaderKind::Mesh | ShaderKind::Skinned => &[COLOR, OPACITY, DISCARD, OFFSET, ("normal", &[Type::Vec3])],
         ShaderKind::Sprite => &[COLOR, OPACITY, DISCARD],
         // A glyph's offset is in the text's plane: x and y.

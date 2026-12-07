@@ -128,6 +128,8 @@ pub static OPS: &[Op] = &[
     op("camera_position", &[], Rule::Stage(Type::Vec3), "the camera's position in the world"),
     op("vertex_color", &[], Rule::Stage(Type::Vec4), "the draw's colour (or the vertex's)"),
     op("screen_uv", &[], Rule::Stage(Type::Vec2), "where on screen, 0 to 1 (fragment only)"),
+    op("pixel", &[], Rule::Stage(Type::Vec2), "texture: the texel's coordinates, its centre (0.5, 0.5 for the first)"),
+    op("texture_size", &[], Rule::Stage(Type::Vec2), "texture: texels across and down"),
     op("time", &[], Rule::Stage(Type::F32), "the scene's time, in seconds"),
     op("delta_time", &[], Rule::Stage(Type::F32), "the time since the last frame"),
     op("lights", &[], Rule::Stage(Type::Lights), "the scene's lights, for a for_each"),

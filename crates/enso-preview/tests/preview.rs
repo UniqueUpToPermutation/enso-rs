@@ -186,3 +186,59 @@ fn touch_later(file: &Path) {
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
     std::fs::File::options().write(true).open(file).unwrap().set_modified(later).unwrap();
 }
+
+#[test]
+fn a_texture_graph_is_baked_onto_a_card_and_baked_again_for_its_values() {
+    let dir = std::env::temp_dir().join(format!("enso-preview-texture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    // The top half `top`, the bottom green: which way up it's drawn shows.
+    std::fs::write(
+        dir.join("textures/halves.texture.toml"),
+        r#"
+domain = "texture"
+size = [64, 32]
+
+[parameters]
+top = { type = "vec3", default = [1.0, 0.0, 0.0] }
+
+[output]
+color = { op = "select", if = { op = "lt", a = "uv.y", b = 0.5 }, then = "top", else = [0.0, 1.0, 0.0] }
+"#,
+    )
+    .unwrap();
+    let mut p = preview(&dir, "textures/halves.texture.toml").unwrap();
+    assert_eq!(domain_name(p.preview.domain()), "texture");
+    let image = settle(&mut p);
+    save("texture", &image);
+    // The card: 2:1, centred; its top half above the middle.
+    let [r, g, b] = at(&image, 0.5, 0.42);
+    assert!(r > 200 && g < 40 && b < 40, "red on top: {:?}", [r, g, b]);
+    let [r, g, b] = at(&image, 0.5, 0.58);
+    assert!(g > 200 && r < 40 && b < 40, "green below: {:?}", [r, g, b]);
+    assert!(differs(at(&image, 0.5, 0.25), at(&image, 0.01, 0.25)) < 10, "2:1: backdrop above the card");
+
+    // A value set in Bindings: baked again, at once.
+    p.preview.command(Command::Set { name: "top".into(), value: vec![0.0, 0.0, 1.0] });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())));
+    assert_eq!(p.preview.bake_if_asked(), None, "once");
+    let image = settle(&mut p);
+    save("texture_blue", &image);
+    let [r, g, b] = at(&image, 0.5, 0.42);
+    assert!(b > 200 && r < 40 && g < 40, "blue on top now: {:?}", [r, g, b]);
+}
+
+/// The example projects' texture graphs bake and are drawn (look at them
+/// with `ENSO_PREVIEW_OUT`).
+#[test]
+fn the_example_texture_graphs_draw() {
+    for name in ["cobbles", "bricks", "clouds"] {
+        let mut p = preview(&content("static_mesh"), &format!("textures/{name}.texture.toml")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let image = settle(&mut p);
+        save(&format!("texture_{name}"), &image);
+        // Somewhere on the card (a grid over it) isn't the backdrop.
+        let backdrop = at(&image, 0.01, 0.5);
+        let grid = (0..64).map(|k| (0.2 + (k % 8) as f32 * 0.08, 0.2 + (k / 8) as f32 * 0.08));
+        assert!(grid.map(|(x, y)| differs(at(&image, x, y), backdrop)).max() > Some(60), "{name}: the card is drawn");
+    }
+}

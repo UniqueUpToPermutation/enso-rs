@@ -63,6 +63,10 @@ impl Value {
         self.floats().first().copied().unwrap_or(0.0)
     }
 
+    pub fn as_vec2(&self) -> Vec2 {
+        self.as_vec3().truncate()
+    }
+
     pub fn as_vec3(&self) -> Vec3 {
         match *self {
             Self::Float { v, width: 1 } => Vec3::splat(v.x),

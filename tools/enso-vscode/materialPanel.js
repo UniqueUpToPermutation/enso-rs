@@ -1,6 +1,8 @@
 // @ts-check
 // The material inspector (docs/design/materials.md §9): the default editor
-// of `*.material.toml` and `*.function.toml` (a custom editor, `enso.inspector`:
+// of `*.material.toml`, `*.texture.toml` (a texture graph: the same graph,
+// baked; docs/design/asset-graphs.md) and `*.function.toml` (a custom
+// editor, `enso.inspector`:
 // clicking one in the Explorer opens it; *Reopen Editor With… → Text Editor*
 // shows the TOML), running enso-webview's MaterialInspector
 // (crates/enso-webview/src/material.rs). This side asks the project's enso
@@ -179,7 +181,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     timer = setTimeout(run, SETTLE_MS);
   };
   const watcher = vscode.workspace.createFileSystemWatcher(
-    new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{material,function}.toml"),
+    new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{material,texture,function}.toml"),
   );
   watcher.onDidChange(changed);
   watcher.onDidCreate(changed);
@@ -188,13 +190,14 @@ function attach(context, panel, document, dir, rel, file, log) {
   // The live preview: run while the view wants it (`preview_start` …
   // `preview_stop`), started once the tab is visible; hidden, it's paused
   // (`HeldFrames`), not stopped, so its session under Workstreams (and a
-  // graph of it opened over this tab) stays. Functions have none.
+  // graph of it opened over this tab) stays. Functions have none; a
+  // texture graph's is the texture, baked on a card.
   let wantPreview = false;
   /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
   let previewing;
   const held = new materialPreview.HeldFrames();
   const startPreview = () => {
-    if (previewing || disposed || !wantPreview || !panel.visible || !file.endsWith(".material.toml")) return;
+    if (previewing || disposed || !wantPreview || !panel.visible || !materialPreview.hasPreview(file)) return;
     post({ type: "preview", event: { type: "starting" } });
     const handle = materialPreview.startPreview({
       command: "cargo",

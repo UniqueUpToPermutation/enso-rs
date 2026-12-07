@@ -212,7 +212,11 @@ fn inspection_error(err: &GraphError) -> InspectionError {
     InspectionError { node: err.node.clone(), input: err.input.clone(), message: err.message.clone() }
 }
 
+/// How it's blended (`""` for a texture graph: it isn't drawn).
 fn blend_name(material: &MaterialGraph) -> String {
+    if material.domain.is_texture() {
+        return String::new();
+    }
     match material.blend {
         enso_asset::BlendMode::Opaque => "opaque",
         enso_asset::BlendMode::Alpha => "alpha",

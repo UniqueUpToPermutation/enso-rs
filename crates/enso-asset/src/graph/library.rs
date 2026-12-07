@@ -29,6 +29,13 @@ pub static ENGINE_FUNCTIONS: &[(&str, &str)] = &[
     ("functions/rotate_uv", include_str!("../../content/functions/rotate_uv.function.toml")),
     ("functions/hash", include_str!("../../content/functions/hash.function.toml")),
     ("functions/noise", include_str!("../../content/functions/noise.function.toml")),
+    ("functions/hash2", include_str!("../../content/functions/hash2.function.toml")),
+    ("functions/fbm", include_str!("../../content/functions/fbm.function.toml")),
+    ("functions/voronoi", include_str!("../../content/functions/voronoi.function.toml")),
+    ("functions/checker", include_str!("../../content/functions/checker.function.toml")),
+    ("functions/tile", include_str!("../../content/functions/tile.function.toml")),
+    ("functions/bricks", include_str!("../../content/functions/bricks.function.toml")),
+    ("functions/disc", include_str!("../../content/functions/disc.function.toml")),
     ("functions/srgb_to_linear", include_str!("../../content/functions/srgb_to_linear.function.toml")),
     ("functions/linear_to_srgb", include_str!("../../content/functions/linear_to_srgb.function.toml")),
 ];

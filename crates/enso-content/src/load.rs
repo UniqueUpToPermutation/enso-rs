@@ -42,7 +42,9 @@ pub fn compiled_path(out: &Path, source: &str, output_extension: &str) -> PathBu
 /// Load `source` (as it's named in the content folder) from the compiled
 /// content in `out`: its front end and its data. Refuses paths that leave
 /// the folder (`..`, absolute) and generated ones (`gen:cube`: nothing to
-/// read). Assets the file names load through `cx`.
+/// read). Assets the file names load through `cx`. A compiled file that
+/// is a redirect (a texture graph's) is followed to the shared output it
+/// names (`@textures/<key>.ktx2`).
 pub fn load<I: Importer>(
     out: &Path,
     source: &str,
@@ -51,6 +53,12 @@ pub fn load<I: Importer>(
     enso_asset::import::check_path(source)?;
     let path = compiled_path(out, source, I::OUTPUT);
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;
+    if let Some(target) = enso_asset::import::redirect(&bytes)? {
+        let mut shared = out.to_path_buf();
+        shared.extend(target.split('/'));
+        let bytes = std::fs::read(&shared).map_err(ContentError::io(&shared))?;
+        return I::load(&bytes, cx);
+    }
     I::load(&bytes, cx)
 }
 

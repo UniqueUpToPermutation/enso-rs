@@ -207,6 +207,11 @@ M18. **An input a material leaves to a function's default is a slot**
     step 4.
   - Function inputs may default to a stage input (§2.2); `lambert`'s
     `normal` and `position` now do.
+- **Texture graphs (2026-12-07, asset-graphs.md):** the same format with
+  `domain = "texture"` in a `.texture.toml`, baked when content builds;
+  more built-in functions (`checker`, `tile`, `bricks`, `disc`, `hash2`,
+  `fbm`, `voronoi`), usable in materials too. `MaterialGraph::domain` is
+  a `graph::Domain` now (a `ShaderKind`, or `Texture`).
 - **Step 5 (2026-12-04): the built-in functions** (§7), each a file in
   `crates/enso-asset/content/functions/`: `blinn_phong`, `cook_torrance`,
   `fresnel_schlick`, `normal_from_map`, `rim`, `triplanar`, `remap`,

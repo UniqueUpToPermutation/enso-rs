@@ -609,3 +609,70 @@ fn a_source_cant_be_named_like_a_generated_file() {
     let err = build(&content, &root.join("out"), &Importers::builtin(), &BuildOptions::default()).unwrap_err();
     assert!(err.to_string().contains("kept for generated files"), "{err}");
 }
+
+/// A texture graph: a `checker` of `cells` squares, `size` texels across.
+fn checker_texture(cells: f32, size: u32) -> String {
+    format!(
+        "domain = \"texture\"\nsize = {size}\nmips = false\n[nodes]\nboard = {{ op = \"engine:functions/checker\", cells = [{cells:.1}, {cells:.1}] }}\n[output]\ncolor = {{ op = \"vec3\", x = \"board.value\", y = \"board.value\", z = \"board.value\" }}\n"
+    )
+}
+
+/// The `@textures/...` files in `out`, sorted.
+fn baked(out: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(out.join("@textures"))
+        .map(|dir| dir.map(|e| format!("@textures/{}", e.unwrap().file_name().to_string_lossy())).collect())
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+#[test]
+fn texture_graphs_bake_once_per_texture_and_load_like_pictures() {
+    let root = scratch("texture-graphs");
+    let content = root.join("content");
+    let out = root.join("out");
+    write(&content.join("textures/board.texture.toml"), &checker_texture(2.0, 8));
+    write(&content.join("other/same.texture.toml"), &checker_texture(2.0, 8));
+    write(&content.join("textures/fine.texture.toml"), &checker_texture(4.0, 8));
+    write(
+        &content.join("materials/floor.material.toml"),
+        "domain = \"mesh\"\n[parameters]\nimage = { type = \"texture\", default = \"textures/board.texture.toml\" }\n[output]\ncolor = { op = \"sample\", texture = \"image\", uv = \"uv\" }\n",
+    );
+
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let textures = baked(&out);
+    assert_eq!(textures.len(), 2, "board and same compute the same texture: {textures:?}");
+    assert!(report.shared_written.iter().filter(|w| w.starts_with("@textures/")).count() == 2, "{report:?}");
+
+    // Loaded by its own name, through the redirect: the checker's texels.
+    let (width, height, mips, srgb, first) = texture(&out, "textures/board.texture.toml");
+    assert_eq!((width, height, mips, srgb, first), (8, 8, 1, true, 0), "the top-left square is black");
+    let (_, data) = load::<TextureImporter>(&out, "other/same.texture.toml", &Default::default()).unwrap();
+    assert_eq!(data.levels[0][4 * 4], 255, "the next square across is white");
+
+    // Nothing changed: nothing baked again. A graph deleted: its texture
+    // stays while another names it.
+    let again = run(&content, &out);
+    assert!(again.compiled.is_empty() && again.shared_written.is_empty(), "{again:?}");
+    std::fs::remove_file(content.join("other/same.texture.toml")).unwrap();
+    assert!(run(&content, &out).shared_removed.is_empty());
+    std::fs::remove_file(content.join("textures/fine.texture.toml")).unwrap();
+    assert_eq!(run(&content, &out).shared_removed.len(), 1, "fine's texture, named by nothing now");
+    assert_eq!(baked(&out).len(), 1);
+
+    // A material samples it, loaded by the content workstream.
+    let registry = Registry::new();
+    let mut engine = Engine::new();
+    let root = Content::new(&out, Importers::builtin()).with_registry(registry.clone());
+    engine.add(runtime::WORKSTREAM, Workstream::build(root).unwrap());
+    let materials = ContentPort::<Material>::from_engine(&engine).unwrap();
+    let floor = registry.load(&materials, "materials/floor.material.toml");
+    engine.step_all();
+    engine.step_all();
+    let material = floor.get().expect("the material");
+    let image = material.textures[0].as_ref().expect("its texture");
+    assert!(image.is_loaded(), "{:?}", image.state());
+    assert_eq!(image.get().unwrap().width, 8);
+}

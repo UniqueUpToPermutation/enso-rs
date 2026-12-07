@@ -66,6 +66,10 @@ library and the `enso-content-builder` executable (`src/bin/`).
   (`BuildReport::shared_written`); ones the old manifest names but the
   new one doesn't are deleted (`shared_removed`). A failed source keeps
   its old `shared` list (its last good output still names them).
+  Shared outputs are `@shaders/<key>.shader` (materials) and
+  `@textures/<key>.ktx2` (texture graphs, asset-graphs.md: baked by
+  the texture importer; the graph's own output is a redirect, which
+  `load` follows).
 - `describe.rs`: parameters described for editors: `ImporterProperties`
   (an `Importer` extension trait, since the schema is protocol types;
   `Importers::add` needs it; implemented here for the built-in importers).
@@ -194,4 +198,6 @@ and the file's own TOML), chains (root, folder, deeper folder,
 file), incremental rebuilds (file TOML, folder TOML, source, deleted
 output, removed source, `--force`), failures named and retried, and the
 `content` workstream loading through the registry (loaded, failed,
-escaping, generated, released before loading) and announcing releases.
+escaping, generated, released before loading) and announcing releases;
+texture graphs (two computing the same texture share one baked file,
+deleted once nothing names it; a material samples one).

@@ -40,9 +40,11 @@
 //! Errors are values ([`GraphError`]), each naming the node and input it's
 //! about, so the inspector can mark them and a broken material fails alone.
 
+mod bake;
 mod blocks;
 mod check;
 mod compile;
+mod domain;
 mod eval;
 mod file;
 mod library;
@@ -67,6 +69,9 @@ pub use file::{
     is_function_path, is_identifier,
 };
 pub use library::{ENGINE, ENGINE_FUNCTIONS, EXTENSION, EngineOnly, Folder, FunctionGraphs, FunctionSource, Library};
+pub use bake::bake;
+pub(crate) use compile::fnv1a;
+pub use domain::{Domain, TextureSettings};
 pub use types::{Constant, Type};
 pub use wgsl::{has_vertex_stage, output_stage};
 

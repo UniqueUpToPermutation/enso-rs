@@ -19,6 +19,17 @@ const INSPECTION = new Set(["hello", "snapshot"]);
 const STDERR_LINES = 12;
 
 /**
+ * Whether the inspector of `file` has a live preview: a material's (drawn
+ * on its stand-in scene) and a texture graph's (baked, on a card); a
+ * function has none.
+ * @param {string} file
+ */
+function hasPreview(file) {
+  const lower = file.toLowerCase();
+  return lower.endsWith(".material.toml") || lower.endsWith(".texture.toml");
+}
+
+/**
  * The arguments of `cargo` that run the preview of `material` (its path in
  * the content folder `contentRoot`) with project `project`'s enso, run in
  * the project.
@@ -170,4 +181,4 @@ class HeldFrames {
   }
 }
 
-module.exports = { previewArgs, Lines, startPreview, HeldFrames };
+module.exports = { hasPreview, previewArgs, Lines, startPreview, HeldFrames };

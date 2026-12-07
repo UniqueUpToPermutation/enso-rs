@@ -1,0 +1,17 @@
+# Soft clouds: fractal noise between a sky blue and white.
+domain = "texture"
+size = 256
+
+[parameters]
+sky   = { type = "vec3", default = [0.12, 0.3, 0.65] }
+cloud = { type = "vec3", default = [1.0, 1.0, 1.0] }
+cover = { type = "f32", default = 0.5 }
+
+[nodes]
+n = { op = "engine:functions/fbm", p = { op = "mul", a = "uv", b = 4.0 }, gain = 0.55 }
+
+[output]
+color = { op = "mix", a = "sky", b = "cloud", t = { op = "smoothstep", low = { op = "sub", a = 1.0, b = "cover" }, high = 1.0, x = { op = "add", a = { op = "mul", a = "n.gradient", b = 0.5 }, b = 0.5 } } }
+
+[comments]
+what = { text = "fbm's gradient noise, remapped to 0..1, as a mix between sky and cloud; cover: how much is cloud." }

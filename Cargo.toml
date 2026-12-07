@@ -117,6 +117,12 @@ opt-level = 3
 [profile.dev.package.enso-editor]
 opt-level = 3
 
+# Texture graphs are baked on the CPU, once per texel, by the content
+# builder (a dev build when the extension runs it): unoptimised, a 512²
+# texture of four octaves of noise takes ~3 s.
+[profile.dev.package.enso-asset]
+opt-level = 3
+
 [profile.release]
 debug = true # keep symbols so release builds can be profiled
 

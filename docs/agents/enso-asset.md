@@ -15,8 +15,14 @@ depend on this crate and find each other by its tags.
   - `types.rs`: `Type` (f32, vec2..4, bool, texture, light, lights;
     `fits`: same, or an f32 widened to a vector), `Constant` (from TOML:
     a number, 2 to 4 numbers, a bool).
-  - `file.rs`: `MaterialGraph` (domain = `ShaderKind`, blend,
-    double_sided, `Parameter`s, `Graph`, layout), `FunctionGraph`
+  - `domain.rs` (asset-graphs.md): `Domain` (`Shader(ShaderKind)` or
+    `Texture`; `name`, `shader()`, `is_texture`, `ALL`, `FromStr`) and
+    `TextureSettings` (`size` → width/height, `srgb`, `mips`; at most
+    `MAX_SIZE` 4096).
+  - `file.rs`: `MaterialGraph` (`domain: Domain`, blend, double_sided,
+    `texture: TextureSettings`, `Parameter`s, `Graph`, layout; a
+    material's keys in a texture graph, or the other way round, are
+    errors), `FunctionGraph`
     (`FunctionInput`s with optional defaults: an `InputDefault`, a
     value or a stage input of the input's type; outputs, graph), `Graph`
     (`nodes` sorted by id, each followed by the nodes written inline in
@@ -72,8 +78,10 @@ depend on this crate and find each other by its tags.
     a `BTreeMap` of texts, `EngineOnly`): `function(path)` (read, parsed,
     checked with the library itself, cached; a cycle's chain named),
     `dependencies()` (project files read; `engine:` ones aren't files);
-    implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS` (14:
-    shading models, primitives, noise, colour; materials.md §7):
+    implements `Functions` and `FunctionGraphs`. `ENGINE_FUNCTIONS` (21:
+    shading models, primitives, noise, colour; materials.md §7; the
+    texture ones, asset-graphs.md: `checker`, `tile`, `bricks`, `disc`,
+    `hash2`, `fbm`, `voronoi`):
     `include_str!` of `crates/enso-asset/content/functions/*.function.toml`
     (add a new one to the list). A `content/` folder, so the VS Code
     Projects view lists them under its *enso* entry: `engine:functions/x`
@@ -92,8 +100,14 @@ depend on this crate and find each other by its tags.
     `Value`: the compiled stages run on the CPU (vertex first, its
     varyings handed on as they are), following the WGSL (widening, the
     light helpers). `Point { inputs, lights: Vec<PointLight>, textures }`.
-    For tests and previews; it panics on an op it doesn't know, so add
-    each new op there too.
+    For tests, previews and baking; it panics on an op it doesn't know,
+    so add each new op there too.
+  - `bake.rs` (asset-graphs.md): `bake(compiled, &TextureSettings)` → RGBA8
+    texels, rows top-down (`uv` (0, 0) the top-left), the evaluator once
+    per texel with `uv`/`pixel`/`texture_size`, rows in parallel
+    (rayon); linear colour encoded to sRGB when `srgb`. A texture's stage
+    inputs are `wgsl::TEXTURE_INPUTS`; it has no WGSL (`generate` gives
+    `""`).
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
     `MAX_TEXTURES`) and `generate`. Its names are the preludes'
@@ -255,10 +269,19 @@ depend on this crate and find each other by its tags.
   has no whole-file writer, so `write` lays out header, level index, DFD
   (prefixed with its total size), then levels smallest first, 4-byte
   aligned. Tests validate output through `ktx2::Reader`.
-  - `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` → `ktx2`;
-  `TextureParams { mips, srgb, max_size }`); loads `(Texture, TextureData)`
-  (format from `srgb`, a buffer per mip, checked). Mips by
-  halving with a triangle filter, in sRGB values (not linear light).
+  - `texture.rs`: `TextureImporter` (`png`/`jpg`/`jpeg` and
+  `texture.toml` → `ktx2`; `TextureParams { mips, srgb, max_size }`,
+  pictures only); loads `(Texture, TextureData)` (format from `srgb`, a
+  buffer per mip, checked). Mips by halving with a triangle filter, in
+  sRGB values (not linear light). A source `image` can't recognise is a
+  **texture graph**: `compile_texture_graph` (parse, domain check,
+  compile), `bake_texture` (→ `(Texture, TextureData)`, used by the
+  preview too), shared as `@textures/<bake_key>.ktx2`; its own output is
+  a redirect there.
+  - `mod.rs`: **redirects** (`REDIRECT`, `redirect_to`, `redirect`): an
+  output that is `enso-redirect @<path>` means "load that shared file
+  instead"; `load_file`, `import` and enso-content's `load` follow it
+  (the target must start with `@`).
   - `font.rs`: `FontImporter` (`ttf`/`otf` → `ktx2`; `FontParams { chars
   (default DEFAULT_CHARS), glyph_px 48, range_px 6 }`, folder file
   `fonts.toml`), `build_atlas(bytes, params) -> enso_core::FontAtlas`

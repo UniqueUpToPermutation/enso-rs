@@ -1749,3 +1749,24 @@ an icon like the materials').** Agent's choices:
   start is tried again when its files change (before, the preview had
   to be restarted); `tests/app.rs` asserts no mail link leaves the
   engine, as `editor_helper.rs` now does.
+- **Asset graphs, step 1: texture graphs** (owner, 2026-12-07: "expand
+  the scope of the material editor to create a programmatic content
+  creator … Let's begin with textures … the content system should be
+  smart and avoid duplicates like it does for the shader generation
+  system"; design/asset-graphs.md). Agent's choices: **one graph format
+  with a `domain`** (`graph::Domain`: a shader kind, or `texture`), so
+  textures share the ops, functions, checker, compiler, inspector and
+  preview with materials; **`.texture.toml`, read by the
+  `TextureImporter`** (one loader per asset type; told from a picture by
+  its bytes); **baked on the CPU** by the material evaluator, rows in
+  parallel (the same bytes on every machine, so one file can serve every
+  graph making it, and the builder needs no GPU), not on the GPU;
+  **dedupe like shaders**: `@textures/<key>.ktx2` keyed by the canonical
+  text, the parameters' values and the settings, the graph's own output
+  a **redirect** every loader follows (a new, general mechanism: a mesh
+  graph will use it); the graph's `size`/`srgb`/`mips` are its own
+  (`textures.toml` settings are for pictures); colours linear, encoded
+  to sRGB when `srgb`. enso-asset is `opt-level = 3` in dev builds
+  (a 512² bake: 2.7 s → 0.35 s). Not yet: `sample` in a texture graph,
+  sharing the GPU texture between two graphs that make the same one,
+  tileable noise.

@@ -14,6 +14,10 @@
 //! its file, or any function file, changes: **hot reload**, a new shader
 //! too when its structure changed (another domain: another scene).
 //!
+//! A **texture graph** (`.texture.toml`) is baked (as content would) and
+//! shown on a card facing the camera; the values set in Bindings bake it
+//! again, at once.
+//!
 //! Parameter values set in the inspector's Bindings ([`Command::Set`]) are
 //! the preview's only: a material's on the scene's `MaterialValues`, a
 //! per-instance one on the drawn things' `InstanceValues`. Nothing is
@@ -36,7 +40,8 @@ use std::{
 use enso_ecs::{Ecs, Entity, World, WorldTransform};
 use enso_visual::{
     InstanceValues, MaterialValues, Param, RenderDelta, RenderSceneGlobals, Transform,
-    enso_asset::{Material, Resource, ShaderKind},
+    enso_asset::{Material, Resource, ShaderKind, graph::{Domain, TextureSettings}},
+    sprite::SpriteDraw,
     glam::{Vec2, Vec3, Vec4},
 };
 use serde::{Deserialize, Serialize};
@@ -107,12 +112,42 @@ impl Image {
     }
 }
 
+/// What's previewed: a material, drawn as it is, or a texture graph, baked
+/// and drawn on a card.
+enum Subject {
+    Material,
+    Texture {
+        /// The card's material, without the texture.
+        card: Material,
+        /// How many times it was baked (each bake is a texture of its own).
+        bakes: u32,
+        /// As last baked.
+        settings: TextureSettings,
+        /// Values were set since: bake again.
+        rebake: bool,
+    },
+}
+
+impl Subject {
+    /// A texture graph for a `.texture.toml`, its card compiled.
+    fn of(path: &str, assets: &Assets) -> Result<Self, String> {
+        if !path.to_ascii_lowercase().ends_with(".texture.toml") {
+            return Ok(Self::Material);
+        }
+        let card = assets
+            .compile(&own_content(), "materials/texture_card.material.toml")
+            .map_err(|err| format!("the preview's texture card: {err}"))?;
+        Ok(Self::Texture { card, bakes: 0, settings: TextureSettings::default(), rebake: false })
+    }
+}
+
 /// The preview of one material: its stand-in scene, in a world of its
 /// own, and what the inspector set. Each [`frame`](Self::frame) is what
 /// changed in it, for the renderer. Owned by [`PreviewMaterial`].
 pub struct Preview {
     content: PathBuf,
     path: String,
+    subject: Subject,
     assets: Assets,
     sim: Ecs,
     /// The entity with what belongs to the whole scene.
@@ -136,8 +171,8 @@ impl Preview {
     pub fn new(mail: AssetMail, content: &Path, path: &str) -> Result<Self, String> {
         let assets = Assets::new(mail, content, &own_content());
         let props = Props::new(&assets, &own_content())?;
-        let current = assets.compile(content, path)?;
-        let kind = kind_of(&current)?;
+        let mut subject = Subject::of(path, &assets)?;
+        let (current, kind) = drawn(&assets, content, path, &mut subject, &BTreeMap::new())?;
         let material = assets.insert_material("material", current.clone());
 
         let sim = Ecs::new();
@@ -152,6 +187,7 @@ impl Preview {
         let mut preview = Self {
             content: content.to_owned(),
             path: path.to_owned(),
+            subject,
             assets,
             sim,
             scene,
@@ -167,9 +203,9 @@ impl Preview {
         Ok(preview)
     }
 
-    /// The domain it's drawn as.
-    pub fn domain(&self) -> ShaderKind {
-        self.stage.kind
+    /// What it is: the domain it's drawn as, or a texture.
+    pub fn domain(&self) -> Domain {
+        self.stage.domain
     }
 
     pub fn orbit(&self) -> Orbit {
@@ -178,6 +214,9 @@ impl Preview {
 
     /// Do what the inspector asked (not [`Command::Frame`]: the caller's).
     pub fn command(&mut self, command: Command) {
+        if let (Command::Set { .. } | Command::Reset { .. }, Subject::Texture { rebake, .. }) = (&command, &mut self.subject) {
+            *rebake = true;
+        }
         match command {
             Command::Set { name, value } if (1..=4).contains(&value.len()) => {
                 self.values.insert(name, value);
@@ -187,7 +226,7 @@ impl Preview {
             }
             Command::Reset { name: None } => self.values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
-            Command::Home => self.orbit = Orbit::home(self.stage.kind),
+            Command::Home => self.orbit = Orbit::home(self.stage.domain),
             Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
     }
@@ -204,14 +243,25 @@ impl Preview {
         Some(self.reload())
     }
 
-    /// The material compiled again, and drawn (a broken one isn't: the
-    /// last good one stays).
+    /// A texture graph whose values were set since it was baked: baked
+    /// again (`None`: nothing to do).
+    pub fn bake_if_asked(&mut self) -> Option<Result<(), String>> {
+        match &mut self.subject {
+            Subject::Texture { rebake: rebake @ true, .. } => {
+                *rebake = false;
+                Some(self.reload())
+            }
+            _ => None,
+        }
+    }
+
+    /// The material compiled again (a texture graph baked again), and
+    /// drawn (a broken one isn't: the last good one stays).
     pub fn reload(&mut self) -> Result<(), String> {
-        let material = self.assets.compile(&self.content, &self.path)?;
-        let kind = kind_of(&material)?;
+        let (material, kind) = drawn(&self.assets, &self.content, &self.path, &mut self.subject, &self.values)?;
         self.assets.replace_material(&self.material, &material);
         self.current = material;
-        if kind != self.stage.kind {
+        if kind != self.stage.domain {
             let mut world = self.sim.world_mut();
             let stage = Stage::new(kind, &self.material, &self.props, &self.assets, &mut world, self.scene)?;
             std::mem::replace(&mut self.stage, stage).remove(&mut world);
@@ -230,6 +280,14 @@ impl Preview {
             if world.get::<MaterialValues>(self.scene) != Some(&material_values) {
                 world.insert(self.scene, material_values);
             }
+            if let Subject::Texture { settings, .. } = &self.subject {
+                let size = stage::card_size(settings.width, settings.height);
+                for &card in &self.stage.drawn {
+                    if let Some(draw) = world.get::<SpriteDraw>(card).filter(|d| d.size != size).cloned() {
+                        world.insert(card, SpriteDraw { size, ..draw });
+                    }
+                }
+            }
             self.stage.update(&mut world, self.scene, time, self.orbit, &instance_values);
             world.get_mut::<RenderSceneGlobals>(self.scene).expect("made with it").time = time;
             world_transforms(&mut world);
@@ -244,6 +302,11 @@ impl Preview {
     fn values(&self) -> (MaterialValues, InstanceValues) {
         let mut material = MaterialValues::new();
         let mut instance = InstanceValues::new();
+        if let Subject::Texture { settings, .. } = &self.subject {
+            // The values went into the bake; the card shows data as it is.
+            material.set(&self.material, Param::<f32>::new("raw"), if settings.srgb { 0.0 } else { 1.0 });
+            return (material, instance);
+        }
         for (name, value) in &self.values {
             let per_instance = self.current.parameters.iter().any(|(p, field)| p == name && field.starts_with('i'))
                 || self.current.instance_defaults.iter().any(|(p, _)| p == name);
@@ -273,6 +336,30 @@ pub fn watch(content: &Path, path: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
     function_files(content, &mut files);
     files.sort();
     files.into_iter().map(|file| (file.clone(), modified(&file))).collect()
+}
+
+/// What's drawn for `path` and as what: the material compiled, or the
+/// texture graph baked (with `values`) and put on its card.
+fn drawn(
+    assets: &Assets,
+    content: &Path,
+    path: &str,
+    subject: &mut Subject,
+    values: &BTreeMap<String, Vec<f32>>,
+) -> Result<(Material, Domain), String> {
+    match subject {
+        Subject::Material => {
+            let material = assets.compile(content, path)?;
+            let kind = kind_of(&material)?;
+            Ok((material, kind.into()))
+        }
+        Subject::Texture { card, bakes, settings, .. } => {
+            *bakes += 1;
+            let (texture, baked) = assets.bake(content, path, values, &format!("texture-{bakes}"))?;
+            *settings = baked;
+            Ok((card.clone().with_texture_named("image", texture), Domain::Texture))
+        }
+    }
 }
 
 /// Which pass draws `material`: its shader's kind.
@@ -311,7 +398,7 @@ fn world_transforms(world: &mut World) {
     }
 }
 
-/// The name of a domain, as material files write it.
-pub fn domain_name(kind: ShaderKind) -> String {
-    format!("{kind:?}").to_lowercase()
+/// The name of a domain, as graph files write it.
+pub fn domain_name(domain: Domain) -> String {
+    domain.name().to_owned()
 }

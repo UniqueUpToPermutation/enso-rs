@@ -291,7 +291,7 @@
         },
         {
           "command": "enso.inspectMaterial",
-          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.material\\.toml$/",
+          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.(material|texture)\\.toml$/",
           "group": "0_inspect"
         },
         {
@@ -531,7 +531,8 @@
           "enso-material"
         ],
         "filenamePatterns": [
-          "*.material.toml"
+          "*.material.toml",
+          "*.texture.toml"
         ],
         "configuration": "./syntaxes/toml-language-configuration.json",
         "icon": {
@@ -594,6 +595,9 @@
         "selector": [
           {
             "filenamePattern": "*.material.toml"
+          },
+          {
+            "filenamePattern": "*.texture.toml"
           },
           {
             "filenamePattern": "*.function.toml"
