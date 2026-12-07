@@ -94,6 +94,11 @@ pub struct GraphContext<'a> {
     /// none (a compiled stage, a function opened from a material). A
     /// selected node's block is then [`MaterialGraphView::selected_block`].
     pub blocks: Option<&'a str>,
+    /// Each of the graph's outputs is a node of its own (a texture graph's:
+    /// each output a texture, whatever its name), not one `output` node
+    /// with a pin per output (a material's fixed set). Its block is the
+    /// bake's `output <name>`.
+    pub split_outputs: bool,
 }
 
 /// The label enso-asset gives a `for_each`'s tail block, where a body's
@@ -671,7 +676,31 @@ impl<'a> Builder<'a, '_> {
             };
             self.push(node);
         }
-        if root {
+        if root && self.cx.split_outputs {
+            let errors = self.errors_of("output");
+            for port in &graph.outputs {
+                let name = &port.name;
+                let node = ViewNode {
+                    key: format!("outputs:{name}"),
+                    icon: icons::SIGN_OUT,
+                    name: name.clone(),
+                    title: "output".to_owned(),
+                    subtitle: String::new(),
+                    tip: format!("Output `{name}`: a texture the graph makes"),
+                    kind: Kind::Outputs,
+                    inputs: self.pins("output", std::slice::from_ref(port), true),
+                    outputs: Vec::new(),
+                    errors: errors.iter().filter(|e| e.input.is_none()).map(|e| e.message.clone()).collect(),
+                    marked: self.cx.marked == Some("output"),
+                    position: None,
+                    scope: 0,
+                    compact: false,
+                    save: Some(format!("output:{name}")),
+                    block: self.block_at(&format!("output {name}")),
+                };
+                self.push(node);
+            }
+        } else if root {
             let errors = self.errors_of("output");
             let node = ViewNode {
                 key: "outputs".to_owned(),
@@ -734,7 +763,13 @@ impl<'a> Builder<'a, '_> {
             .nodes
             .iter()
             .map(|n| (format!("node:{prefix}{}", n.id), ports_of(graph, n)))
-            .chain((s == 0).then(|| ("outputs".to_owned(), graph.outputs.clone())));
+            .chain((s == 0 && !self.cx.split_outputs).then(|| ("outputs".to_owned(), graph.outputs.clone())))
+            .chain(
+                (s == 0 && self.cx.split_outputs)
+                    .then(|| graph.outputs.iter().map(|p| (format!("outputs:{}", p.name), vec![p.clone()])))
+                    .into_iter()
+                    .flatten(),
+            );
         for (key, ports) in consumers {
             // An expanded call has no node: its inside reads its inputs.
             let Some(&to) = self.by_key.get(&key) else { continue };
@@ -1238,8 +1273,10 @@ fn layout_sized(built: &Built, size_of: &[Vec2]) -> Vec<Pos2> {
                 break;
             }
         }
-        let outputs = (0..n).find(|&k| matches!(members[k], Member::Node(i) if built.nodes[i].kind == Kind::Outputs));
-        let last = (0..n).filter(|&k| Some(k) != outputs).map(|k| depth[k] + usize::from(outputs.is_some())).max();
+        // The outputs (one node, or a texture graph's one per output) last.
+        let is_out = |k: usize| matches!(members[k], Member::Node(i) if built.nodes[i].kind == Kind::Outputs);
+        let any_out = (0..n).any(is_out);
+        let last = (0..n).filter(|&k| !is_out(k)).map(|k| depth[k] + usize::from(any_out)).max();
         let last = last.unwrap_or(0);
         let readers: Vec<Vec<usize>> =
             (0..n).map(|k| edges.iter().filter(|e| e.0 == k && e.1 != k).map(|e| e.1).collect()).collect();
@@ -1249,11 +1286,11 @@ fn layout_sized(built: &Built, size_of: &[Vec2]) -> Vec<Pos2> {
         order.sort_by_key(|&k| std::cmp::Reverse(depth[k]));
         let mut column = vec![0usize; n];
         for &k in &order {
-            column[k] = if Some(k) == outputs {
+            column[k] = if is_out(k) {
                 last
             } else if let Some(first) = readers[k].iter().map(|&r| column[r]).min() {
                 first.saturating_sub(1)
-            } else if outputs.is_some() {
+            } else if any_out {
                 depth[k]
             } else {
                 last
@@ -1502,6 +1539,7 @@ struct Source {
     numbered: bool,
     editable: bool,
     blocks: Option<String>,
+    split_outputs: bool,
 }
 
 /// The material graph: see the [module docs](self).
@@ -1613,6 +1651,7 @@ impl MaterialGraphView {
             numbered: cx.numbered,
             editable: cx.editable,
             blocks: cx.blocks.map(str::to_owned),
+            split_outputs: cx.split_outputs,
         });
         self.rebuild();
     }
@@ -1629,6 +1668,7 @@ impl MaterialGraphView {
             numbered: source.numbered,
             editable: source.editable,
             blocks: source.blocks.as_deref(),
+            split_outputs: source.split_outputs,
         };
         Some(build(&source.graph, &cx, &self.expanded))
     }
@@ -2644,6 +2684,23 @@ mod tests {
     fn at(built: &Built, key: &str) -> usize {
         let copy = |k: &str| k.strip_prefix(key).is_some_and(|r| r.starts_with('@'));
         built.nodes.iter().position(|n| n.key == key || copy(&n.key)).unwrap_or_else(|| panic!("no {key}"))
+    }
+
+    #[test]
+    fn a_texture_graphs_outputs_are_a_node_each() {
+        let params = params();
+        let cx = GraphContext { parameters: &params, blocks: Some("bake/"), split_outputs: true, ..Default::default() };
+        let built = build(&graph(), &cx, &HashSet::new());
+        let at = |key: &str| at(&built, key);
+        assert!(!built.nodes.iter().any(|n| n.key == "outputs"), "no one node for them all");
+        for (name, k) in [("color", at("outputs:color")), ("opacity", at("outputs:opacity"))] {
+            let node = &built.nodes[k];
+            assert_eq!((node.name.as_str(), node.inputs.len()), (name, 1));
+            assert_eq!(node.save.as_deref(), Some(format!("output:{name}").as_str()), "placed on its own");
+            assert_eq!(node.block.as_deref(), Some(format!("bake/output {name}").as_str()), "its bake block");
+            assert!(built.wires.iter().any(|&(_, (to, input))| to == k && input == 0), "{name} is wired");
+        }
+        assert!(built.wires.contains(&((at("node:base"), 0), (at("outputs:color"), 0))));
     }
 
     #[test]

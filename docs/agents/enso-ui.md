@@ -92,7 +92,11 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   a rectangle; wiring is later work. The view keeps `nodes`, `places` and
   `wires` (by index) and makes `CanvasNode`s of them each frame.
   `set_graph(identity, graph, &GraphContext { parameters: &[ParamInfo],
-  errors, marked, functions })` keeps a copy and builds the nodes (keeping
+  errors, marked, functions, split_outputs, .. })` keeps a copy and builds
+  the nodes (`split_outputs`: a texture graph's outputs a node each,
+  `outputs:<name>`, saved in `[layout]` as `output:<name>`, its block the
+  bake's `output <name>`; a material's, one `outputs` node with a pin per
+  output; keeping
   nodes the user moved, i.e. not where the last layout put them, and
   what's expanded, while `identity` is the same; another identity is a new
   view, fitted once drawn); expanding or collapsing a call builds it

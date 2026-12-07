@@ -76,6 +76,11 @@ pub enum Command {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
+    /// A texture graph's output `output` alone, big; `None`: every one.
+    Show {
+        #[serde(default)]
+        output: Option<String>,
+    },
     /// Stop (the network workstream says it when stdin closes).
     Quit,
     #[serde(other)]
@@ -86,8 +91,13 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// The material was (re)loaded: drawn as `domain`.
-    Loaded { domain: String },
+    /// The material was (re)loaded: drawn as `domain`; a texture graph's
+    /// `outputs` (their names, as `[output]` orders them).
+    Loaded {
+        domain: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        outputs: Vec<String>,
+    },
     /// A frame: `jpeg`, base64.
     Frame { width: u32, height: u32, jpeg: String },
     /// Something went wrong; the last good version keeps being drawn.
@@ -118,7 +128,8 @@ impl Image {
 /// and drawn on cards, one per output.
 enum Subject {
     Material,
-    Texture(Cards),
+    // Boxed: a material's subject is nothing (clippy: variants' sizes).
+    Texture(Box<Cards>),
 }
 
 impl Subject {
@@ -130,16 +141,17 @@ impl Subject {
         let compile = |file: &str| {
             assets.compile(&own_content(), &format!("materials/{file}")).map_err(|err| format!("the preview's {file}: {err}"))
         };
-        Ok(Self::Texture(Cards {
+        Ok(Self::Texture(Box::new(Cards {
             card: compile("texture_card.material.toml")?,
             label: assets.insert_material("label", compile("label.material.toml")?),
             font: assets.font("NotoSans-Regular.ttf"),
             bakes: 0,
             rebake: false,
+            only: None,
             baked: Vec::new(),
             changed: false,
             shown: Vec::new(),
-        }))
+        })))
     }
 }
 
@@ -155,6 +167,9 @@ struct Cards {
     bakes: u32,
     /// Values were set since: bake again.
     rebake: bool,
+    /// The one output shown (`Command::Show`), if it's one of them;
+    /// `None`: every one.
+    only: Option<String>,
     /// As last baked: each output's name, texture, settings.
     baked: Vec<(String, Resource<Texture>, TextureSettings)>,
     /// Baked since the cards were last put in the world.
@@ -176,17 +191,19 @@ impl Cards {
         if !std::mem::take(&mut self.changed) {
             return;
         }
-        while self.shown.len() > self.baked.len() {
+        let only = self.only.as_deref().filter(|name| self.baked.iter().any(|(n, _, _)| n == name));
+        let chosen: Vec<usize> = (0..self.baked.len()).filter(|&k| only.is_none_or(|name| self.baked[k].0 == name)).collect();
+        while self.shown.len() > chosen.len() {
             let gone = self.shown.pop().expect("more shown than baked");
             world.despawn(gone.card);
             world.despawn(gone.label);
         }
-        let n = self.baked.len();
+        let n = chosen.len();
         let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
         let rows = n.div_ceil(cols).max(1);
         // Every card in a square cell; the grid as big as one card alone.
-        let cell = 1.5 / cols.max(rows) as f32;
-        for (k, (name, texture, settings)) in self.baked.iter().enumerate() {
+        let cell = stage::CARDS / cols.max(rows) as f32;
+        for (k, (name, texture, settings)) in chosen.iter().map(|&b| &self.baked[b]).enumerate() {
             let material = self.card.clone().with_texture_named("image", texture.clone());
             let (col, row) = ((k % cols) as f32, (k / cols) as f32);
             let centre = Vec3::new(
@@ -196,7 +213,7 @@ impl Cards {
             );
             // Room for the name under it when there are several.
             let (scale, lift) = if n > 1 { (0.8, 0.07) } else { (1.0, 0.0) };
-            let size = stage::card_size(settings.width, settings.height) * cell / 1.5 * scale;
+            let size = stage::card_size(settings.width, settings.height) * cell / stage::CARDS * scale;
             if k == self.shown.len() {
                 let material = assets.insert_material(&format!("card-{}-{k}", self.bakes), material);
                 let card = world.spawn();
@@ -287,6 +304,14 @@ impl Preview {
         Ok(preview)
     }
 
+    /// A texture graph's outputs, as last baked (none for a material).
+    pub fn outputs(&self) -> Vec<String> {
+        match &self.subject {
+            Subject::Texture(cards) => cards.baked.iter().map(|(name, _, _)| name.clone()).collect(),
+            Subject::Material => Vec::new(),
+        }
+    }
+
     /// What it is: the domain it's drawn as, or a texture.
     pub fn domain(&self) -> Domain {
         self.stage.domain
@@ -311,6 +336,12 @@ impl Preview {
             Command::Reset { name: None } => self.values.clear(),
             Command::Orbit { yaw, pitch } => self.orbit.turn(yaw, pitch),
             Command::Home => self.orbit = Orbit::home(self.stage.domain),
+            Command::Show { output } => {
+                if let Subject::Texture(cards) = &mut self.subject {
+                    cards.only = output;
+                    cards.changed = true;
+                }
+            }
             Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
     }

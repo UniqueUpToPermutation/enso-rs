@@ -26,8 +26,13 @@ use serde::{Deserialize, Serialize};
 pub enum PreviewEvent {
     /// The process was started (the first time, cargo builds it first).
     Starting,
-    /// The material was (re)loaded, drawn as `domain` (`mesh`, `sky`, ...).
-    Loaded { domain: String },
+    /// The material was (re)loaded, drawn as `domain` (`mesh`, `sky`, ...);
+    /// a texture graph's `outputs` (their names).
+    Loaded {
+        domain: String,
+        #[serde(default)]
+        outputs: Vec<String>,
+    },
     /// A frame: `jpeg`, base64.
     Frame { width: u32, height: u32, jpeg: String },
     /// Something went wrong (the last good material is still drawn).
@@ -58,6 +63,11 @@ pub enum PreviewCommand {
     Orbit { yaw: f32, pitch: f32 },
     /// The camera back where it started.
     Home,
+    /// A texture graph's output `output` alone; `None`: every one.
+    Show {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,9 +80,13 @@ enum Status {
 
 /// Radians the camera turns per point dragged.
 const TURN: f32 = 0.01;
-/// The preview's side at first, and at least (points).
+/// The preview's side until it's sized ([`LivePreview::size_at_first`]),
+/// and at least (points).
 const SIDE: f32 = 280.0;
 const MIN_SIDE: f32 = 120.0;
+/// The preview's side at first: this share of the graph view's shorter
+/// side.
+pub const FIRST_SHARE: f32 = 0.3;
 /// The resize grip's side.
 const GRIP: f32 = 14.0;
 
@@ -102,6 +116,8 @@ pub struct LivePreview {
     status: Status,
     /// The square's side (points), as resized.
     side: f32,
+    /// Sized to the view it's shown over yet.
+    sized: bool,
     /// Whether the window was drawn in the last update.
     drawn: bool,
     /// The last frame's bytes, not yet decoded (decoding needs the UI's
@@ -111,6 +127,10 @@ pub struct LivePreview {
     error: Option<String>,
     /// Parameter values set in Bindings, by name.
     values: BTreeMap<String, Vec<f32>>,
+    /// A texture graph's outputs, and the one shown alone (`None`: all,
+    /// a card each), picked in the dropdown over the frame.
+    outputs: Vec<String>,
+    shown: Option<String>,
     commands: Vec<PreviewCommand>,
 }
 
@@ -119,11 +139,14 @@ impl Default for LivePreview {
         Self {
             status: Status::Off,
             side: SIDE,
+            sized: false,
             drawn: false,
             jpeg: None,
             texture: None,
             error: None,
             values: BTreeMap::new(),
+            outputs: Vec::new(),
+            shown: None,
             commands: Vec::new(),
         }
     }
@@ -133,6 +156,15 @@ impl LivePreview {
     /// An update begins: the window isn't drawn until [`Self::ui`] is.
     pub fn begin_update(&mut self) {
         self.drawn = false;
+    }
+
+    /// The first time it's shown, its side: [`FIRST_SHARE`] of `view`'s
+    /// shorter side (the graph view's), so it starts small beside the
+    /// graph whatever the panel's size; after that, as resized.
+    pub fn size_at_first(&mut self, view: egui::Vec2) {
+        if !std::mem::replace(&mut self.sized, true) {
+            self.side = (view.x.min(view.y) * FIRST_SHARE).max(MIN_SIDE);
+        }
     }
 
     /// The square's side (points), as last resized.
@@ -166,10 +198,19 @@ impl LivePreview {
                 for (name, value) in &self.values {
                     self.commands.push(PreviewCommand::Set { name: name.clone(), value: value.clone() });
                 }
+                if self.shown.is_some() {
+                    self.commands.push(PreviewCommand::Show { output: self.shown.clone() });
+                }
             }
-            PreviewEvent::Loaded { .. } => {
+            PreviewEvent::Loaded { outputs, .. } => {
                 self.status = Status::Running;
                 self.error = None;
+                // An output gone (renamed in the file): all of them again
+                // (as the process shows them).
+                if self.shown.as_ref().is_some_and(|shown| !outputs.contains(shown)) {
+                    self.shown = None;
+                }
+                self.outputs = outputs;
             }
             PreviewEvent::Frame { jpeg, .. } => match base64::engine::general_purpose::STANDARD.decode(jpeg) {
                 Ok(bytes) => {
@@ -191,6 +232,14 @@ impl LivePreview {
                 self.status = Status::Stopped(message);
             }
             PreviewEvent::Stopped { .. } | PreviewEvent::Unknown => {}
+        }
+    }
+
+    /// Show output `output` alone (`None`: every one, a card each).
+    pub fn show(&mut self, output: Option<String>) {
+        if output != self.shown {
+            self.shown = output.clone();
+            self.commands.push(PreviewCommand::Show { output });
         }
     }
 
@@ -299,6 +348,24 @@ impl LivePreview {
                     });
                 }
             }
+        }
+
+        // A texture graph making several textures: which to look at.
+        if self.outputs.len() > 1 {
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
+            top.set_clip_rect(rect.intersect(ui.clip_rect()));
+            let mut chosen = self.shown.clone();
+            egui::ComboBox::from_id_salt("material-preview-output")
+                .selected_text(chosen.as_deref().unwrap_or("All outputs"))
+                .show_ui(&mut top, |ui| {
+                    ui.selectable_value(&mut chosen, None, "All outputs");
+                    for name in &self.outputs {
+                        ui.selectable_value(&mut chosen, Some(name.clone()), name);
+                    }
+                })
+                .response
+                .on_hover_text("The texture graph's outputs: every one, or one alone");
+            self.show(chosen);
         }
 
         // The grips, in both bottom corners: held here, resized by
@@ -421,6 +488,34 @@ mod tests {
 
     fn event(json: &str) -> PreviewEvent {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_texture_graphs_outputs_are_picked_one_at_a_time() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.receive(event(r#"{"type":"loaded","domain":"texture","outputs":["albedo","normal"]}"#));
+        assert_eq!(live.outputs, ["albedo", "normal"]);
+        live.show(Some("normal".into()));
+        live.show(Some("normal".into()));
+        assert_eq!(live.take_commands(), [PreviewCommand::Show { output: Some("normal".into()) }]);
+        assert_eq!(
+            serde_json::to_string(&PreviewCommand::Show { output: None }).unwrap(),
+            r#"{"type":"show"}"#,
+            "every one"
+        );
+        // A new process is told again; a renamed output: all again.
+        live.receive(PreviewEvent::Starting);
+        assert_eq!(live.take_commands(), [PreviewCommand::Show { output: Some("normal".into()) }]);
+        live.receive(event(r#"{"type":"loaded","domain":"texture","outputs":["albedo","bump"]}"#));
+        assert_eq!(live.shown, None);
+        // The dropdown is drawn (and asks nothing by itself).
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        assert!(live.take_commands().is_empty());
     }
 
     #[test]

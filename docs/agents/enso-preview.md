@@ -27,10 +27,12 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
 - **stdin, commands** (`Command`): `frame` (the last frame was shown:
   draw the next), `set { name, value }` (1–4 numbers), `reset { name? }`
   (one, or all, back to the file's), `orbit { yaw, pitch }` (radians,
-  added), `home`, `quit` (the network workstream says it when stdin
+  added), `home`, `show { output? }` (a texture graph's output alone,
+  filling the frame; none: every one, a labelled card each), `quit` (the
+  network workstream says it when stdin
   closes; also accepted on stdin).
-- **stdout, events** (`Event`): `loaded { domain }` (at the start and
-  after each reload), `frame { width, height, jpeg }` (base64), `error {
+- **stdout, events** (`Event`): `loaded { domain, outputs? }` (at the
+  start and after each reload; `outputs`: a texture graph's output names), `frame { width, height, jpeg }` (base64), `error {
   message }`.
 - **Backpressure:** at most two frames are in flight (sent, or being
   encoded, and not yet acknowledged with `frame`): with one, each frame
@@ -209,7 +211,9 @@ preview · <material>`; its session goes when it stops.
     (`content/materials/texture_card`: the texture sampled, unlit; `raw`
     1 for a data texture, so its stored numbers show), sized to the
     texture's shape (`card_size`), in a square grid as big as one card
-    alone, each named under it when there are several (Noto Sans,
+    alone (`CARDS` across: the camera just far enough that it fills the
+    frame, owner: "have the texture occupy the full preview window"), or
+    the one output `show` names, each named under it when there are several (Noto Sans,
     `content/materials/label`); the camera straight on, not turned. The
     cards are the preview's, not the stage's (`Cards` in lib.rs: made,
     changed or taken away by `Cards::show` after each bake, a material

@@ -298,7 +298,7 @@ impl PreviewMaterial {
         let files = watch(&self.content, &self.path);
         match Preview::new(mail, &self.content, &self.path) {
             Ok(preview) => {
-                self.say(io, Event::Loaded { domain: domain_name(preview.domain()) });
+                self.say(io, Event::Loaded { domain: domain_name(preview.domain()), outputs: preview.outputs() });
                 self.preview = Some(preview);
                 self.failed = None;
             }
@@ -338,8 +338,8 @@ impl Block for PreviewMaterial {
         if watch_due {
             match preview.reload_if_changed() {
                 Some(Ok(())) => {
-                    let domain = domain_name(preview.domain());
-                    io.send(self.events, NetworkMail::event(&Event::Loaded { domain }));
+                    let (domain, outputs) = (domain_name(preview.domain()), preview.outputs());
+                    io.send(self.events, NetworkMail::event(&Event::Loaded { domain, outputs }));
                 }
                 Some(Err(message)) => io.send(self.events, NetworkMail::event(&Event::Error { message })),
                 None => {}

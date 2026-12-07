@@ -591,7 +591,7 @@ mod tests {
         let commands = network.listen(&mut engine).unwrap();
         network.mail.send(NetworkMail::Line(r#"{"type":"orbit","yaw":0.5,"pitch":0.0}"#.into()));
         network.mail.send(NetworkMail::Line("nonsense".into()));
-        network.mail.send(NetworkMail::event(&Event::Loaded { domain: "mesh".into() }));
+        network.mail.send(NetworkMail::event(&Event::Loaded { domain: "mesh".into(), outputs: Vec::new() }));
         engine.step_all();
         assert_eq!(commands.drain().collect::<Vec<_>>(), [Command::Orbit { yaw: 0.5, pitch: 0.0 }]);
         let lines = out.lines();

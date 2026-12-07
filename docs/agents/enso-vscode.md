@@ -718,7 +718,18 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   (`frame`), so the process draws only as fast as frames are shown (two
   arriving between updates: the first, never shown, is acknowledged on
   arrival, while the window is drawn);
-  dragging the image sends `orbit`, a double-click `home`. In
+  dragging the image sends `orbit`, a double-click `home`. A texture
+  graph with several outputs (`loaded { outputs }`) gets a dropdown over
+  the frame's top left (owner: "a drop down menu in the preview that will
+  let me see all of the different outputs"): *All outputs* (a card each)
+  or one alone (`show { output }`, sent again to a restarted process; an
+  output gone from the file: all again). The square starts at
+  `FIRST_SHARE` (0.3) of the graph area's shorter side (owner: "the
+  startup size of the window is too large ... a proportion of the size of
+  the graph view"; `LivePreview::size_at_first`), then as resized. A
+  texture graph's graph shows each output as a node of its own
+  (`GraphContext::split_outputs`; owner: "I don't want to hardcode
+  specific texture types"), and its nodes' blocks are under `bake/`. In
   **Bindings** each `f32`/`vec2`/`vec3`/`vec4` parameter gets an editor
   while the preview is on (`DragValue`s; a colour button for a vec3 or
   vec4, linear), a ↺ back to the file's value, and *Reset values*; the

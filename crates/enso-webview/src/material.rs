@@ -458,7 +458,9 @@ impl MaterialInspector {
         if self.mode != Mode::Authored || self.blocks.graph().is_none() {
             return None;
         }
-        let mut prefix = String::new();
+        // A texture graph's node blocks are its bake's, in the Parallel
+        // phase (labelled `bake`).
+        let mut prefix = if self.is_texture_graph() { "bake/".to_owned() } else { String::new() };
         for crumb in &self.crumbs {
             match crumb {
                 Crumb::Body(id) => prefix.push_str(&format!("{id}/")),
@@ -466,6 +468,11 @@ impl MaterialInspector {
             }
         }
         Some(prefix)
+    }
+
+    /// The file is a texture graph (domain `texture`).
+    fn is_texture_graph(&self) -> bool {
+        self.inspection.as_ref().is_some_and(|i| i.domain == "texture")
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
@@ -597,6 +604,7 @@ impl MaterialInspector {
         let (mut again, mut open) = (false, true);
         // As big as fits under the title bar, inside the area.
         let max_side = area.width().min(area.height() - PREVIEW_TITLE) - 2.0 * PREVIEW_MARGIN;
+        self.live.size_at_first(area.size());
         // At first in the top-right corner: its width is the square and
         // the window's frame.
         let width = self.live.side() + ui.style().spacing.window_margin.sum().x + 2.0;
@@ -856,6 +864,9 @@ impl MaterialInspector {
                 numbered: matches!(self.mode, Mode::Compiled(_)),
                 editable: target.is_some(),
                 blocks: blocks.as_deref(),
+                // A texture graph's outputs are textures, any number, any
+                // names: a node each.
+                split_outputs: self.mode == Mode::Authored && self.crumbs.is_empty() && self.is_texture_graph(),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);

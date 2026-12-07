@@ -133,8 +133,11 @@ impl Stage {
         };
         let Domain::Shader(kind) = domain else {
             // A texture: the cards it's baked onto, facing the camera, are
-            // the preview's (one per output, `Cards`).
-            (stage.focus, stage.distance) = (Vec3::new(0.0, 0.75, 0.0), 2.6);
+            // the preview's (one per output, `Cards`). The camera just
+            // far enough that they (1.5 across, as one card alone) fill
+            // the frame.
+            let distance = CARDS / 2.0 / (TEXTURE_FOV / 2.0).tan();
+            (stage.focus, stage.distance) = (Vec3::new(0.0, 0.75, 0.0), distance);
             return Ok(stage);
         };
         match kind {
@@ -218,7 +221,7 @@ impl Stage {
             Domain::Texture => Camera {
                 eye: self.focus + Vec3::Z * self.distance,
                 target: self.focus,
-                fov_y: 40f32.to_radians(),
+                fov_y: TEXTURE_FOV,
                 ..Camera::default()
             },
             _ => Camera {
@@ -254,10 +257,15 @@ impl Stage {
     }
 }
 
+/// How wide a texture's cards are, together (a card alone, or the grid).
+pub(crate) const CARDS: f32 = 1.5;
+/// The camera's field of view on a texture's cards (radians, vertical).
+const TEXTURE_FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
+
 /// The card of a texture `width` × `height`: the size it's drawn at, its
 /// longer side as the square card's.
 pub(crate) fn card_size(width: u32, height: u32) -> Vec2 {
-    Vec2::new(width as f32, height as f32) / width.max(height).max(1) as f32 * 1.5
+    Vec2::new(width as f32, height as f32) / width.max(height).max(1) as f32 * CARDS
 }
 
 pub(crate) fn sprite(material: &Resource<Material>, size: f32, color: Vec4) -> SpriteDraw {

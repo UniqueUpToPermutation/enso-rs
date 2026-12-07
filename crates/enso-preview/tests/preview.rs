@@ -242,3 +242,23 @@ fn the_example_texture_graphs_draw() {
         assert!(grid.map(|(x, y)| differs(at(&image, x, y), backdrop)).max() > Some(60), "{name}: the card is drawn");
     }
 }
+
+/// A texture graph's outputs: each on a card, or one alone (`show`).
+#[test]
+fn one_output_of_a_texture_graph_can_be_shown_alone() {
+    let mut p = preview(&content("static_mesh"), "textures/rock.texture.toml").unwrap();
+    assert_eq!(p.preview.outputs(), ["albedo", "normal", "roughness"]);
+    settle(&mut p);
+    p.preview.command(Command::Show { output: Some("normal".into()) });
+    let image = settle(&mut p);
+    save("texture_rock_normal", &image);
+    // The normal map fills the middle: blue (straight up) on the whole.
+    let grid = (0..64).map(|k| at(&image, 0.3 + (k % 8) as f32 * 0.05, 0.3 + (k / 8) as f32 * 0.05));
+    let [r, g, b] = grid.fold([0u32; 3], |sum, p| [sum[0] + p[0] as u32, sum[1] + p[1] as u32, sum[2] + p[2] as u32]).map(|s| s / 64);
+    assert!(b > 180 && b > r && b > g, "the normal map, big: {:?}", [r, g, b]);
+    p.preview.command(Command::Show { output: None });
+    let all = settle(&mut p);
+    save("texture_rock_all", &all);
+    let [r, g, b] = at(&all, 0.5, 0.5);
+    assert!(differs([r, g, b], [0, 0, 255]) > 0, "between the cards again");
+}

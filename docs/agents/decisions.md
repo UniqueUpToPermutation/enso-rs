@@ -1805,3 +1805,13 @@ an icon like the materials').** Agent's choices:
   `color` or the only output, otherwise it's an error listing the parts.
   The preview shows a labelled card per output. `rock_normal` became
   `rock` (albedo, normal, roughness).
+- **The texture preview and graph, for several outputs** (owner,
+  2026-12-07): a dropdown in the preview picks *All outputs* or one
+  (`show { output }`; `loaded` lists the outputs); the texture fills the
+  preview (the camera placed for the cards' width); the preview window
+  starts at 0.3 of the graph view's shorter side; a texture graph's
+  outputs are a node each in the graph view ("I don't want to hardcode
+  specific texture types"), laid out in the last column, placed in
+  `[layout]` as `output:<name>`. The file format is unchanged: still one
+  `[output]` table with any names. Also fixed: a texture graph's node
+  blocks are found under `bake/`.
