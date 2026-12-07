@@ -699,7 +699,11 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   kept by the panel (given again to a restarted process).
   `PropertiesApp` draws `LivePreview` as a square as wide as the tab (up
   to 320 points), titled *Preview* (*Preview: <node>*), over the selected
-  block's details. Starting, stopped (with *Start again*) and errors are
+  block's details. While the process bakes or compiles (`working` …
+  `done`, `loaded` or `error`; owner, 2026-12-07: "a spinning loading
+  circle while it is computing something") the frame is dimmed under a
+  spinner (`LivePreview::working`; replayed to a tab that comes back).
+  Starting, stopped (with *Start again*) and errors are
   drawn over the frame in a child `Ui` that takes no room (`new_child`,
   clipped). It decodes the newest JPEG into one texture each frame and
   then acknowledges it (`frame`), so the process draws only as fast as
@@ -712,16 +716,23 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   instead** (owner: "view the outputs of individual nodes in the
   preview", "also do this for materials", "show this in the properties
   window when I select a node"): on the Graph tab, the one node selected
-  of the file's own graph (`GraphContext::previews`; its own ops, and a
-  texture graph's outputs, each a node; `MaterialGraphView::
-  selected_preview`, `enso_ui::Previewed`) goes with the block as
+  (`GraphContext::previews`; an op, and a texture graph's outputs, each a
+  node; `MaterialGraphView::selected_preview`, `enso_ui::Previewed`)
+  goes with the block as
   `preview { node? , output? }`, and `LivePreview::pin` shows it over
   the dropdown's choice (hidden while pinned) until deselected: a
   material drawn with the node's value as its colour, a texture graph's
   node baked then (`show { output?, node? }`, told when it changes, again
   to a restarted process; an output gone from the file: all again). A
-  block picked in Blocks, or a node with nothing to preview (a
-  parameter, a constant, inside an expanded function), shows the whole.
+  node inside a function (owner: "I can't preview things in functions")
+  is previewed as the call computes it: one expanded in place by its key's
+  path (`lit/scaled`), one opened from its call node by the crumbs' calls
+  before its id (`Crumb::Function(path, call)`,
+  `MaterialInspector::preview_prefix`: `lit/`, `lit/inner/`). Not in a
+  `for_each` body (one of its rounds), a compiled stage, or a function
+  file inspected on its own (no call to compute it). A block picked in
+  Blocks, or a node with nothing to preview (a parameter, a constant),
+  shows the whole.
   The graph's old hint line (what the chevron and open icons do) is gone
   (owner: "get rid of this"). A
   texture graph's graph shows each output as a node of its own

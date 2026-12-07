@@ -279,6 +279,15 @@ fn a_texture_graphs_node_is_seen() {
     p.preview.command(Command::Show { output: None, node: Some("stone".into()) });
     let err = p.preview.bake_if_asked().unwrap().unwrap_err();
     assert!(err.contains("makes no texture of its own"), "a parameter: {err}");
+    // Inside a function (`call/node`): baked as that call makes it.
+    p.preview.command(Command::Show { output: None, node: Some("cells/cell".into()) });
+    assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "a node inside voronoi");
+    let inside = settle(&mut p);
+    save("texture_rock_node_cells_cell", &inside);
+    assert!(inside.pixels != image.pixels, "not the call's own textures");
+    p.preview.command(Command::Show { output: None, node: Some("cells/nope".into()) });
+    let err = p.preview.bake_if_asked().unwrap().unwrap_err();
+    assert!(err.contains("has no node `nope`"), "{err}");
     p.preview.command(Command::Show { output: None, node: None });
     assert_eq!(p.preview.bake_if_asked(), Some(Ok(())), "the outputs again");
 }

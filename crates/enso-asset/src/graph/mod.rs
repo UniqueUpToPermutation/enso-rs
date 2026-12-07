@@ -75,7 +75,7 @@ pub(crate) use bake::srgb_to_linear;
 pub(crate) use compile::fnv1a;
 pub use domain::{Domain, Resolution, TextureOverride, TextureSettings};
 pub use types::{Constant, Type};
-pub use view::view_node;
+pub use view::{inline_call, view_node};
 pub use wgsl::{has_vertex_stage, output_stage};
 
 /// A problem with a graph: the node and input it's about, when it's about

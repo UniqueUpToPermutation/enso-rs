@@ -108,8 +108,8 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   comments, added and edited through right-click menus where
   `GraphContext::editable`). `selected_preview()`: what the preview
   shows of the one node selected (`Previewed::Node` / `Output`, where
-  `GraphContext::previews`: the graph's own ops and split outputs,
-  `preview_of`). Pure parts, tested without egui:
+  `GraphContext::previews`: an op, inside an expanded function as its
+  key's path `lit/scaled`, and split outputs; `preview_of`). Pure parts, tested without egui:
   `build` (scopes: the graph given and each expanded call's function
   graph, keys prefixed `<call>/`; every source a node:
   `const:<node>.<input>` per use, `param:<name>` and `input:<name>`

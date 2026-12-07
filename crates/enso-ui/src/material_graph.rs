@@ -100,8 +100,8 @@ pub struct GraphContext<'a> {
     /// bake's `output <name>`.
     pub split_outputs: bool,
     /// Its nodes can be previewed: the one selected is
-    /// [`MaterialGraphView::selected_preview`]. Only the graph given's (not
-    /// inside an expanded function).
+    /// [`MaterialGraphView::selected_preview`] (inside an expanded
+    /// function too).
     pub previews: bool,
 }
 
@@ -151,7 +151,9 @@ pub enum GraphEvent {
 /// ([`MaterialGraphView::selected_preview`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Previewed {
-    /// One of the graph's own nodes: its value, computed then.
+    /// A node: its value, computed then. Inside an expanded function, its
+    /// path through the calls (`lit/scaled`: node `scaled` of the function
+    /// node `lit` calls).
     Node(String),
     /// A texture graph's output alone (its node of its own).
     Output(String),
@@ -1061,11 +1063,12 @@ fn is_comment(node: &ViewNode) -> bool {
     matches!(node.kind, Kind::Comment { .. })
 }
 
-/// What previewing `node` shows: one of the graph's own ops (not inside
-/// an expanded function), or a split output; `None` for anything else.
+/// What previewing `node` shows: an op (inside an expanded function, as
+/// that call computes it: `lit/scaled`, its key's path), or a split
+/// output; `None` for anything else.
 fn preview_of(node: &ViewNode) -> Option<Previewed> {
     match &node.kind {
-        Kind::Op { id, .. } if node.scope == 0 => Some(Previewed::Node(id.clone())),
+        Kind::Op { .. } => node.key.strip_prefix("node:").map(|path| Previewed::Node(path.to_owned())),
         Kind::Outputs => node.key.strip_prefix("outputs:").map(|output| Previewed::Output(output.to_owned())),
         _ => None,
     }
@@ -2741,8 +2744,8 @@ mod tests {
         assert!(built.wires.contains(&((at("node:base"), 0), (at("outputs:color"), 0))));
     }
 
-    /// What a selected node previews: the graph's own ops, and a split
-    /// output alone; not a parameter, nor a node inside an expanded function.
+    /// What a selected node previews: an op (inside an expanded function,
+    /// as that call computes it), and a split output alone; not a parameter.
     #[test]
     fn a_node_or_an_output_is_what_selecting_it_previews() {
         let (params, functions) = (params(), functions());
@@ -2752,7 +2755,7 @@ mod tests {
         assert_eq!(of("node:base"), Some(Previewed::Node("base".into())));
         assert_eq!(of("outputs:color"), Some(Previewed::Output("color".into())));
         assert_eq!(of("param:tint"), None);
-        assert_eq!(of("node:lit/scaled"), None, "inside a function: not the graph's own");
+        assert_eq!(of("node:lit/scaled"), Some(Previewed::Node("lit/scaled".into())), "inside a function: as `lit` computes it");
     }
 
     #[test]

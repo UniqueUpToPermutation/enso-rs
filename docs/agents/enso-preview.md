@@ -35,13 +35,20 @@ ENSO_PREVIEW_OUT=/some/dir cargo test -p enso-preview   # and save each frame as
   per output of it (`Assets::bake_node`: `BakePlan::bake_node` bakes the
   node and what it reads, nothing else; `Assets::node_texture`), also by
   `bake_if_asked`, and again when a value is set; a node with no texture
-  of its own is an `error`, the last bake staying; none: the material,
-  every output), `quit` (the
+  of its own is an `error`, the last bake staying; a node inside a
+  function is `call/node`, as that call computes it (`graph::inline_call`
+  replaces the call by the function's nodes, `call__node`: `view_node`
+  does it for a material, `assets::plan` before a texture graph's bake);
+  none: the material, every output), `quit` (the
   network workstream says it when stdin
   closes; also accepted on stdin).
 - **stdout, events** (`Event`): `loaded { domain, outputs? }` (at the
   start and after each reload; `outputs`: a texture graph's output names), `frame { width, height, jpeg }` (base64), `error {
-  message }`.
+  message }`, `working` (a bake or compile begins: a node to show, a
+  texture graph's values, a changed file, the first load; sent before
+  it, and mail goes out at once, so the inspector shows a spinner while
+  it runs) and `done` (what `working` began is shown; else `loaded` or
+  `error` end it).
 - **Backpressure:** at most two frames are in flight (sent, or being
   encoded, and not yet acknowledged with `frame`): with one, each frame
   would wait out the round trip to the view. At most 60 a second, on a

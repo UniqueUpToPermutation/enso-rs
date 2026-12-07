@@ -1875,3 +1875,16 @@ an icon like the materials').** Agent's choices:
   gone; undo and redo are the keys (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or
   Ctrl+Y) and the enso: Undo / Redo commands. The history labels that
   only fed the buttons (`history { undo?, redo? }`) are no longer sent.
+- **A spinner while the preview computes; nodes inside functions
+  previewed** (owner, 2026-12-07: "make the preview do a spinning loading
+  circle while it is computing something"; "I can't preview things in
+  functions"). The process says `working` before a bake or compile and
+  `done` after (mail is pushed to the network workstream at once, so the
+  event goes out while the bake runs); the Properties tab dims the frame
+  under a spinner until then. A node inside a function is previewed as
+  its call computes it, `call/node`: `graph::inline_call` replaces the
+  call by the function's nodes (renamed `call__node`, its inputs the
+  call's or the defaults, reads of its outputs rewired), for materials
+  and texture graphs alike, so nothing else had to learn about calls. A
+  function file inspected on its own still has no preview: there is no
+  call to give its inputs.

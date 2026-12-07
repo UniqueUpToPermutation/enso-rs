@@ -12,7 +12,7 @@ use enso_visual::{
     enso_asset::{
         Asset, ContentPort, Contents, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
         Texture, TextureData, TextureFormat,
-        graph::{BakePlan, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, view_node},
+        graph::{BakePlan, Constant, Field, Folder, Library, MaterialGraph, TextureSettings, inline_call, plan_bake, view_node},
         import::{
             FontImporter, LoadContext, MaterialImporter, ShaderImporter, TextureImporter, load_file,
             material::load_graph,
@@ -192,7 +192,7 @@ impl Assets {
         values: &BTreeMap<String, Vec<f32>>,
         name: &str,
     ) -> Result<Vec<NamedTexture>, String> {
-        let plan = plan(root, path, values)?;
+        let (plan, _) = plan(root, path, values, None)?;
         let baked = textures_of(&plan, plan.bake()?).map_err(|e| e.to_string())?;
         Ok(baked
             .into_iter()
@@ -215,7 +215,10 @@ impl Assets {
         node: &str,
         name: &str,
     ) -> Result<Vec<NamedTexture>, String> {
-        let baked = plan(root, path, values)?.bake_node(node)?;
+        // A node inside a function (`call/node`): baked as that call
+        // makes it (the call inlined first).
+        let (plan, id) = plan(root, path, values, Some(node))?;
+        let baked = plan.bake_node(&id)?;
         let one = baked.outputs.len() == 1;
         Ok(baked
             .outputs
@@ -228,8 +231,16 @@ impl Assets {
     }
 }
 
-/// The texture graph `root/<path>` planned, `values` for its parameters' defaults.
-fn plan(root: &Path, path: &str, values: &BTreeMap<String, Vec<f32>>) -> Result<BakePlan, String> {
+/// The texture graph `root/<path>` planned, `values` for its parameters'
+/// defaults; with `node` a path into a call (`call/node`), the calls it
+/// goes through inlined first (`graph::inline_call`), and that node's id
+/// there.
+fn plan(
+    root: &Path,
+    path: &str,
+    values: &BTreeMap<String, Vec<f32>>,
+    node: Option<&str>,
+) -> Result<(BakePlan, String), String> {
     let file = root.join(path);
     let text = std::fs::read_to_string(&file).map_err(|err| format!("can't read {}: {err}", file.display()))?;
     let values: Vec<(String, Constant)> =
@@ -238,7 +249,23 @@ fn plan(root: &Path, path: &str, values: &BTreeMap<String, Vec<f32>>) -> Result<
         let bytes = std::fs::read(root.join(picture)).map_err(|err| err.to_string())?;
         picture_field(&bytes)
     };
-    plan_texture_graph(&text, &Library::new(Folder(root.to_owned())), &values, &pictures).map_err(|e| e.to_string())
+    let functions = Library::new(Folder(root.to_owned()));
+    match node {
+        Some(node) if node.contains('/') => {
+            let graph = MaterialGraph::parse(&text).map_err(|errors| list(&errors))?;
+            let (graph, id) = inline_call(&graph, &functions, node)?;
+            Ok((plan_bake(&graph, &functions, &values, &pictures).map_err(|errors| list(&errors))?, id))
+        }
+        _ => {
+            let plan = plan_texture_graph(&text, &functions, &values, &pictures).map_err(|e| e.to_string())?;
+            Ok((plan, node.unwrap_or_default().to_owned()))
+        }
+    }
+}
+
+/// Every error, a line each.
+fn list(errors: &[impl ToString]) -> String {
+    errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
 }
 
 impl Assets {

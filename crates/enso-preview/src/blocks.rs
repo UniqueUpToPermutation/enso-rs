@@ -296,6 +296,7 @@ impl PreviewMaterial {
         };
         // Its files before it loads them: a change while it loads is seen.
         let files = watch(&self.content, &self.path);
+        self.say(io, Event::Working);
         match Preview::new(mail, &self.content, &self.path) {
             Ok(preview) => {
                 self.say(io, Event::Loaded { domain: domain_name(preview.domain()), outputs: preview.outputs() });
@@ -332,8 +333,18 @@ impl Block for PreviewMaterial {
         }
         // A texture graph's values changed: baked again now (not at the
         // next watch), so dragging a value shows at once.
-        if let Some(Err(message)) = preview.bake_if_asked() {
-            io.send(self.events, NetworkMail::event(&Event::Error { message }));
+        // (`working` first, sent at once: the inspector's spinner turns
+        // while it bakes.)
+        if preview.asked() {
+            io.send(self.events, NetworkMail::event(&Event::Working));
+        }
+        match preview.bake_if_asked() {
+            Some(Ok(())) => io.send(self.events, NetworkMail::event(&Event::Done)),
+            Some(Err(message)) => io.send(self.events, NetworkMail::event(&Event::Error { message })),
+            None => {}
+        }
+        if watch_due && preview.files_changed() {
+            io.send(self.events, NetworkMail::event(&Event::Working));
         }
         if watch_due {
             match preview.reload_if_changed() {

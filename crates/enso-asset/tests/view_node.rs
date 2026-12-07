@@ -52,3 +52,40 @@ fn what_cant_be_seen_is_said() {
     assert!(err("nope", None).contains("no node `nope`"));
     assert!(err("board", Some("colour")).contains("no output `colour`"));
 }
+
+/// A node inside a function (owner: "I can't preview things in
+/// functions"): `call/node`, as that call computes it: its inputs the
+/// call's, or the function's defaults.
+#[test]
+fn a_node_inside_a_call_is_seen_as_the_call_computes_it() {
+    let material = MaterialGraph::parse(
+        r#"
+domain = "mesh"
+
+[nodes]
+r   = { op = "engine:functions/remap", x = "uv.x", from_high = 2.0, to_high = 10.0 }
+lit = { op = "vec3", x = "r", y = 0.0, z = 0.0 }
+
+[output]
+color = "lit"
+"#,
+    )
+    .unwrap();
+    let functions = Library::new(EngineOnly);
+    let seen = |node: &str| {
+        let view = view_node(&material, &functions, node, None).unwrap();
+        let compiled = compile_material(&view, &functions).unwrap();
+        let values = evaluate(&compiled, &Point::default().with("uv", Value::vec2([0.5, 0.5].into())));
+        values["color"].floats().to_vec()
+    };
+    // t = (x - from_low) / (from_high - from_low): 0.5 / 2.
+    assert_eq!(seen("r/t"), [0.25, 0.25, 0.25]);
+    // What read the call still reads its output (lit = remapped x, 2.5).
+    assert_eq!(seen("lit"), [2.5, 0.0, 0.0]);
+    let (inlined, id) = enso_asset::graph::inline_call(&material, &functions, "r/t").unwrap();
+    assert_eq!(id, "r__t");
+    assert!(inlined.graph.node("r").is_none(), "the call is its nodes now");
+    let err = |node| view_node(&material, &functions, node, None).unwrap_err();
+    assert!(err("lit/x").contains("isn't a function call"));
+    assert!(err("r/nope").contains("has no node `nope`"));
+}

@@ -158,7 +158,8 @@ How it's built (agent's choices):
   Bindings bakes it again at once. Its dropdown shows one output alone. A
   node selected in the graph is baked then, on its own
   (it and the nodes it reads, `BakePlan::bake_node`; nothing is kept from
-  the last bake), a card per output of it.
+  the last bake), a card per output of it; a node inside a function as
+  its call makes it (the call inlined, `graph::inline_call`).
 
 ### Built-in functions (shared with materials)
 

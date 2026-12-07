@@ -39,6 +39,11 @@ pub enum PreviewEvent {
     Frame { width: u32, height: u32, jpeg: String },
     /// Something went wrong (the last good material is still drawn).
     Error { message: String },
+    /// Baking or compiling started: a spinner until `done`, `loaded` or
+    /// `error`.
+    Working,
+    /// What `working` began is shown.
+    Done,
     /// The process ended: `message` if it failed (cargo's error).
     Stopped {
         #[serde(default)]
@@ -136,6 +141,9 @@ pub struct LivePreview {
     showing: Showing,
     /// What's shown instead, while a node is selected ([`Self::pin`]).
     pinned: Option<Showing>,
+    /// The process is baking or compiling (`working` … `done`): a
+    /// spinner over the frame.
+    working: bool,
     told: (Option<String>, Option<String>),
     commands: Vec<PreviewCommand>,
 }
@@ -153,6 +161,7 @@ impl Default for LivePreview {
             outputs: Vec::new(),
             showing: Showing::All,
             pinned: None,
+            working: false,
             told: (None, None),
             commands: Vec::new(),
         }
@@ -192,6 +201,7 @@ impl LivePreview {
             PreviewEvent::Starting => {
                 self.status = Status::Starting;
                 self.error = None;
+                self.working = false;
                 // A new process knows nothing: the values set so far.
                 for (name, value) in &self.values {
                     self.commands.push(PreviewCommand::Set { name: name.clone(), value: value.clone() });
@@ -202,6 +212,7 @@ impl LivePreview {
             PreviewEvent::Loaded { outputs, .. } => {
                 self.status = Status::Running;
                 self.error = None;
+                self.working = false;
                 // An output gone (renamed in the file): all of them again
                 // (as the process shows them).
                 if matches!(&self.showing, Showing::Output(name) if !outputs.contains(name)) {
@@ -225,9 +236,18 @@ impl LivePreview {
                     self.commands.push(PreviewCommand::Frame);
                 }
             },
-            PreviewEvent::Error { message } => self.error = Some(message),
+            PreviewEvent::Error { message } => {
+                self.error = Some(message);
+                self.working = false;
+            }
+            PreviewEvent::Working => self.working = true,
+            PreviewEvent::Done => {
+                self.working = false;
+                self.error = None;
+            }
             PreviewEvent::Stopped { message } if self.status != Status::Off => {
                 self.status = Status::Stopped(message);
+                self.working = false;
             }
             PreviewEvent::Stopped { .. } | PreviewEvent::Unknown => {}
         }
@@ -353,6 +373,16 @@ impl LivePreview {
                     ui.spinner();
                     let text = RichText::new("Starting (the first time builds it: minutes)…").weak();
                     ui.add(egui::Label::new(text).wrap());
+                });
+            }
+            // Computing (a node, values, a changed file): a spinner over
+            // the last frame, dimmed (owner, 2026-12-07: "a spinning
+            // loading circle while it is computing something").
+            Status::Starting | Status::Running if self.working => {
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(90));
+                over.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 2.0 - 16.0);
+                    ui.add(egui::Spinner::new().size(32.0).color(egui::Color32::WHITE));
                 });
             }
             Status::Stopped(message) => {
@@ -522,6 +552,30 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(live.take_commands().is_empty());
+    }
+
+    /// A spinner while the process computes: from `working` to `done`,
+    /// `loaded` or `error`.
+    #[test]
+    fn computing_shows_a_spinner() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.receive(event(r#"{"type":"loaded","domain":"texture"}"#));
+        for (said, working) in [("working", true), ("done", false), ("working", true)] {
+            live.receive(event(&format!(r#"{{"type":"{said}"}}"#)));
+            assert_eq!(live.working, working, "after {said}");
+        }
+        // Drawn with it (and asks nothing by itself).
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        live.receive(event(r#"{"type":"error","message":"no node `x`"}"#));
+        assert!(!live.working, "an error ends it too");
+        live.receive(event(r#"{"type":"working"}"#));
+        live.receive(event(r#"{"type":"loaded","domain":"texture"}"#));
+        assert!(!live.working, "so does a reload");
     }
 
     #[test]

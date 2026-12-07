@@ -107,6 +107,12 @@ pub enum Event {
     Frame { width: u32, height: u32, jpeg: String },
     /// Something went wrong; the last good version keeps being drawn.
     Error { message: String },
+    /// Baking or compiling started (a node to show, a texture graph's
+    /// values, a file changed): the inspector shows a spinner until
+    /// `done`, `loaded` or `error`.
+    Working,
+    /// What `working` began is shown (no error).
+    Done,
 }
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
@@ -366,6 +372,17 @@ impl Preview {
             }
             Command::Set { .. } | Command::Frame | Command::Quit | Command::Unknown => {}
         }
+    }
+
+    /// Whether [`bake_if_asked`](Self::bake_if_asked) has work to do.
+    pub fn asked(&self) -> bool {
+        self.again
+    }
+
+    /// Whether the material's file or a function file changed since last
+    /// reloaded ([`reload_if_changed`](Self::reload_if_changed) would reload).
+    pub fn files_changed(&self) -> bool {
+        watch(&self.content, &self.path) != self.watched
     }
 
     /// If the material's file or a function file changed since last

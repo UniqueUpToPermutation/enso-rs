@@ -178,7 +178,8 @@ function attach(context, panel, document, dir, rel, file, log) {
       if (!status) return;
       properties.stream(source, { type: "preview", event: { type: "starting" } });
       if (loaded) properties.stream(source, { type: "preview", event: loaded });
-      if (status.type === "error" || status.type === "stopped") properties.stream(source, { type: "preview", event: status });
+      // (Still baking: its spinner.)
+      if (["error", "stopped", "working"].includes(status.type)) properties.stream(source, { type: "preview", event: status });
       const { newest, acknowledge } = held.show();
       if (newest) properties.stream(source, { type: "preview", event: newest });
       for (let i = 0; i < acknowledge; i++) if (previewing) previewing.send({ type: "frame" });

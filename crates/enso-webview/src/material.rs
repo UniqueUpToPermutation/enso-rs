@@ -220,8 +220,10 @@ enum Mode {
 /// A step into a graph from the one around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Crumb {
-    /// A function's graph (its path).
-    Function(String),
+    /// A function's graph (its path), opened from the node calling it
+    /// (its id in the graph it's in: a node inside is previewed as that
+    /// call computes it, `call/node`).
+    Function(String, String),
     /// A node's body (its id).
     Body(String),
 }
@@ -487,7 +489,7 @@ impl MaterialInspector {
         for crumb in &self.crumbs {
             match crumb {
                 Crumb::Body(id) => prefix.push_str(&format!("{id}/")),
-                Crumb::Function(_) => return None,
+                Crumb::Function(..) => return None,
             }
         }
         Some(prefix)
@@ -532,7 +534,7 @@ impl MaterialInspector {
         };
         for crumb in &self.crumbs {
             graph = match crumb {
-                Crumb::Function(path) => inspection.functions.iter().find(|f| f.path == *path)?.graph.as_ref()?,
+                Crumb::Function(path, _) => inspection.functions.iter().find(|f| f.path == *path)?.graph.as_ref()?,
                 Crumb::Body(id) => graph.node(id)?.body.as_deref()?,
             };
         }
@@ -544,7 +546,7 @@ impl MaterialInspector {
         let crumb = if node.body.is_some() {
             Crumb::Body(node.id.clone())
         } else if self.mode == Mode::Authored && is_function(&node.op) {
-            Crumb::Function(node.op.clone())
+            Crumb::Function(node.op.clone(), node.id.clone())
         } else {
             return;
         };
@@ -597,6 +599,21 @@ impl MaterialInspector {
         self.tell_block();
     }
 
+    /// What a node of the graph shown is previewed as, before its id: ``
+    /// for the file's own graph, `lit/` inside the function node `lit`
+    /// calls, opened (`lit/inner/` deeper); `None`: nothing here is
+    /// previewed (a compiled stage, a body, a function file inspected on
+    /// its own).
+    fn preview_prefix(&self) -> Option<String> {
+        if self.mode != Mode::Authored || self.is_function() {
+            return None;
+        }
+        self.crumbs.iter().try_fold(String::new(), |prefix, crumb| match crumb {
+            Crumb::Function(_, call) => Some(format!("{prefix}{call}/")),
+            Crumb::Body(_) => None,
+        })
+    }
+
     /// The Properties tab told of the selected block when it changed: the
     /// selected node's on the Graph tab, the one selected in Blocks there
     /// (on other tabs, what it last was).
@@ -605,9 +622,14 @@ impl MaterialInspector {
             Tab::Graph => {
                 let block = self.view.selected_block().and_then(|path| self.block_id(path));
                 self.blocks.set_selected(block.as_deref());
-                let preview = self.view.selected_preview().map(|previewed| match previewed {
-                    Previewed::Node(node) => NodePreview { node: Some(node), output: None },
-                    Previewed::Output(output) => NodePreview { node: None, output: Some(output) },
+                let prefix = self.preview_prefix();
+                let preview = self.view.selected_preview().zip(prefix).and_then(|(previewed, prefix)| match previewed {
+                    // Inside an opened function: the path through the calls.
+                    Previewed::Node(node) => Some(NodePreview { node: Some(format!("{prefix}{node}")), output: None }),
+                    Previewed::Output(output) if prefix.is_empty() => {
+                        Some(NodePreview { node: None, output: Some(output) })
+                    }
+                    Previewed::Output(_) => None,
                 });
                 (block, preview)
             }
@@ -718,14 +740,14 @@ impl MaterialInspector {
             for (k, crumb) in self.crumbs.iter().enumerate() {
                 ui.weak("›");
                 let name = match crumb {
-                    Crumb::Function(path) => path.clone(),
+                    Crumb::Function(path, _) => path.clone(),
                     Crumb::Body(id) => format!("{id} (body)"),
                 };
                 if ui.link(name).clicked() {
                     crumbs = k + 1;
                 }
             }
-            if let Some(Crumb::Function(path)) = self.crumbs.last()
+            if let Some(Crumb::Function(path, _)) = self.crumbs.last()
                 && !path.contains(':')
             {
                 let file = format!("{path}.function.toml");
@@ -805,8 +827,9 @@ impl MaterialInspector {
                 // A texture graph's outputs are textures, any number, any
                 // names: a node each.
                 split_outputs: self.mode == Mode::Authored && self.crumbs.is_empty() && self.is_texture_graph(),
-                // The file's own nodes can be previewed (right-click).
-                previews: self.mode == Mode::Authored && self.crumbs.is_empty() && !self.is_function(),
+                // A material's nodes are previewed when selected, inside
+                // its functions too (not in a body: one of its rounds).
+                previews: self.preview_prefix().is_some(),
             };
             self.view.set_graph(&shown.0, &graph, &cx);
             self.shown = Some(shown);
@@ -1035,8 +1058,8 @@ impl MaterialInspector {
         for crumb in &self.crumbs {
             match crumb {
                 Crumb::Body(id) => target.prefix.push_str(&format!("{id}/")),
-                Crumb::Function(path) if path.contains(':') => return None,
-                Crumb::Function(path) => {
+                Crumb::Function(path, _) if path.contains(':') => return None,
+                Crumb::Function(path, _) => {
                     target = LayoutTarget { file: Some(format!("{path}{FUNCTION_FILE}")), prefix: String::new() };
                 }
             }
@@ -1111,7 +1134,7 @@ impl MaterialInspector {
         let mut parameters: Vec<ParamInfo> = inspection.parameters.iter().map(param_info).collect();
         // A body sees its graph's parameters; a function's graph its inputs.
         for crumb in &self.crumbs {
-            if let Crumb::Function(path) = crumb
+            if let Crumb::Function(path, _) = crumb
                 && let Some(function) = inspection.functions.iter().find(|f| f.path == *path)
             {
                 parameters = function
@@ -1699,7 +1722,7 @@ mod tests {
         // A function opened from it has no blocks of its own; a compiled
         // stage none.
         app.tab = Tab::Graph;
-        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        app.crumbs = vec![Crumb::Function("functions/glow".into(), "lit".into())];
         assert_eq!(app.blocks_prefix(), None);
         app.crumbs = vec![Crumb::Body("light".into())];
         assert_eq!(app.blocks_prefix().as_deref(), Some("light/"));
@@ -1728,9 +1751,20 @@ mod tests {
 
         let pre = app.graph().unwrap().node("pre").unwrap().clone();
         app.enter(&pre);
-        assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into())]);
+        assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into(), "pre".into())]);
         assert!(app.graph().unwrap().node("output.y").is_some());
         frame(&ctx, &mut app);
+        // A node inside it, selected: previewed as `pre` computes it.
+        assert_eq!(app.preview_prefix().as_deref(), Some("pre/"));
+        app.take_outgoing();
+        app.view.select_node("output.y");
+        frame(&ctx, &mut app);
+        let told: Vec<String> = app.take_outgoing().into_iter().filter(|m| m.starts_with(r#"{"type":"block""#)).collect();
+        assert!(told.iter().any(|m| m.contains(r#""preview":{"node":"pre/output.y"}"#)), "{told:?}");
+        // A body, or a compiled stage: nothing previewed there.
+        app.crumbs.push(Crumb::Body("each".into()));
+        assert_eq!(app.preview_prefix(), None);
+        app.crumbs.pop();
         // A built-in op opens nothing.
         let mul = app.graph().unwrap().node("output.y").unwrap().clone();
         app.enter(&mul);
@@ -1771,7 +1805,7 @@ mod tests {
         app.tab = Tab::Graph;
         let g = app.graph().unwrap().node("g").unwrap().clone();
         app.enter(&g);
-        assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into())]);
+        assert_eq!(app.crumbs, [Crumb::Function("functions/glow".into(), "g".into())]);
         frame(&ctx, &mut app);
     }
 
@@ -1812,7 +1846,7 @@ mod tests {
         let root = [("light/diffuse".to_owned(), [7.0, 8.0]), ("light".to_owned(), [1.0, 2.0])];
         assert_eq!(layout_under(&root, "light/"), [("diffuse".to_owned(), [7.0, 8.0])]);
         // Inside a function's graph: its own file, read first, then edited.
-        app.crumbs = vec![Crumb::Function("functions/glow".into()), Crumb::Body("each".into())];
+        app.crumbs = vec![Crumb::Function("functions/glow".into(), "lit".into()), Crumb::Body("each".into())];
         app.save_layout(&[("scaled".into(), [3.0, 4.0])]);
         app.save_layout(&[("scaled".into(), [5.0, 6.0])]);
         assert_eq!(app.take_outgoing(), [r#"{"type":"read","path":"functions/glow.function.toml"}"#], "read once");
@@ -1833,7 +1867,7 @@ mod tests {
         app.save_layout(&[("scaled".into(), [7.0, 8.0])]);
         assert!(app.take_outgoing()[0].starts_with(r#"{"type":"edit","path":"functions/glow.function.toml""#));
         // An engine function (not a file here), or a compiled stage: not saved.
-        app.crumbs = vec![Crumb::Function("engine:functions/lambert".into())];
+        app.crumbs = vec![Crumb::Function("engine:functions/lambert".into(), "lit".into())];
         app.save_layout(&[("base".into(), [99.0, 99.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new());
         app.crumbs.clear();
@@ -1958,7 +1992,7 @@ mod tests {
         app.typing = false;
 
         // A function file's change is undone in that file.
-        app.crumbs = vec![Crumb::Function("functions/glow".into())];
+        app.crumbs = vec![Crumb::Function("functions/glow".into(), "lit".into())];
         app.save_layout(&[("x".into(), [7.0, 8.0])]);
         let read = app.take_outgoing();
         assert!(read[0].contains(r#""type":"read""#), "{read:?}");
