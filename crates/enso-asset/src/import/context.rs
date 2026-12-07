@@ -109,9 +109,9 @@ impl LoadContext {
     /// `T`.
     ///
     /// A path starting with `#` is a part of the file being loaded
-    /// ([`within`](Self::within)): in a scene, of its companion generator
-    /// file (`scenes/main.scene.toml`'s `#rock.mesh` is
-    /// `scenes/main.gen.toml#rock.mesh`).
+    /// ([`within`](Self::within)): a scene's generators' or a library's
+    /// (`scenes/main.scene.toml`'s `#rock.mesh` is
+    /// `scenes/main.scene.toml#rock.mesh`).
     pub fn load<T: Asset>(&self, path: &str) -> Result<Resource<T>, ContentError> {
         let resolved;
         let path = if path.starts_with('#') {
@@ -183,20 +183,18 @@ impl LoadContext {
     }
 
     /// `#gen.out` as the full path it names, inside [`within`](Self::within):
-    /// a part of the generator file being loaded, or of a scene's companion.
+    /// a part of the scene or generator library being loaded.
     pub fn resolve(part: &str) -> Result<String, ContentError> {
         let file = WITHIN.with(|w| w.borrow().clone()).ok_or_else(|| {
             ContentError::Invalid(format!("{part}: a part of which file? (`#` names one of the file being loaded)"))
         })?;
         let file = super::split_part(&file).0;
-        let generators = if super::is_generator_file(file) {
-            file.to_owned()
-        } else {
-            crate::graph::GeneratorFile::companion(file).ok_or_else(|| {
-                ContentError::Invalid(format!("{part}: `{file}` has no generator file beside it (only a scene does)"))
-            })?
-        };
-        Ok(format!("{generators}{part}"))
+        if !crate::graph::GeneratorFile::holds(file) {
+            return Err(ContentError::Invalid(format!(
+                "{part}: `{file}` has no generators (a scene or a `.gen.toml` library has)"
+            )));
+        }
+        Ok(format!("{file}{part}"))
     }
 
     /// This thread's current context ([`enter`](Self::enter)), if any.

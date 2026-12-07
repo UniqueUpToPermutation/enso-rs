@@ -230,9 +230,13 @@ fn a_resource_reads_from_a_path_through_the_current_context() {
     assert!(toml::from_str::<Draw>("mesh = \"scenes/a.gen.toml#box.mesh\"").is_err(), "no context entered");
     let draw: Draw = cx.enter(|| toml::from_str("mesh = \"scenes/a.gen.toml#box.mesh\"")).unwrap();
     assert_eq!(draw.mesh.get().unwrap().indices, 36);
-    // In a scene, `#` names a part of the generator file beside it.
-    let draw: Draw = cx.within("scenes/a.scene.toml", || cx.enter(|| toml::from_str("mesh = \"#box.mesh\""))).unwrap();
-    assert_eq!(draw.mesh.path(), "scenes/a.gen.toml#box.mesh");
+    // In a scene, `#` names a part of its own generators.
+    write(&root, "scenes/b.scene.toml", "[[entity]]\nname = \"x\"\n\n[generators.ball.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 2.0 }\n");
+    let draw: Draw = cx.within("scenes/b.scene.toml", || cx.enter(|| toml::from_str("mesh = \"#ball.mesh\""))).unwrap();
+    assert_eq!(draw.mesh.path(), "scenes/b.scene.toml#ball.mesh");
+    assert_eq!(draw.mesh.get().unwrap().indices, 36, "built from the scene's generators");
+    let err = cx.within("textures/a.png", || cx.enter(|| toml::from_str::<Draw>("mesh = \"#box.mesh\""))).err().unwrap();
+    assert!(err.to_string().contains("has no generators"), "{err}");
     let err = cx.enter(|| toml::from_str::<Draw>("mesh = \"#box.mesh\"")).err().unwrap();
     assert!(err.to_string().contains("a part of which file"), "{err}");
     assert!(LoadContext::current().is_none(), "left again");

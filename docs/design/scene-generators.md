@@ -47,26 +47,29 @@ G12. **Baked values reach a shader only as textures** (2026-12-07): a
     material that reads a baked node directly is an error saying to make
     it a texture output and sample it (§3). An automatic hidden texture
     may come later as a convenience.
-G13. **Generators live in `.gen.toml` files, never inline in a scene**
-    (owner, 2026-12-07: "can we have generator collections also possibly
-    live outside scenes. Maybe we'll have A.scene.toml and A.gen.toml for
-    the scene A and its generators"). `A.gen.toml` beside `A.scene.toml`
-    is that scene's (its `#gen.out`); one with no scene beside it is a
-    library, named by path. The `[parameters]` a placement sets live in
-    the `.gen.toml`, beside the generators that read them.
+G13. **A scene's generators are in its `.scene.toml`; libraries are
+    `.gen.toml` files** (owner, 2026-12-07, reversing an earlier "A.scene.toml
+    and A.gen.toml for the scene A and its generators": "let's move
+    .gen.toml back into .scene.toml (we will still allow .gen.toml files,
+    they will just compile into a folder of items, as they already do)").
+    A scene file holds `[[entity]]` tables, `[parameters]` and
+    `[generators]`; its `#gen.out` names its own outputs. A `.gen.toml`
+    is a library, named by path. The `[parameters]` a placement sets live
+    beside the generators that read them. (The companion `A.gen.toml`
+    beside a scene, built first, is gone.)
 
 ## 1. Words
 
-- **Generator file:** `<name>.gen.toml`: `[parameters]` and
-  `[generators]`. A scene's companion when `<name>.scene.toml` is beside
-  it, a **library** otherwise (G13).
+- **Generators' file:** a scene (`<name>.scene.toml`: its entities,
+  `[parameters]` and `[generators]`), or a **library**
+  (`<name>.gen.toml`: `[parameters]` and `[generators]` only) (G13).
 - **Generator:** one graph in a generator file, under `[generators.<name>]`. The
   graph format is today's (`[parameters]`, `[nodes]`, `[layout]`,
   `[comments]`, the ops, function files), with typed **outputs**.
 - **Output:** one asset a generator makes: a texture, a material or a
   mesh, named (`albedo`, `material`, `mesh`). Named from its file (and
   its scene) as `#<generator>.<output>`, from elsewhere as
-  `<path>.gen.toml#<generator>.<output>`.
+  `<path>.gen.toml#<generator>.<output>` or `<path>.scene.toml#…`.
 - **Prefab:** a scene meant to be placed (`[entity.Prefab] scene = ...`,
   as today). Nothing in the file marks it: any scene can be placed.
 - **Level:** a scene that places prefabs. Also nothing special.
@@ -122,12 +125,15 @@ cells = [0.0, 0.0]
 ```
 
 ```toml
-# content/prefabs/rock.scene.toml: entities, as today; its companion's outputs by part
+# content/prefabs/rock.scene.toml: its entities, naming its generators' outputs by part
 [[entity]]
 name = "rock"
 [entity.MeshDraw]
 mesh     = "#rock.mesh"
 material = "#rock.material"
+
+# ...and the generators above, below its entities (or in a library,
+# prefabs/rock.gen.toml, named "prefabs/rock.gen.toml#rock.mesh")
 ```
 
 And a level placing it:
@@ -140,33 +146,34 @@ name = "rock 1"
 translation = [2.0, 0.0, -1.0]
 [entity.Prefab]
 scene = "prefabs/rock.scene.toml"
-parameters = { seed = 4.0 }        # §6, built later (G9): rock.gen.toml's parameters
+parameters = { seed = 4.0 }        # §6, built later (G9): rock.scene.toml's parameters
 
 [[entity]]
 name = "pier"
 [entity.MeshDraw]
-mesh     = "#pier.mesh"                              # levels/beach.gen.toml's
+mesh     = "#pier.mesh"                              # one of beach.scene.toml's generators' 
 material = "prefabs/rock.gen.toml#rock.material"     # another file's output (G8)
 ```
 
-- **`A.gen.toml` is `A.scene.toml`'s companion** (G13): the scene's
-  `#gen.out` names an output of the file beside it
-  (`GeneratorFile::companion`). A scene without one has no generators.
-- **A `.gen.toml` with no scene beside it is a library**
-  (`content/materials.gen.toml` holding the project's common materials),
-  named by path: `materials.gen.toml#stone.albedo`. Every file's outputs
-  are named so from elsewhere: by the `.gen.toml`'s path, not the
-  scene's.
+- **A scene's generators are in it** (G13): `#gen.out` in a scene
+  names an output of its own generators. The scene builds twice: its
+  entities (the scene importer, `main.scene`, generators left out) and
+  its generators (the generator importer, `main.scene.toml.gen`, a
+  redirect a part per output; `Importer::HOSTED_IN`), each rebuilt only
+  when its part of the file changed (`GeneratorFile::section`).
+- **A `.gen.toml` is a library** (`content/materials.gen.toml` holding
+  the project's common materials), named by path:
+  `materials.gen.toml#stone.albedo`. A scene's outputs are named from
+  elsewhere the same way: `prefabs/rock.scene.toml#rock.mesh`.
 - **`#` means "a part of a file"**, as `rock.texture.toml#normal` does
-  today; `#rock.material` alone is a part of this file (or, in a scene,
-  of its companion).
+  today; `#rock.material` alone is a part of this file.
 - **Inside a generator**, its own outputs are names like nodes
   (`texture = "albedo"` above), another generator's are
   `"#other.albedo"`, another file's
   `"prefabs/stone.gen.toml#stone.albedo"`, and the file's parameters
   `scene.<name>` (a placement sets them, §6).
-- **A generator file holds `[parameters]` and `[generators]`** only; a
-  `[[entity]]` there is an error pointing to the scene. Nodes, parameters
+- **A library holds `[parameters]` and `[generators]`** only; a
+  `[[entity]]` there isn't used (the build warns). Nodes, parameters
   and outputs share one namespace per generator; `scene` and names with
   `__` are refused (the split graphs use them).
 - **Editing stays per table:** the graph editor writes a generator's
@@ -215,12 +222,10 @@ One graph, three ways a value is computed:
   their keys, not by names), so the same texture made by two generators,
   or two scenes, is one file. Outputs go to `@textures/<key>.ktx2`,
   `@shaders/<key>.shader` (plus the material), `@meshes/<key>.mesh`.
-- **The compiled scene** is the scene with every `#gen.out` (its
-  companion's) and `<path>.gen.toml#gen.out` replaced by the file it
-  became: what the run time loads is entities and plain asset paths, as
-  today, so the sim and the renderer don't change. A scene depends on its
-  companion's build and on the files it names; a generator file on the
-  files its generators name.
+- **The compiled scene** is its entities, as written: a `#gen.out` in
+  one loads through the scene's compiled generators (a redirect to the
+  shared file), so the sim and the renderer don't change. A scene's
+  generators depend on the files they name.
 - **A generator file is a block graph per build**, as a material is: a block per
   output of each generator (its bake, mesh build or compile underneath,
   today's blocks), linked by what reads what, so independent outputs
@@ -230,16 +235,16 @@ One graph, three ways a value is computed:
 
 - **The Scene panel** gets three groups:
   - **Generators**, each listing its outputs;
-  - **Assets**: every asset the scene uses (its companion's outputs,
+  - **Assets**: every asset the scene uses (its generators' outputs,
     source files, other files' outputs), each marked by kind;
   - **Entities**: the tree as today.
 - **Selecting a generator** opens its graph in the graph editor (today's
-  material inspector, editing one table of the `.gen.toml`: a document of
+  material inspector, editing one table of the file: a document of
   its own, with its own Ctrl+S and Ctrl+Z, as a material's is today).
   Its Blocks tab shows that generator's build. Opening a `.gen.toml`
   directly shows its generators the same way.
-- **The viewport follows both files:** the helper is sent the scene's text
-  and its companion's as edited, unsaved.
+- **The viewport follows the file:** the helper is sent the scene's text
+  as edited, unsaved, its generators with it.
 - **Selecting an asset** shows it in the Properties tab: a texture on a
   card, a material on its stand-in (the ball, the tube, a sprite), a mesh
   turned slowly; selecting a node in the graph editor previews that node
@@ -284,7 +289,7 @@ One graph, three ways a value is computed:
 - **enso-preview:** previews an asset or node of a generator, as it does
   a material's or texture graph's today. Its own stand-in scenes become
   scenes with generators (its card and label materials too).
-- **enso-editor:** builds generators from the companion's text, caching
+- **enso-editor:** builds generators from the scene's text, caching
   outputs by key.
 - **Extension:** the Scene panel's groups; the graph editor opened on a
   scene's generator; Properties previews of assets.
@@ -293,7 +298,7 @@ One graph, three ways a value is computed:
 
 - **The example projects** move their materials, texture graphs and
   meshes into generator files: shared ones into a `content/assets.gen.toml`
-  library, the rest into the companion of the scene that uses them. Keys come from
+  library, the rest into the scene that uses them. Keys come from
   content, not names, so **the golden images must not change**: that's
   the migration's test.
 - **The engine's own content** (enso-preview's card and label materials,
@@ -324,8 +329,9 @@ One graph, three ways a value is computed:
    importer (`enso_asset::import::GeneratorImporter`) builds each output
    into `@textures/`, `@materials/`, `@meshes/` by what it computes; the
    file's own output is a redirect a part per output, and a `#part` in
-   what a file loads resolves against it (a scene: its companion). Every
-   example converted (each project's `scenes/main.gen.toml`, static_mesh's
+   what a file loads resolves against it. Every
+   example converted (each project's `scenes/main.scene.toml`'s generators, moved
+   there from a companion `main.gen.toml` on 2026-12-07 (G13); static_mesh's
    `textures.gen.toml` library, enso-visual's `examples/materials.gen.toml`),
    golden images unchanged; the material, texture-graph and mesh source
    kinds are gone (a leftover one is warned about).
@@ -343,7 +349,9 @@ One graph, three ways a value is computed:
    places and comments saved into that generator's tables; the preview
    in Properties draws the output (a material on its stand-in scene, a
    texture on a card, a mesh in clay; `enso_asset::import::GeneratorBuild`
-   builds one output on demand). Still to come: the helper builds
-   generators from the companion's text (cached); the Scene panel's
+   builds one output on demand); a scene's generators are inspected the
+   same way (*Inspect Generators* on a scene, the editor `enso.sceneInspector`).
+   Still to come: the helper builds generators from the scene's text, as
+   edited (cached); the Scene panel's
    groups; editing a whole generator (every output) as one graph.
 5. **Placement parameters** (§6).

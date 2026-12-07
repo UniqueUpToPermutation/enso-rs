@@ -65,10 +65,13 @@ fn a_scene_file_is_checked_when_it_builds() {
 fn loading_reads_components_and_the_assets_they_name() {
     register_model();
     let root = folder("load");
-    // The scene's mesh is an output of the generator file beside it.
-    write(&root, "room.gen.toml", "[generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n");
+    // The scene's mesh is an output of its own generators.
     let file = "[[entity]]\nname = \"ring\"\n[entity.Transform]\ntranslation = [0.0, 2.0, 0.0]\n\
-                [[entity]]\nname = \"box\"\nparent = \"ring\"\n[entity.Model]\nmesh = \"#box.mesh\"\n";
+                [[entity]]\nname = \"box\"\nparent = \"ring\"\n[entity.Model]\nmesh = \"#box.mesh\"\n\n\
+                [generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n";
+    write(&root, "room.scene.toml", file);
+    let compiled = String::from_utf8(compile(file).unwrap()).unwrap();
+    assert!(compiled.contains("ring") && !compiled.contains("generators"), "only its entities: {compiled}");
     let cx = LoadContext::new(Registry::new());
     cx.set_port(ContentPort::direct_in::<MeshImporter>(&root, &cx, |_| {}));
 

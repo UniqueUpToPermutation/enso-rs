@@ -443,14 +443,24 @@ fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
     let root = scratch("scene-waits");
     let content = root.join("content");
     let out = root.join("out");
-    // Its meshes are its companion generator file's outputs, named `#..`.
-    write(&content.join("scenes/room.gen.toml"), "[generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n");
-    write(
-        &content.join("scenes/room.scene.toml"),
-        "[[entity]]\n[entity.Model]\nmesh = \"#box.mesh\"\n\
-         [[entity]]\n[entity.Model]\nmesh = \"#missing.mesh\"\n",
-    );
-    assert!(run(&content, &out).failed.is_empty());
+    // Its meshes are its own generators' outputs, named `#..`.
+    let scene = "[[entity]]\n[entity.Model]\nmesh = \"#box.mesh\"\n\
+                 [[entity]]\n[entity.Model]\nmesh = \"#missing.mesh\"\n\n\
+                 [generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n";
+    write(&content.join("scenes/room.scene.toml"), scene);
+    let report = run(&content, &out);
+    assert!(report.failed.is_empty(), "{report:?}");
+    // Built twice: its entities, its generators.
+    assert_eq!(report.compiled, ["scenes/room.scene.toml", "scenes/room.scene.toml (generator)"]);
+    assert!(out.join("scenes/room.scene").is_file() && out.join("scenes/room.scene.toml.gen").is_file());
+    // Moving an entity builds the entities only; changing a generator, the generators only.
+    write(&content.join("scenes/room.scene.toml"), &scene.replace("[[entity]]\n[entity.Model]\nmesh = \"#missing", "[[entity]]\nname = \"b\"\n[entity.Model]\nmesh = \"#missing"));
+    assert_eq!(run(&content, &out).compiled, ["scenes/room.scene.toml"]);
+    write(&content.join("scenes/room.scene.toml"), &scene.replace("size = 1.0", "size = 1.5"));
+    let rebuilt = run(&content, &out).compiled;
+    assert!(rebuilt.contains(&"scenes/room.scene.toml (generator)".to_owned()), "{rebuilt:?}");
+    write(&content.join("scenes/room.scene.toml"), scene);
+    run(&content, &out);
 
     let registry = Registry::new();
     let mut engine = Engine::new();
@@ -472,8 +482,8 @@ fn a_scene_is_sent_once_the_assets_it_names_have_settled() {
     // loaded, one failed: failures don't hold a scene back).
     let meshes: Vec<_> = mesh_mail.drain().map(|l| (l.path, l.result.is_ok())).collect();
     assert_eq!(meshes.len(), 2, "{meshes:?}");
-    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.gen.toml#box.mesh" && *ok));
-    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.gen.toml#missing.mesh" && !*ok));
+    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.scene.toml#box.mesh" && *ok));
+    assert!(meshes.iter().any(|(p, ok)| &**p == "scenes/room.scene.toml#missing.mesh" && !*ok));
     assert_eq!(scene_mail.drain().count(), 1);
 }
 

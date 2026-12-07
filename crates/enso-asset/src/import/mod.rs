@@ -95,6 +95,19 @@ pub trait Importer: Send + Sync + 'static {
     /// follows (to a shared output, by part). A generator file's is one,
     /// but loading it as itself lists its parts instead: `false`.
     const REDIRECTS: bool = true;
+    /// Another kind's files that may hold this kind's sources too, built
+    /// by both importers: scenes hold generators (`["scene.toml"]`). One
+    /// is built (to `<file>.<OUTPUT>`, `main.scene.toml.gen`) when
+    /// [`hosted`](Self::hosted) finds something of this kind in it.
+    const HOSTED_IN: &'static [&'static str] = &[];
+
+    /// What of a file of [`HOSTED_IN`](Self::HOSTED_IN) is this kind's,
+    /// as bytes a build checksums (`None`: nothing, it isn't built), so
+    /// changing the rest of the file (a scene's entities) builds nothing.
+    fn hosted(source: &[u8]) -> Option<Vec<u8>> {
+        let _ = source;
+        None
+    }
 
     /// Offline: the compiled file's bytes, from the source file's.
     fn compile(source: &[u8], params: &Self::Params) -> Result<Vec<u8>, ContentError>;
@@ -265,8 +278,8 @@ pub fn load_file<I: Importer>(
     let file = root.join(path);
     let source = std::fs::read(&file).map_err(ContentError::io(&file))?;
     let compile = CompileContext::new(root);
-    // A generator file is compiled as one, whatever is loaded from it.
-    let compiled = if is_generator_file(path) && I::KIND != GeneratorImporter::KIND {
+    // Generators are compiled as such, whatever is loaded from them.
+    let compiled = if reads_generators(path, part, I::KIND) && I::KIND != GeneratorImporter::KIND {
         GeneratorImporter::compile_in(&source, &GeneratorParams::default(), &compile)?
     } else {
         I::compile_in(&source, &params_for::<I>(root, path)?, &compile)?
@@ -282,16 +295,22 @@ pub fn load_file<I: Importer>(
     cx.within(path, || I::load(&compiled, cx))
 }
 
-/// Whether `path` is a generator file (`.gen.toml`), whose compiled file
-/// every kind it makes is loaded through (by part).
-pub fn is_generator_file(path: &str) -> bool {
-    has_extension(split_part(path).0, GeneratorImporter::EXTENSIONS)
+/// Whether loading `file` (its `part`, if named) as a `kind` reads its
+/// generators' compiled file (every kind they make is loaded through it, by
+/// part): anything of a library (`a.gen.toml`), a part of a scene
+/// (`a.scene.toml#rock.mesh`) or a scene's generators themselves.
+pub fn reads_generators(file: &str, part: Option<&str>, kind: &str) -> bool {
+    use crate::graph::GeneratorFile;
+    GeneratorFile::is_library(file)
+        || (GeneratorFile::holds(file) && (part.is_some() || kind == GeneratorImporter::KIND))
 }
 
-/// The compiled file's extension to read for `source` when loading an
-/// `own` kind: a generator file's (`gen`) for one, else `own`'s.
-pub fn compiled_extension(source: &str, own: &'static str) -> &'static str {
-    if is_generator_file(source) { GeneratorImporter::OUTPUT } else { own }
+/// The compiled file's extension to read for `file` (its `part`, if
+/// named) when loading an `I`: its generators' (`gen`) for one of theirs,
+/// else `I`'s own. A scene compiles to both: `main.scene.toml` →
+/// `main.scene` (its entities) and `main.scene.toml.gen` (its generators).
+pub fn compiled_extension<I: Importer>(file: &str, part: Option<&str>) -> &'static str {
+    if reads_generators(file, part, I::KIND) { GeneratorImporter::OUTPUT } else { I::OUTPUT }
 }
 
 /// `Ok` if `path` names a file in the content folder: relative, not

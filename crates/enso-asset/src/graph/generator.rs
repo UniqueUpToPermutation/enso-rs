@@ -1,12 +1,12 @@
-//! **Generators** (docs/design/scene-generators.md): graphs in a
-//! `.gen.toml` file, each making named assets (its outputs): textures,
-//! materials and meshes, from one graph. `A.gen.toml` beside
-//! `A.scene.toml` is that scene's: the scene names its outputs as
-//! `#generator.output`. One with no scene beside it is a library, named by
-//! path (`materials.gen.toml#stone.albedo`).
+//! **Generators** (docs/design/scene-generators.md): graphs in a scene
+//! (`A.scene.toml`, beside its `[[entity]]` tables) or a library
+//! (`A.gen.toml`), each making named assets (its outputs): textures,
+//! materials and meshes, from one graph. A scene names its own outputs as
+//! `#generator.output`; anything names any file's by path
+//! (`materials.gen.toml#stone.albedo`, `scenes/main.scene.toml#rock.mesh`).
 //!
 //! ```toml
-//! # prefabs/rock.gen.toml
+//! # prefabs/rock.scene.toml (or a library, prefabs/rock.gen.toml)
 //! [parameters]                      # what a placement may change: `scene.<name>` in its generators
 //! tint = { type = "vec3", default = [0.42, 0.38, 0.33] }
 //!
@@ -40,7 +40,7 @@
 //!
 //! - **a graph reads another output only if it's a texture** (its own by
 //!   name, another generator's as `#generator.output`, another file's as
-//!   `<path>.gen.toml#generator.output`);
+//!   `<path>.gen.toml#generator.output` or `<path>.scene.toml#…`);
 //! - **baked values reach a shader only as textures** (G12): a node that
 //!   both a material and a texture or mesh output read is an error;
 //! - **no output reads itself**, through any others (a cycle names its
@@ -165,12 +165,12 @@ impl OutputKind {
     }
 }
 
-/// A generator's output named by part: `#rock.albedo` (this file's, or
-/// in a scene its companion's), or `materials.gen.toml#stone.albedo`
-/// (another file's).
+/// A generator's output named by part: `#rock.albedo` (this file's), or
+/// `materials.gen.toml#stone.albedo` (another file's, a library or a
+/// scene).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Part {
-    /// The `.gen.toml` file's path; `None`: this one.
+    /// The file's path (`.gen.toml` or `.scene.toml`); `None`: this one.
     pub file: Option<String>,
     pub generator: String,
     pub output: String,
@@ -182,9 +182,9 @@ impl Part {
         let r = Ref::parse_part(text)?;
         if let Some((file, _)) = r.part()
             && !file.is_empty()
-            && !file.ends_with(GeneratorFile::SUFFIX)
+            && !GeneratorFile::holds(file)
         {
-            return Err(format!("`{text}`: outputs are another file's by its `.{}` path", GeneratorFile::SUFFIX));
+            return Err(format!("`{text}`: outputs are another file's by its `.gen.toml` or `.scene.toml` path"));
         }
         if r.path.len() != 1 {
             return Err(format!("`{text}` isn't an output: `#generator.output`, nothing after it"));
@@ -286,25 +286,45 @@ const JOIN: &str = "__";
 // ---- reading -------------------------------------------------------------------
 
 impl GeneratorFile {
-    /// A generator file's name ends so: `rock.gen.toml`.
+    /// A library of generators' name ends so: `rock.gen.toml`.
     pub const SUFFIX: &str = "gen.toml";
+    /// The files generators are written in: libraries (`rock.gen.toml`)
+    /// and scenes (`rock.scene.toml`, beside their entities).
+    pub const HOSTS: &[&str] = &[Self::SUFFIX, "scene.toml"];
 
-    /// The generator file that is `scene`'s companion, whose outputs it
-    /// names as `#generator.output`: `prefabs/rock.scene.toml` →
-    /// `prefabs/rock.gen.toml` (`None`: not a `.scene.toml` path).
-    pub fn companion(scene: &str) -> Option<String> {
-        scene.strip_suffix("scene.toml").filter(|stem| stem.ends_with('.')).map(|stem| format!("{stem}{}", Self::SUFFIX))
+    /// Whether `path` (without a part) is a file generators may be in: a
+    /// library or a scene.
+    pub fn holds(path: &str) -> bool {
+        crate::import::has_extension(path, Self::HOSTS)
     }
 
-    /// Read a `.gen.toml` file. Every problem found is returned.
+    /// Whether `path` is a library of generators (`.gen.toml`).
+    pub fn is_library(path: &str) -> bool {
+        crate::import::has_extension(path, &[Self::SUFFIX])
+    }
+
+    /// What of a scene's (or library's) text is its generators: the file
+    /// without its `[[entity]]` tables, as TOML (`None`: no generators or
+    /// parameters in it, or it doesn't parse). What a build checks to know
+    /// whether a scene's generators changed.
+    pub fn section(text: &str) -> Option<String> {
+        let mut table = text.parse::<toml::Table>().ok()?;
+        table.remove("entity");
+        if !table.contains_key("generators") && !table.contains_key("parameters") {
+            return None;
+        }
+        toml::to_string(&table).ok()
+    }
+
+    /// Read a scene's or library's generators. Every problem found is
+    /// returned. A scene's `[[entity]]` tables are its own, not read here.
     pub fn parse(text: &str) -> Result<GeneratorFile, Vec<GeneratorError>> {
         let table = text.parse::<toml::Table>().map_err(|err| vec![GeneratorError::file(err.message())])?;
         let mut errors = Vec::new();
-        for key in table.keys().filter(|k| *k != "parameters" && *k != "generators") {
-            errors.push(GeneratorError::file(match key.as_str() {
-                "entity" => "`[[entity]]` is a scene's: entities go in the `.scene.toml` beside this file".to_owned(),
-                other => format!("unknown key `{other}` (a generator file has [parameters] and [generators])"),
-            }));
+        for key in table.keys().filter(|k| !matches!(k.as_str(), "parameters" | "generators" | "entity")) {
+            errors.push(GeneratorError::file(format!(
+                "unknown key `{key}` (generators are in [parameters] and [generators]; a scene's entities in [[entity]])"
+            )));
         }
         let mut file = GeneratorFile::default();
         if let Some(value) = table.get("parameters") {

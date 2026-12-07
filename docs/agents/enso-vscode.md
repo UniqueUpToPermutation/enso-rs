@@ -590,8 +590,8 @@ in a project. Builds go to `target/<rel>` of the enso folder
   own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
   font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
   dot on a tile means it has its own `.toml`. Double-click opens a file,
-  right-click: Open / Reveal / *Inspect Generators* (`.gen.toml`:
-  `inspect_material { path }`, below) / *Inspect Function* / open its
+  right-click: Open / Reveal / *Inspect Generators* (`.gen.toml` or
+  `.scene.toml`, `is_generator`: `inspect_material { path }`, below) / *Inspect Function* / open its
   settings file.
 - Tests: `cargo test -p enso-webview` (layers, edits and comments,
   debounce, listing filter, previews incl. broken input, drawing headless),
@@ -603,7 +603,13 @@ One editor tab per generator file or function (docs/design/materials.md
 §9, docs/design/scene-generators.md), read-only but for where the nodes
 are (saved into `layout`, below). **It is their default editor** (owner,
 2026-12-04): a custom editor, `customEditors` view type `enso.inspector`,
-`priority: "default"` for `*.gen.toml` and `*.function.toml`. **A
+`priority: "default"` for `*.gen.toml` and `*.function.toml`. A scene's
+generators (G13: a scene holds them, beside its entities) open in the
+same inspector under a second view type, `enso.sceneInspector`,
+`priority: "option"` for `*.scene.toml` (the scene editor stays a
+scene's default; `inspect()` picks the view type by the file's name;
+keybindings' `when` matches both, `activeCustomEditorId =~
+/^enso\.(scene)?[iI]nspector$/`). **A
 generator file shows one output at a time** (owner, 2026-12-07: "convert
 everything to a generator … a unified single viewer"): its header's
 dropdown lists every output of the file with its kind (`rock.albedo ·
@@ -657,9 +663,9 @@ required); no `compiled`. The app then shows the signature in the header,
 an *Inputs and outputs* tab instead of Bindings and Shader (each type with
 its graph icon, `enso_ui::type_icon`, as the Bindings tab's), and no stage
 colours (a function's stages are its caller's).
-Opened by *Inspect Generators* on a `.gen.toml`: the Projects view's
-file menu (`viewItem == contentFile` and `resourceFilename` ending
-`.gen.toml`) or a content browser tile's (`inspect_material`, which
+Opened by *Inspect Generators* on a `.gen.toml` or `.scene.toml`: the
+Projects view's file menu (`viewItem == contentFile` and
+`resourceFilename` ending `.gen.toml` or `.scene.toml`) or a content browser tile's (`inspect_material`, which
 `contentPanel.js` turns into the command). Command `enso.inspectMaterial`,
 argument `{ project: { path }, content, file }`; hidden from the palette
 (it needs a file). The same file again reveals its tab.
@@ -1126,7 +1132,12 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   **parsed from the document's text** in JS (`sceneText.entities`: name,
   parent, component tables, in file order; `hierarchy` by parent name,
   an unknown parent shown at the top), so it is right before any helper
-  is up and can't drift from the file. Items show names only, not their
+  is up and can't drift from the file. An entity's lines
+  (`entityRanges`) end at the next table header that isn't one of its
+  components (`TABLE`, not an array's `[1.0, 0.0],` line), the comments
+  just above it going with it: a scene's generators (G13), wherever the
+  inspector's edits put their tables, are never taken for the last
+  entity's and survive its deletion. Items show names only, not their
   components (owner, 2026-12-05: those are in the Properties tab). Elements are file indices (adds go
   at the end, so indices hold but for deletes); item ids are
   `index:label`. Selecting one is `editor.select(index)`: the helper's

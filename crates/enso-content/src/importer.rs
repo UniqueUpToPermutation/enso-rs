@@ -68,6 +68,9 @@ pub(crate) trait AnyImporter: Send + Sync {
     fn config(&self) -> &'static str;
     /// Whether a file of this name is one of its sources.
     fn handles(&self, file_name: &str) -> bool;
+    /// What of a file of this name (another kind's) is one of its sources
+    /// too, if anything (a scene's generators): `Importer::hosted`.
+    fn hosted(&self, file_name: &str, source: &[u8]) -> Option<Vec<u8>>;
     fn output(&self) -> &'static str;
     /// Extensions of files its compiles read (not sources of their own).
     fn reads(&self) -> &'static [&'static str];
@@ -102,6 +105,13 @@ impl<I: Importer + ImporterProperties> AnyImporter for Erased<I> {
 
     fn handles(&self, file_name: &str) -> bool {
         enso_asset::import::handles::<I>(file_name)
+    }
+
+    fn hosted(&self, file_name: &str, source: &[u8]) -> Option<Vec<u8>> {
+        if !enso_asset::import::has_extension(file_name, I::HOSTED_IN) {
+            return None;
+        }
+        I::hosted(source)
     }
 
     fn output(&self) -> &'static str {

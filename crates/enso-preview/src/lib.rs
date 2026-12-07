@@ -673,7 +673,7 @@ fn kind_of(material: &Material) -> Result<ShaderKind, String> {
     material.shader.get().map(|s| s.kind).ok_or_else(|| "its shader didn't load".to_owned())
 }
 
-/// Every function and generator file under `dir`.
+/// Every function file, scene and generator library under `dir`.
 fn graph_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -683,7 +683,7 @@ fn graph_files(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".function.toml") || n.ends_with(".gen.toml"))
+            .is_some_and(|n| n.ends_with(".function.toml") || GeneratorFile::holds(n))
         {
             out.push(path);
         }

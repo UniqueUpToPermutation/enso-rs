@@ -10,11 +10,14 @@
 //! | material | `@materials/<key>.material` (its shader in `@shaders/`, as before) |
 //! | mesh | `@meshes/<key>.mesh` |
 //!
-//! The file's own compiled output (`rock.gen`) is a [redirect](super::redirect)
-//! with a part per output: `prefabs/rock.gen.toml#rock.albedo` loads as a
-//! texture, `#rock.material` as a material, `#rock.mesh` as a mesh, each by
-//! its own importer's loader. A scene names its companion's outputs as
-//! `#rock.mesh` ([`LoadContext::within`]).
+//! Generators are written in a scene (`rock.scene.toml`, beside its
+//! entities: compiled here too, [`Importer::HOSTED_IN`], to
+//! `rock.scene.toml.gen`) or in a library (`rock.gen.toml` → `rock.gen`).
+//! That compiled output is a [redirect](super::redirect) with a part per
+//! output: `prefabs/rock.gen.toml#rock.albedo` loads as a texture,
+//! `#rock.material` as a material, `#rock.mesh` as a mesh, each by its own
+//! importer's loader. A scene names its own outputs as `#rock.mesh`
+//! ([`LoadContext::within`]).
 //!
 //! Inside the file, outputs read others: a texture another's texels (the
 //! baked 8-bit texels, read as a picture would be), a material binds the
@@ -90,6 +93,12 @@ impl Importer for GeneratorImporter {
     const READS: &'static [&'static str] = &["function.toml"];
     /// Its compiled file is the redirect: loading it lists its parts.
     const REDIRECTS: bool = false;
+    const HOSTED_IN: &'static [&'static str] = &["scene.toml"];
+
+    /// A scene's generators and parameters (its file without entities).
+    fn hosted(source: &[u8]) -> Option<Vec<u8>> {
+        GeneratorFile::section(std::str::from_utf8(source).ok()?).map(String::into_bytes)
+    }
 
     fn compile(source: &[u8], params: &GeneratorParams) -> Result<Vec<u8>, ContentError> {
         Self::compile_in(source, params, &CompileContext::detached())

@@ -119,7 +119,7 @@ fn each_domain_draws_its_stand_in_scene() {
         ("text", "text", "title.material", "text"),
         ("sky", "sky", "sky.material", "sky"),
     ] {
-        let path = format!("scenes/main.gen.toml#{output}");
+        let path = format!("scenes/main.scene.toml#{output}");
         let mut p = preview(&content(project), &path).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(domain_name(p.preview.domain()), domain);
         assert_eq!(loaded(&p).0, output);
@@ -147,7 +147,7 @@ fn a_mesh_output_is_drawn_in_clay() {
         ("mesh_sphere", "static_mesh", "sphere.mesh", "mesh"),
         ("mesh_tube", "tentacles", "tube.mesh", "skinned"),
     ] {
-        let mut p = preview(&content(project), &format!("scenes/main.gen.toml#{output}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut p = preview(&content(project), &format!("scenes/main.scene.toml#{output}")).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(domain_name(p.preview.domain()), domain, "{name}");
         let image = settle(&mut p);
         save(name, &image);
@@ -205,7 +205,7 @@ value = { op = "sphere", radius = "twice", segments = 6, rings = 3 }
 /// any kind, and the scene is that kind's.
 #[test]
 fn any_output_of_the_file_is_shown() {
-    let mut p = preview(&content("static_mesh"), "scenes/main.gen.toml").unwrap();
+    let mut p = preview(&content("static_mesh"), "scenes/main.scene.toml").unwrap();
     let (output, outputs) = loaded(&p);
     assert_eq!(output, "blob.material");
     assert_eq!(outputs, ["blob.material:material", "cube.material:material", "cube.mesh:mesh", "sphere.mesh:mesh"]);
@@ -230,7 +230,7 @@ fn any_output_of_the_file_is_shown() {
 #[test]
 fn values_set_in_the_inspector_change_the_frame() {
     // The blob's glow colour: green.
-    let mut p = preview(&content("static_mesh"), "scenes/main.gen.toml#blob.material").unwrap();
+    let mut p = preview(&content("static_mesh"), "scenes/main.scene.toml#blob.material").unwrap();
     let before = settle(&mut p);
     p.preview.command(Command::Set { name: "glow_color".into(), value: vec![0.0, 1.0, 0.0] });
     let after = settle(&mut p);

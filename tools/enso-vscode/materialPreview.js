@@ -21,12 +21,22 @@ const INSPECTION = new Set(["hello", "snapshot"]);
 const STDERR_LINES = 12;
 
 /**
- * Whether the inspector of `file` has a live preview: a generator file's
- * (its outputs); a function has none.
+ * Whether `file` holds generators: a library (`.gen.toml`) or a scene
+ * (`.scene.toml`, beside its entities).
+ * @param {string} file
+ */
+function holdsGenerators(file) {
+  const name = file.toLowerCase().split("#")[0];
+  return name.endsWith(".gen.toml") || name.endsWith(".scene.toml");
+}
+
+/**
+ * Whether the inspector of `file` has a live preview: generators' (their
+ * outputs); a function has none.
  * @param {string} file
  */
 function hasPreview(file) {
-  return file.toLowerCase().endsWith(".gen.toml");
+  return holdsGenerators(file);
 }
 
 /**
@@ -182,4 +192,4 @@ class HeldFrames {
   }
 }
 
-module.exports = { hasPreview, previewArgs, Lines, startPreview, HeldFrames };
+module.exports = { hasPreview, holdsGenerators, previewArgs, Lines, startPreview, HeldFrames };

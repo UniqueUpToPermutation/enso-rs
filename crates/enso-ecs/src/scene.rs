@@ -61,15 +61,20 @@ impl Asset for Scene {
 /// name = "cube"
 /// parent = "ring"                 # by name
 /// [entity.MeshDraw]
-/// mesh = "#cube.mesh"             # assets by path (here the scene's generators' output)
+/// mesh = "#cube.mesh"             # assets by path (here one of the scene's generators' outputs)
 ///
 /// [[entity]]
 /// [entity.Prefab]                 # another scene, instantiated here
 /// scene = "scenes/tree.scene.toml"
+///
+/// [generators.cube.outputs.mesh]  # the scene's generators (enso_asset::graph): `#cube.mesh`
+/// kind = "mesh"
+/// value = { op = "cube", size = 0.4 }
 /// ```
 ///
 /// Compiling checks the file's shape (names, parents, no cycles) and keeps
-/// it as TOML; loading reads the components through the
+/// its entities as TOML (its generators are built apart, to
+/// `<scene>.gen`, by the generator importer); loading reads the components through the
 /// [`ComponentRegistry`] (the global one), so a component unknown to the
 /// running program fails the load, naming the entity.
 pub struct SceneImporter;
@@ -90,13 +95,17 @@ fn invalid(message: impl Into<String>) -> ContentError {
     ContentError::Invalid(message.into())
 }
 
-/// The file's entities, checked.
+/// The file's entities, checked, and the file's text without anything
+/// else (its generators, built by the generator importer).
 fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>), ContentError> {
     let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
-    let table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
-    if let Some(key) = table.keys().find(|k| *k != "entity") {
-        return Err(invalid(format!("`{key}`: a scene file has only [[entity]] tables")));
+    let mut table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
+    if let Some(key) = table.keys().find(|k| !matches!(k.as_str(), "entity" | "generators" | "parameters")) {
+        return Err(invalid(format!(
+            "`{key}`: a scene file has [[entity]] tables, and its generators' [generators] and [parameters]"
+        )));
     }
+    table.retain(|k, _| k == "entity");
     let list = match table.get("entity") {
         None => &Vec::new(),
         Some(toml::Value::Array(list)) => list,

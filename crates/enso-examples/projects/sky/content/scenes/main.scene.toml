@@ -80,3 +80,63 @@ color = [1, 0.2, 0.8, 1]
 [entity.Orbit]
 index = 7
 
+# ========================================================================
+# The scene's generators: its materials and meshes, each an output the
+# entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
+
+# ------------------------------------------------------------------------
+[generators.cube]
+# Lit by a fixed light; the draw's colour.
+
+[generators.cube.parameters]
+albedo = { type = "texture" }
+
+[generators.cube.nodes]
+# A fixed light from above, never quite dark.
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "world_normal", b = { op = "normalize", x = [0.4, 1.0, 0.3] } }, b = 0.0 }, b = 0.8 }, b = 0.2 }
+texel   = { op = "sample", texture = "albedo", uv = "uv" }
+
+[generators.cube.comments]
+# Notes shown in the material inspector: on a node, or free.
+what = { text = "Textured, lit by a fixed light, tinted by the draw's colour." }
+fixed_light = { text = "A fixed light from above, never quite dark (0.2 ambient).", node = "diffuse" }
+
+[generators.cube.outputs.material]
+kind = "material"
+domain = "mesh"
+color = { op = "mul", a = { op = "mul", a = "texel.rgb", b = "vertex_color.rgb" }, b = "diffuse" }
+
+[generators.cube.outputs.mesh]
+kind = "mesh"
+value = { op = "cube", size = 0.8 }
+
+# ------------------------------------------------------------------------
+[generators.sky]
+# A gradient sky with a sun; its direction is set by the game (src/sky.rs).
+
+[generators.sky.parameters]
+sun_dir = { type = "vec3", default = [0.0, 1.0, 0.0] }   # towards the sun
+horizon = { type = "vec3", default = [0.85, 0.55, 0.45] }
+zenith  = { type = "vec3", default = [0.10, 0.20, 0.45] }
+
+[generators.sky.nodes]
+# Above the horizon: horizon -> zenith. Below: fading to a darker ground.
+above = { op = "mix", a = "horizon", b = "zenith", t = { op = "pow", a = { op = "clamp", x = "sky_dir.y", low = 0.0, high = 1.0 }, b = 0.5 } }
+below = { op = "mix", a = "horizon", b = { op = "mul", a = "horizon", b = 0.25 }, t = { op = "clamp", x = { op = "mul", a = "sky_dir.y", b = -4.0 }, low = 0.0, high = 1.0 } }
+base  = { op = "select", if = { op = "lt", a = "sky_dir.y", b = 0.0 }, then = "below", else = "above" }
+# The sun: a sharp disc and a broad glow.
+sun   = { op = "max", a = { op = "dot", a = "sky_dir", b = { op = "normalize", x = "sun_dir" } }, b = 0.0 }
+glow  = { op = "add", a = { op = "mul", a = { op = "pow", a = "sun", b = 800.0 }, b = 4.0 }, b = { op = "mul", a = { op = "pow", a = "sun", b = 8.0 }, b = 0.25 } }
+
+[generators.sky.comments]
+# Notes shown in the material inspector: on a node, or free.
+what = { text = "A gradient sky with a sun. The game turns the sun: src/sky.rs." }
+gradient = { text = "Above the horizon: horizon colour to zenith colour, faster near the horizon (the square root).", node = "above" }
+ground = { text = "Below the horizon: fading to a darker ground.", node = "below" }
+sun_disc = { text = "How directly this pixel looks at the sun: 1 straight at it.", node = "sun" }
+sun_glow = { text = "A sharp disc (power 800) and a broad glow (power 8).", node = "glow" }
+
+[generators.sky.outputs.material]
+kind = "material"
+domain = "sky"
+color = { op = "add", a = "base", b = { op = "mul", a = [1.0, 0.85, 0.6], b = "glow" } }

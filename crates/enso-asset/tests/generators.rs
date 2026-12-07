@@ -162,7 +162,7 @@ fn parts_are_read_and_written() {
     let there = Part::parse("prefabs/rock.gen.toml#rock.mesh").unwrap();
     assert_eq!(there.file.as_deref(), Some("prefabs/rock.gen.toml"));
     assert_eq!(there.to_string(), "prefabs/rock.gen.toml#rock.mesh");
-    for bad in ["rock.albedo", "#rock", "#rock.albedo.rgb", "a#b#c.d", "#1rock.x", "prefabs/rock.scene.toml#rock.mesh"] {
+    for bad in ["rock.albedo", "#rock", "#rock.albedo.rgb", "a#b#c.d", "#1rock.x", "prefabs/rock.png#rock.mesh"] {
         assert!(Part::parse(bad).is_err(), "{bad}");
     }
 }
@@ -404,14 +404,26 @@ fn an_empty_file_makes_nothing_and_entities_are_the_scenes() {
     let file = GeneratorFile::parse("").unwrap();
     assert_eq!(file, GeneratorFile::default());
     assert!(file.split(&Library::new(EngineOnly)).unwrap().is_empty());
-    let text = errors("[[entity]]\nname = \"a\"\n");
-    assert!(text.contains("`[[entity]]` is a scene's: entities go in the `.scene.toml` beside this file"), "{text}");
+    // A scene's entities are beside its generators, not read with them.
+    let scene = "[[entity]]\nname = \"a\"\n[entity.MeshDraw]\nmesh = \"#rock.mesh\"\n\n[generators.rock.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n";
+    let file = GeneratorFile::parse(scene).unwrap();
+    assert_eq!(file.generators.len(), 1);
+    let text = errors("[stuff]\nx = 1\n");
+    assert!(text.contains("unknown key `stuff`"), "{text}");
 }
 
 #[test]
-fn a_scenes_generators_are_the_file_beside_it() {
-    assert_eq!(GeneratorFile::companion("prefabs/rock.scene.toml").as_deref(), Some("prefabs/rock.gen.toml"));
-    assert_eq!(GeneratorFile::companion("main.scene.toml").as_deref(), Some("main.gen.toml"));
-    assert_eq!(GeneratorFile::companion("prefabs/rockscene.toml"), None);
-    assert_eq!(GeneratorFile::companion("textures/rock.png"), None);
+fn generators_are_in_scenes_and_libraries() {
+    assert!(GeneratorFile::holds("prefabs/rock.scene.toml") && GeneratorFile::holds("rock.gen.toml"));
+    assert!(!GeneratorFile::holds("prefabs/rockscene.toml") && !GeneratorFile::holds("textures/rock.png"));
+    assert!(GeneratorFile::is_library("a/Rock.Gen.toml") && !GeneratorFile::is_library("rock.scene.toml"));
+    // What a build checks: generators and parameters, not entities.
+    let section = |text: &str| GeneratorFile::section(text);
+    assert_eq!(section("[[entity]]\nname = \"a\"\n"), None, "no generators");
+    let a = section("[[entity]]\nname = \"a\"\n[generators.g.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\" }\n");
+    let b = section("[generators.g.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\" }\n[[entity]]\nname = \"b\"\n");
+    assert!(a.is_some() && a == b, "{a:?} {b:?}");
+    let there = Part::parse("scenes/main.scene.toml#rock.mesh").unwrap();
+    assert_eq!(there.file.as_deref(), Some("scenes/main.scene.toml"));
+    assert!(Part::parse("textures/rock.png#rock.mesh").is_err());
 }

@@ -185,6 +185,17 @@ test("deleted with everything under it", () => {
   assert.deepEqual(entities(deleteEntity(TREE, 1)).map((e) => e.name), ["ring", null]);
 });
 
+test("a scene's generators after its last entity are kept out of it", () => {
+  const text = `${TREE}\n# The scene's generators.\n[generators.ball.outputs.mesh]\nkind = "mesh"\nvalue = { op = "sphere", radius = 0.5 }\n\n[generators.ball.layout]\nout = [1.0, 2.0]\n`;
+  assert.deepEqual(entities(text)[2].components, ["Light"]);
+  const gone = deleteEntity(text, 2);
+  assert.ok(gone.includes("# The scene's generators.\n[generators.ball.outputs.mesh]") && gone.includes("[generators.ball.layout]"), gone);
+  assert.ok(!gone.includes("[entity.Light]"), gone);
+  // An array's lines aren't headers.
+  const arrays = `[[entity]]\n[entity.Points]\nat = [\n  [1.0, 0.0],\n  [0.0, 1.0],\n]\n`;
+  assert.equal(deleteEntity(arrays, 0).trim(), "");
+});
+
 test("renamed, its children following; a taken or empty name refused", () => {
   const text = renameEntity(TREE, 0, "orbit");
   assert.ok(text);

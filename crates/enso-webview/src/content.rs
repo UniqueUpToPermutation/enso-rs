@@ -171,10 +171,12 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Whether `path` is a generator file (`.gen.toml`, any case: its
-/// textures, materials and meshes; the inspector shows each output).
+/// Whether `path` may hold generators: a library (`.gen.toml`) or a scene
+/// (`.scene.toml`), any case (their textures, materials and meshes; the
+/// inspector shows each output).
 pub fn is_generator(path: &str) -> bool {
-    file_name(path).to_ascii_lowercase().ends_with(".gen.toml")
+    let name = file_name(path).to_ascii_lowercase();
+    name.ends_with(".gen.toml") || name.ends_with(".scene.toml")
 }
 
 /// Whether `path` is a material function (`.function.toml`, any case).
@@ -1396,6 +1398,7 @@ mod tests {
         assert_eq!(extension("a/b.c/d.PNG"), Some("PNG"));
         assert!(is_generator("scenes/Main.Gen.toml") && !is_generator("m/main.gen.toml.bak"));
         assert!(!is_generator("generators.toml"));
+        assert!(is_generator("scenes/main.scene.toml"), "a scene holds generators too");
         assert!(is_function("functions/Rim.function.toml") && !is_function("functions.toml"));
     }
 

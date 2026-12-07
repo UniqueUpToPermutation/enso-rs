@@ -99,7 +99,7 @@ pub struct Editor {
     /// `[[entity]]` `i`, all children of `root`.
     text: Option<String>,
     /// The scene's path in the content folder: its `#gen.out` names its
-    /// companion generator file's outputs.
+    /// own generators' outputs.
     path: Option<String>,
     root: Option<Entity>,
     entities: Vec<Entity>,
@@ -206,7 +206,7 @@ impl Editor {
     }
 
     /// The scene's path in the content folder (`scenes/main.scene.toml`):
-    /// what its `#gen.out` parts are of (its companion generator file).
+    /// what its `#gen.out` parts are of (its own generators).
     pub fn set_path(&mut self, path: &str) {
         self.path = Some(path.to_owned());
     }

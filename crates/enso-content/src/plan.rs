@@ -114,6 +114,24 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
                 checksum: checksum(&read(rel)?),
             });
         }
+
+        // Files of other kinds holding sources of this one (a scene's
+        // generators): built from the whole file, rebuilt when its part
+        // of it changes. Keyed apart from the file's own kind's build; the
+        // file's settings (`a.scene.toml.toml`) are that kind's.
+        for rel in &files {
+            let Some(part) = importer.hosted(file_name(rel), &read(rel)?) else { continue };
+            nodes.push(Node {
+                key: hosted_key(rel, importer.kind()),
+                importer: i,
+                kind: NodeKind::Compile {
+                    source: content.join(rel),
+                    output: compiled_path(out, rel, importer.output()),
+                },
+                upstream: Some(nearest(&folders, folder(rel)).unwrap_or(defaults)),
+                checksum: checksum(&part),
+            });
+        }
     }
 
     // TOML files that configure nothing are probably mistakes, unless a
@@ -136,6 +154,15 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
         let name = file_name(rel).to_ascii_lowercase();
         ["material.toml", "texture.toml", "mesh.toml"].into_iter().find(|kind| name.ends_with(&format!(".{kind}")))
     };
+    for rel in files.iter().filter(|f| enso_asset::graph::GeneratorFile::is_library(f)) {
+        if read(rel).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| {
+            t.parse::<toml::Table>().is_ok_and(|t| t.contains_key("entity"))
+        }) {
+            warnings.push(format!(
+                "{rel}: its [[entity]] tables aren't used: a `.gen.toml` is a library of generators; entities go in a `.scene.toml` (which may hold generators too)"
+            ));
+        }
+    }
     for rel in files.iter() {
         if let Some(kind) = moved(rel) {
             warnings.push(format!(
@@ -153,6 +180,12 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
         }
     }
     Ok(Plan { nodes, importers, warnings })
+}
+
+/// The build of what `rel` (another kind's file) holds of `kind`:
+/// `scenes/main.scene.toml (generator)`.
+pub(crate) fn hosted_key(rel: &str, kind: &str) -> String {
+    format!("{rel} ({kind})")
 }
 
 /// Every file under `content`, relative and `/` separated, sorted. Hidden

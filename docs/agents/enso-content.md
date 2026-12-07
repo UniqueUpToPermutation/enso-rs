@@ -19,11 +19,20 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `ContentError`, `Importers` (`builtin()` = texture, font, shader (no
   sources: it loads the registry's generated shaders),
   material and mesh (no sources: generators' outputs), skeleton,
-  generator (`.gen.toml`: every generated texture, material and mesh is
-  an output of one, scene-generators.md), scene (`enso_ecs::SceneImporter`: content depends on
+  generator (`.gen.toml` libraries, and a scene's generators: every
+  generated texture, material and mesh is an output of one,
+  scene-generators.md), scene (`enso_ecs::SceneImporter`: content depends on
   enso-ecs for it); `add::<I>()`). `AnyImporter::handles(file_name)`
   matches a **name suffix** (`enso_asset::import::handles`), so an
-  extension may have several parts (`gen.toml`). An
+  extension may have several parts (`gen.toml`).
+  `AnyImporter::hosted(file_name, bytes)` (`Importer::HOSTED_IN` +
+  `hosted`): another kind's file holding sources of this one, a scene's
+  generators. plan.rs adds a compile node for it keyed
+  `"<rel> (<kind>)"` (`hosted_key`: `scenes/main.scene.toml (generator)`,
+  apart from the scene's own node), its checksum only what `hosted`
+  returns (the generators, not the entities), its output
+  `main.scene.toml.gen`, its params the folders' (the file's own
+  override is the scene's). An
   `Importer` gets its four blocks for free through `AnyImporter` (the
   importer with its types erased, so one build holds many kinds).
 - `params.rs`: the build blocks, generic over the importer. `Defaults<I>`
@@ -73,7 +82,9 @@ library and the `enso-content-builder` executable (`src/bin/`).
   `@meshes/<key>.mesh` (a generator's outputs, by what each computes:
   the generator file's own output is a redirect, a part per output,
   which `load` follows to the part after a `#`:
-  `textures.gen.toml#rock.normal`). A leftover `.material.toml`,
+  `textures.gen.toml#rock.normal`, `scenes/main.scene.toml#blob.material`
+  (read from `main.scene.toml.gen`, `compiled_extension::<I>`)). A
+  `.gen.toml` with `[[entity]]` tables is warned about. A leftover `.material.toml`,
   `.texture.toml` or `.mesh.toml` is warned about (plan.rs: they're
   generators' outputs now).
 - `describe.rs`: parameters described for editors: `ImporterProperties`

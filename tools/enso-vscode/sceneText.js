@@ -38,14 +38,28 @@ const ENTITY = /^\s*\[\[\s*entity\s*\]\]\s*(#.*)?$/;
 /** Any table header: `[...]` or `[[...]]`. */
 const HEADER = /^\s*\[/;
 
+/** A table header naming a key (not an array's line, `[1.0, 0.0],`). */
+const TABLE = /^\s*\[\[?\s*[A-Za-z_"'][^\]]*\]\]?\s*(#.*)?$/;
+/** A component's table header: `[entity.Name]` (or deeper). */
+const COMPONENT = /^\s*\[\s*entity\s*\./;
+
 /**
  * The lines of each `[[entity]]` of `lines`: `[start, end)`, start at its
- * header.
+ * header, up to the next header that isn't one of its components (another
+ * entity, or a generator's table: a scene file holds its generators too).
  * @param {string[]} lines @returns {[number, number][]}
  */
 function entityRanges(lines) {
   const starts = lines.map((line, i) => (ENTITY.test(line) ? i : -1)).filter((i) => i >= 0);
-  return starts.map((start, n) => [start, n + 1 < starts.length ? starts[n + 1] : lines.length]);
+  return starts.map((start) => {
+    let end = start + 1;
+    while (end < lines.length && !(TABLE.test(lines[end]) && !COMPONENT.test(lines[end]))) end++;
+    // Comments just above a generator's table are its own.
+    if (end < lines.length && !ENTITY.test(lines[end])) {
+      while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) end--;
+    }
+    return [start, end];
+  });
 }
 
 /**

@@ -291,7 +291,7 @@
         },
         {
           "command": "enso.inspectMaterial",
-          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.gen\\.toml$/",
+          "when": "view == enso.projects && viewItem == contentFile && resourceFilename =~ /\\.(gen|scene)\\.toml$/",
           "group": "0_inspect"
         },
         {
@@ -363,15 +363,15 @@
       "commandPalette": [
         {
           "command": "enso.saveInspector",
-          "when": "activeCustomEditorId == 'enso.inspector'"
+          "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
         },
         {
           "command": "enso.undoInspector",
-          "when": "activeCustomEditorId == 'enso.inspector'"
+          "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
         },
         {
           "command": "enso.redoInspector",
-          "when": "activeCustomEditorId == 'enso.inspector'"
+          "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
         },
         {
           "command": "enso.selectBlock",
@@ -491,24 +491,24 @@
         "command": "enso.saveInspector",
         "key": "ctrl+s",
         "mac": "cmd+s",
-        "when": "activeCustomEditorId == 'enso.inspector'"
+        "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
       },
       {
         "command": "enso.undoInspector",
         "key": "ctrl+z",
         "mac": "cmd+z",
-        "when": "activeCustomEditorId == 'enso.inspector'"
+        "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
       },
       {
         "command": "enso.redoInspector",
         "key": "ctrl+shift+z",
         "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == 'enso.inspector'"
+        "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
       },
       {
         "command": "enso.redoInspector",
         "key": "ctrl+y",
-        "when": "activeCustomEditorId == 'enso.inspector'"
+        "when": "activeCustomEditorId =~ /^enso\\.(scene)?[iI]nspector$/"
       },
       {
         "command": "enso.sceneRename",
@@ -600,6 +600,16 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "enso.sceneInspector",
+        "displayName": "enso Inspector (the scene's generators)",
+        "selector": [
+          {
+            "filenamePattern": "*.scene.toml"
+          }
+        ],
+        "priority": "option"
       },
       {
         "viewType": "enso.sceneEditor",

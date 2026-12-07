@@ -1946,3 +1946,19 @@ an icon like the materials').** Agent's choices:
   function signature or material can be one. A mesh's file stays keyed
   by its bytes (two graphs making the same mesh share it). Not yet: mesh
   ops beyond primitives, meshes reading textures or calling functions.
+- **A scene's generators are in its `.scene.toml`** (owner, 2026-12-07:
+  "let's move .gen.toml back into .scene.toml (we will still allow
+  .gen.toml files, they will just compile into a folder of items, as
+  they already do)"), reversing the companion `A.gen.toml` of G13. A
+  scene is built twice, by the scene importer (its entities) and the
+  generator importer (`Importer::HOSTED_IN`, to `main.scene.toml.gen`),
+  rather than the scene importer building generators itself: each
+  importer keeps its one job, the generator build's redirect and
+  loading stay as they were, and each rebuilds only when its part of the
+  file changes (the generator node's checksum is the file without its
+  entities), so moving an entity in the scene editor doesn't re-bake
+  textures. Generators are written after the entities; the scene
+  panel's entity ranges stop at any other table, since the inspector's
+  TOML edits add tables at the end of the file. In VS Code a scene
+  stays the scene editor's; its generators open in the inspector as an
+  option (`enso.sceneInspector`).

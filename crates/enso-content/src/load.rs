@@ -54,7 +54,7 @@ pub fn load<I: Importer>(
     let (source, part) = enso_asset::import::split_part(source);
     enso_asset::import::check_path(source)?;
     // A generator file's outputs are read through its own compiled file.
-    let path = compiled_path(out, source, enso_asset::import::compiled_extension(source, I::OUTPUT));
+    let path = compiled_path(out, source, enso_asset::import::compiled_extension::<I>(source, part));
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;
     if let Some(target) = enso_asset::import::redirect(&bytes, part)?.filter(|_| I::REDIRECTS) {
         let mut shared = out.to_path_buf();

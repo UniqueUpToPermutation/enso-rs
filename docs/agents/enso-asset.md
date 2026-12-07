@@ -134,8 +134,10 @@ depend on this crate and find each other by its tags.
   - `generator.rs` (scene-generators.md step 1): **generator files**
     (`.gen.toml`: `[parameters]` and `[generators.<name>]`, each with
     `[nodes]` and typed `[outputs.<name>]`: `kind` texture, material or
-    mesh). `GeneratorFile::parse` (other top-level keys refused: entities
-    are the scene's), `companion("a.scene.toml")` → `a.gen.toml`.
+    mesh), in a scene (beside its `[[entity]]` tables, which it skips) or
+    a library (`.gen.toml`). `GeneratorFile::parse` (other top-level keys
+    refused), `holds(path)` (a scene or a library), `is_library`,
+    `section(text)` (the file without entities: what a build checksums).
     `split(functions)` → a `SplitOutput { part, made: Split, reads }` per
     output in build order (textures, meshes, materials, each after what it
     reads): a texture graph of one output (domain texture, the output's
@@ -306,10 +308,13 @@ depend on this crate and find each other by its tags.
   (what makes it, the textures it reads baked first and a material's
   defaults bound), `plan(part, graph)` (a texture's graph, maybe with a
   call inlined, planned as its bake: for a node's bake), `shared()`.
-  Loading: `load_file`/enso-content's `load` compile a `.gen.toml` with
-  it whatever kind is loaded, follow the part's redirect, and load inside
-  `LoadContext::within(path, ..)`, so `#gen.out` in what loads resolves
-  against that file (or a scene's companion `A.gen.toml`).
+  `HOSTED_IN = ["scene.toml"]`: a scene with generators is built by it
+  too (`Importer::hosted` → `GeneratorFile::section`), to
+  `main.scene.toml.gen`. Loading: `load_file`/enso-content's `load`
+  read a file's generators (`reads_generators`, `compiled_extension::<I>`:
+  anything of a library, a part of a scene) whatever kind is loaded,
+  follow the part's redirect, and load inside `LoadContext::within(path,
+  ..)`, so `#gen.out` in what loads resolves against that file.
   - `material.rs`: `MaterialImporter` (no source extensions: a material is
   a generator's output; loads `material` files, `@materials/<key>`):
   `compile_parsed(graph, cx)` compiles a split graph (functions read

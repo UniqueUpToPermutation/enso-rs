@@ -1,10 +1,11 @@
 // @ts-check
 // The inspector (docs/design/materials.md §9, docs/design/scene-generators.md):
-// the default editor of `*.gen.toml` (a generator file: one output at a
-// time, a material, texture or mesh, picked in its header) and
+// the default editor of `*.gen.toml` (a library of generators: one output
+// at a time, a material, texture or mesh, picked in its header) and
 // `*.function.toml` (a custom editor, `enso.inspector`:
 // clicking one in the Explorer opens it; *Reopen Editor With… → Text Editor*
-// shows the TOML), running enso-webview's MaterialInspector
+// shows the TOML), and an editor a scene may be opened with (its
+// generators: `enso.sceneInspector`; the scene editor is a scene's default), running enso-webview's MaterialInspector
 // (crates/enso-webview/src/material.rs). This side asks the project's enso
 // to describe the file's output (`enso-content-builder --inspect
 // file#output`, content.js) and sends the result over, and asks again
@@ -29,6 +30,8 @@ const { webviewHtml } = require("./webviewHtml");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "enso.inspector";
+/** The same, for a scene's generators (an option: a scene opens in the scene editor). */
+const SCENE_VIEW_TYPE = "enso.sceneInspector";
 /** Wait this long after a change before inspecting again (saves come in bursts). */
 const SETTLE_MS = 300;
 
@@ -68,23 +71,25 @@ function register(context, log) {
     // would miss the function files it changed).
     vscode.commands.registerCommand("enso.undoInspector", () => tell("undo")),
     vscode.commands.registerCommand("enso.redoInspector", () => tell("redo")),
-    vscode.window.registerCustomEditorProvider(
-      VIEW_TYPE,
-      {
-        // The inspector reads the file from disk (the builder does); the
-        // document names it, and takes the inspector's edits (where the
-        // nodes are, `[layout]`; comments), unsaved until Ctrl+S.
-        resolveCustomTextEditor(document, panel) {
-          const at = projects.locateContent(document.uri.fsPath);
-          if (!at) {
-            panel.webview.html = notInContent(document.uri.fsPath);
-            return;
-          }
-          attach(context, panel, document, at.dir, at.rel, at.file, log);
+    ...[VIEW_TYPE, SCENE_VIEW_TYPE].map((viewType) =>
+      vscode.window.registerCustomEditorProvider(
+        viewType,
+        {
+          // The inspector reads the file from disk (the builder does); the
+          // document names it, and takes the inspector's edits (where the
+          // nodes are, `[layout]`; comments), unsaved until Ctrl+S.
+          resolveCustomTextEditor(document, panel) {
+            const at = projects.locateContent(document.uri.fsPath);
+            if (!at) {
+              panel.webview.html = notInContent(document.uri.fsPath);
+              return;
+            }
+            attach(context, panel, document, at.dir, at.rel, at.file, log);
+          },
         },
-      },
-      // One inspector per file; keep its state while the tab is hidden.
-      { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false },
+        // One inspector per file; keep its state while the tab is hidden.
+        { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false },
+      ),
     ),
   );
 }
@@ -128,7 +133,8 @@ function notInContent(file) {
  */
 async function inspect(_context, dir, rel, file, _log) {
   const full = content.resolveInside(path.join(dir, ...rel.split("/")), file);
-  if (full) await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), VIEW_TYPE);
+  const viewType = file.toLowerCase().endsWith(".scene.toml") ? SCENE_VIEW_TYPE : VIEW_TYPE;
+  if (full) await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), viewType);
 }
 
 /**
@@ -294,7 +300,7 @@ function attach(context, panel, document, dir, rel, file, log) {
   let timer;
   const changed = (/** @type {vscode.Uri} */ uri) => {
     const name = uri.fsPath.toLowerCase();
-    if (projects.pathKey(uri.fsPath) !== key && !name.endsWith(".function.toml") && !name.endsWith(".gen.toml")) return;
+    if (projects.pathKey(uri.fsPath) !== key && !name.endsWith(".function.toml") && !materialPreview.holdsGenerators(name)) return;
     clearTimeout(timer);
     timer = setTimeout(run, SETTLE_MS);
   };
