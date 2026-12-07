@@ -130,6 +130,10 @@ fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 
 /// The live preview's state: see the [module docs](self).
 pub struct LivePreview {
+    /// The inspector's floating window (a dropdown, resize grips), or
+    /// (false) a square in the Properties tab, the selected node's
+    /// ([`Self::embedded`]).
+    window: bool,
     status: Status,
     /// The square's side (points), as resized.
     side: f32,
@@ -156,6 +160,7 @@ pub struct LivePreview {
 impl Default for LivePreview {
     fn default() -> Self {
         Self {
+            window: true,
             status: Status::Off,
             side: SIDE,
             sized: false,
@@ -173,6 +178,18 @@ impl Default for LivePreview {
 }
 
 impl LivePreview {
+    /// A preview drawn in a square of the Properties tab (the selected
+    /// node's): no dropdown (the extension says what it shows), no grips
+    /// (as wide as the tab, [`Self::set_side`]).
+    pub fn embedded() -> Self {
+        Self { window: false, ..Self::default() }
+    }
+
+    /// The square's side (points), set by what it's in.
+    pub fn set_side(&mut self, side: f32) {
+        self.side = side;
+    }
+
     /// An update begins: the window isn't drawn until [`Self::ui`] is.
     pub fn begin_update(&mut self) {
         self.drawn = false;
@@ -389,7 +406,7 @@ impl LivePreview {
 
         // What to look at: the material (a texture graph's outputs, or
         // one); a node previewed (from the graph's right-click menu).
-        if self.status == Status::Running {
+        if self.window && self.status == Status::Running {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
             top.set_clip_rect(rect.intersect(ui.clip_rect()));
             let mut chosen = self.showing.clone();
@@ -422,6 +439,9 @@ impl LivePreview {
 
         // The grips, in both bottom corners: held here, resized by
         // [`Self::resize`] before the window is laid out.
+        if !self.window {
+            return again;
+        }
         let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
         for corner in [Corner::Left, Corner::Right] {
             let (at, cursor, inward) = match corner {

@@ -1847,3 +1847,14 @@ an icon like the materials').** Agent's choices:
   (`BakePlan::bake_node`), so a full bake keeps only its outputs and a
   node costs only its own part of the graph. A split output's node
   previews that output alone. Materials were already compiled on demand.
+- **The selected node is previewed in the Properties tab** (owner,
+  2026-12-07: "show this in the properties window when I select a
+  node"). Selecting a node on the inspector's Graph tab previews it over
+  its block's details, computed then as right-click *Preview* does. It
+  is a second `enso-material-preview` per inspector (the *node preview*),
+  not the live preview's process: the floating preview keeps showing the
+  whole material while the Properties tab shows the node, and the
+  process needed nothing new (`show { node?, output? }`). It starts at
+  the first selection and stays until the inspector closes, so the next
+  node shows at once; frame pacing makes an unshown one wait, not draw.
+  Right-click *Preview* stays, for the big window.

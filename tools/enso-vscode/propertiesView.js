@@ -8,7 +8,9 @@
 //   (which writes them, as steps in the shared undo history: undoHub.js);
 // - a compute graph (extension.js) gives `block { engine, block }`: the
 //   selected block's details; a material inspector (materialPanel.js) too,
-//   on its compile (or bake) blocks;
+//   on its compile (or bake) blocks, with the selected node previewed
+//   (`preview`; the frames of its node preview process streamed as
+//   `preview { event }`, its commands coming back as `preview { command }`);
 // - a scene editor (sceneEditor.js) sends `entity { model, source }`: the
 //   selected entity's components; changes (`entity_change`) go back to it,
 //   which writes them into the scene file. It has its own undo (the
@@ -30,8 +32,10 @@ const { openType } = require("./typeSource");
  * `undo`/`redo` takes the view's Undo/Redo instead of the shared history.
  * `context`: a message sent before `state` whenever the source is followed
  * (a scene editor's content folder listing: `assets { listing }`).
+ * `shown`: told when the view starts or stops showing it (followed, the
+ * view open), so what it streams (`stream`) can wait meanwhile.
  * @typedef {{ key?: string, state: any, context?: any, handle: (message: any) => void,
- *   undo?: () => void, redo?: () => void }} Source
+ *   undo?: () => void, redo?: () => void, shown?: (shown: boolean) => void }} Source
  */
 
 /** The Properties tab, while open. @type {vscode.WebviewPanel | null} */
@@ -80,6 +84,7 @@ function create() {
       if (active && active.context) post(active.context);
       post(active && active.state ? active.state : { type: "clear" });
       postHistory();
+      if (active && active.shown) active.shown(true);
     } else if (message.type === "undo") {
       if (active && active.undo) active.undo();
       else undoHub.undo();
@@ -110,6 +115,7 @@ function create() {
     unsubscribe();
     view = null;
     ready = false;
+    if (active && active.shown) active.shown(false);
   });
   panel.webview.html = webviewHtml(panel.webview, media, "properties");
 }
@@ -127,10 +133,22 @@ function track(source) {
 /** Follow `source` (its tab became active). @param {Source} source */
 function follow(source) {
   if (active === source) return;
+  if (active && active.shown) active.shown(false);
   active = source;
   if (source.context) post(source.context);
   post(source.state || { type: "clear" });
   postHistory();
+  if (view && ready && source.shown) source.shown(true);
+}
+
+/**
+ * Something `source` streams (a node preview's frames): sent if it's the
+ * one followed and the view is open; else dropped (it holds them while
+ * not `shown`).
+ * @param {Source} source @param {any} message
+ */
+function stream(source, message) {
+  if (active === source) post(message);
 }
 
 /** `source` has something new to show (shown if it's the one followed). @param {Source} source @param {any} state */
@@ -149,6 +167,7 @@ function setContext(source, context) {
 function forget(source) {
   if (source.key !== undefined && byKey.get(source.key) === source) byKey.delete(source.key);
   if (active !== source) return;
+  if (source.shown) source.shown(false);
   active = null;
   post({ type: "clear" });
   postHistory();
@@ -171,4 +190,4 @@ function send(message) {
   post(message);
 }
 
-module.exports = { register, track, follow, update, setContext, forget, send, reveal };
+module.exports = { register, track, follow, update, setContext, forget, send, stream, reveal };

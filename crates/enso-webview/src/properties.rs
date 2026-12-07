@@ -4,12 +4,19 @@
 //! For a compute graph, the selected block's details
 //! ([`enso_ui::GraphView::show_details`], on a copy of the graph). For a
 //! scene editor, the selected entity's components ([`crate::entity`]),
-//! edited here and written into the scene file there.
+//! edited here and written into the scene file there. For a material
+//! inspector, the selected block's details too, and the selected node
+//! previewed above them (a [`LivePreview`] square, the frames of a preview
+//! process of its own that the extension runs for it).
 //!
 //! ```text
 //! extension → view   inspect { model, source }       (a content browser's inspector; `source`
 //!                                                     names that browser)
-//!                    block { engine, block? }        (a graph and its selected block)
+//!                    block { engine, block?, preview? }  (a graph and its selected block;
+//!                                                     `preview { node?, output? }`: a material
+//!                                                     inspector's selected node, previewed)
+//!                    preview { event }               (the node preview process's: as the
+//!                                                     inspector's live preview gets them)
 //!                    entity { model?, source }       (a scene editor's selected entity;
 //!                                                     `source` names that editor)
 //!                    assets { listing }              (its content folder: root, dirs, files;
@@ -23,6 +30,8 @@
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
 //!                    entity_change { entity, change, source }  (for the scene editor `source`)
 //!                    undo  ·  redo
+//!                    preview { command }  ·  preview_start   (for the node preview process:
+//!                                                     a frame shown, the camera; start again)
 //!                    select { block }                (the other end of a link was clicked in a
 //!                                                     block's details: select that block in the
 //!                                                     graph this view follows)
@@ -41,6 +50,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     assets::Listing,
+    live_preview::{LivePreview, PreviewCommand, PreviewEvent},
+    material::NodePreview,
     entity::{AssetsAt, EntityChange, EntityModel, EntityView},
     history::{self, HistoryLabels, HistoryRequest},
     inspect::{InspectChange, InspectModel, Section},
@@ -60,6 +71,12 @@ pub enum PropertiesMessage {
         engine: EngineGraph,
         #[serde(default)]
         block: Option<String>,
+        #[serde(default)]
+        preview: Option<NodePreview>,
+    },
+    /// From the node preview process.
+    Preview {
+        event: PreviewEvent,
     },
     Entity {
         #[serde(default)]
@@ -113,11 +130,18 @@ pub enum PropertiesRequest {
     /// Select `block` in the graph this view follows (a link's other end
     /// was clicked).
     Select { block: String },
+    /// For the node preview process.
+    Preview { command: PreviewCommand },
+    /// Start the node preview again (it stopped).
+    PreviewStart,
     /// Open the source of the type `name` (a full path, as Rust's
     /// `type_name` gives it: `enso_visual::scene::RenderSceneGlobals`): its name
     /// was clicked.
     OpenType { name: String },
 }
+
+/// The node preview's largest side (points).
+const PREVIEW_SIDE: f32 = 320.0;
 
 enum Shown {
     Nothing,
@@ -136,6 +160,10 @@ pub struct PropertiesApp {
     assets: Option<Listing>,
     history: HistoryLabels,
     previews: Previews,
+    /// A material inspector's selected node, previewed over its block's
+    /// details (`None`: none selected, or not an inspector's).
+    previewing: Option<NodePreview>,
+    node_preview: LivePreview,
     outgoing: Vec<String>,
     error: Option<String>,
 }
@@ -147,6 +175,8 @@ impl Default for PropertiesApp {
             assets: None,
             history: HistoryLabels::default(),
             previews: Previews::default(),
+            previewing: None,
+            node_preview: LivePreview::embedded(),
             outgoing: Vec::new(),
             error: None,
         }
@@ -162,8 +192,15 @@ impl PropertiesApp {
     /// fatal.
     pub fn receive(&mut self, json: &str) {
         match serde_json::from_str::<PropertiesMessage>(json) {
-            Ok(PropertiesMessage::Inspect { model, source }) => self.shown = Shown::Content(model, source),
-            Ok(PropertiesMessage::Block { engine, block }) => {
+            Ok(PropertiesMessage::Inspect { model, source }) => {
+                self.shown = Shown::Content(model, source);
+                self.previewing = None;
+            }
+            Ok(PropertiesMessage::Block { engine, block, preview }) => {
+                if preview.is_some() && !self.node_preview.is_on() {
+                    self.node_preview.turn_on();
+                }
+                self.previewing = preview;
                 // Keep the view (and its layout) when it's the same graph's
                 // new snapshot or selection.
                 if !matches!(self.shown, Shown::Block(_)) {
@@ -195,7 +232,11 @@ impl PropertiesApp {
                 };
                 self.error = result.err();
             }
-            Ok(PropertiesMessage::Clear) => self.shown = Shown::Nothing,
+            Ok(PropertiesMessage::Preview { event }) => self.node_preview.receive(event),
+            Ok(PropertiesMessage::Clear) => {
+                self.shown = Shown::Nothing;
+                self.previewing = None;
+            }
             Ok(PropertiesMessage::Error { message }) => self.error = Some(message),
             Ok(PropertiesMessage::History { labels }) => self.history = labels,
             Ok(PropertiesMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
@@ -205,6 +246,9 @@ impl PropertiesApp {
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
+        for command in self.node_preview.take_commands() {
+            self.post(&PropertiesRequest::Preview { command });
+        }
         std::mem::take(&mut self.outgoing)
     }
 
@@ -237,6 +281,7 @@ impl PropertiesApp {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         icons::install(ui.ctx());
+        self.node_preview.begin_update();
         self.previews.decode_one(ui.ctx());
         match history::shortcuts(ui.ctx()) {
             (true, _) => self.post_history(HistoryRequest::Undo),
@@ -262,12 +307,20 @@ impl PropertiesApp {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
-            let (mut jump, mut open_type, mut reads) = (None, None, Vec::new());
+            let (mut jump, mut open_type, mut reads, mut start_again) = (None, None, Vec::new(), false);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
                     ui.weak("Select a file or folder in an enso content browser, a block in a compute graph, or an entity in a scene.");
                 }
                 Shown::Block(view) => {
+                    if let Some(preview) = &self.previewing {
+                        let name = preview.node.as_deref().or(preview.output.as_deref()).unwrap_or_default();
+                        ui.label(RichText::new(format!("Preview: {name}")).strong());
+                        // As wide as the tab, up to a size that leaves room for the details.
+                        self.node_preview.set_side(ui.available_width().min(PREVIEW_SIDE));
+                        start_again = self.node_preview.ui(ui, PREVIEW_SIDE);
+                        ui.add_space(8.0);
+                    }
                     view.show_details(ui);
                     jump = view.take_jump();
                     open_type = view.take_open_type();
@@ -296,6 +349,10 @@ impl PropertiesApp {
             }
             if let Some(name) = open_type {
                 self.post(&PropertiesRequest::OpenType { name });
+            }
+            if start_again {
+                self.node_preview.turn_on();
+                self.post(&PropertiesRequest::PreviewStart);
             }
         });
     }
@@ -425,6 +482,40 @@ mod tests {
         let out = app.take_outgoing();
         assert_eq!(out, [r#"{"type":"undo"}"#]);
         frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn a_selected_node_is_previewed_over_its_blocks_details() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        let block = |preview: &str| {
+            format!(
+                r#"{{"type":"block","block":"g",{preview}"engine":{{"revision":3,"mail_links":[],"workstreams":[
+                {{"id":0,"label":"compile","realtime":false,"root":"r","links":[],"mail_links":[],"blocks":[
+                  {{"id":"r","label":"","path":"","type_name":"x::Root","parent":null,"children":["g"],"order":0,"interfaces":[]}},
+                  {{"id":"g","label":"base","path":"base","type_name":"x::Op","parent":"r","children":[],"order":1,"interfaces":[]}}]}}]}}}}"#
+            )
+        };
+        app.receive(&block(r#""preview":{"node":"base"},"#));
+        assert_eq!(app.previewing, Some(NodePreview { node: Some("base".into()), output: None }));
+        assert!(app.node_preview.is_on(), "waiting for its frames");
+        // A frame: shown, then acknowledged (the process draws the next).
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 40]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        use base64::Engine as _;
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(bytes);
+        app.receive(r#"{"type":"preview","event":{"type":"loaded","domain":"mesh"}}"#);
+        app.receive(&format!(r#"{{"type":"preview","event":{{"type":"frame","width":8,"height":8,"jpeg":"{jpeg}"}}}}"#));
+        frame(&ctx, &mut app);
+        assert_eq!(app.take_outgoing(), [r#"{"type":"preview","command":{"type":"frame"}}"#]);
+        // A block with no node (picked in Blocks, or a compute graph's): no square.
+        app.receive(&block(""));
+        assert_eq!(app.previewing, None);
+        frame(&ctx, &mut app);
+        assert!(app.take_outgoing().is_empty());
     }
 
     #[test]

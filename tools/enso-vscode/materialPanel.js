@@ -12,6 +12,8 @@
 // its own, run while the inspector shows it (materialPreview.js). The
 // selected block (a node's, or one picked in Blocks) is shown in the
 // Properties tab (propertiesView.js): the inspector is one of its sources.
+// The selected node is previewed there too, by a second preview process
+// (the *node preview*), started when a node is first selected.
 // Message formats: the doc comment at the top of material.rs.
 "use strict";
 
@@ -152,15 +154,79 @@ function attach(context, panel, document, dir, rel, file, log) {
   let blocks = null;
   /** @type {string | null} */
   let block = null;
+  /** The selected node to preview in the Properties tab: `{ node?, output? }`, or null. @type {any} */
+  let nodeShown = null;
   /** @type {import("./propertiesView").Source} */
   const source = {
     state: null,
     handle: (/** @type {any} */ message) => {
       if (message.type === "select" && typeof message.block === "string") post({ type: "select_block", block: message.block });
+      // The node preview's square: a frame shown, the camera; start again.
+      else if (message.type === "preview" && nodePreviewing && message.command && typeof message.command.type === "string") {
+        nodePreviewing.send(message.command);
+      } else if (message.type === "preview_start") startNodePreview();
+    },
+    // Followed or not by the Properties tab: its frames held meanwhile,
+    // and shown again with what it last said.
+    shown: (/** @type {boolean} */ shown) => {
+      if (!shown) {
+        nodeHeld.hide();
+        return;
+      }
+      if (nodeStatus) properties.stream(source, { type: "preview", event: nodeStatus });
+      const { newest, acknowledge } = nodeHeld.show();
+      if (newest) properties.stream(source, { type: "preview", event: newest });
+      for (let i = 0; i < acknowledge; i++) if (nodePreviewing) nodePreviewing.send({ type: "frame" });
     },
   };
   const showBlock = () => {
-    properties.update(source, blocks ? { type: "block", engine: blocks, block } : { type: "clear" });
+    properties.update(
+      source,
+      blocks ? { type: "block", engine: blocks, block, ...(nodeShown ? { preview: nodeShown } : {}) } : { type: "clear" },
+    );
+  };
+
+  // The node preview: the same process as the live preview, told to show
+  // the selected node (`show { node? , output? }`) and given the values
+  // set in Bindings; its frames go to the Properties tab. Started when a
+  // node is first selected, it runs until the inspector closes (a node
+  // selected again shows at once); with nothing shown, it waits (nothing
+  // acknowledged).
+  /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
+  let nodePreviewing;
+  const nodeHeld = new materialPreview.HeldFrames();
+  /** Its last `starting`, `loaded`, `error` or `stopped`, for a Properties tab that comes back. @type {any} */
+  let nodeStatus = null;
+  /** Bindings' values, as sent to the live preview: given to the node preview too. @type {Map<string, any>} */
+  const values = new Map();
+  const toNodePreview = (/** @type {any} */ event) => {
+    if (event.type !== "frame") nodeStatus = event;
+    if (nodeHeld.pass(event)) properties.stream(source, { type: "preview", event });
+  };
+  const startNodePreview = () => {
+    if (nodePreviewing || disposed || !nodeShown || !materialPreview.hasPreview(file)) return;
+    toNodePreview({ type: "starting" });
+    const handle = materialPreview.startPreview({
+      command: "cargo",
+      args: materialPreview.previewArgs(file, root, dir),
+      cwd: dir,
+      onEvent: (event) => {
+        if (nodePreviewing !== handle || disposed) return;
+        if (event && event.type === "stopped") nodePreviewing = undefined;
+        toNodePreview(event);
+      },
+      log: (line) => log.appendLine(line),
+      label: "node preview",
+    });
+    nodePreviewing = handle;
+    for (const [name, value] of values) handle.send({ type: "set", name, value });
+    handle.send({ type: "show", ...nodeShown });
+  };
+  const stopNodePreview = () => {
+    const handle = nodePreviewing;
+    nodePreviewing = undefined;
+    nodeHeld.show();
+    if (handle) handle.stop();
   };
   properties.follow(source);
   panel.onDidChangeViewState((e) => {
@@ -311,6 +377,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     clearTimeout(timer);
     watcher.dispose();
     stopPreview();
+    stopNodePreview();
     properties.forget(source);
   });
   panel.webview.onDidReceiveMessage(async (message) => {
@@ -335,12 +402,29 @@ function attach(context, panel, document, dir, rel, file, log) {
         // beside, without focus, unless `enso.properties.revealOnSelect`
         // is off).
         block = typeof message.block === "string" ? message.block : null;
+        {
+          const preview = message.preview && typeof message.preview === "object" ? message.preview : null;
+          const changed = JSON.stringify(preview) !== JSON.stringify(nodeShown);
+          nodeShown = preview;
+          if (preview && changed && nodePreviewing) nodePreviewing.send({ type: "show", ...preview });
+          if (preview) startNodePreview();
+        }
         showBlock();
         if (block && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
         return;
       case "preview":
         // A command for the preview process (a frame shown, a value, the camera).
-        if (previewing && message.command && typeof message.command.type === "string") previewing.send(message.command);
+        if (!message.command || typeof message.command.type !== "string") return;
+        if (previewing) previewing.send(message.command);
+        // Values for the node preview too (kept, for when it starts).
+        if (message.command.type === "set" && typeof message.command.name === "string") {
+          values.set(message.command.name, message.command.value);
+          if (nodePreviewing) nodePreviewing.send(message.command);
+        } else if (message.command.type === "reset") {
+          if (typeof message.command.name === "string") values.delete(message.command.name);
+          else values.clear();
+          if (nodePreviewing) nodePreviewing.send(message.command);
+        }
         return;
       case "error":
       case "log":

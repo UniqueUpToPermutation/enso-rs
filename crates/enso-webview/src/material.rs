@@ -41,9 +41,11 @@
 //! view → extension   preview_start                 (show the live preview: the
 //!                                                   extension runs `enso-material-preview`)
 //!                    preview_stop                  (hidden: it stops it)
-//!                    block { block? }              (the selected block's id in the
+//!                    block { block?, preview? }    (the selected block's id in the
 //!                                                   inspection's blocks, for the
-//!                                                   Properties tab; none: nothing)
+//!                                                   Properties tab; none: nothing;
+//!                                                   `preview { node? , output? }`: the
+//!                                                   selected node to preview there)
 //! extension → view   select_block { block }        (go to that block: the Blocks tab)
 //! view → extension   preview { command }           (for the preview process: `frame` (the
 //!                                                   last one shown), `set { name, value }`,
@@ -82,7 +84,12 @@
 //! "move the properties window out into the properties window in its own
 //! vscode tab"): `block { block }` tells the extension, which shows its
 //! details there; a link's other end clicked there comes back as
-//! `select_block { block }`, selected in the Blocks tab.
+//! `select_block { block }`, selected in the Blocks tab. A node selected
+//! on the Graph tab that can be previewed (one of the file's own, as
+//! right-click *Preview*) is also previewed there (owner: "show this in
+//! the properties window when I select a node"): `block`'s `preview`; the
+//! extension runs a second preview process for it, its frames going to
+//! the Properties tab.
 
 use egui::{RichText, Ui};
 use std::collections::HashMap;
@@ -181,10 +188,25 @@ pub enum MaterialRequest {
         command: PreviewCommand,
     },
     /// The selected block (its id in the inspection's blocks), shown in
-    /// the Properties tab; `None`: nothing selected.
+    /// the Properties tab; `None`: nothing selected. `preview`: the
+    /// selected node, previewed there too.
     Block {
         block: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<NodePreview>,
     },
+}
+
+/// What the Properties tab previews of the selected node: the preview
+/// process's `show { output?, node? }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodePreview {
+    /// A node of the file's own graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// A texture graph's output (its node selected).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,8 +278,9 @@ pub struct MaterialInspector {
     /// written): Ctrl+Z is its own then.
     typing: bool,
     live: LivePreview,
-    /// The block the Properties tab was last told of (`None`: not yet).
-    told_block: Option<Option<String>>,
+    /// The block (and node to preview) the Properties tab was last told
+    /// of (`None`: not yet).
+    told_block: Option<(Option<String>, Option<NodePreview>)>,
     /// Whether a material shows the preview (the header's toggle).
     want_preview: bool,
     /// Where the preview window goes, in its top-right corner: the
@@ -630,14 +653,20 @@ impl MaterialInspector {
             Tab::Graph => {
                 let block = self.view.selected_block().and_then(|path| self.block_id(path));
                 self.blocks.set_selected(block.as_deref());
-                block
+                let preview = match self.view.selected_preview() {
+                    Some(GraphEvent::Preview { node }) => Some(NodePreview { node: Some(node), output: None }),
+                    Some(GraphEvent::PreviewOutput { output }) => Some(NodePreview { node: None, output: Some(output) }),
+                    _ => None,
+                };
+                (block, preview)
             }
-            Tab::Blocks => self.blocks.selected().map(str::to_owned),
+            Tab::Blocks => (self.blocks.selected().map(str::to_owned), None),
             _ => return,
         };
         if self.told_block.as_ref() != Some(&now) {
             self.told_block = Some(now.clone());
-            self.post(&MaterialRequest::Block { block: now });
+            let (block, preview) = now;
+            self.post(&MaterialRequest::Block { block, preview });
         }
     }
 
@@ -1797,12 +1826,16 @@ mod tests {
         assert_eq!(app.view.selected_block(), Some("base"));
         frame(&ctx, &mut app);
         assert_eq!(app.blocks.selected(), Some("b"), "selected in Blocks too");
-        assert_eq!(told(&mut app), [r#"{"type":"block","block":"b"}"#], "its details in the Properties tab");
+        assert_eq!(
+            told(&mut app),
+            [r#"{"type":"block","block":"b","preview":{"node":"base"}}"#],
+            "its details in the Properties tab, and the node previewed there"
+        );
         frame(&ctx, &mut app);
         assert!(told(&mut app).is_empty(), "told once");
         app.tab = Tab::Blocks;
         frame(&ctx, &mut app);
-        assert!(told(&mut app).is_empty(), "the same block");
+        assert_eq!(told(&mut app), [r#"{"type":"block","block":"b"}"#], "the same block, no node in Blocks");
         // A link's other end clicked in the Properties tab: that block, in
         // Blocks.
         app.tab = Tab::Graph;

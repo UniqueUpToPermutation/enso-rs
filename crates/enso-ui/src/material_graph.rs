@@ -2114,6 +2114,19 @@ impl MaterialGraphView {
         }
     }
 
+    /// What previewing the one node selected asks for (as its right-click
+    /// *Preview* would: [`GraphEvent::Preview`] or
+    /// [`GraphEvent::PreviewOutput`]), when one is selected and the graph's
+    /// nodes can be previewed ([`GraphContext::previews`]).
+    pub fn selected_preview(&self) -> Option<GraphEvent> {
+        if !self.source.as_ref().is_some_and(|s| s.previews) {
+            return None;
+        }
+        let mut selected = self.selected.iter();
+        let (key, None) = (selected.next()?, selected.next()) else { return None };
+        preview_of(self.nodes.iter().find(|n| n.key == *key)?)
+    }
+
     /// The path of the block compiling the one node selected (in the
     /// workstream the inspection's blocks hold), when one is and it has a
     /// block ([`GraphContext::blocks`]).

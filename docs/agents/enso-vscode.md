@@ -348,7 +348,9 @@ or with *enso: Show Properties*; running `PropertiesApp` (`<body data-app="prope
 enso tab that was **active last**, its *source* (`propertiesView.follow`
 on creation and on `onDidChangeViewState` → active; `forget` on dispose
 → `clear`). Each source keeps its latest message for the view (`state`)
-and handles the view's messages:
+and handles the view's messages (a source with `shown` is told when the
+view starts or stops showing it, for what it `stream`s: a material
+inspector's node preview):
 
 - **content browser:** the browser sends `inspect { model }`
   (`inspect.rs` `InspectModel`: title, facts, preview path + mtime, a
@@ -769,7 +771,25 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   inspection.blocks, block }` (again after each inspection; opened
   beside without focus, as for a compute graph); a link's other end
   clicked there comes back as `select_block`, selected in the Blocks
-  tab. Constants, swizzles and defaults have no block the view names. An
+  tab. **The selected node is previewed there too** (owner, 2026-12-07:
+  "show this in the properties window when I select a node"): on the
+  Graph tab, a node right-click *Preview* would take
+  (`MaterialGraphView::selected_preview`) goes with the block, `block {
+  block?, preview: { node?, output? } }`. materialPanel.js runs a second
+  `enso-material-preview` for it, the **node preview** (started when a
+  node is first selected, kept until the inspector closes, told `show`
+  on each selection, given Bindings' values as the live preview's `set`
+  / `reset` pass through), and streams its events to the Properties tab
+  as `preview { event }` (`propertiesView.stream`: only while it follows
+  the inspector; else held, `HeldFrames`, the source's `shown(false)`,
+  and its last status and newest frame sent again on `shown(true)`).
+  `PropertiesApp` draws them in a square over the block's details
+  (`LivePreview::embedded`: no dropdown, no grips, as wide as the tab up
+  to 320 points), its acknowledgements, camera and *Start again* going
+  back as `preview { command }` / `preview_start`. A block picked in
+  Blocks, or a node with nothing to preview (a parameter, a constant,
+  inside an expanded function), has no square; the process waits.
+  Constants, swizzles and defaults have no block the view names. An
   older builder's inspection, without blocks: nothing to show, an empty
   Blocks tab.
 - **The app** (`MaterialInspector`): tabs Graph / Blocks / Bindings /
