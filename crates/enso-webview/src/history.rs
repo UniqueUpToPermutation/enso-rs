@@ -6,13 +6,14 @@
 //!
 //! The webviews' part: they send the changes that become steps
 //! ([`FileRequest`]: each is done *and recorded* by the extension), ask
-//! for `undo` / `redo` (their buttons and Ctrl/Cmd+Z), and show the labels
-//! the extension broadcasts ([`HistoryLabels`]). Before undoing, the
+//! for `undo` / `redo` (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y: no
+//! buttons, owner 2026-12-07: "get rid of the undo and redo buttons
+//! everywhere"). Before undoing, the
 //! extension asks each content browser to `flush` its waiting settings
 //! edits and waits for `flushed`, so an undo right after a drag doesn't
 //! race the write.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// A change to files that the extension makes and records as one undo
 /// step.
@@ -27,43 +28,6 @@ pub enum FileRequest {
     Trash { paths: Vec<String> },
     /// Rename each `from` to `to`, in order.
     Rename { pairs: Vec<(String, String)> },
-}
-
-/// The shared history's next steps, as the extension describes them
-/// ("renaming logo.png"); `None`: nothing to undo/redo.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct HistoryLabels {
-    #[serde(default)]
-    pub undo: Option<String>,
-    #[serde(default)]
-    pub redo: Option<String>,
-}
-
-/// Undo/Redo buttons for a right-to-left toolbar (Redo is added first, so
-/// it ends up on the right), labelled from `labels`; returns `(undo
-/// clicked, redo clicked)`.
-pub fn buttons(ui: &mut egui::Ui, labels: &HistoryLabels) -> (bool, bool) {
-    use enso_ui::icons;
-    let redo = ui.add_enabled(labels.redo.is_some(), egui::Button::new(format!("{} Redo", icons::REDO)));
-    let redo = redo
-        .on_hover_text(labels.redo.as_ref().map_or("Nothing to redo".into(), |l| format!("Redo {l} (Ctrl+Shift+Z)")))
-        .clicked();
-    let undo = ui.add_enabled(labels.undo.is_some(), egui::Button::new(format!("{} Undo", icons::DISCARD)));
-    let undo = undo
-        .on_hover_text(labels.undo.as_ref().map_or("Nothing to undo".into(), |l| format!("Undo {l} (Ctrl+Z)")))
-        .clicked();
-    (undo, redo)
-}
-
-/// [`buttons`] as icons only (for a one-line toolbar); the tooltips name
-/// the step.
-pub fn icon_buttons(ui: &mut egui::Ui, labels: &HistoryLabels) -> (bool, bool) {
-    use enso_ui::icons;
-    let redo = ui.add_enabled(labels.redo.is_some(), egui::Button::new(icons::REDO.to_string()));
-    let redo = named(redo, "Redo", labels.redo.as_ref().map_or("nothing to redo".into(), |l| format!("{l} (Ctrl+Shift+Z)")));
-    let undo = ui.add_enabled(labels.undo.is_some(), egui::Button::new(icons::DISCARD.to_string()));
-    let undo = named(undo, "Undo", labels.undo.as_ref().map_or("nothing to undo".into(), |l| format!("{l} (Ctrl+Z)")));
-    (undo.clicked(), redo.clicked())
 }
 
 /// An icon-only button's tooltip: its `name`, then what it would do. Also
@@ -105,8 +69,6 @@ mod tests {
             r#"{"type":"settings","path":"a.png.toml","before":null,"after":"x = 1\n"}"#
         );
         assert_eq!(serde_json::to_string(&HistoryRequest::Undo).unwrap(), r#"{"type":"undo"}"#);
-        let labels: HistoryLabels = serde_json::from_str(r#"{"undo":"renaming a.png"}"#).unwrap();
-        assert_eq!((labels.undo.as_deref(), labels.redo), (Some("renaming a.png"), None));
     }
 
     /// Ctrl+Z and Ctrl+Shift+Z, from egui's input (modifiers arrive as an

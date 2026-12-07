@@ -15,8 +15,7 @@
 // - a scene editor (sceneEditor.js) sends `entity { model, source }`: the
 //   selected entity's components; changes (`entity_change`) go back to it,
 //   which writes them into the scene file. It has its own undo (the
-//   document's), so the shared history's buttons are hidden while it's
-//   followed.
+//   document's): the view's Ctrl/Cmd+Z goes to it while it's followed.
 // Message formats: the doc comment at the top of properties.rs.
 "use strict";
 
@@ -85,7 +84,6 @@ function create() {
       ready = true;
       if (active && active.context) post(active.context);
       post(active && active.state ? active.state : { type: "clear" });
-      postHistory();
       if (active && active.shown) active.shown(true);
     } else if (message.type === "undo") {
       if (active && active.undo) active.undo();
@@ -111,20 +109,12 @@ function create() {
       active.handle(message);
     }
   });
-  // The shared undo history's labels, for the tab's buttons.
-  const unsubscribe = undoHub.subscribe(() => postHistory());
   panel.onDidDispose(() => {
-    unsubscribe();
     view = null;
     ready = false;
     if (active && active.shown) active.shown(false);
   });
   panel.webview.html = webviewHtml(panel.webview, media, "properties");
-}
-
-/** The shared history's labels for the buttons, unless the source followed has its own undo. */
-function postHistory() {
-  post({ type: "history", ...(active && active.undo ? {} : undoHub.labels()) });
 }
 
 /** Make a keyed source reachable by key (until `forget`). @param {Source} source */
@@ -139,7 +129,6 @@ function follow(source) {
   active = source;
   if (source.context) post(source.context);
   post(source.state || { type: "clear" });
-  postHistory();
   if (view && ready && source.shown) source.shown(true);
 }
 
@@ -172,7 +161,6 @@ function forget(source) {
   if (source.shown) source.shown(false);
   active = null;
   post({ type: "clear" });
-  postHistory();
 }
 
 /**

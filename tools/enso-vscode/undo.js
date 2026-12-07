@@ -34,7 +34,7 @@ class History {
     this.busy = Promise.resolve();
   }
 
-  /** The next steps' labels ("renaming logo.png"), for the panels' buttons. */
+  /** The next steps' labels ("renaming logo.png"). */
   labels() {
     const last = (/** @type {Step[]} */ stack) => (stack.length ? stack[stack.length - 1].label : null);
     return { undo: last(this.undoStack), redo: last(this.redoStack) };

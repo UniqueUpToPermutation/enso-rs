@@ -379,9 +379,8 @@ inspector's live preview):
   hold it, `text` as written), the helper's component names
   (`available`) and its last load `error`; no model: nothing selected).
   See "The entity's properties" under the scene editor below. Its source
-  has its own `undo`/`redo` (the document's), so the view's Undo/Redo go
-  there and the shared history's labels aren't shown while it's
-  followed (`postHistory`).
+  has its own `undo`/`redo` (the document's), so the view's Ctrl/Cmd+Z
+  goes there while it's followed.
 Previews (`preview.rs`, `Previews`: request once per mtime, decode one
 per frame) are shared by the browser's tiles and the view's header.
 `retainContextWhenHidden` keeps the view's state while it's hidden.
@@ -514,8 +513,9 @@ in a project. Builds go to `target/<rel>` of the enso folder
   `create_folder` and drops), the extension makes each and pushes a step
   (`undo.contentSteps(root, stashDir, trashFn, id)`: `settings`,
   `trash`, `rename`, `newFolder`, `created`); panels send `undo` / `redo`
-  (toolbar buttons and Ctrl/Cmd+Z, `history::buttons` / `shortcuts`) and
-  show the labels the hub broadcasts (`history { undo?, redo? }`). A
+  (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, `history::shortcuts`; **no
+  buttons** anywhere, owner 2026-12-07: "get rid of the undo and redo
+  buttons everywhere", so the hub's labels aren't sent to them). A
   settings step is the whole file's text before and after: the browser
   records a run of edits when it writes it (`Pending.before` = text when
   the run began; a run ending where it began writes nothing), so a
@@ -957,8 +957,7 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     commands `enso.undoInspector` / `enso.redoInspector` (keybindings
     `when activeCustomEditorId == 'enso.inspector'`, over VS Code's own
     undo, which would miss the function files), which post `undo` /
-    `redo` to the active inspector's view; the graph toolbar's *Undo* and
-    *Redo* do the same. Each is an `edit` back to the other text (only if
+    `redo` to the active inspector's view (no buttons). Each is an `edit` back to the other text (only if
     the file is still as held here, else the history is forgotten), and
     the view drops its moves (`MaterialGraphView::forget_moves`) so every
     box goes where the text puts it. Ignored while a text field has the

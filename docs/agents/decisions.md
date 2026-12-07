@@ -1869,3 +1869,9 @@ an icon like the materials').** Agent's choices:
   it), and the header's *Show/Hide preview* (nothing to hide over the
   graph). It runs while the inspector is open and waits while the tab
   shows something else.
+- **No undo/redo buttons** (owner, 2026-12-07: "Get rid of the undo and
+  redo buttons everywhere"). The Properties tab's, the content browser's
+  toolbar icons and the material inspector's graph toolbar buttons are
+  gone; undo and redo are the keys (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or
+  Ctrl+Y) and the enso: Undo / Redo commands. The history labels that
+  only fed the buttons (`history { undo?, redo? }`) are no longer sent.

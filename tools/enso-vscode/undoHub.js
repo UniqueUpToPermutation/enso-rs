@@ -2,9 +2,9 @@
 // The extension's one undo history (undo.js), shared by every enso panel:
 // content browsers (contentPanel.js), the Properties view
 // (propertiesView.js) and the Projects view's folder commands
-// (projectsPage.js). Panels `record` the changes they make, show the
-// labels they `subscribe` to, and call `undo` / `redo` (their buttons,
-// Ctrl/Cmd+Z, or the enso: Undo / Redo commands). Content browsers
+// (projectsPage.js). Panels `record` the changes they make, `subscribe`
+// to hear of a change, and call `undo` / `redo` (Ctrl/Cmd+Z, or the enso:
+// Undo / Redo commands; no buttons, owner 2026-12-07). Content browsers
 // register a flusher, so their waiting settings edits are written before
 // anything is undone.
 "use strict";

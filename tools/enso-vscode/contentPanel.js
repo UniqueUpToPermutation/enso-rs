@@ -181,10 +181,9 @@ function attach(view, t) {
   const ops = steps.ops;
   /** Make a change and record it as an undo step (see run). @param {string} what @param {() => Promise<import("./undo").Step>} make */
   const record = (what, make) => run(what, async () => undoHub.push(await make()));
-  // Undo shows in this browser too: relist (and show the labels) whenever
-  // the shared history changes.
-  const unsubscribe = undoHub.subscribe((labels) => {
-    post({ type: "history", ...labels });
+  // Undo shows in this browser too: relist whenever the shared history
+  // changes.
+  const unsubscribe = undoHub.subscribe(() => {
     if (ready) changedSoon();
   });
   // Before anything is undone, write what's waiting here (`flush` →
@@ -293,7 +292,6 @@ function attach(view, t) {
         // can tell another project's file apart.
         post({ type: "drag_root", root: key });
         sendListing();
-        post({ type: "history", ...undoHub.labels() });
         if (folder || select) post({ type: "navigate", folder, select });
         sendSchema();
         return;

@@ -695,8 +695,6 @@ impl MaterialInspector {
         // The mode toggle and the way back.
         let (mut mode, mut crumbs) = (self.mode, self.crumbs.len());
         let (saved, mut reset) = (self.layout_target().is_some(), false);
-        let (can_undo, can_redo) = (!self.undo.is_empty(), !self.redo.is_empty());
-        let (mut undo, mut redo) = (false, false);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut mode, Mode::Authored, "Authored");
             for (k, stage) in stages.iter().enumerate() {
@@ -754,25 +752,10 @@ impl MaterialInspector {
                     "Lay this graph out again, forgetting where its boxes were moved"
                 };
                 reset = ui.small_button("Reset layout").on_hover_text(tip).clicked();
-                // Right to left: Redo, then Undo, before Reset layout.
-                redo = ui
-                    .add_enabled(can_redo, egui::Button::new("Redo").small())
-                    .on_hover_text("Make the last change taken back again (Ctrl+Shift+Z or Ctrl+Y)")
-                    .clicked();
-                undo = ui
-                    .add_enabled(can_undo, egui::Button::new("Undo").small())
-                    .on_hover_text("Take back the last change made here: a move, a reset, a comment (Ctrl+Z)")
-                    .clicked();
             });
         });
         if reset {
             self.reset_layout();
-        }
-        if undo {
-            self.undo();
-        }
-        if redo {
-            self.redo();
         }
         if mode != self.mode {
             self.mode = mode;

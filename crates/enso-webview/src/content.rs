@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     assets,
-    history::{self, FileRequest, HistoryLabels, HistoryRequest},
+    history::{self, FileRequest, HistoryRequest},
     inspect::{InspectChange, InspectModel, Notice, PreviewRef, Row, Section},
     preview::{Preview, Previews, has_preview},
 };
@@ -98,11 +98,7 @@ pub enum ContentMessage {
     /// Things dropped into the browser were copied in, as these paths
     /// (top level: a dropped folder is one path).
     Imported { paths: Vec<String> },
-    /// The shared undo history's next steps (for the toolbar).
-    History {
-        #[serde(flatten)]
-        labels: HistoryLabels,
-    },
+
     /// Write waiting settings edits now and answer `flushed` (before an
     /// undo, so it doesn't race them).
     Flush,
@@ -360,8 +356,6 @@ struct State {
     inspected: String,
     /// TOML edits not written yet, by path.
     pending: BTreeMap<String, Pending>,
-    /// The shared undo history's next steps, from the extension.
-    history: HistoryLabels,
     /// A file or folder being renamed: (path, new name so far, focus).
     renaming: Option<(String, String, bool)>,
     /// Where things can be dropped, from the last frame: folder tiles first,
@@ -396,7 +390,6 @@ impl Default for ContentBrowser {
                 previews: Previews::default(),
                 inspected: String::new(),
                 pending: BTreeMap::new(),
-                history: HistoryLabels::default(),
                 renaming: None,
                 drop_zones: Vec::new(),
                 drag_sources: Vec::new(),
@@ -449,7 +442,6 @@ impl ContentBrowser {
             Ok(ContentMessage::InspectChange { change }) => s.inspect_change(&change),
             // Recorded by the extension; the listing shows them.
             Ok(ContentMessage::Imported { .. }) => {}
-            Ok(ContentMessage::History { labels }) => s.history = labels,
             Ok(ContentMessage::Flush) => {
                 s.flush(s.now, true);
                 s.post(&Flushed::Flushed);
@@ -964,20 +956,13 @@ impl State {
 }
 
 fn assets(ui: &mut Ui, s: &mut State) {
-    // One line: the folder's path on the left; undo/redo, build, state,
+    // One line: the folder's path on the left; build, state,
     // tile size, filter, import and new folder on the right.
     ui.horizontal(|ui| {
         if let Some(folder) = assets::breadcrumb(ui, &s.folder.clone()) {
             s.open_folder(&folder);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (undo, redo) = history::icon_buttons(ui, &s.history.clone());
-            if undo {
-                s.undo();
-            }
-            if redo {
-                s.redo();
-            }
             let build = ui.button(icons::PACKAGE.to_string());
             if history::named(build, "Build", "compile what changed (enso-content-builder)").clicked() {
                 s.flush(s.now, true);
@@ -1538,13 +1523,11 @@ mod tests {
         assert!(b.take_outgoing().is_empty());
     }
 
-    /// The extension keeps the history and asks before undoing: labels
-    /// arrive for the toolbar, `flush` writes waiting edits and answers.
+    /// The extension keeps the history and asks before undoing: `flush`
+    /// writes waiting edits and answers.
     #[test]
     fn shared_history() {
         let mut b = browser();
-        b.receive(r#"{"type":"history","undo":"renaming logo.png","redo":null}"#);
-        assert_eq!(b.state.history.undo.as_deref(), Some("renaming logo.png"));
         let kind = texture_kind();
         b.change(&kind, Some("ui/logo.png"), &PropertyChange::Set { name: "mips".into(), value: PropertyValue::Bool(false) });
         b.receive(r#"{"type":"flush"}"#);

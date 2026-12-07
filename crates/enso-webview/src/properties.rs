@@ -29,7 +29,6 @@
 //!                    clear                           (nothing to show)
 //!                    bytes { path, mtime, data?, error? }   (answers `read`, for the preview)
 //!                    error { message }               (e.g. the browser was closed)
-//!                    history { undo?, redo? }        (the shared undo history's labels)
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
 //!                    entity_change { entity, change, source }  (for the scene editor `source`)
 //!                    undo  ·  redo
@@ -43,7 +42,7 @@
 //!                                                     `name` is its full path)
 //! ```
 //!
-//! **Undo/Redo** (toolbar, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y) is the
+//! **Undo/Redo** (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y; no buttons) is the
 //! history shared by all of enso's panels ([`crate::history`]): a settings
 //! change made here is recorded by the content browser that writes it.
 
@@ -57,7 +56,7 @@ use crate::{
     live_preview::{LivePreview, PreviewCommand, PreviewEvent, Showing},
     material::NodePreview,
     entity::{AssetsAt, EntityChange, EntityModel, EntityView},
-    history::{self, HistoryLabels, HistoryRequest},
+    history::{self, HistoryRequest},
     inspect::{InspectChange, InspectModel, Section},
     preview::{Preview, Previews},
 };
@@ -108,10 +107,7 @@ pub enum PropertiesMessage {
     Error {
         message: String,
     },
-    History {
-        #[serde(flatten)]
-        labels: HistoryLabels,
-    },
+
     Bytes {
         path: String,
         mtime: f64,
@@ -165,7 +161,6 @@ pub struct PropertiesApp {
     shown: Shown,
     /// The content folder asset fields show and pick from.
     assets: Option<Listing>,
-    history: HistoryLabels,
     previews: Previews,
     /// The followed material inspector's live preview, over its block's
     /// details (`live`: there is one), and the selected node it shows
@@ -182,7 +177,6 @@ impl Default for PropertiesApp {
         Self {
             shown: Shown::Nothing,
             assets: None,
-            history: HistoryLabels::default(),
             previews: Previews::default(),
             live: false,
             previewing: None,
@@ -253,7 +247,6 @@ impl PropertiesApp {
                 self.live = false;
             }
             Ok(PropertiesMessage::Error { message }) => self.error = Some(message),
-            Ok(PropertiesMessage::History { labels }) => self.history = labels,
             Ok(PropertiesMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
             Ok(PropertiesMessage::Unknown) => {}
             Err(err) => self.error = Some(format!("couldn't read a message: {err}")),
@@ -302,21 +295,6 @@ impl PropertiesApp {
             (true, _) => self.post_history(HistoryRequest::Undo),
             (_, true) => self.post_history(HistoryRequest::Redo),
             _ => {}
-        }
-        if self.history.undo.is_some() || self.history.redo.is_some() {
-            egui::Panel::top("history").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (undo, redo) = history::buttons(ui, &self.history.clone());
-                        if undo {
-                            self.post_history(HistoryRequest::Undo);
-                        }
-                        if redo {
-                            self.post_history(HistoryRequest::Redo);
-                        }
-                    });
-                });
-            });
         }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(err) = &self.error {
@@ -488,14 +466,14 @@ mod tests {
         assert!(matches!(app.shown, Shown::Nothing));
     }
 
-    /// Undo/Redo show the shared history's labels and ask the extension.
+    /// Undo/Redo ask the extension; its old history labels are ignored.
     #[test]
     fn undo_asks_the_extension() {
         let ctx = egui::Context::default();
         let mut app = PropertiesApp::new();
         app.receive(MODEL);
         app.receive(r#"{"type":"history","undo":"renaming logo.png"}"#);
-        assert_eq!(app.history.undo.as_deref(), Some("renaming logo.png"));
+        assert!(app.error.is_none());
         app.post_history(HistoryRequest::Undo);
         let out = app.take_outgoing();
         assert_eq!(out, [r#"{"type":"undo"}"#]);
