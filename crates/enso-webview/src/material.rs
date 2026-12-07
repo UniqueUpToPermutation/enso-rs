@@ -98,7 +98,7 @@ use enso_protocol::material::{
     InspectedComment, InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture,
     InspectedValue, InspectionError, MaterialInspection,
 };
-use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Previewed, Textures};
+use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Previewed, Textures, icons};
 use serde::{Deserialize, Serialize};
 
 use crate::live_preview::{LivePreview, PreviewCommand, editable, value_editor};
@@ -771,6 +771,7 @@ impl MaterialInspector {
         let function = inspection.function.is_some();
         let (output, outputs) = (inspection.output.clone(), inspection.outputs.clone());
         let mut picked = None;
+        icons::install(ui.ctx());
         ui.horizontal(|ui| {
             ui.label(RichText::new(&path).strong());
             // A generator file: which of its outputs (any kind) is shown.
@@ -795,12 +796,12 @@ impl MaterialInspector {
             }
             ui.weak(facts.join(" · "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
+                if icon_button(ui, "refresh", "Refresh: inspect the file again").clicked() {
                     // Textures too: they're read once otherwise.
                     self.previews.retain(|_| false);
                     self.post(&MaterialRequest::Refresh);
                 }
-                if ui.button("Open file").clicked() {
+                if icon_button(ui, "go-to-file", "Open the file in a text editor").clicked() {
                     self.post(&MaterialRequest::OpenFile { path: path.clone() });
                 }
                 if self.busy {
@@ -818,25 +819,34 @@ impl MaterialInspector {
             self.busy = true;
             self.post(&MaterialRequest::Output { output });
         }
+        // The tabs: icons, named on hover (owner, 2026-12-07).
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
-            ui.selectable_value(&mut self.tab, Tab::Blocks, "Blocks").on_hover_text(
-                "The blocks compiling it: a block per node (a function call's and a for_each's \
-                 holding their graphs' blocks), stepped once",
+            let tab = |ui: &mut Ui, now: &mut Tab, to: Tab, text: RichText, tip: &str| {
+                ui.selectable_value(now, to, text).on_hover_text(tip);
+            };
+            let glyph = |name: &str| RichText::new(icon(name).to_string()).size(TAB_ICON);
+            tab(ui, &mut self.tab, Tab::Graph, glyph("type-hierarchy-sub"), "Graph: the graph as written, or as compiled");
+            tab(
+                ui,
+                &mut self.tab,
+                Tab::Blocks,
+                glyph("extensions"),
+                "Blocks: the blocks making it, a block per node (a function call's and a for_each's holding \
+                 their graphs' blocks), stepped once",
             );
             if function {
-                ui.selectable_value(&mut self.tab, Tab::Bindings, "Inputs and outputs");
+                tab(ui, &mut self.tab, Tab::Bindings, glyph("arrow-swap"), "Inputs and outputs");
             } else {
-                ui.selectable_value(&mut self.tab, Tab::Bindings, "Bindings");
-                ui.selectable_value(&mut self.tab, Tab::Shader, "Shader");
+                tab(ui, &mut self.tab, Tab::Bindings, glyph("symbol-parameter"), "Bindings: its parameters, textures and slots");
+                tab(ui, &mut self.tab, Tab::Shader, glyph("code"), "Shader: the WGSL it compiles to");
             }
-            let label = if errors == 0 { "Errors".to_owned() } else { format!("Errors ({errors})") };
             let text = if errors == 0 {
-                RichText::new(label)
+                glyph("pass")
             } else {
-                RichText::new(label).color(ui.visuals().error_fg_color)
+                RichText::new(format!("{} {errors}", icon("error"))).size(TAB_ICON).color(ui.visuals().error_fg_color)
             };
-            ui.selectable_value(&mut self.tab, Tab::Errors, text);
+            let tip = if errors == 0 { "Errors: none".to_owned() } else { format!("Errors: {errors}") };
+            tab(ui, &mut self.tab, Tab::Errors, text, &tip);
         });
     }
 
@@ -848,10 +858,21 @@ impl MaterialInspector {
         let (mut mode, mut crumbs) = (self.mode, self.crumbs.len());
         let (saved, mut reset) = (self.layout_target().is_some(), false);
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut mode, Mode::Authored, "Authored");
-            for (k, stage) in stages.iter().enumerate() {
-                ui.selectable_value(&mut mode, Mode::Compiled(k), format!("Compiled: {stage}"));
-            }
+            // Authored, or a compiled stage: one dropdown.
+            let name = |mode: Mode| match mode {
+                Mode::Authored => "Authored".to_owned(),
+                Mode::Compiled(k) => format!("Compiled: {}", stages.get(k).map_or("", String::as_str)),
+            };
+            egui::ComboBox::from_id_salt("graph-mode")
+                .selected_text(name(mode))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, Mode::Authored, name(Mode::Authored));
+                    for k in 0..stages.len() {
+                        ui.selectable_value(&mut mode, Mode::Compiled(k), name(Mode::Compiled(k)));
+                    }
+                })
+                .response
+                .on_hover_text("The graph as written, or a compiled stage's (what the shader computes, per vertex or pixel)");
             if stages.is_empty() {
                 ui.weak(match inspection.domain.as_str() {
                     _ if inspection.function.is_some() => "(a function compiles only inside a material)",
@@ -885,29 +906,25 @@ impl MaterialInspector {
                 && !path.contains(':')
             {
                 let file = format!("{path}.function.toml");
-                if ui.small_button("Inspect").on_hover_text("Open this function in an inspector of its own").clicked() {
+                if icon_button(ui, "inspect", "Open this function in an inspector of its own").clicked() {
                     self.outgoing.push(request(&MaterialRequest::Open { path: file.clone() }));
                 }
-                if ui.small_button("Open file").clicked() {
+                if icon_button(ui, "go-to-file", "Open the function's file in a text editor").clicked() {
                     self.outgoing.push(request(&MaterialRequest::OpenFile { path: file }));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("Fit")
-                    .on_hover_text("Show the whole graph (or double-click the background)")
-                    .clicked()
-                {
+                if icon_button(ui, "screen-full", "Fit: show the whole graph (or double-click the background)").clicked() {
                     self.view.fit();
                 }
                 let tip = if saved {
-                    "Lay this graph out again, forgetting where its boxes were put \
+                    "Reset layout: lay this graph out again, forgetting where its boxes were put \
                      (its places go from the file: saved with Ctrl+S, undone with Ctrl+Z \
                      in its text editor)"
                 } else {
-                    "Lay this graph out again, forgetting where its boxes were moved"
+                    "Reset layout: lay this graph out again, forgetting where its boxes were moved"
                 };
-                reset = ui.small_button("Reset layout").on_hover_text(tip).clicked();
+                reset = icon_button(ui, "discard", tip).clicked();
             });
         });
         if reset {
@@ -1621,6 +1638,19 @@ fn places_in(text: &str, tables: &Tables) -> Option<Places> {
         }
     }
     Some((layout, comments))
+}
+
+/// How big a tab's icon is (points).
+const TAB_ICON: f32 = 15.0;
+
+/// Codicon `name`'s glyph (`?` if the font lacks it).
+fn icon(name: &str) -> char {
+    icons::by_name(name).unwrap_or('?')
+}
+
+/// A button showing Codicon `name`, saying `tip` on hover.
+fn icon_button(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(icon(name).to_string()).size(TAB_ICON)).frame(false)).on_hover_text(tip)
 }
 
 fn layout_under(layout: &[(String, [f32; 2])], prefix: &str) -> Vec<(String, [f32; 2])> {

@@ -797,7 +797,15 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   older builder's inspection, without blocks: nothing to show, an empty
   Blocks tab.
 - **The app** (`MaterialInspector`): tabs Graph / Blocks / Bindings /
-  Shader / Errors. The graph is enso-ui's `MaterialGraphView`
+  Shader / Errors, drawn as Codicons (owner, 2026-12-07:
+  `type-hierarchy-sub`, `extensions`, `symbol-parameter` (a function's
+  Inputs and outputs: `arrow-swap`), `code`, `pass` or `error` and the
+  count), each named on hover; the header's *Open file* (`go-to-file`)
+  and *Refresh* (`refresh`) and the graph bar's *Reset layout*
+  (`discard`), *Fit* (`screen-full`) and a function crumb's *Inspect*
+  (`inspect`) are frameless icon buttons (`icon_button`, the glyph by
+  name: `enso_ui::icons::by_name`). *Authored* or a *Compiled: <stage>*
+  is picked in one dropdown. The graph is enso-ui's `MaterialGraphView`
   (`enso-ui/src/material_graph.rs`; owner, 2026-12-04: "very close to the
   workstream viewer"; since 2026-12-05 drawn on the same canvas,
   `enso_ui::canvas::GraphCanvas`, in its material configuration):
