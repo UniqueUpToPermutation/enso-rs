@@ -108,6 +108,40 @@ function readPreview(root, rel) {
   }
 }
 
+/** The thumbnails' folder in a built content folder (enso-preview's `enso-thumbnails`). */
+const THUMBNAILS = "@thumbnails";
+
+/**
+ * A file for the browser to show: `@thumbnails/<file>` from the built
+ * content folder `out`, anything else from the content folder `root`
+ * (as `readPreview`). No content path starts with `@` (the build refuses
+ * them).
+ * @param {string} root @param {string} out @param {string} rel
+ */
+function readAsset(root, out, rel) {
+  return rel.startsWith(`${THUMBNAILS}/`) ? readPreview(out, rel) : readPreview(root, rel);
+}
+
+/**
+ * The thumbnails' index of the built content folder `out`, as the browser
+ * takes it: `{ type: "thumbnails", items: { <path>: { file, kind } } }`
+ * (none if it isn't drawn yet, or unreadable).
+ * @param {string} out
+ */
+function readThumbnails(out) {
+  /** @type {Record<string, { file: string, kind: string }>} */
+  const items = {};
+  try {
+    const index = JSON.parse(fs.readFileSync(path.join(out, THUMBNAILS, "index.json"), "utf8"));
+    for (const [asset, item] of Object.entries((index && index.items) || {})) {
+      if (item && typeof item.file === "string" && typeof item.kind === "string") items[asset] = { file: item.file, kind: item.kind };
+    }
+  } catch {
+    // not drawn yet
+  }
+  return { type: "thumbnails", items };
+}
+
 /**
  * The arguments of `cargo` that run the enso-content-builder of `project`
  * (through its `.enso` link; the enso source folder's own) with `args`,
@@ -433,6 +467,9 @@ module.exports = {
   scanContent,
   resolveInside,
   readPreview,
+  readAsset,
+  readThumbnails,
+  THUMBNAILS,
   describeArgs,
   describe,
   inspectArgs,

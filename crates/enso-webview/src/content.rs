@@ -8,6 +8,7 @@
 //!
 //! ```text
 //! extension → view   content { project, dirs, files: [{path, size, mtime, text?}] }   (text: .toml files only)
+//!                    thumbnails { items: { <path>: { file, kind } } }   (the built folder's @thumbnails/index.json)
 //!                    schema { schema }  ·  schema_error { message }  ·  status { message }
 //!                    bytes { path, mtime, data?: base64, error? }                     (answers `read`)
 //!                    imported { paths }  (a drop was copied in: the new top-level paths)
@@ -15,8 +16,9 @@
 //!                    tree_new_folder { parent, name }  ·  tree_rename { path, name }  ·  tree_delete { path }
 //!                    (the Projects view's folder menu, done here so they can be undone)
 //! view → extension   read { path }  ·  create_folder { path }  ·  open { path }  ·  reveal { path }
-//!                    inspect_material { path }   (open the inspector on a .gen.toml or a
-//!                                                 .function.toml)
+//!                    inspect_material { path }   (open the inspector on a .gen.toml, a
+//!                                                 .scene.toml or a .function.toml; `file#gen.out`:
+//!                                                 that output)
 //!                    import_dialog { target, folders }  ·  build  ·  describe
 //!                    picked   (a tile or the background was clicked: open the Properties view)
 //!                    write { path, text }  ·  delete { path }   (settings files; delete is permanent)
@@ -33,6 +35,18 @@
 //! folders): it asks [`ContentBrowser::drop_target`] where the pointer is,
 //! reads the files and sends them to the extension, whose `imported`
 //! answer is recorded here.
+//!
+//! **Thumbnails** (enso-preview's `enso-thumbnails`, drawn after each
+//! build into the output folder): a tile without a preview of its own
+//! (anything but pictures and fonts) shows its asset's, read as
+//! `@thumbnails/<file>` (the extension reads those from the output
+//! folder); a library's, its first output's.
+//!
+//! **Inside a scene or library** ([`crate::inside`]): double-clicking one
+//! goes in (its Open is in the context menu): its generators' outputs,
+//! then the other assets it names, as tiles; the breadcrumb (or Up) comes
+//! back out. Double-clicking an output opens the inspector on it; a named
+//! file is opened (or gone into).
 //!
 //! Settings are layered as the build layers them (`enso_content::plan`):
 //! the importer's defaults, then the folder files (`textures.toml`) from
@@ -98,6 +112,12 @@ pub enum ContentMessage {
     /// Things dropped into the browser were copied in, as these paths
     /// (top level: a dropped folder is one path).
     Imported { paths: Vec<String> },
+    /// The thumbnails drawn, by asset path (sent on open and when they're
+    /// drawn again).
+    Thumbnails {
+        #[serde(default)]
+        items: BTreeMap<String, Thumbnail>,
+    },
 
     /// Write waiting settings edits now and answer `flushed` (before an
     /// undo, so it doesn't race them).
@@ -120,6 +140,13 @@ pub enum ContentMessage {
     TreeDelete { path: String },
     #[serde(other)]
     Unknown,
+}
+
+/// An asset's thumbnail: its file in `@thumbnails/`, the asset's kind.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Thumbnail {
+    pub file: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -152,8 +179,9 @@ pub enum ContentRequest {
     Open { path: String },
     /// Show it in VS Code's explorer.
     Reveal { path: String },
-    /// Open the inspector on a `.gen.toml` or `.function.toml` file
-    /// ([`crate::material`]).
+    /// Open the inspector on a `.gen.toml`, `.scene.toml` or
+    /// `.function.toml` file ([`crate::material`]); `file#gen.out`: on that
+    /// output.
     InspectMaterial { path: String },
     Build,
     /// Ask for the schema again.
@@ -347,6 +375,13 @@ struct State {
     folder: String,
     /// The file whose settings are edited; `None`: the folder's.
     selected: Option<String>,
+    /// The scene or library gone into (its outputs and what it names
+    /// shown instead of the folder).
+    inside: Option<String>,
+    /// The output or named asset selected inside.
+    inside_selected: Option<String>,
+    /// Asset path → its thumbnail.
+    thumbnails: BTreeMap<String, Thumbnail>,
     previews: Previews,
     /// The inspector last sent to the Properties view (JSON), so it's only
     /// sent when it changes.
@@ -384,6 +419,9 @@ impl Default for ContentBrowser {
                 status: None,
                 folder: String::new(),
                 selected: None,
+                inside: None,
+                inside_selected: None,
+                thumbnails: BTreeMap::new(),
                 previews: Previews::default(),
                 inspected: String::new(),
                 pending: BTreeMap::new(),
@@ -424,7 +462,11 @@ impl ContentBrowser {
                 if s.selected.as_ref().is_some_and(|p| !s.files.contains_key(p)) {
                     s.selected = None;
                 }
+                if s.inside.as_ref().is_some_and(|p| !s.files.contains_key(p)) {
+                    s.inside = None;
+                }
             }
+            Ok(ContentMessage::Thumbnails { items }) => s.thumbnails = items,
             Ok(ContentMessage::Schema { schema }) => {
                 s.schema = Some(schema);
                 s.schema_error = None;
@@ -497,6 +539,12 @@ impl ContentBrowser {
     /// Show `dir` (and edit its settings).
     pub fn open_folder(&mut self, dir: &str) {
         self.state.open_folder(dir);
+    }
+
+    /// Go into the scene or library `path`: its generators' outputs and
+    /// what it names (as double-clicking it does).
+    pub fn go_inside(&mut self, path: &str) {
+        self.state.go_inside(path);
     }
 
     /// Edit `path`'s settings; `None`: the folder's.
@@ -621,6 +669,7 @@ impl State {
     fn open_folder(&mut self, dir: &str) {
         self.folder = dir.to_owned();
         self.selected = None;
+        self.inside = None;
         // Naming a folder somewhere else: give up on it.
         if self.new_folder.as_ref().is_some_and(|(parent, _, _)| parent != dir) {
             self.new_folder = None;
@@ -935,6 +984,33 @@ impl State {
         self.previews.get(path)
     }
 
+    /// The thumbnail of asset `path` (a file, or `file#gen.out`), if one
+    /// was drawn: its own, else (a library) its first output's.
+    fn thumbnail(&mut self, path: &str) -> Option<Preview> {
+        let file = match self.thumbnails.get(path) {
+            Some(item) => item.file.clone(),
+            None => {
+                let prefix = format!("{path}#");
+                self.thumbnails.range(prefix.clone()..).next().filter(|(p, _)| p.starts_with(&prefix))?.1.file.clone()
+            }
+        };
+        let path = format!("@thumbnails/{file}");
+        // Named by what it's drawn from: never changes, asked for once
+        // (whatever mtime the answer has).
+        if self.previews.get(&path).is_none() && self.previews.request(&path, 0.0) {
+            self.post(&ContentRequest::Read { path: path.clone() });
+        }
+        self.previews.get(&path).cloned()
+    }
+
+    /// Go into `path` (a scene or library).
+    fn go_inside(&mut self, path: &str) {
+        self.folder = parent(path).to_owned();
+        self.selected = Some(path.to_owned());
+        self.inside = Some(path.to_owned());
+        self.inside_selected = None;
+    }
+
     /// Settings files are shown on their files' tiles, not as tiles.
     fn is_settings_file(&self, path: &str) -> bool {
         let Some(stem) = path.strip_suffix(".toml") else { return false };
@@ -956,8 +1032,13 @@ fn assets(ui: &mut Ui, s: &mut State) {
     // One line: the folder's path on the left; build, state,
     // tile size, filter, import and new folder on the right.
     ui.horizontal(|ui| {
-        if let Some(folder) = assets::breadcrumb(ui, &s.folder.clone()) {
+        let inside = s.inside.clone();
+        if let Some(folder) = assets::breadcrumb(ui, &s.folder.clone(), inside.is_some()) {
             s.open_folder(&folder);
+        }
+        if let Some(file) = &inside {
+            ui.weak("›");
+            ui.label(RichText::new(file_name(file)).strong()).on_hover_text(format!("Inside {file}: its generators' outputs and what it names"));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let build = ui.button(icons::PACKAGE.to_string());
@@ -1015,6 +1096,10 @@ fn assets(ui: &mut Ui, s: &mut State) {
         ui.weak("Reading content/…");
         return;
     }
+    if let Some(file) = s.inside.clone() {
+        inside_view(ui, s, &file);
+        return;
+    }
     let (dirs, files) = s.entries(&s.folder.clone());
     // Dropping anywhere on the pane (not on a folder) puts things here.
     let pane = ui.available_rect_before_wrap();
@@ -1060,13 +1145,19 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
             for file in &files {
                 let response = tile(ui, s, file, false);
-                if response.double_clicked() {
+                if response.double_clicked() && is_generator(file) {
+                    s.go_inside(file);
+                    s.post(&ContentRequest::Picked);
+                } else if response.double_clicked() {
                     s.post(&ContentRequest::Open { path: file.clone() });
                 } else if response.clicked() {
                     s.selected = Some(file.clone());
                     s.post(&ContentRequest::Picked);
                 }
                 response.context_menu(|ui| {
+                    if is_generator(file) && ui.button("Go Inside").on_hover_text("its generators' outputs and what it names").clicked() {
+                        s.go_inside(file);
+                    }
                     if ui.button("Open").clicked() {
                         s.post(&ContentRequest::Open { path: file.clone() });
                     }
@@ -1095,6 +1186,111 @@ fn assets(ui: &mut Ui, s: &mut State) {
     }
     // Last: folder tiles win over the pane.
     s.drop_zones.push(folder_zone);
+}
+
+/// Inside the scene or library `file` ([`crate::inside`]): its
+/// generators' outputs, then the other assets it names, as tiles with
+/// their thumbnails. Double-click: an output (or another file's) opens the
+/// inspector on it; a named file opens, or a scene or library is gone
+/// into.
+fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
+    let Some(text) = s.text(file).map(str::to_owned) else {
+        ui.weak("Reading it…");
+        return;
+    };
+    let found = match crate::inside::inside(&text, |p| s.files.contains_key(p)) {
+        Ok(found) => found,
+        Err(err) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{} doesn't read as TOML: {err}", file_name(file)));
+            return;
+        }
+    };
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.strong(format!("{} Generators · {}", icons::by_name("type-hierarchy-sub").unwrap_or(icons::SYMBOL_CLASS), found.outputs.len()))
+            .on_hover_text("What its generators make: double-click one to inspect it");
+        if found.outputs.is_empty() {
+            ui.weak("No generators: it makes no assets of its own.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (part, kind) in &found.outputs {
+                let path = format!("{file}#{part}");
+                let response = inside_tile(ui, s, &path, kind.clone());
+                if response.double_clicked() {
+                    s.post(&ContentRequest::InspectMaterial { path: path.clone() });
+                } else if response.clicked() {
+                    s.inside_selected = Some(path.clone());
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Inspect").clicked() {
+                        s.post(&ContentRequest::InspectMaterial { path: path.clone() });
+                    }
+                });
+            }
+        });
+        ui.add_space(12.0);
+        ui.strong(format!("{} Uses · {}", icons::LINK_EXTERNAL, found.references.len()))
+            .on_hover_text("Other assets it names: files of the content folder, other files' outputs");
+        if found.references.is_empty() {
+            ui.weak("It names no other assets.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for reference in &found.references {
+                let (target, part) = enso_split(reference);
+                let kind = match part {
+                    Some(_) => s.thumbnails.get(reference).map_or_else(|| "output".to_owned(), |t| t.kind.clone()),
+                    None => s.kind_of(target).map_or_else(String::new, |k| k.kind.clone()),
+                };
+                let response = inside_tile(ui, s, reference, kind);
+                let open = |s: &mut State| match part {
+                    Some(_) => s.post(&ContentRequest::InspectMaterial { path: reference.clone() }),
+                    None if is_generator(target) => s.go_inside(target),
+                    None => s.post(&ContentRequest::Open { path: target.to_owned() }),
+                };
+                if response.double_clicked() {
+                    open(s);
+                } else if response.clicked() {
+                    s.inside_selected = Some(reference.clone());
+                }
+                response.context_menu(|ui| {
+                    if ui.button(if part.is_some() { "Inspect" } else { "Open" }).clicked() {
+                        open(s);
+                    }
+                    if ui.button("Show in Its Folder").clicked() {
+                        s.open_folder(parent(target));
+                        s.selected = Some(target.to_owned());
+                    }
+                });
+            }
+        });
+    });
+}
+
+/// `file#part` → (`file`, `part`); a plain path → (it, `None`).
+fn enso_split(path: &str) -> (&str, Option<&str>) {
+    match path.split_once('#') {
+        Some((file, part)) => (file, Some(part)),
+        None => (path, None),
+    }
+}
+
+/// A tile inside a scene or library: an output (`file#gen.out`, named by
+/// its part) or a file, with its thumbnail (or its own preview), a drag
+/// source like any file (an asset field takes an output's path too).
+fn inside_tile(ui: &mut Ui, s: &mut State, path: &str, kind: String) -> egui::Response {
+    let (_, part) = enso_split(path);
+    let look = assets::TileLook {
+        side: s.tile,
+        kind,
+        selected: s.inside_selected.as_deref() == Some(path),
+        label: part.map(str::to_owned),
+        ..assets::TileLook::default()
+    };
+    let preview = if part.is_none() && has_preview(path) { s.preview(path).cloned() } else { s.thumbnail(path) };
+    let response = assets::tile(ui, path, &look, preview.as_ref());
+    s.drag_sources.push((response.rect, path.to_owned()));
+    response
 }
 
 /// Rename and Delete, for a file's or folder's context menu.
@@ -1195,8 +1391,13 @@ fn tile(ui: &mut Ui, s: &mut State, path: &str, is_dir: bool) -> egui::Response 
         selected: !is_dir && s.selected.as_deref() == Some(path),
         drag_hover: s.drag_hover,
         has_settings: !is_dir && s.exists(&format!("{path}.toml")),
+        label: None,
     };
-    let preview = if is_dir { None } else { s.preview(path).cloned() };
+    let preview = match is_dir {
+        true => None,
+        false if has_preview(path) => s.preview(path).cloned(),
+        false => s.thumbnail(path),
+    };
     let response = assets::tile(ui, path, &look, preview.as_ref());
     if !is_dir {
         s.drag_sources.push((response.rect, path.to_owned()));
@@ -1739,5 +1940,78 @@ mod tests {
         b.open_folder("ui");
         frame(&mut b);
         assert!(b.take_outgoing().iter().any(|m| m.starts_with(r#"{"type":"inspect""#)));
+    }
+
+    /// A scene with generators, a library and a picture, and their
+    /// thumbnails.
+    fn with_scene() -> ContentBrowser {
+        let mut b = ContentBrowser::new();
+        let scene = "[[entity]]\n[entity.MeshDraw]\nmesh = \"#ball.mesh\"\nmaterial = \"lib.gen.toml#lit.material\"\n\
+                     [generators.ball.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"sphere\" }\n";
+        let library = "[generators.lit.outputs.material]\nkind = \"material\"\ndomain = \"mesh\"\n";
+        b.receive(
+            &serde_json::json!({ "type": "content", "project": "p", "dirs": ["scenes"], "files": [
+                { "path": "scenes/main.scene.toml", "text": scene },
+                { "path": "lib.gen.toml", "text": library },
+                { "path": "a.png" },
+            ]})
+            .to_string(),
+        );
+        b.receive(
+            &serde_json::json!({ "type": "thumbnails", "items": {
+                "scenes/main.scene.toml": { "file": "s.png", "kind": "scene" },
+                "scenes/main.scene.toml#ball.mesh": { "file": "m.png", "kind": "mesh" },
+                "lib.gen.toml#lit.material": { "file": "l.png", "kind": "material" },
+            }})
+            .to_string(),
+        );
+        b
+    }
+
+    fn reads(b: &mut ContentBrowser) -> Vec<String> {
+        let mut reads: Vec<String> = b
+            .take_outgoing()
+            .into_iter()
+            .filter_map(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+            .filter(|m| m["type"] == "read")
+            .map(|m| m["path"].as_str().unwrap().to_owned())
+            .collect();
+        reads.sort();
+        reads
+    }
+
+    #[test]
+    fn tiles_show_thumbnails_and_scenes_can_be_gone_into() {
+        let ctx = egui::Context::default();
+        let frame = |b: &mut ContentBrowser| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| b.ui(ui));
+            out.textures_delta.clear();
+        };
+        let mut b = with_scene();
+        frame(&mut b);
+        // A picture is its own preview; a library shows its first output's.
+        assert_eq!(reads(&mut b), ["@thumbnails/l.png", "a.png"]);
+        b.open_folder("scenes");
+        frame(&mut b);
+        frame(&mut b);
+        assert_eq!(reads(&mut b), ["@thumbnails/s.png"], "asked for once");
+        // Answered with the file's own mtime: not asked for again.
+        b.receive(&serde_json::json!({ "type": "bytes", "path": "@thumbnails/s.png", "mtime": 1234.0, "data": "AAAA" }).to_string());
+        frame(&mut b);
+        frame(&mut b);
+        assert!(reads(&mut b).is_empty());
+
+        // Inside: its output and what it names, each with its thumbnail.
+        b.state.go_inside("scenes/main.scene.toml");
+        frame(&mut b);
+        assert_eq!(reads(&mut b), ["@thumbnails/m.png"], "the library's is asked for already");
+        assert_eq!(b.state.inside.as_deref(), Some("scenes/main.scene.toml"));
+        // Another folder (Back, the breadcrumb) comes out.
+        b.open_folder("scenes");
+        assert_eq!(b.state.inside, None);
+        // Gone from the listing: out too.
+        b.state.go_inside("scenes/main.scene.toml");
+        b.receive(&serde_json::json!({ "type": "content", "project": "p", "dirs": ["scenes"], "files": [] }).to_string());
+        assert_eq!(b.state.inside, None);
     }
 }

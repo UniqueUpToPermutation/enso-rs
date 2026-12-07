@@ -125,6 +125,8 @@ function attach(view, t) {
   const { dir, rel, folder, select } = t;
   const log = extLog;
   const root = path.join(dir, ...rel.split("/"));
+  // Where it's built: the thumbnails are there.
+  const out = projects.outputFolder(dir, rel);
   const key = projects.pathKey(root);
   const projectKey = projects.pathKey(dir);
   const project = projects.describe(dir).name;
@@ -175,6 +177,13 @@ function attach(view, t) {
   watcher.onDidChange(changedSoon);
   watcher.onDidCreate(changedSoon);
   watcher.onDidDelete(changedSoon);
+  // The thumbnails, again whenever they're drawn (after each build).
+  const sendThumbnails = () => post(content.readThumbnails(out));
+  const index = `target/${rel}/${content.THUMBNAILS}/index.json`;
+  const thumbnailWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), index));
+  thumbnailWatcher.onDidChange(sendThumbnails);
+  thumbnailWatcher.onDidCreate(sendThumbnails);
+  thumbnailWatcher.onDidDelete(sendThumbnails);
 
   // Changes are made and recorded in the shared undo history (undoHub).
   const steps = undoHub.stepsFor(root);
@@ -246,7 +255,7 @@ function attach(view, t) {
           post(message);
           return;
         case "read":
-          properties.send(content.readPreview(root, message.path));
+          properties.send(content.readAsset(root, out, message.path));
           return;
         case "describe":
           sendSchema(true);
@@ -271,6 +280,7 @@ function attach(view, t) {
     flushWaiters.forEach((resolve) => resolve());
     clearTimeout(timer);
     watcher.dispose();
+    thumbnailWatcher.dispose();
     disposables.forEach((d) => d.dispose());
   };
   /** Write what's pending (before switching folders). */
@@ -292,6 +302,7 @@ function attach(view, t) {
         // can tell another project's file apart.
         post({ type: "drag_root", root: key });
         sendListing();
+        sendThumbnails();
         if (folder || select) post({ type: "navigate", folder, select });
         sendSchema();
         return;
@@ -319,7 +330,7 @@ function attach(view, t) {
         if (vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
         return;
       case "read":
-        post(content.readPreview(root, message.path));
+        post(content.readAsset(root, out, message.path));
         return;
       // Changes, each one undo step in the shared history.
       case "settings": {

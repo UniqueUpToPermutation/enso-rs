@@ -593,7 +593,23 @@ in a project. Builds go to `target/<rel>` of the enso folder
   kept for the facts line); ttf/otf added as an egui font family of their
   own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
   font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
-  dot on a tile means it has its own `.toml`. Double-click opens a file,
+  dot on a tile means it has its own `.toml`. **Thumbnails** (enso-preview's
+  `enso-thumbnails`, drawn after each build): `contentPanel.js` sends
+  `thumbnails { items }` (`content.readThumbnails(out)`, again when
+  `target/<rel>/@thumbnails/index.json` changes) and answers `read` of
+  `@thumbnails/<file>` from the output folder (`content.readAsset`); a tile
+  with no preview of its own (not a picture or font) shows its asset's, a
+  library its first output's, each asked for once (named by what it's
+  drawn from). **Going inside** (owner, 2026-12-07, "Go inside"):
+  double-clicking a scene or library (`is_generator`), or *Go Inside* in
+  its menu, shows its generators' outputs and the other assets it names
+  (`enso_webview::inside`, read from the file's text: files of the
+  content folder and `file#gen.out` strings), as tiles with thumbnails;
+  the breadcrumb ends in the file, Up is Back. Double-click an output:
+  `inspect_material { path: "file#gen.out" }`, the inspector opened on
+  that output (materialPanel.js `inspect` splits the part: `wanted` for
+  one opening, `show` for one open); a named file opens, or is gone into.
+  Otherwise double-click opens a file,
   right-click: Open / Reveal / *Inspect Generators* (`.gen.toml` or
   `.scene.toml`, `is_generator`: `inspect_material { path }`, below) / *Inspect Function* / open its
   settings file.

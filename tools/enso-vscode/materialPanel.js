@@ -41,6 +41,12 @@ const SETTLE_MS = 300;
  * @type {Set<{ panel: vscode.WebviewPanel, save: () => Promise<void>, post: (message: any) => void }>}
  */
 const open = new Set();
+/**
+ * The output to show first in a file's inspector about to open, by the
+ * file's `projects.pathKey` (`inspect` of `file#gen.out`).
+ * @type {Map<string, string>}
+ */
+const wanted = new Map();
 
 /**
  * Register `enso.inspectMaterial` and `enso.inspectFunction` (at
@@ -132,9 +138,18 @@ function notInContent(file) {
  * @param {vscode.OutputChannel} _log
  */
 async function inspect(_context, dir, rel, file, _log) {
-  const full = content.resolveInside(path.join(dir, ...rel.split("/")), file);
-  const viewType = file.toLowerCase().endsWith(".scene.toml") ? SCENE_VIEW_TYPE : VIEW_TYPE;
-  if (full) await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), viewType);
+  // `file#gen.out`: that output first (or now, if it's open).
+  const [name, part] = file.split("#");
+  const full = content.resolveInside(path.join(dir, ...rel.split("/")), name);
+  if (!full) return;
+  if (part) {
+    const key = projects.pathKey(full);
+    const showing = [...open].find((i) => i.key === key);
+    if (showing) showing.show(part);
+    else wanted.set(key, part);
+  }
+  const viewType = name.toLowerCase().endsWith(".scene.toml") ? SCENE_VIEW_TYPE : VIEW_TYPE;
+  await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), viewType);
 }
 
 /**
@@ -259,7 +274,16 @@ function attach(context, panel, document, dir, rel, file, log) {
   // The generator file's output inspected and previewed (`rock.albedo`;
   // none yet: the file's first, as the inspection says).
   /** @type {string | null} */
-  let output = null;
+  let output = wanted.get(key) || null;
+  wanted.delete(key);
+  /** Show output `next` (picked in the header, or asked from outside): inspected, and previewed. @param {string} next */
+  const show = (next) => {
+    if (next === output) return;
+    output = next;
+    selected = null;
+    run();
+    if (previewing) previewing.send({ type: "show", output });
+  };
 
   // One inspection at a time; a change during one runs another after it.
   let ready = false;
@@ -324,7 +348,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (!saved) log.appendLine(`inspector: ${file}: couldn't save every change`);
     if (!disposed) unsaved();
   };
-  const inspector = { panel, save, post };
+  const inspector = { panel, save, post, key, show };
   open.add(inspector);
   // Saved some other way (Save All, the text editor): the functions too.
   const onSave = vscode.workspace.onDidSaveTextDocument((d) => {
@@ -381,11 +405,7 @@ function attach(context, panel, document, dir, rel, file, log) {
         return;
       case "output":
         // Another output picked in the header: inspected, and previewed.
-        if (typeof message.output !== "string" || message.output === output) return;
-        output = message.output;
-        selected = null;
-        run();
-        if (previewing) previewing.send({ type: "show", output });
+        if (typeof message.output === "string") show(message.output);
         return;
       case "block":
         // The selected block: its details in the Properties tab (opened

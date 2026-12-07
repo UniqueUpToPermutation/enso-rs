@@ -71,6 +71,23 @@ test("previews are base64, with errors instead of throwing", () => {
   assert.ok(content.readPreview(root, "../a.png").error);
 });
 
+test("thumbnails come from the built folder, their index as the browser takes it", () => {
+  const root = scratch();
+  const out = scratch();
+  write(root, { "a.png": "source" });
+  assert.deepStrictEqual(content.readThumbnails(out), { type: "thumbnails", items: {} }, "none drawn yet");
+  write(out, {
+    "@thumbnails/index.json": JSON.stringify({
+      version: 1,
+      items: { "a.png": { key: "k", file: "f.png", kind: "picture" }, "bad": { file: 3 } },
+    }),
+    "@thumbnails/f.png": "small",
+  });
+  assert.deepStrictEqual(content.readThumbnails(out).items, { "a.png": { file: "f.png", kind: "picture" } });
+  assert.strictEqual(Buffer.from(content.readAsset(root, out, "@thumbnails/f.png").data, "base64").toString(), "small");
+  assert.strictEqual(Buffer.from(content.readAsset(root, out, "a.png").data, "base64").toString(), "source");
+});
+
 test("describe runs the builder through the project's .enso link", () => {
   const args = content.describeArgs();
   assert.deepStrictEqual(args.slice(-2), ["--", "--describe"]);

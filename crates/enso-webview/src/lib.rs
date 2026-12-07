@@ -28,6 +28,7 @@ pub mod assets;
 pub mod content;
 pub mod entity;
 pub mod history;
+pub mod inside;
 pub mod inspect;
 pub mod live_preview;
 pub mod material;

@@ -8,22 +8,26 @@
 //! cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids to open…]
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png 847,353   # click first
 //! cargo run -p enso-webview --example screenshot -- properties message.json shot.png
+//! cargo run -p enso-webview --example screenshot -- content messages.json shot.png [folder=<dir>] [inside=<file>]
 //! ```
 //!
 //! `material` takes what `enso-content-builder --inspect` prints; `graph`
 //! an `EngineGraph` as JSON (what the extension's snapshot carries);
 //! `properties` a message for the Properties view (`{"type":"entity",
 //! "model":{…}}`, what the extension sends it), or a list of them, in a
-//! narrower window.
+//! narrower window; `content` the content browser's messages (`content`,
+//! `thumbnails`, `bytes`: what contentPanel.js sends), shown in a folder or
+//! inside a scene.
 
 use std::path::PathBuf;
 
-use enso_webview::{Inspector, MaterialInspector, PropertiesApp};
+use enso_webview::{Inspector, MaterialInspector, PropertiesApp, content::ContentBrowser};
 
 enum View {
     Material(Box<MaterialInspector>),
     Graph(Box<Inspector>),
     Properties(Box<PropertiesApp>),
+    Content(Box<ContentBrowser>),
 }
 
 struct Shot {
@@ -60,6 +64,7 @@ impl eframe::App for Shot {
             View::Material(app) => app.ui(ui),
             View::Graph(app) => app.ui(ui),
             View::Properties(app) => app.ui(ui),
+            View::Content(app) => app.ui(ui),
         });
         self.frames += 1;
         // About 60 frames a second, as a real view runs: a frame count is
@@ -89,7 +94,7 @@ impl eframe::App for Shot {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [kind, input, out, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: screenshot (material|graph|properties) <json> <out.png> [workstream ids]");
+        eprintln!("usage: screenshot (material|graph|properties|content) <json> <out.png> [workstream ids]");
         std::process::exit(2);
     };
     let json = std::fs::read_to_string(input).expect("reads the input");
@@ -98,6 +103,19 @@ fn main() {
             let mut app = MaterialInspector::new();
             app.receive(&format!(r#"{{"type":"inspection","inspection":{json}}}"#));
             View::Material(Box::new(app))
+        }
+        "content" => {
+            let mut app = ContentBrowser::new();
+            let messages: Vec<serde_json::Value> = serde_json::from_str(&json).expect("a list of messages");
+            messages.iter().for_each(|m| app.receive(&m.to_string()));
+            for arg in rest {
+                if let Some(dir) = arg.strip_prefix("folder=") {
+                    app.open_folder(dir);
+                } else if let Some(file) = arg.strip_prefix("inside=") {
+                    app.go_inside(file);
+                }
+            }
+            View::Content(Box::new(app))
         }
         "properties" => {
             let mut app = PropertiesApp::new();

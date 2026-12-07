@@ -61,13 +61,15 @@ pub fn entries(
     (dirs, files)
 }
 
-/// Up, Top and the folders down to `folder`, as buttons: the folder
+/// Up (inside a scene: Back, out of it), Top and the folders down to
+/// `folder`, as buttons: the folder
 /// clicked, if any.
-pub fn breadcrumb(ui: &mut Ui, folder: &str) -> Option<String> {
+pub fn breadcrumb(ui: &mut Ui, folder: &str, inside: bool) -> Option<String> {
     let mut go = None;
-    let up = ui.add_enabled(!folder.is_empty(), egui::Button::new(icons::ARROW_UP.to_string()).frame(false));
-    if history::named(up, "Up", "the folder above").clicked() {
-        go = Some(parent(folder).to_owned());
+    let up = ui.add_enabled(inside || !folder.is_empty(), egui::Button::new(icons::ARROW_UP.to_string()).frame(false));
+    let (what, tip) = if inside { ("Back", "out of it, to its folder") } else { ("Up", "the folder above") };
+    if history::named(up, what, tip).clicked() {
+        go = Some(if inside { folder.to_owned() } else { parent(folder).to_owned() });
     }
     let top = ui.add(egui::Button::new(icons::HOME.to_string()).frame(false));
     if history::named(top, "Top", "the content folder itself").clicked() {
@@ -96,6 +98,9 @@ pub struct TileLook {
     pub drag_hover: Option<egui::Pos2>,
     /// The file has settings of its own (a dot in the corner).
     pub has_settings: bool,
+    /// The name shown, if not the path's file name (a generator's
+    /// output: `rock.albedo`).
+    pub label: Option<String>,
 }
 
 /// One tile: a preview square and the name under it (the name and the
@@ -125,7 +130,7 @@ pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>)
     }
 
     let color = if look.selected { visuals.selection.stroke.color } else { visuals.text_color() };
-    let name = elided(ui, file_name(path), FontId::proportional(12.0), color, side - 8.0);
+    let name = elided(ui, look.label.as_deref().unwrap_or(file_name(path)), FontId::proportional(12.0), color, side - 8.0);
     let text_pos = egui::pos2(rect.center().x - name.size().x / 2.0, square.bottom() + 6.0);
     painter.galley(text_pos, name, visuals.text_color());
     painter.text(
@@ -242,7 +247,7 @@ impl AssetPicker {
             self.folder.clear();
         }
         ui.horizontal(|ui| {
-            if let Some(folder) = breadcrumb(ui, &self.folder) {
+            if let Some(folder) = breadcrumb(ui, &self.folder, false) {
                 self.folder = folder;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
