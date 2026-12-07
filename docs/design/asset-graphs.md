@@ -156,7 +156,7 @@ How it's built (agent's choices):
   bake blocks, Bindings, errors). Its live preview bakes it and shows
   each output on a card of its own, named under it; a value set in
   Bindings bakes it again at once. Its dropdown shows one output alone. A
-  node right-clicked in the graph, *Preview*, is baked then, on its own
+  node selected in the graph is baked then, on its own
   (it and the nodes it reads, `BakePlan::bake_node`; nothing is kept from
   the last bake), a card per output of it.
 

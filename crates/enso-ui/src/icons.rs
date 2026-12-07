@@ -140,8 +140,6 @@ pub const COMMENT: char = '\u{EA6B}';
 pub const ADD: char = '\u{EA60}';
 /// Remove, close (`close`): a cross.
 pub const CLOSE: char = '\u{EA76}';
-/// Look at it (`eye`): preview a node.
-pub const EYE: char = '\u{EA70}';
 
 #[cfg(test)]
 mod tests {
@@ -164,7 +162,6 @@ mod tests {
             SYMBOL_CLASS,
             SIGN_IN,
             SIGN_OUT,
-            EYE,
             MAIL,
             SEND,
             DISCARD,

@@ -350,7 +350,7 @@ on creation and on `onDidChangeViewState` → active; `forget` on dispose
 → `clear`). Each source keeps its latest message for the view (`state`)
 and handles the view's messages (a source with `shown` is told when the
 view starts or stops showing it, for what it `stream`s: a material
-inspector's node preview):
+inspector's live preview):
 
 - **content browser:** the browser sends `inspect { model }`
   (`inspect.rs` `InspectModel`: title, facts, preview path + mtime, a
@@ -668,77 +668,62 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   one queues one more. `busy` shows a spinner; a failed run
   (`error { message }`, cargo's last lines) keeps the last inspection.
 - **The live preview** (owner, 2026-12-04; `materialPreview.js`,
-  `enso-webview/src/live_preview.rs`, the process: docs/agents/enso-preview.md).
-  The view posts `preview_start` when a material's inspection arrives
-  (on by default; the header's *Hide preview* or the window's × posts `preview_stop`, *Show preview* `preview_start` again,
-  and a function never has one). The panel runs `cargo run --quiet
-  --manifest-path <.enso's> -p enso-preview --bin enso-material-preview
-  -- <content folder> <file>` in the project; its engine shows under
-  Workstreams as `material preview · <file>` through its pipes (a piped
-  session, below) (`startPreview`: JSON lines
-  each way, `Lines` splitting chunks) while the view wants it, started
-  once the tab is visible, and kills it with the panel. **Hidden, it's
-  paused, not stopped** (`HeldFrames`: its frames held, not shown nor
-  acknowledged, so it stops drawing after the two in flight; shown again,
-  the newest is shown and the rest acknowledged). Stopping it had ended
-  its session, so a workstream clicked under Workstreams, whose graph
-  opens over the inspector's tab, lost its graph at once (owner,
-  2026-12-05: "it just says Waiting for enso…"). Its events go to the view
-  as `preview { event }`, plus the panel's own `starting` and `stopped {
-  message? }` (the last stderr lines: cargo's build error); events of a
-  process already replaced are dropped. The view's `preview { command }`
-  goes to its stdin. `LivePreview` is drawn in an `egui::Window`
-  (owner, 2026-12-04: "a resizable window at the top right corner on the
-  graph screen"; `MaterialInspector::preview_window`), first in the top
-  right of the graph's canvas (below its toolbar), and of Bindings':
-  `default_pos` there, with `default_size` its real size (egui's guess
-  for an unmeasured window is 600 wide, and keeping that inside the area
-  moved it left for good). **Movable** by its title bar (owner: "you
-  should be able to move the preview window and it should be resizeable
-  … it needs to remain square"), `constrain_to` the area; egui remembers
-  where. A × (`open`) closes it: `preview_stop`; no collapsing (owner:
-  "no way to get the preview back after closing the window": the header
-  button now says *Show preview* / *Hide preview*). Not on the Shader
-  and Errors tabs (not drawn there, `LivePreview::begin_update`/`drawn`:
-  nothing is acknowledged, so the process waits). **Square** (owner: "why
-  is the preview window not square? … get rid of the home button and the
-  renderer description, make 'preview' a little smaller"): the window is
-  `auto_sized` around one square of `LivePreview::side` points, resized
-  by a grip drawn in either bottom corner (owner: "resize from either the
-  left bottom corner or the right bottom corner"; the mean of the pull's
-  two ways out of the corner; egui can't keep a window's aspect, and a
-  plain `Window` is 340 wide by default); nothing else in it but a 13 pt
-  title. The grips are only held in `LivePreview::ui`: `resize` applies
-  the pull before the window is laid out, and from the left moves egui's
-  kept place for it left as much (`AreaState::load` → `set_state`;
-  `Window::current_pos` is undone for a window dragged by its title
-  bar), so its right edge stays. Its shadow is close under it (offset
-  0, 3, blur 10; owner: "make the shadow less offset", egui's is 10, 20). Starting, stopped (with *Start again*) and errors are drawn
-  over the frame in a child `Ui` that takes no room (`new_child`,
-  clipped), so the square stays square. It decodes the
-  newest JPEG into one texture each frame and then acknowledges it
-  (`frame`), so the process draws only as fast as frames are shown (two
-  arriving between updates: the first, never shown, is acknowledged on
-  arrival, while the window is drawn);
-  dragging the image sends `orbit`, a double-click `home`. A texture
-  preview has a dropdown over the frame's top left (owner: "a drop down
-  menu in the preview that will let me see all of the different
-  outputs"; "view the outputs of individual nodes in the preview"):
-  *Material* or *All outputs* (a card each), and a texture graph's
-  outputs one by one; it reads *Node: <id>* while a node is previewed. A
-  node is previewed from the graph: right-click it, *Preview*
-  (`GraphContext::previews`, the file's own graph only: its own ops, and
-  a texture graph's outputs, each a node; `GraphEvent::Preview` /
-  `PreviewOutput`), which turns the preview on if it was off
-  (`MaterialInspector::preview`) and shows `Showing::Node`: a material
-  drawn with the node's value as its colour, a texture graph's node baked
-  then (`show { output?, node? }`, told when it changes, again to a
-  restarted process; an output gone from the file: all again). The graph's old hint line
-  (what the chevron and open icons do) is gone (owner: "get rid of
-  this"). The square starts at
-  `FIRST_SHARE` (0.3) of the graph area's shorter side (owner: "the
-  startup size of the window is too large ... a proportion of the size of
-  the graph view"; `LivePreview::size_at_first`), then as resized. A
+  `enso-webview/src/live_preview.rs`, the process: docs/agents/enso-preview.md)
+  is in the **Properties tab** (owner, 2026-12-07: "move the preview
+  window into the properties panel"; it had been a movable, resizable
+  `egui::Window` over the graph, then a second process previewed the
+  selected node in the Properties tab: one process again, there).
+  materialPanel.js runs it for a material or texture graph (a function
+  has none) from the view's `ready` until the panel closes: `cargo run
+  --quiet --manifest-path <.enso's> -p enso-preview --bin
+  enso-material-preview -- <content folder> <file>` in the project; its
+  engine shows under Workstreams as `material preview · <file>` through
+  its pipes (a piped session, below) (`startPreview`: JSON lines each
+  way, `Lines` splitting chunks). The inspector is a Properties source
+  (`block { engine, block?, live: true, preview? }`, an empty engine
+  until the first inspection; the tab revealed beside when it opens,
+  `enso.properties.revealOnSelect`). Its events (plus the panel's own
+  `starting` and `stopped { message? }`, the last stderr lines: cargo's
+  build error; a replaced process's dropped) go to the tab as `preview {
+  event }` through `propertiesView.stream`, only while the tab follows
+  this inspector. Otherwise **it's paused, not stopped** (`HeldFrames`:
+  its frames held, not shown nor acknowledged, so it stops drawing after
+  the two in flight; stopping it had ended its session, so a workstream's
+  graph opened over the inspector lost it, owner 2026-12-05). Followed
+  again (`shown(true)`), the tab is told `starting` (its `LivePreview`
+  may have shown another inspector's: it says again what to show), then
+  the last `loaded`, an error or stop, the newest held frame (the rest
+  acknowledged). The tab's `preview { command }` (`frame`, `orbit`,
+  `home`, `show`) and `preview_start` (*Start again*) go to the process;
+  the inspector's `preview { command }` is Bindings' `set` / `reset`,
+  kept by the panel (given again to a restarted process).
+  `PropertiesApp` draws `LivePreview` as a square as wide as the tab (up
+  to 320 points), titled *Preview* (*Preview: <node>*), over the selected
+  block's details. Starting, stopped (with *Start again*) and errors are
+  drawn over the frame in a child `Ui` that takes no room (`new_child`,
+  clipped). It decodes the newest JPEG into one texture each frame and
+  then acknowledges it (`frame`), so the process draws only as fast as
+  frames are shown (not drawn, `begin_update`/`drawn`: nothing is
+  acknowledged, so it waits); dragging the image sends `orbit`, a
+  double-click `home`. A dropdown over the frame's top left (owner: "a
+  drop down menu in the preview that will let me see all of the
+  different outputs") picks *Material* or *All outputs* (a card each),
+  or a texture graph's outputs one by one. **The selected node is shown
+  instead** (owner: "view the outputs of individual nodes in the
+  preview", "also do this for materials", "show this in the properties
+  window when I select a node"): on the Graph tab, the one node selected
+  of the file's own graph (`GraphContext::previews`; its own ops, and a
+  texture graph's outputs, each a node; `MaterialGraphView::
+  selected_preview`, `enso_ui::Previewed`) goes with the block as
+  `preview { node? , output? }`, and `LivePreview::pin` shows it over
+  the dropdown's choice (hidden while pinned) until deselected: a
+  material drawn with the node's value as its colour, a texture graph's
+  node baked then (`show { output?, node? }`, told when it changes, again
+  to a restarted process; an output gone from the file: all again). A
+  block picked in Blocks, or a node with nothing to preview (a
+  parameter, a constant, inside an expanded function), shows the whole.
+  The graph's old hint line (what the chevron and open icons do) is gone
+  (owner: "get rid of this"). A
   texture graph's graph shows each output as a node of its own
   (`GraphContext::split_outputs`; owner: "I don't want to hardcode
   specific texture types"), and its nodes' blocks are under `bake/`. In
@@ -771,24 +756,7 @@ argument `{ project: { path }, content, file }`; hidden from the palette
   inspection.blocks, block }` (again after each inspection; opened
   beside without focus, as for a compute graph); a link's other end
   clicked there comes back as `select_block`, selected in the Blocks
-  tab. **The selected node is previewed there too** (owner, 2026-12-07:
-  "show this in the properties window when I select a node"): on the
-  Graph tab, a node right-click *Preview* would take
-  (`MaterialGraphView::selected_preview`) goes with the block, `block {
-  block?, preview: { node?, output? } }`. materialPanel.js runs a second
-  `enso-material-preview` for it, the **node preview** (started when a
-  node is first selected, kept until the inspector closes, told `show`
-  on each selection, given Bindings' values as the live preview's `set`
-  / `reset` pass through), and streams its events to the Properties tab
-  as `preview { event }` (`propertiesView.stream`: only while it follows
-  the inspector; else held, `HeldFrames`, the source's `shown(false)`,
-  and its last status and newest frame sent again on `shown(true)`).
-  `PropertiesApp` draws them in a square over the block's details
-  (`LivePreview::embedded`: no dropdown, no grips, as wide as the tab up
-  to 320 points), its acknowledgements, camera and *Start again* going
-  back as `preview { command }` / `preview_start`. A block picked in
-  Blocks, or a node with nothing to preview (a parameter, a constant,
-  inside an expanded function), has no square; the process waits.
+  tab; the live preview is over them (above).
   Constants, swizzles and defaults have no block the view names. An
   older builder's inspection, without blocks: nothing to show, an empty
   Blocks tab.
@@ -914,8 +882,7 @@ argument `{ project: { path }, content, file }`; hidden from the palette
     (`GraphContext::editable`: the file's own graph, a body, a function
     file's), right-click the background → *Add comment* (free, there), a
     box → *Add comment* (on it), a comment → *Edit…*, *Detach from its
-    box*, *Delete*. A box of the file's own graph also has *Preview*
-    (above). Writing happens in a small window (`comment_window`);
+    box*, *Delete*. Writing happens in a small window (`comment_window`);
     a new comment's id comes from its first words (`how_many_ridges`,
     `new_comment_id`). The view changes at once and reports
     `GraphEvent::SetComment { id, text, node, at }` /

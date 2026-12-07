@@ -38,29 +38,25 @@
 //! extension → view   undo, redo                    (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y: the
 //!                                                   changes made here, taken back or made
 //!                                                   again, as `edit`s)
-//! view → extension   preview_start                 (show the live preview: the
-//!                                                   extension runs `enso-material-preview`)
-//!                    preview_stop                  (hidden: it stops it)
-//!                    block { block?, preview? }    (the selected block's id in the
+//! view → extension   block { block?, preview? }    (the selected block's id in the
 //!                                                   inspection's blocks, for the
 //!                                                   Properties tab; none: nothing;
 //!                                                   `preview { node? , output? }`: the
-//!                                                   selected node to preview there)
+//!                                                   selected node, previewed there)
 //! extension → view   select_block { block }        (go to that block: the Blocks tab)
-//! view → extension   preview { command }           (for the preview process: `frame` (the
-//!                                                   last one shown), `set { name, value }`,
-//!                                                   `reset { name? }`, `orbit { yaw, pitch }`,
-//!                                                   `home`, `show { output?, node? }`)
-//! extension → view   preview { event }             (from it: `starting`, `loaded { domain }`,
-//!                                                   `frame { width, height, jpeg }`,
-//!                                                   `error { message }`, `stopped { message? }`)
+//! view → extension   preview { command }           (for the preview process: Bindings'
+//!                                                   `set { name, value }`, `reset { name? }`)
 //! ```
 //!
-//! **The preview** ([`LivePreview`]) is a resizable window pinned to the
-//! top-right corner of a material's graph (and of Bindings), on by default: the material drawn by the real
-//! renderer on a stand-in scene for its domain, redrawn when the file (or a
-//! function) is saved. The values of Bindings' parameters can be changed
-//! there for the preview (not the file).
+//! **The preview** is in VS Code's Properties tab (owner, 2026-12-07:
+//! "move the preview window into the properties panel";
+//! [`crate::properties`]): the material drawn by the real renderer on a
+//! stand-in scene for its domain, redrawn when the file (or a function)
+//! is saved, or the selected node. The extension runs its process for a
+//! material or texture graph (not a function) while the inspector is
+//! open. The values of Bindings' parameters can be changed here for the
+//! preview (not the file): [`LivePreview`] keeps them (only them, here),
+//! and its `set` / `reset` go to the process.
 //!
 //! **The graph tab** is enso-ui's [`MaterialGraphView`] (on enso-ui's graph
 //! canvas): every
@@ -98,10 +94,10 @@ use enso_protocol::material::{
     InspectedComment, InspectedGraph, InspectedNode, InspectedParameter, InspectedSlot, InspectedTexture,
     InspectedValue, InspectionError, MaterialInspection,
 };
-use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Textures};
+use enso_ui::{GraphContext, GraphEvent, GraphView, MaterialGraphView, ParamInfo, Previewed, Textures};
 use serde::{Deserialize, Serialize};
 
-use crate::live_preview::{LivePreview, PreviewCommand, PreviewEvent, Showing, editable, value_editor};
+use crate::live_preview::{LivePreview, PreviewCommand, editable, value_editor};
 use crate::preview::{Preview, Previews};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -125,10 +121,6 @@ pub enum MaterialMessage {
         data: Option<String>,
         #[serde(default)]
         error: Option<String>,
-    },
-    /// From the live preview's process (or about it).
-    Preview {
-        event: PreviewEvent,
     },
     /// A file's text as the editor now has it, saved or not (an undo, an
     /// edit elsewhere, or one of ours): the inspected file's (`path`
@@ -177,8 +169,6 @@ pub enum MaterialRequest {
         before: String,
         after: String,
     },
-    PreviewStart,
-    PreviewStop,
     /// A line for the extension's log (enso's output channel): what the
     /// view did that's useful to know when something seems not to work.
     Log {
@@ -277,15 +267,12 @@ pub struct MaterialInspector {
     /// A text field had the keyboard last frame (a comment being
     /// written): Ctrl+Z is its own then.
     typing: bool,
+    /// Bindings' values for the preview (in the Properties tab): its
+    /// values only, never turned on here.
     live: LivePreview,
     /// The block (and node to preview) the Properties tab was last told
     /// of (`None`: not yet).
     told_block: Option<(Option<String>, Option<NodePreview>)>,
-    /// Whether a material shows the preview (the header's toggle).
-    want_preview: bool,
-    /// Where the preview window goes, in its top-right corner: the
-    /// graph's canvas (or the tab's area), as last drawn.
-    preview_area: Option<egui::Rect>,
 }
 
 /// One change made to a file here: its text before and after.
@@ -347,16 +334,6 @@ impl FileChange {
     }
 }
 
-/// The preview window's distance from its corner.
-const PREVIEW_MARGIN: f32 = 8.0;
-/// About its title bar's height and frame.
-const PREVIEW_TITLE: f32 = 40.0;
-
-/// The preview window's id (one inspector per webview: unique).
-fn preview_window_id() -> egui::Id {
-    egui::Id::unique("material-preview")
-}
-
 /// A function file's ending, after its path (`functions/glow`).
 const FUNCTION_FILE: &str = ".function.toml";
 
@@ -385,8 +362,6 @@ impl Default for MaterialInspector {
             typing: false,
             live: LivePreview::default(),
             told_block: None,
-            want_preview: true,
-            preview_area: None,
         }
     }
 }
@@ -424,7 +399,7 @@ impl MaterialInspector {
                 self.show_blocks(inspection.blocks.clone(), same);
                 self.inspection = Some(*inspection);
                 self.stale = true;
-                self.preview_follows();
+                self.keep_values();
                 // Where we were may be gone (a node renamed): back out of
                 // what no longer resolves.
                 while !self.crumbs.is_empty() && self.graph().is_none() {
@@ -445,7 +420,6 @@ impl MaterialInspector {
                 self.function_text(path, data, error)
             }
             Ok(MaterialMessage::Bytes { path, mtime, data, error }) => self.previews.receive(path, mtime, data, error),
-            Ok(MaterialMessage::Preview { event }) => self.live.receive(event),
             // Changed elsewhere (the text editor, its undo): drawn as it
             // is now, boxes where it puts them.
             Ok(MaterialMessage::Text { path: None, text }) => {
@@ -536,21 +510,10 @@ impl MaterialInspector {
         }
     }
 
-    /// The preview on for a material (unless turned off), off for a
-    /// function; its values only for the parameters there still are.
-    fn preview_follows(&mut self) {
+    /// The preview's values only for the parameters there still are.
+    fn keep_values(&mut self) {
         let Some(inspection) = &self.inspection else { return };
-        let on = self.want_preview && inspection.function.is_none();
         self.live.keep_parameters(&inspection.parameters);
-        // Before a stop: they're for the running process.
-        self.post_preview_commands();
-        if on && !self.live.is_on() {
-            self.live.turn_on();
-            self.post(&MaterialRequest::PreviewStart);
-        } else if !on && self.live.is_on() {
-            self.live.turn_off();
-            self.post(&MaterialRequest::PreviewStop);
-        }
     }
 
     fn post(&mut self, request: &MaterialRequest) {
@@ -606,8 +569,6 @@ impl MaterialInspector {
         self.typing = ui.ctx().text_edit_focused();
         egui::Panel::top("material-header").show(ui, |ui| self.header(ui));
         egui::CentralPanel::default().show(ui, |ui| {
-            // The graph tab narrows it to its canvas.
-            self.preview_area = Some(ui.available_rect_before_wrap());
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
@@ -633,16 +594,7 @@ impl MaterialInspector {
                 }
             }
         });
-        self.preview_window(ui);
         self.tell_block();
-    }
-
-    /// Right-click, Preview: the preview on (if it was off) showing
-    /// `showing`, a node computed then or an output alone.
-    fn preview(&mut self, showing: Showing) {
-        self.want_preview = true;
-        self.preview_follows();
-        self.live.show(showing);
     }
 
     /// The Properties tab told of the selected block when it changed: the
@@ -653,11 +605,10 @@ impl MaterialInspector {
             Tab::Graph => {
                 let block = self.view.selected_block().and_then(|path| self.block_id(path));
                 self.blocks.set_selected(block.as_deref());
-                let preview = match self.view.selected_preview() {
-                    Some(GraphEvent::Preview { node }) => Some(NodePreview { node: Some(node), output: None }),
-                    Some(GraphEvent::PreviewOutput { output }) => Some(NodePreview { node: None, output: Some(output) }),
-                    _ => None,
-                };
+                let preview = self.view.selected_preview().map(|previewed| match previewed {
+                    Previewed::Node(node) => NodePreview { node: Some(node), output: None },
+                    Previewed::Output(output) => NodePreview { node: None, output: Some(output) },
+                });
                 (block, preview)
             }
             Tab::Blocks => (self.blocks.selected().map(str::to_owned), None),
@@ -667,74 +618,6 @@ impl MaterialInspector {
             self.told_block = Some(now.clone());
             let (block, preview) = now;
             self.post(&MaterialRequest::Block { block, preview });
-        }
-    }
-
-    /// The preview (owner, 2026-12-04: "a resizable window at the top
-    /// right corner on the graph screen"): first over the graph's top-right
-    /// corner, and Bindings' (where its values are changed); moved by its
-    /// title bar (owner: "you should be able to move the preview window"),
-    /// kept inside the area. Square (owner: "why is the preview window not
-    /// square?", "it needs to remain square"): sized by the frame, which
-    /// `LivePreview` resizes from a grip in either bottom corner (owner:
-    /// "resize from either the left bottom corner or the right"). Its × stops it
-    /// (the header's *Show preview* starts it again); not drawn (another
-    /// tab), nothing is acknowledged, so the process waits.
-    fn preview_window(&mut self, ui: &mut Ui) {
-        self.live.begin_update();
-        let shown_here = matches!(self.tab, Tab::Graph | Tab::Bindings) && self.inspection.is_some();
-        let Some(area) = self.preview_area.filter(|_| self.live.is_on() && shown_here) else { return };
-        let (mut again, mut open) = (false, true);
-        // As big as fits under the title bar, inside the area.
-        let max_side = area.width().min(area.height() - PREVIEW_TITLE) - 2.0 * PREVIEW_MARGIN;
-        self.live.size_at_first(area.size());
-        // At first in the top-right corner: its width is the square and
-        // the window's frame.
-        let width = self.live.side() + ui.style().spacing.window_margin.sum().x + 2.0;
-        // A grip held: resized now. From the left, the window moves left
-        // as much as it grew.
-        let grew_left = self.live.resize(ui.ctx(), max_side);
-        if grew_left != 0.0 {
-            // Where egui keeps it (its top left: the default pivot).
-            // `Window::current_pos` won't do: a window moved by its title
-            // bar puts back the place it kept.
-            let id = preview_window_id();
-            if let Some(mut state) = egui::AreaState::load(ui.ctx(), id)
-                && let Some(pos) = state.pivot_pos.as_mut()
-            {
-                pos.x -= grew_left;
-                // A window's layer: the middle order.
-                let layer = egui::LayerId::new(egui::Order::Middle, id);
-                ui.ctx().memory_mut(|m| m.areas_mut().set_state(layer, state));
-            }
-        }
-        // A shadow close under it (owner: "make the shadow less offset";
-        // egui's is 10 right and 20 down).
-        let mut frame = egui::Frame::window(ui.style());
-        frame.shadow.offset = [0, 3];
-        frame.shadow.blur = 10;
-        let window = egui::Window::new(RichText::new("Preview").size(13.0))
-            .frame(frame)
-            .id(preview_window_id())
-            .default_pos(area.right_top() + egui::vec2(-PREVIEW_MARGIN - width, PREVIEW_MARGIN))
-            .constrain_to(area.shrink(PREVIEW_MARGIN))
-            // Its size before it's measured (else egui guesses 600 wide,
-            // and keeping that inside the area moves it left for good).
-            .default_size([width, width + PREVIEW_TITLE])
-            // Sized by its square (resized by its own grip).
-            .auto_sized()
-            // Closed by its ×, the header's *Show preview* brings it back
-            // (owner: "no way to get the preview back after closing").
-            .collapsible(false)
-            .open(&mut open);
-        window.show(ui.ctx(), |ui| again = self.live.ui(ui, max_side));
-        if again {
-            self.live.turn_on();
-            self.post(&MaterialRequest::PreviewStart);
-        }
-        if !open {
-            self.want_preview = false;
-            self.preview_follows();
         }
     }
 
@@ -764,16 +647,6 @@ impl MaterialInspector {
             ui.label(RichText::new(&path).strong());
             ui.weak(facts.join(" · "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !function {
-                    let shown = self.live.is_on();
-                    let toggle = ui.button(if shown { "Hide preview" } else { "Show preview" }).on_hover_text(
-                        "The material drawn by the engine, live (a process of its own; Bindings' values change it)",
-                    );
-                    if toggle.clicked() {
-                        self.want_preview = !shown;
-                        self.preview_follows();
-                    }
-                }
                 if ui.button("Refresh").clicked() {
                     // Textures too: they're read once otherwise.
                     self.previews.retain(|_| false);
@@ -962,7 +835,6 @@ impl MaterialInspector {
         }
         let mut textures = PreviewTextures { previews: &mut self.previews, outgoing: &mut self.outgoing };
         let view = &mut self.view;
-        self.preview_area = Some(ui.available_rect_before_wrap());
         egui::Frame::canvas(ui.style()).inner_margin(0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             view.show(ui, &mut textures);
@@ -976,8 +848,6 @@ impl MaterialInspector {
                 }
                 GraphEvent::Moved { layout } => self.save_layout(&layout),
                 event @ (GraphEvent::SetComment { .. } | GraphEvent::RemoveComment { .. }) => self.save_comment(event),
-                GraphEvent::Preview { node } => self.preview(Showing::Node(node)),
-                GraphEvent::PreviewOutput { output } => self.preview(Showing::Output(output)),
             }
         }
     }
@@ -1314,17 +1184,16 @@ impl MaterialInspector {
         });
         if inspection.parameters.is_empty() {
             ui.weak("None.");
-        } else if self.live.is_on() {
-            ui.weak("Changing a value changes the preview only; the file keeps its defaults.");
+        } else {
+            ui.weak("Changing a value changes the preview (in the Properties tab) only; the file keeps its defaults.");
         }
-        let preview = self.live.is_on();
         egui::Grid::new("parameters").striped(true).show(ui, |ui| {
             for p in &inspection.parameters {
                 ui.label(RichText::new(&p.name).strong());
                 typed(ui, &p.ty);
                 let default = p.value.as_ref().map(|v| v.values.clone()).filter(|v| editable(&p.ty) == Some(v.len()));
                 match default {
-                    Some(default) if preview => {
+                    Some(default) => {
                         let set = self.live.value(&p.name).map(<[f32]>::to_vec);
                         let mut value = set.clone().unwrap_or(default);
                         if value_editor(ui, &mut value) {
@@ -1945,7 +1814,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
-        app.take_outgoing(); // the preview's start
+        app.take_outgoing(); // what it said at first
         app.save_layout(&[("base".into(), [0.0, 0.0])]);
         assert_eq!(app.take_outgoing(), Vec::<String>::new(), "where it already is: nothing to save");
         app.save_layout(&[("base".into(), [10.0, -5.0])]);
@@ -2004,7 +1873,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
-        app.take_outgoing(); // the preview's start
+        app.take_outgoing(); // what it said at first
         app.reset_layout();
         let sent: serde_json::Value = serde_json::from_str(&app.take_outgoing()[0]).unwrap();
         assert_eq!((sent["type"].as_str(), sent["after"].as_str()), (Some("edit"), Some(reset.as_str())));
@@ -2143,7 +2012,6 @@ mod tests {
         let text = "domain = \"mesh\"\n\n[layout]\nbase = [500.0, 40.0]\n";
         let ctx = egui::Context::default();
         let mut app = MaterialInspector::new();
-        app.want_preview = false;
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
         for _ in 0..5 {
@@ -2215,7 +2083,7 @@ mod tests {
         let mut app = MaterialInspector::new();
         let message = serde_json::json!({"type": "inspection", "inspection": serde_json::from_str::<serde_json::Value>(INSPECTION).unwrap()["inspection"], "text": text});
         app.receive(&message.to_string());
-        app.take_outgoing(); // the preview's start
+        app.take_outgoing(); // what it said at first
         app.crumbs = vec![Crumb::Body("light".into())];
         app.save_comment(GraphEvent::SetComment {
             id: "n".into(),
@@ -2236,111 +2104,16 @@ mod tests {
     }
 
     #[test]
-    fn a_material_is_previewed_with_the_values_set_in_bindings() {
-        let ctx = egui::Context::default();
+    fn links_ask_the_extension() {
         let mut app = MaterialInspector::new();
         app.receive(INSPECTION);
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
-        app.receive(r#"{"type":"preview","event":{"type":"loaded","domain":"mesh"}}"#);
-        // A window in the graph's top-right corner, below its toolbar.
-        app.tab = Tab::Graph;
-        for _ in 0..3 {
-            frame(&ctx, &mut app);
-        }
-        let canvas = app.preview_area.unwrap();
-        let window = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
-        assert!(canvas.min.y > 30.0, "below the header and toolbar: {canvas:?}");
-        assert!((window.right() - (canvas.right() - PREVIEW_MARGIN)).abs() < 2.0, "{window:?} in {canvas:?}");
-        // (Where the first frame's toolbar ended: it's remembered.)
-        assert!((window.top() - (canvas.top() + PREVIEW_MARGIN)).abs() < 3.0, "{window:?} in {canvas:?}");
-        // Square but for the title bar.
-        let title = window.height() - window.width();
-        assert!((10.0..40.0).contains(&title), "{window:?}");
-
-        // Moved by its title bar.
-        let bar = window.center_top() + egui::vec2(0.0, 10.0);
-        drag(&ctx, &mut app, bar, bar + egui::vec2(-300.0, 200.0));
-        let moved = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
-        assert_eq!(moved.size(), window.size());
-        assert!((moved.min - window.min - egui::vec2(-300.0, 200.0)).length() < 2.0, "{window:?} → {moved:?}");
-        // Resized by its bottom-right corner, staying square.
-        let corner = moved.right_bottom() - egui::vec2(10.0, 10.0);
-        drag(&ctx, &mut app, corner, corner + egui::vec2(80.0, 40.0));
-        let resized = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
-        assert!((resized.width() - moved.width() - 60.0).abs() < 2.0, "{moved:?} → {resized:?}");
-        assert!((resized.height() - resized.width() - title).abs() < 1.0, "square: {resized:?}");
-        assert!((resized.min - moved.min).length() < 1.0, "its top left stays");
-        // And by its bottom-left: its top right stays.
-        let corner = resized.left_bottom() + egui::vec2(10.0, -10.0);
-        drag(&ctx, &mut app, corner, corner + egui::vec2(-60.0, 20.0));
-        let left = ctx.memory(|m| m.area_rect(preview_window_id())).unwrap();
-        assert!((left.width() - resized.width() - 40.0).abs() < 2.0, "{resized:?} → {left:?}");
-        assert!((left.height() - left.width() - title).abs() < 1.0, "square: {left:?}");
-        assert!((left.right_top() - resized.right_top()).length() < 1.0, "{resized:?} → {left:?}");
-        let resized = left;
-        app.take_outgoing(); // orbits, if any
-
-        // Its × closes it (and stops the process); the header brings it back.
-        let close = resized.right_top() + egui::vec2(-12.0, 12.0);
-        drag(&ctx, &mut app, close, close);
-        assert!(!app.live.is_on());
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_stop"}"#]);
-        app.want_preview = true;
-        app.preview_follows();
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
-        app.tab = Tab::Bindings;
-        frame(&ctx, &mut app);
-        app.take_outgoing(); // the graph's texture, read
+        assert!(app.take_outgoing().is_empty(), "the preview is the extension's to start (in the Properties tab)");
         // What Bindings' editor does: the value to the process.
         app.live.set("tint", vec![0.0, 1.0, 0.0]);
         assert_eq!(
             app.take_outgoing(),
             [r#"{"type":"preview","command":{"type":"set","name":"tint","value":[0.0,1.0,0.0]}}"#]
         );
-        frame(&ctx, &mut app);
-
-        // Turned off in the header; a function has none.
-        app.want_preview = false;
-        app.preview_follows();
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_stop"}"#]);
-        app.want_preview = true;
-        app.preview_follows();
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#]);
-        app.receive(
-            r#"{"type":"inspection","inspection":{"path":"functions/f.function.toml",
-            "function":{"path":"functions/f","inputs":[],"outputs":[]}}}"#,
-        );
-        assert_eq!(
-            app.take_outgoing(),
-            [r#"{"type":"preview","command":{"type":"reset","name":"tint"}}"#, r#"{"type":"preview_stop"}"#]
-        );
-        assert!(!app.live.is_on());
-    }
-
-    /// Right-click, Preview on a node: the preview on again (it was
-    /// closed), told to show that node.
-    #[test]
-    fn previewing_a_node_turns_the_preview_on() {
-        let mut app = MaterialInspector::new();
-        app.receive(INSPECTION);
-        app.want_preview = false;
-        app.preview_follows();
-        app.take_outgoing();
-        assert!(!app.live.is_on());
-        app.preview(Showing::Node("base".into()));
-        assert!(app.live.is_on() && app.want_preview);
-        assert_eq!(app.live.showing(), &Showing::Node("base".into()));
-        assert_eq!(
-            app.take_outgoing(),
-            [r#"{"type":"preview_start"}"#, r#"{"type":"preview","command":{"type":"show","node":"base"}}"#]
-        );
-    }
-
-    #[test]
-    fn links_ask_the_extension() {
-        let mut app = MaterialInspector::new();
-        app.receive(INSPECTION);
-        assert_eq!(app.take_outgoing(), [r#"{"type":"preview_start"}"#], "a material's preview starts");
         app.post(&MaterialRequest::Open { path: "materials/twin.material.toml".into() });
         app.post(&MaterialRequest::Refresh);
         assert_eq!(

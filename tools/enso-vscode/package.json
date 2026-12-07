@@ -465,7 +465,7 @@
         "enso.properties.revealOnSelect": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Open the **Properties** tab (beside the active editor, without taking focus) when you select something in the Content view or a compute graph."
+          "markdownDescription": "Open the **Properties** tab (beside the active editor, without taking focus) when you select something in the Content view or a compute graph, and when a material inspector opens (its preview is there)."
         }
       }
     },

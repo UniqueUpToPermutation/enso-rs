@@ -99,10 +99,9 @@ pub struct GraphContext<'a> {
     /// with a pin per output (a material's fixed set). Its block is the
     /// bake's `output <name>`.
     pub split_outputs: bool,
-    /// Its nodes can be previewed: right-click one for
-    /// [`GraphEvent::Preview`] (an output of its own,
-    /// [`GraphEvent::PreviewOutput`]). Only for the graph given (not inside
-    /// an expanded function).
+    /// Its nodes can be previewed: the one selected is
+    /// [`MaterialGraphView::selected_preview`]. Only the graph given's (not
+    /// inside an expanded function).
     pub previews: bool,
 }
 
@@ -146,11 +145,16 @@ pub enum GraphEvent {
     SetComment { id: String, text: String, node: Option<String>, at: Option<[f32; 2]> },
     /// Remove comment `id`.
     RemoveComment { id: String },
-    /// Preview node `node` (right-click, [`GraphContext::previews`]): what
-    /// it makes, computed then.
-    Preview { node: String },
-    /// Preview output `output` alone (a split output's node, right-click).
-    PreviewOutput { output: String },
+}
+
+/// What the preview shows of a node selected
+/// ([`MaterialGraphView::selected_preview`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Previewed {
+    /// One of the graph's own nodes: its value, computed then.
+    Node(String),
+    /// A texture graph's output alone (its node of its own).
+    Output(String),
 }
 
 // ---- the nodes the view draws (pure: built and laid out without egui) -------------
@@ -1057,12 +1061,12 @@ fn is_comment(node: &ViewNode) -> bool {
     matches!(node.kind, Kind::Comment { .. })
 }
 
-/// What previewing `node` asks for: one of the graph's own ops (not inside
+/// What previewing `node` shows: one of the graph's own ops (not inside
 /// an expanded function), or a split output; `None` for anything else.
-fn preview_of(node: &ViewNode) -> Option<GraphEvent> {
+fn preview_of(node: &ViewNode) -> Option<Previewed> {
     match &node.kind {
-        Kind::Op { id, .. } if node.scope == 0 => Some(GraphEvent::Preview { node: id.clone() }),
-        Kind::Outputs => node.key.strip_prefix("outputs:").map(|output| GraphEvent::PreviewOutput { output: output.to_owned() }),
+        Kind::Op { id, .. } if node.scope == 0 => Some(Previewed::Node(id.clone())),
+        Kind::Outputs => node.key.strip_prefix("outputs:").map(|output| Previewed::Output(output.to_owned())),
         _ => None,
     }
 }
@@ -1902,7 +1906,6 @@ impl MaterialGraphView {
         self.keep_comments_on_their_boxes();
         let group_rects = self.group_rects();
         let editable = self.source.as_ref().is_some_and(|s| s.editable);
-        let previews = self.source.as_ref().is_some_and(|s| s.previews);
         let mut nodes: Vec<CanvasNode> = self
             .nodes
             .iter()
@@ -1923,7 +1926,6 @@ impl MaterialGraphView {
             nodes: &self.nodes,
             places: &self.places,
             editable,
-            previews,
             requests: Vec::new(),
             textures,
             events: &mut self.events,
@@ -2114,11 +2116,9 @@ impl MaterialGraphView {
         }
     }
 
-    /// What previewing the one node selected asks for (as its right-click
-    /// *Preview* would: [`GraphEvent::Preview`] or
-    /// [`GraphEvent::PreviewOutput`]), when one is selected and the graph's
-    /// nodes can be previewed ([`GraphContext::previews`]).
-    pub fn selected_preview(&self) -> Option<GraphEvent> {
+    /// What the preview shows of the one node selected, when one is and
+    /// the graph's nodes can be previewed ([`GraphContext::previews`]).
+    pub fn selected_preview(&self) -> Option<Previewed> {
         if !self.source.as_ref().is_some_and(|s| s.previews) {
             return None;
         }
@@ -2217,8 +2217,6 @@ struct Viewer<'a> {
     places: &'a [Pos2],
     /// Comments can be added and changed ([`GraphContext::editable`]).
     editable: bool,
-    /// Nodes can be previewed ([`GraphContext::previews`]).
-    previews: bool,
     /// What the context menus asked for, done once the frame's drawn.
     requests: Vec<CommentRequest>,
     textures: &'a mut dyn Textures,
@@ -2575,21 +2573,11 @@ impl CanvasViewer for Viewer<'_> {
 
     fn has_node_menu(&mut self, node: usize) -> bool {
         let node = &self.nodes[node];
-        (self.previews && preview_of(node).is_some()) || (self.editable && (is_comment(node) || node.save.is_some()))
+        self.editable && (is_comment(node) || node.save.is_some())
     }
 
     fn node_menu(&mut self, node: usize, _at: Pos2, ui: &mut Ui) {
         let (view, pos) = (&self.nodes[node], self.places[node]);
-        if self.previews
-            && let Some(event) = preview_of(view)
-            && ui.button(format!("{} Preview", icons::EYE)).clicked()
-        {
-            self.events.push(event);
-            ui.close();
-        }
-        if !self.editable {
-            return;
-        }
         let mut request = None;
         if let Kind::Comment { id, on } = &view.kind {
             if ui.button("Edit…").clicked() {
@@ -2753,16 +2741,16 @@ mod tests {
         assert!(built.wires.contains(&((at("node:base"), 0), (at("outputs:color"), 0))));
     }
 
-    /// Right-click, Preview: the graph's own ops, and a split output alone;
-    /// not a parameter, nor a node inside an expanded function.
+    /// What a selected node previews: the graph's own ops, and a split
+    /// output alone; not a parameter, nor a node inside an expanded function.
     #[test]
-    fn a_node_or_an_output_is_what_preview_asks_for() {
+    fn a_node_or_an_output_is_what_selecting_it_previews() {
         let (params, functions) = (params(), functions());
         let cx = GraphContext { parameters: &params, functions: &functions, split_outputs: true, ..Default::default() };
         let built = build(&graph(), &cx, &HashSet::from(["node:lit".to_owned()]));
         let of = |key: &str| preview_of(&built.nodes[at(&built, key)]);
-        assert_eq!(of("node:base"), Some(GraphEvent::Preview { node: "base".into() }));
-        assert_eq!(of("outputs:color"), Some(GraphEvent::PreviewOutput { output: "color".into() }));
+        assert_eq!(of("node:base"), Some(Previewed::Node("base".into())));
+        assert_eq!(of("outputs:color"), Some(Previewed::Output("color".into())));
         assert_eq!(of("param:tint"), None);
         assert_eq!(of("node:lit/scaled"), None, "inside a function: not the graph's own");
     }

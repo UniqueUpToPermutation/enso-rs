@@ -106,9 +106,9 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   place by its `[layout]` name, `ViewNode::save`, read back through
   `InspectedGraph::layout`; `GraphEvent::SetComment` / `RemoveComment` for
   comments, added and edited through right-click menus where
-  `GraphContext::editable`; `GraphEvent::Preview { node }` /
-  `PreviewOutput { output }`: a node's right-click *Preview*, where
-  `GraphContext::previews`, for the graph's own ops and split outputs,
+  `GraphContext::editable`). `selected_preview()`: what the preview
+  shows of the one node selected (`Previewed::Node` / `Output`, where
+  `GraphContext::previews`: the graph's own ops and split outputs,
   `preview_of`). Pure parts, tested without egui:
   `build` (scopes: the graph given and each expanded call's function
   graph, keys prefixed `<call>/`; every source a node:

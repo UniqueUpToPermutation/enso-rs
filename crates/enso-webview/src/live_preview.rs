@@ -3,12 +3,14 @@
 //! inspector (`enso-material-preview`, crates/enso-preview). The engine
 //! can't run in the webview (the webview draws with WebGL2; the renderer
 //! needs wgpu's native backends, and threads), so it draws offscreen there
-//! and streams JPEG frames; this side shows them, turns the camera, and
-//! sends the parameter values edited in Bindings (the preview's only:
-//! nothing is written to the file).
+//! and streams JPEG frames. The Properties tab shows them, turns the camera
+//! and picks what's shown ([`crate::properties`]); the inspector sends the
+//! parameter values edited in Bindings (the preview's only: nothing is
+//! written to the file). Both use a `LivePreview`: the inspector's for its
+//! values only.
 //!
 //! The extension forwards the process's events as `preview { event }`
-//! (plus its own `starting` and `stopped`), and this side's commands as
+//! (plus its own `starting` and `stopped`), and the commands as
 //! `preview { command }`. A frame is acknowledged (`frame`) once shown:
 //! the process draws the next only then, so a slow or hidden view isn't
 //! flooded.
@@ -90,33 +92,18 @@ pub enum Showing {
     All,
     /// A texture graph's output, alone.
     Output(String),
-    /// A node (right-click, Preview), computed then: a material drawn with
-    /// its value as its colour, or a texture graph's node baked on its own.
+    /// The node selected in the graph, computed then: a material drawn
+    /// with its value as its colour, or a texture graph's node baked on
+    /// its own ([`LivePreview::pin`]).
     Node(String),
 }
 
 /// Radians the camera turns per point dragged.
 const TURN: f32 = 0.01;
-/// The preview's side until it's sized ([`LivePreview::size_at_first`]),
-/// and at least (points).
+/// The preview's side until it's set ([`LivePreview::set_side`]), and at
+/// least (points).
 const SIDE: f32 = 280.0;
 const MIN_SIDE: f32 = 120.0;
-/// The preview's side at first: this share of the graph view's shorter
-/// side.
-pub const FIRST_SHARE: f32 = 0.3;
-/// The resize grip's side.
-const GRIP: f32 = 14.0;
-
-/// A bottom corner of the square, with a resize grip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Corner {
-    Left,
-    Right,
-}
-
-fn grip_id(corner: Corner) -> egui::Id {
-    egui::Id::unique(("material-preview-grip", corner))
-}
 
 /// What's wrong, over the bottom of the frame, on a dark band.
 fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
@@ -130,15 +117,9 @@ fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 
 /// The live preview's state: see the [module docs](self).
 pub struct LivePreview {
-    /// The inspector's floating window (a dropdown, resize grips), or
-    /// (false) a square in the Properties tab, the selected node's
-    /// ([`Self::embedded`]).
-    window: bool,
     status: Status,
-    /// The square's side (points), as resized.
+    /// The square's side (points), as set by the tab it's in.
     side: f32,
-    /// Sized to the view it's shown over yet.
-    sized: bool,
     /// Whether the window was drawn in the last update.
     drawn: bool,
     /// The last frame's bytes, not yet decoded (decoding needs the UI's
@@ -153,6 +134,8 @@ pub struct LivePreview {
     /// was last told to show.
     outputs: Vec<String>,
     showing: Showing,
+    /// What's shown instead, while a node is selected ([`Self::pin`]).
+    pinned: Option<Showing>,
     told: (Option<String>, Option<String>),
     commands: Vec<PreviewCommand>,
 }
@@ -160,10 +143,8 @@ pub struct LivePreview {
 impl Default for LivePreview {
     fn default() -> Self {
         Self {
-            window: true,
             status: Status::Off,
             side: SIDE,
-            sized: false,
             drawn: false,
             jpeg: None,
             texture: None,
@@ -171,6 +152,7 @@ impl Default for LivePreview {
             values: BTreeMap::new(),
             outputs: Vec::new(),
             showing: Showing::All,
+            pinned: None,
             told: (None, None),
             commands: Vec::new(),
         }
@@ -178,13 +160,6 @@ impl Default for LivePreview {
 }
 
 impl LivePreview {
-    /// A preview drawn in a square of the Properties tab (the selected
-    /// node's): no dropdown (the extension says what it shows), no grips
-    /// (as wide as the tab, [`Self::set_side`]).
-    pub fn embedded() -> Self {
-        Self { window: false, ..Self::default() }
-    }
-
     /// The square's side (points), set by what it's in.
     pub fn set_side(&mut self, side: f32) {
         self.side = side;
@@ -193,20 +168,6 @@ impl LivePreview {
     /// An update begins: the window isn't drawn until [`Self::ui`] is.
     pub fn begin_update(&mut self) {
         self.drawn = false;
-    }
-
-    /// The first time it's shown, its side: [`FIRST_SHARE`] of `view`'s
-    /// shorter side (the graph view's), so it starts small beside the
-    /// graph whatever the panel's size; after that, as resized.
-    pub fn size_at_first(&mut self, view: egui::Vec2) {
-        if !std::mem::replace(&mut self.sized, true) {
-            self.side = (view.x.min(view.y) * FIRST_SHARE).max(MIN_SIDE);
-        }
-    }
-
-    /// The square's side (points), as last resized.
-    pub fn side(&self) -> f32 {
-        self.side
     }
 
     /// Whether the preview is shown (asked for, running or not).
@@ -272,20 +233,31 @@ impl LivePreview {
         }
     }
 
-    /// Show `showing`: the whole, an output alone, or a node.
+    /// Show `showing` (the dropdown's choice): the whole, or an output
+    /// alone.
     pub fn show(&mut self, showing: Showing) {
         self.showing = showing;
         self.tell();
     }
 
-    /// What's shown.
-    pub fn showing(&self) -> &Showing {
-        &self.showing
+    /// Show `pinned` instead of the dropdown's choice (the node selected in
+    /// the graph, or its output), until unpinned (`None`: the choice
+    /// again).
+    pub fn pin(&mut self, pinned: Option<Showing>) {
+        if self.pinned != pinned {
+            self.pinned = pinned;
+            self.tell();
+        }
+    }
+
+    /// What's shown: the pinned node, or the dropdown's choice.
+    pub fn shown(&self) -> &Showing {
+        self.pinned.as_ref().unwrap_or(&self.showing)
     }
 
     /// The process told what to show, if that changed.
     fn tell(&mut self) {
-        let wanted = match &self.showing {
+        let wanted = match self.shown() {
             Showing::All => (None, None),
             Showing::Output(name) => (Some(name.clone()), None),
             Showing::Node(node) => (None, Some(node.clone())),
@@ -343,10 +315,9 @@ impl LivePreview {
         }
     }
 
-    /// The preview window's contents: one square, `side` points (resized
-    /// from its bottom corners, up to `max_side`: [`Self::resize`]), the frame in it,
-    /// and what's wrong over it. Returns whether "Start again" was
-    /// clicked.
+    /// The preview: one square, `side` points (up to `max_side`), the
+    /// frame in it, what's wrong over it, and the dropdown (unless a node
+    /// is pinned). Returns whether "Start again" was clicked.
     pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
         self.drawn = true;
         self.decode(ui.ctx());
@@ -406,7 +377,7 @@ impl LivePreview {
 
         // What to look at: the material (a texture graph's outputs, or
         // one); a node previewed (from the graph's right-click menu).
-        if self.window && self.status == Status::Running {
+        if self.pinned.is_none() && self.status == Status::Running {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
             top.set_clip_rect(rect.intersect(ui.clip_rect()));
             let mut chosen = self.showing.clone();
@@ -428,8 +399,8 @@ impl LivePreview {
                 })
                 .response
                 .on_hover_text(
-                    "What the preview shows: the whole or one output. To see a node, right-click it in \
-                     the graph, Preview (a material drawn with the node's value as its colour; a texture \
+                    "What the preview shows: the whole or one output. Select a node in the graph to \
+                     see it instead (a material drawn with the node's value as its colour; a texture \
                      graph's node baked on its own)",
                 );
             if chosen != self.showing {
@@ -437,50 +408,7 @@ impl LivePreview {
             }
         }
 
-        // The grips, in both bottom corners: held here, resized by
-        // [`Self::resize`] before the window is laid out.
-        if !self.window {
-            return again;
-        }
-        let stroke = ui.visuals().widgets.noninteractive.fg_stroke;
-        for corner in [Corner::Left, Corner::Right] {
-            let (at, cursor, inward) = match corner {
-                Corner::Left => (rect.left_bottom(), egui::CursorIcon::ResizeNeSw, 1.0),
-                Corner::Right => (rect.right_bottom(), egui::CursorIcon::ResizeNwSe, -1.0),
-            };
-            let area = egui::Rect::from_two_pos(at, at + egui::vec2(inward * GRIP, -GRIP));
-            let grip = ui.interact(area, grip_id(corner), egui::Sense::drag());
-            if grip.hovered() || grip.dragged() {
-                ui.ctx().set_cursor_icon(cursor);
-            }
-            for k in [4.0, 8.0] {
-                let (a, b) = (egui::vec2(inward * (2.0 + k), -2.0), egui::vec2(inward * 2.0, -2.0 - k));
-                ui.painter().line_segment([at + a, at + b], stroke);
-            }
-        }
         again
-    }
-
-    /// A grip held: the square resized by the pointer's pull (out of the
-    /// corner: the mean of its two ways, so it stays square), up to
-    /// `max_side`. Before the window is laid out, so it's laid out at the
-    /// new size. Returns how much wider it got from the left grip: the
-    /// window moves left as much (its right edge stays).
-    pub fn resize(&mut self, ctx: &egui::Context, max_side: f32) -> f32 {
-        let Some(corner) = [Corner::Left, Corner::Right].into_iter().find(|c| ctx.is_being_dragged(grip_id(*c))) else {
-            return 0.0;
-        };
-        let pull = ctx.input(|i| i.pointer.delta());
-        let out = match corner {
-            Corner::Left => (pull.y - pull.x) / 2.0,
-            Corner::Right => (pull.y + pull.x) / 2.0,
-        };
-        let before = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
-        self.side = (before + out).clamp(MIN_SIDE, max_side.max(MIN_SIDE));
-        match corner {
-            Corner::Left => self.side - before,
-            Corner::Right => 0.0,
-        }
     }
 
     /// The last frame received, into the texture; acknowledged (the

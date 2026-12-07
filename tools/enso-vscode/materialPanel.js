@@ -9,11 +9,11 @@
 // to describe the file (`enso-content-builder --inspect`, content.js) and
 // sends the result over, and asks again whenever it or a function file of
 // its content folder changes. A material's live preview is a process of
-// its own, run while the inspector shows it (materialPreview.js). The
+// its own, run while the inspector is open (materialPreview.js). The
 // selected block (a node's, or one picked in Blocks) is shown in the
 // Properties tab (propertiesView.js): the inspector is one of its sources.
-// The selected node is previewed there too, by a second preview process
-// (the *node preview*), started when a node is first selected.
+// So is the live preview: its frames go there (the selected node's, while
+// one is selected).
 // Message formats: the doc comment at the top of material.rs.
 "use strict";
 
@@ -154,78 +154,92 @@ function attach(context, panel, document, dir, rel, file, log) {
   let blocks = null;
   /** @type {string | null} */
   let block = null;
-  /** The selected node to preview in the Properties tab: `{ node?, output? }`, or null. @type {any} */
-  let nodeShown = null;
+  /** The selected node, shown by the preview: `{ node?, output? }`, or null. @type {any} */
+  let selected = null;
   /** @type {import("./propertiesView").Source} */
   const source = {
     state: null,
     handle: (/** @type {any} */ message) => {
       if (message.type === "select" && typeof message.block === "string") post({ type: "select_block", block: message.block });
-      // The node preview's square: a frame shown, the camera; start again.
-      else if (message.type === "preview" && nodePreviewing && message.command && typeof message.command.type === "string") {
-        nodePreviewing.send(message.command);
-      } else if (message.type === "preview_start") startNodePreview();
+      // The preview's square: a frame shown, the camera, what to show; start again.
+      else if (message.type === "preview" && previewing && message.command && typeof message.command.type === "string") {
+        previewing.send(message.command);
+      } else if (message.type === "preview_start") startPreview();
     },
-    // Followed or not by the Properties tab: its frames held meanwhile,
-    // and shown again with what it last said.
+    // Followed or not by the Properties tab: its frames held meanwhile.
+    // Followed again, it's told as a new process would be (the tab's
+    // preview may have shown another inspector's: it says again what to
+    // show), then what this one last said and its newest frame.
     shown: (/** @type {boolean} */ shown) => {
       if (!shown) {
-        nodeHeld.hide();
+        held.hide();
         return;
       }
-      if (nodeStatus) properties.stream(source, { type: "preview", event: nodeStatus });
-      const { newest, acknowledge } = nodeHeld.show();
+      if (!status) return;
+      properties.stream(source, { type: "preview", event: { type: "starting" } });
+      if (loaded) properties.stream(source, { type: "preview", event: loaded });
+      if (status.type === "error" || status.type === "stopped") properties.stream(source, { type: "preview", event: status });
+      const { newest, acknowledge } = held.show();
       if (newest) properties.stream(source, { type: "preview", event: newest });
-      for (let i = 0; i < acknowledge; i++) if (nodePreviewing) nodePreviewing.send({ type: "frame" });
+      for (let i = 0; i < acknowledge; i++) if (previewing) previewing.send({ type: "frame" });
     },
   };
+  const live = materialPreview.hasPreview(file);
+  // (No blocks yet, or an inspection that failed: the preview still.)
   const showBlock = () => {
+    const engine = blocks || (live ? { revision: 0, workstreams: [], mail_links: [] } : null);
     properties.update(
       source,
-      blocks ? { type: "block", engine: blocks, block, ...(nodeShown ? { preview: nodeShown } : {}) } : { type: "clear" },
+      engine ? { type: "block", engine, block, live, ...(selected ? { preview: selected } : {}) } : { type: "clear" },
     );
   };
 
-  // The node preview: the same process as the live preview, told to show
-  // the selected node (`show { node? , output? }`) and given the values
-  // set in Bindings; its frames go to the Properties tab. Started when a
-  // node is first selected, it runs until the inspector closes (a node
-  // selected again shows at once); with nothing shown, it waits (nothing
-  // acknowledged).
+  // The live preview, shown in the Properties tab (owner, 2026-12-07:
+  // "move the preview window into the properties panel"): a material's or
+  // a texture graph's (a function has none), run while the inspector is
+  // open. Its events go to the Properties tab while it follows this
+  // inspector; else its frames are held (`HeldFrames`: not acknowledged,
+  // so it waits, not stopped, so its session under Workstreams stays).
+  // The tab says what to show (the selected node, or its dropdown's
+  // choice) and turns the camera; Bindings' values come from the
+  // inspector, kept to give a restarted process.
   /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
-  let nodePreviewing;
-  const nodeHeld = new materialPreview.HeldFrames();
-  /** Its last `starting`, `loaded`, `error` or `stopped`, for a Properties tab that comes back. @type {any} */
-  let nodeStatus = null;
-  /** Bindings' values, as sent to the live preview: given to the node preview too. @type {Map<string, any>} */
+  let previewing;
+  const held = new materialPreview.HeldFrames();
+  /** Its last `starting`, `loaded`, `error` or `stopped`, and its last `loaded` (since it started), for a Properties tab that comes back. @type {any} */
+  let status = null;
+  /** @type {any} */
+  let loaded = null;
+  /** Bindings' values, by name. @type {Map<string, any>} */
   const values = new Map();
-  const toNodePreview = (/** @type {any} */ event) => {
-    if (event.type !== "frame") nodeStatus = event;
-    if (nodeHeld.pass(event)) properties.stream(source, { type: "preview", event });
+  const toProperties = (/** @type {any} */ event) => {
+    if (event.type !== "frame") status = event;
+    if (event.type === "loaded") loaded = event;
+    else if (event.type === "starting" || event.type === "stopped") loaded = null;
+    if (held.pass(event)) properties.stream(source, { type: "preview", event });
   };
-  const startNodePreview = () => {
-    if (nodePreviewing || disposed || !nodeShown || !materialPreview.hasPreview(file)) return;
-    toNodePreview({ type: "starting" });
+  const startPreview = () => {
+    if (previewing || disposed || !live) return;
+    toProperties({ type: "starting" });
     const handle = materialPreview.startPreview({
       command: "cargo",
       args: materialPreview.previewArgs(file, root, dir),
       cwd: dir,
+      // Only the running one's (a stopped one's last words come late).
       onEvent: (event) => {
-        if (nodePreviewing !== handle || disposed) return;
-        if (event && event.type === "stopped") nodePreviewing = undefined;
-        toNodePreview(event);
+        if (previewing !== handle || disposed) return;
+        if (event && event.type === "stopped") previewing = undefined;
+        toProperties(event);
       },
       log: (line) => log.appendLine(line),
-      label: "node preview",
     });
-    nodePreviewing = handle;
+    previewing = handle;
     for (const [name, value] of values) handle.send({ type: "set", name, value });
-    handle.send({ type: "show", ...nodeShown });
   };
-  const stopNodePreview = () => {
-    const handle = nodePreviewing;
-    nodePreviewing = undefined;
-    nodeHeld.show();
+  const stopPreview = () => {
+    const handle = previewing;
+    previewing = undefined;
+    held.show();
     if (handle) handle.stop();
   };
   properties.follow(source);
@@ -282,49 +296,6 @@ function attach(context, panel, document, dir, rel, file, log) {
   watcher.onDidCreate(changed);
   watcher.onDidDelete(changed);
 
-  // The live preview: run while the view wants it (`preview_start` …
-  // `preview_stop`), started once the tab is visible; hidden, it's paused
-  // (`HeldFrames`), not stopped, so its session under Workstreams (and a
-  // graph of it opened over this tab) stays. Functions have none; a
-  // texture graph's is the texture, baked on a card.
-  let wantPreview = false;
-  /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
-  let previewing;
-  const held = new materialPreview.HeldFrames();
-  const startPreview = () => {
-    if (previewing || disposed || !wantPreview || !panel.visible || !materialPreview.hasPreview(file)) return;
-    post({ type: "preview", event: { type: "starting" } });
-    const handle = materialPreview.startPreview({
-      command: "cargo",
-      args: materialPreview.previewArgs(file, root, dir),
-      cwd: dir,
-      // Only the running one's (a stopped one's last words come late).
-      onEvent: (event) => {
-        if (previewing !== handle || disposed) return;
-        if (event && event.type === "stopped") previewing = undefined;
-        if (held.pass(event)) post({ type: "preview", event });
-      },
-      log: (line) => log.appendLine(line),
-    });
-    previewing = handle;
-  };
-  const stopPreview = () => {
-    const handle = previewing;
-    previewing = undefined;
-    held.show();
-    if (handle) handle.stop();
-  };
-  panel.onDidChangeViewState(() => {
-    if (!panel.visible) {
-      held.hide();
-      return;
-    }
-    const { newest, acknowledge } = held.show();
-    if (newest) post({ type: "preview", event: newest });
-    for (let i = 0; i < acknowledge; i++) if (previewing) previewing.send({ type: "frame" });
-    startPreview();
-  });
-
   // The function files changed here (their documents, unsaved): saved
   // with this one.
   /** @type {Map<string, vscode.TextDocument>} */
@@ -377,7 +348,6 @@ function attach(context, panel, document, dir, rel, file, log) {
     clearTimeout(timer);
     watcher.dispose();
     stopPreview();
-    stopNodePreview();
     properties.forget(source);
   });
   panel.webview.onDidReceiveMessage(async (message) => {
@@ -385,46 +355,34 @@ function attach(context, panel, document, dir, rel, file, log) {
       case "ready":
         ready = true;
         run();
+        // The preview is in the Properties tab: shown beside (without
+        // focus, unless `enso.properties.revealOnSelect` is off).
+        showBlock();
+        startPreview();
+        if (live && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
         return;
       case "refresh":
         run();
-        return;
-      case "preview_start":
-        wantPreview = true;
-        startPreview();
-        return;
-      case "preview_stop":
-        wantPreview = false;
-        stopPreview();
         return;
       case "block":
         // The selected block: its details in the Properties tab (opened
         // beside, without focus, unless `enso.properties.revealOnSelect`
         // is off).
         block = typeof message.block === "string" ? message.block : null;
-        {
-          const preview = message.preview && typeof message.preview === "object" ? message.preview : null;
-          const changed = JSON.stringify(preview) !== JSON.stringify(nodeShown);
-          nodeShown = preview;
-          if (preview && changed && nodePreviewing) nodePreviewing.send({ type: "show", ...preview });
-          if (preview) startNodePreview();
-        }
+        selected = message.preview && typeof message.preview === "object" ? message.preview : null;
         showBlock();
         if (block && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) properties.reveal();
         return;
       case "preview":
-        // A command for the preview process (a frame shown, a value, the camera).
+        // Bindings' values for the preview process (kept, for a restart).
         if (!message.command || typeof message.command.type !== "string") return;
-        if (previewing) previewing.send(message.command);
-        // Values for the node preview too (kept, for when it starts).
         if (message.command.type === "set" && typeof message.command.name === "string") {
           values.set(message.command.name, message.command.value);
-          if (nodePreviewing) nodePreviewing.send(message.command);
         } else if (message.command.type === "reset") {
           if (typeof message.command.name === "string") values.delete(message.command.name);
           else values.clear();
-          if (nodePreviewing) nodePreviewing.send(message.command);
-        }
+        } else return;
+        if (previewing) previewing.send(message.command);
         return;
       case "error":
       case "log":

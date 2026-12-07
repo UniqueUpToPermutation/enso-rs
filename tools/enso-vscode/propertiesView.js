@@ -8,9 +8,10 @@
 //   (which writes them, as steps in the shared undo history: undoHub.js);
 // - a compute graph (extension.js) gives `block { engine, block }`: the
 //   selected block's details; a material inspector (materialPanel.js) too,
-//   on its compile (or bake) blocks, with the selected node previewed
-//   (`preview`; the frames of its node preview process streamed as
-//   `preview { event }`, its commands coming back as `preview { command }`);
+//   on its compile (or bake) blocks, under its live preview (`live`; the
+//   selected node shown, `preview`; its process's events streamed as
+//   `preview { event }`, the tab's commands coming back as
+//   `preview { command }`);
 // - a scene editor (sceneEditor.js) sends `entity { model, source }`: the
 //   selected entity's components; changes (`entity_change`) go back to it,
 //   which writes them into the scene file. It has its own undo (the
@@ -33,7 +34,8 @@ const { openType } = require("./typeSource");
  * `context`: a message sent before `state` whenever the source is followed
  * (a scene editor's content folder listing: `assets { listing }`).
  * `shown`: told when the view starts or stops showing it (followed, the
- * view open), so what it streams (`stream`) can wait meanwhile.
+ * view open), so what it streams (`stream`) can wait meanwhile (a
+ * material inspector's live preview).
  * @typedef {{ key?: string, state: any, context?: any, handle: (message: any) => void,
  *   undo?: () => void, redo?: () => void, shown?: (shown: boolean) => void }} Source
  */
@@ -142,7 +144,7 @@ function follow(source) {
 }
 
 /**
- * Something `source` streams (a node preview's frames): sent if it's the
+ * Something `source` streams (a live preview's frames): sent if it's the
  * one followed and the view is open; else dropped (it holds them while
  * not `shown`).
  * @param {Source} source @param {any} message

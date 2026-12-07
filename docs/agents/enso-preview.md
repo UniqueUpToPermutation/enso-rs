@@ -5,7 +5,7 @@ run the engine inside of it … the material ball for static mesh and other
 defaults for other subrenderers … modify the material's parameters in
 bindings … hot reload a shader if its structure changes"). A material
 drawn by the real renderer, offscreen, on a stand-in scene for its domain,
-streamed to the VS Code material inspector's Preview panel. A **texture
+streamed to the VS Code Properties tab while it follows a material inspector. A **texture
 graph** (`.texture.toml`, design/asset-graphs.md) is previewed too: baked,
 a card per output (albedo, normal, roughness ...).
 

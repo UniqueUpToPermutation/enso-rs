@@ -1858,3 +1858,14 @@ an icon like the materials').** Agent's choices:
   the first selection and stays until the inspector closes, so the next
   node shows at once; frame pacing makes an unshown one wait, not draw.
   Right-click *Preview* stays, for the big window.
+- **The live preview moved into the Properties tab** (owner, 2026-12-07:
+  "Could we just move the preview window into the properties panel?").
+  It replaces both the floating window over the graph and the second
+  process that previewed the selected node there: one process per
+  inspector again, its frames in the Properties tab over the selected
+  block's details. It shows the material (or the dropdown's output), and
+  the selected node while one is selected (`LivePreview::pin`). The
+  right-click *Preview* item went with the window (selecting a node does
+  it), and the header's *Show/Hide preview* (nothing to hide over the
+  graph). It runs while the inspector is open and waits while the tab
+  shows something else.
