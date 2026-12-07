@@ -142,6 +142,60 @@ function readThumbnails(out) {
   return { type: "thumbnails", items };
 }
 
+/** The build's manifest in a built content folder (enso-content's `MANIFEST`). */
+const MANIFEST = "content-manifest.toml";
+
+/**
+ * Whether the built content folder `out` needs its thumbnails drawn: it
+ * is built (has a manifest) and its thumbnails' index is missing or older
+ * than the build (`enso-thumbnails` always rewrites the index).
+ * @param {string} out
+ */
+function thumbnailsStale(out) {
+  let built;
+  try {
+    built = fs.statSync(path.join(out, MANIFEST)).mtimeMs;
+  } catch {
+    return false; // not built: nothing to draw
+  }
+  try {
+    return fs.statSync(path.join(out, THUMBNAILS, "index.json")).mtimeMs < built;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The arguments of `cargo` that draw the thumbnails of content folder
+ * `rel` of `project` (enso-preview's `enso-thumbnails`, into
+ * `target/<rel>/@thumbnails/`; only what changed is drawn again), run in
+ * the project.
+ * @param {string} rel @param {string} [project]
+ */
+function thumbnailsArgs(rel, project) {
+  return ["run", "--quiet", "--manifest-path", cargoManifest(project), "-p", "enso-preview", "--bin", "enso-thumbnails", "--", rel, `target/${rel}`];
+}
+
+/**
+ * Draw the thumbnails of content folder `rel` of `project`. The first run
+ * compiles enso-thumbnails, which can take a minute.
+ * @param {string} project @param {string} rel @param {string} [cargo]
+ * @returns {Promise<string>} its summary line
+ */
+function drawThumbnails(project, rel, cargo = "cargo") {
+  return new Promise((resolve, reject) => {
+    execFile(cargo, thumbnailsArgs(rel, project), { cwd: project, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const said = String(stderr || "").trim();
+      if (err) {
+        reject(new Error((said || err.message).split("\n").slice(-12).join("\n")));
+        return;
+      }
+      const summary = String(stdout).trim().split("\n").pop() || "";
+      resolve(said ? `${summary}\n${said}` : summary);
+    });
+  });
+}
+
 /**
  * The arguments of `cargo` that run the enso-content-builder of `project`
  * (through its `.enso` link; the enso source folder's own) with `args`,
@@ -469,6 +523,10 @@ module.exports = {
   readPreview,
   readAsset,
   readThumbnails,
+  thumbnailsStale,
+  thumbnailsArgs,
+  drawThumbnails,
+  MANIFEST,
   THUMBNAILS,
   describeArgs,
   describe,

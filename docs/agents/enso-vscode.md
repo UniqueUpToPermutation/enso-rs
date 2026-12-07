@@ -419,11 +419,8 @@ Click → `enso.openContent` (hidden from the palette) →
 `enso.buildContent` with `{ project, content: rel }` →
 `buildContentCommand(rel)`: `content` runs the builder with no folders
 (→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
-choice, 2026-11-30: output mirrors the source path), then, on the
-terminal's next line (`inTerminal` sends each command as a line: every
-shell runs it once the build is done), `thumbnailsCommand(rel)`:
-enso-preview's `enso-thumbnails "<rel>" "target/<rel>"` (enso-preview.md,
-"Thumbnails"). Crate content isn't
+choice, 2026-11-30: output mirrors the source path). Its thumbnails are
+drawn by the content browser, below. Crate content isn't
 loaded by the `content` module yet. The schema is cached per project,
 panels per folder. Same wasm module, `<body data-app="content">` →
 `EnsoView.start(canvas, post, "content")` → `enso_webview::app`). One
@@ -594,14 +591,24 @@ in a project. Builds go to `target/<rel>` of the enso folder
   own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
   font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
   dot on a tile means it has its own `.toml`. **Thumbnails** (enso-preview's
-  `enso-thumbnails`, drawn after each build): `contentPanel.js` sends
+  `enso-thumbnails`): `contentPanel.js` draws them itself, as a child
+  process (`content.drawThumbnails`: `cargo run -p enso-preview --bin
+  enso-thumbnails -- <rel> target/<rel>` in the project, through its
+  `.enso` link), whenever the folder is built and they're missing or
+  older than the build (`content.thumbnailsStale`: the index against
+  `content-manifest.toml`), checked when the browser opens and when the
+  manifest changes, so a build by any route (the Build command, the
+  app's startup, the tests) gets them; one run per output folder at a
+  time (`drawing`), another after it if it was built again meanwhile;
+  what it says goes to the enso output channel. It sends
   `thumbnails { items }` (`content.readThumbnails(out)`, again when
   `target/<rel>/@thumbnails/index.json` changes) and answers `read` of
   `@thumbnails/<file>` from the output folder (`content.readAsset`); a tile
   with no preview of its own (not a picture or font) shows its asset's, a
   library its first output's, each asked for once (named by what it's
   drawn from). **Going inside** (owner, 2026-12-07, "Go inside"):
-  double-clicking a scene or library (`is_generator`), or *Go Inside* in
+  double-clicking a scene or library (`is_generator`; a scene also opens
+  in the scene editor, beside: `State::double_click`), or *Go Inside* in
   its menu, shows its generators' outputs and the other assets it names
   (`enso_webview::inside`, read from the file's text: files of the
   content folder and `file#gen.out` strings), as tiles with thumbnails;

@@ -164,7 +164,12 @@ show it there. Its top line is the folder's path and icon buttons
 **Properties** tab.
 
 - **Assets:** tiles with previews. Click a tile to edit its settings,
-  click the background to edit the folder's; double-click opens a file;
+  click the background to edit the folder's; double-click opens a file
+  (a scene opens in the scene editor and the browser goes inside it, to
+  its generators and what it uses; a `.gen.toml` library goes inside);
+  once the content is built, tiles show thumbnails, drawn in the
+  background (the first time compiles the drawing program, which takes
+  a minute; it says what it did in the enso output channel);
   right-click for more. A dot on a tile: it has settings of its own.
   **New Folder** (or right-click the background) makes a folder. Right-click a file or folder to **Rename** (F2) or
   **Delete** it (Delete key; it goes to the trash, with its settings

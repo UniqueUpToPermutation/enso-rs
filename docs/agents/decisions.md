@@ -1973,3 +1973,13 @@ an icon like the materials').** Agent's choices:
   from the compiled content with the engine's components only (a game's
   are skipped), as the owner chose; outputs by the preview, so a
   thumbnail is what the inspector shows.
+- **The content browser draws its own thumbnails** (2026-12-07). Run
+  on the build terminal's next line, they only came after a VS Code
+  Build, so content built any other way (the app's startup, the tests,
+  a build before the extension knew about them) had none, and the owner
+  saw no thumbnails. Now the browser runs `enso-thumbnails` as a child
+  process whenever the folder it shows is built and its index is older
+  than the build manifest (checked when it opens and when the manifest
+  changes); the terminal line is gone, so two runs never write the same
+  files. Double-clicking a scene goes inside it and opens it in the
+  scene editor (owner's request); a library only goes inside.

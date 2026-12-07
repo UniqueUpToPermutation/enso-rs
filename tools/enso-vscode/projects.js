@@ -257,17 +257,6 @@ function buildContentCommand(rel = CONTENT_DIR, dir = "") {
 }
 
 /**
- * The command that draws the thumbnails of a content folder built by
- * `buildContentCommand` (enso-preview's `enso-thumbnails`: a small picture
- * of every asset, into `target/<rel>/@thumbnails/`, for the content
- * browser; only what changed is drawn again), run in the project folder.
- * @param {string} [rel] @param {string} [dir]
- */
-function thumbnailsCommand(rel = CONTENT_DIR, dir = "") {
-  return `cargo run --manifest-path ${cargoManifest(dir)} -p enso-preview --bin enso-thumbnails -- "${rel}" "target/${rel}"`;
-}
-
-/**
  * The Cargo.toml (relative to `dir`) that builds the enso `dir` uses: its
  * `.enso` link's, or, in the enso source folder itself, its own (from a
  * project inside it without a link: `../../…/Cargo.toml`).
@@ -352,7 +341,6 @@ function contentFolders(dir) {
 module.exports = {
   WORKSPACE_FILE,
   buildContentCommand,
-  thumbnailsCommand,
   cargoManifest,
   outputFolder,
   contentFolders,

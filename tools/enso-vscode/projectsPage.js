@@ -425,8 +425,8 @@ async function buildContent(dir, rel = projects.CONTENT_DIR) {
     return;
   }
   const what = rel === projects.CONTENT_DIR ? " (content)" : ` (${rel})`;
-  // Then its thumbnails, for the content browser.
-  inTerminal(dir, what, projects.buildContentCommand(rel, dir), projects.thumbnailsCommand(rel, dir));
+  // The content browser draws its thumbnails once it's built.
+  inTerminal(dir, what, projects.buildContentCommand(rel, dir));
 }
 
 // ---- the page -----------------------------------------------------------------------

@@ -200,9 +200,10 @@ everything, which stdin can't do portably).
 `enso-thumbnails <content> <out>` draws a 128-pixel picture of every
 asset of a **built** content folder into `<out>/@thumbnails/`, for the
 content browser (owner, 2026-12-07: "the content manager should have
-small visual renders of all assets in an output folder"). VS Code runs it
-after every content build (`projects.thumbnailsCommand`, the build
-terminal's second line); the app's startup build and the tests don't.
+small visual renders of all assets in an output folder"). VS Code's
+content browser runs it whenever the folder it shows is built and its
+thumbnails are older than the build (enso-vscode.md, the content
+browser), however it was built.
 
 - **What:** `plan(content, out)` lists every asset: pictures (made small
   on the CPU, `picture_png`), every generator output as the build made it

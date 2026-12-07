@@ -207,6 +207,12 @@ pub fn is_generator(path: &str) -> bool {
     name.ends_with(".gen.toml") || name.ends_with(".scene.toml")
 }
 
+/// Whether `path` is a generator library (`.gen.toml`, any case): only
+/// generators, no entities.
+pub fn is_library(path: &str) -> bool {
+    file_name(path).to_ascii_lowercase().ends_with(".gen.toml")
+}
+
 /// Whether `path` is a material function (`.function.toml`, any case).
 pub fn is_function(path: &str) -> bool {
     file_name(path).to_ascii_lowercase().ends_with(".function.toml")
@@ -663,6 +669,18 @@ impl State {
         match serde_json::to_string(request) {
             Ok(json) => self.outgoing.push(json),
             Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    /// A file double-clicked: a scene or library goes inside (a scene opens
+    /// in its editor too: its view beside the browser); anything else opens.
+    fn double_click(&mut self, file: &str) {
+        if is_generator(file) {
+            self.go_inside(file);
+            self.post(&ContentRequest::Picked);
+        }
+        if !is_library(file) {
+            self.post(&ContentRequest::Open { path: file.to_owned() });
         }
     }
 
@@ -1145,11 +1163,8 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
             for file in &files {
                 let response = tile(ui, s, file, false);
-                if response.double_clicked() && is_generator(file) {
-                    s.go_inside(file);
-                    s.post(&ContentRequest::Picked);
-                } else if response.double_clicked() {
-                    s.post(&ContentRequest::Open { path: file.clone() });
+                if response.double_clicked() {
+                    s.double_click(file);
                 } else if response.clicked() {
                     s.selected = Some(file.clone());
                     s.post(&ContentRequest::Picked);
@@ -2013,5 +2028,30 @@ mod tests {
         b.state.go_inside("scenes/main.scene.toml");
         b.receive(&serde_json::json!({ "type": "content", "project": "p", "dirs": ["scenes"], "files": [] }).to_string());
         assert_eq!(b.state.inside, None);
+    }
+
+    #[test]
+    fn double_click() {
+        let opened = |b: &mut ContentBrowser| -> Vec<String> {
+            b.take_outgoing()
+                .into_iter()
+                .filter_map(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+                .filter(|m| m["type"] == "open")
+                .map(|m| m["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut b = browser();
+        b.take_outgoing();
+        // A scene: inside, and its editor opened.
+        b.state.double_click("scenes/main.scene.toml");
+        assert_eq!(b.state.inside.as_deref(), Some("scenes/main.scene.toml"));
+        assert_eq!(opened(&mut b), ["scenes/main.scene.toml"]);
+        // A library: only inside.
+        b.state.double_click("lib/rock.gen.toml");
+        assert_eq!(b.state.inside.as_deref(), Some("lib/rock.gen.toml"));
+        assert!(opened(&mut b).is_empty());
+        // Anything else: opened.
+        b.state.double_click("ui/logo.png");
+        assert_eq!(opened(&mut b), ["ui/logo.png"]);
     }
 }

@@ -1,7 +1,7 @@
 //! `enso-thumbnails <content folder> <output folder>`: a small picture of
 //! every asset of a built content folder, into `<out>/@thumbnails/`
-//! ([`enso_preview::thumbnails`]); run by VS Code after it builds the
-//! content, for the content browser. Only what changed is drawn again.
+//! ([`enso_preview::thumbnails`]); run by VS Code's content browser when
+//! they're older than the build. Only what changed is drawn again.
 
 use std::path::PathBuf;
 

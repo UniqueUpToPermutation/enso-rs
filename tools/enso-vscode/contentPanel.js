@@ -48,6 +48,8 @@ const posters = new Map();
 const changed = new vscode.EventEmitter();
 /** @type {Map<string, Promise<any>>} project folder → its schema (asked once per session) */
 const schemas = new Map();
+/** Output folders whose thumbnails are being drawn (`enso-thumbnails` running). @type {Set<string>} */
+const drawing = new Set();
 
 /**
  * Register the Content view (at activation).
@@ -184,6 +186,31 @@ function attach(view, t) {
   thumbnailWatcher.onDidChange(sendThumbnails);
   thumbnailWatcher.onDidCreate(sendThumbnails);
   thumbnailWatcher.onDidDelete(sendThumbnails);
+  // Drawn here, whenever the content is built (however it was: the build
+  // command, the app starting, the tests) and they're older than the build.
+  // One run per output folder at a time; another after it if the content
+  // was built again meanwhile.
+  const drawIfStale = () => {
+    if (!projects.ensoSourceOf(dir) || drawing.has(out) || !content.thumbnailsStale(out)) return;
+    log.appendLine(`content browser: drawing the thumbnails of ${name} (the first time compiles enso-thumbnails)…`);
+    drawing.add(out);
+    content.drawThumbnails(dir, rel).then(
+      (summary) => log.appendLine(`content browser: thumbnails of ${name}: ${summary}`),
+      (err) => log.appendLine(`content browser: enso-thumbnails failed for ${name}:\n${err.message}`),
+    ).finally(() => {
+      drawing.delete(out);
+      if (attached && attached.key === key) drawIfStale();
+    });
+  };
+  /** @type {NodeJS.Timeout | undefined} */
+  let builtTimer;
+  const builtSoon = () => {
+    clearTimeout(builtTimer);
+    builtTimer = setTimeout(drawIfStale, 500);
+  };
+  const manifestWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), `target/${rel}/${content.MANIFEST}`));
+  manifestWatcher.onDidChange(builtSoon);
+  manifestWatcher.onDidCreate(builtSoon);
 
   // Changes are made and recorded in the shared undo history (undoHub).
   const steps = undoHub.stepsFor(root);
@@ -281,6 +308,8 @@ function attach(view, t) {
     clearTimeout(timer);
     watcher.dispose();
     thumbnailWatcher.dispose();
+    clearTimeout(builtTimer);
+    manifestWatcher.dispose();
     disposables.forEach((d) => d.dispose());
   };
   /** Write what's pending (before switching folders). */
@@ -303,6 +332,7 @@ function attach(view, t) {
         post({ type: "drag_root", root: key });
         sendListing();
         sendThumbnails();
+        drawIfStale();
         if (folder || select) post({ type: "navigate", folder, select });
         sendSchema();
         return;

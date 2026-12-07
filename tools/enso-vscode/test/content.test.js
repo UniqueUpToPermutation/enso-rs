@@ -88,6 +88,23 @@ test("thumbnails come from the built folder, their index as the browser takes it
   assert.strictEqual(Buffer.from(content.readAsset(root, out, "a.png").data, "base64").toString(), "source");
 });
 
+test("thumbnails are drawn when the content is built and they're missing or older than the build", () => {
+  const out = scratch();
+  assert.strictEqual(content.thumbnailsStale(out), false, "not built: nothing to draw");
+  write(out, { [content.MANIFEST]: "" });
+  assert.strictEqual(content.thumbnailsStale(out), true, "built, none drawn");
+  write(out, { "@thumbnails/index.json": "{}" });
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(out, "@thumbnails", "index.json"), old, old);
+  assert.strictEqual(content.thumbnailsStale(out), true, "built again since");
+  fs.utimesSync(path.join(out, content.MANIFEST), old, old);
+  const now = new Date();
+  fs.utimesSync(path.join(out, "@thumbnails", "index.json"), now, now);
+  assert.strictEqual(content.thumbnailsStale(out), false, "drawn since the build");
+  assert.deepStrictEqual(content.thumbnailsArgs("content").slice(-7), ["-p", "enso-preview", "--bin", "enso-thumbnails", "--", "content", "target/content"]);
+  assert.deepStrictEqual(content.thumbnailsArgs("crates/app/content").slice(-2), ["crates/app/content", "target/crates/app/content"]);
+});
+
 test("describe runs the builder through the project's .enso link", () => {
   const args = content.describeArgs();
   assert.deepStrictEqual(args.slice(-2), ["--", "--describe"]);
