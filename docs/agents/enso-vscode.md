@@ -419,7 +419,12 @@ Click → `enso.openContent` (hidden from the palette) →
 `enso.buildContent` with `{ project, content: rel }` →
 `buildContentCommand(rel)`: `content` runs the builder with no folders
 (→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
-choice, 2026-11-30: output mirrors the source path). Its thumbnails are
+choice, 2026-11-30: output mirrors the source path), except a content
+folder directly in a project of its own inside this one (`enso.toml`
+beside it: enso's example projects, listed under the enso source folder)
+→ that project's `target/content`, where its app, scene editor and tests
+build it (`projects.outputRel`, used by the build, the browser, the
+inspector and the thumbnails alike). Its thumbnails are
 drawn by the content browser, below. Crate content isn't
 loaded by the `content` module yet. The schema is cached per project,
 panels per folder. Same wasm module, `<body data-app="content">` →

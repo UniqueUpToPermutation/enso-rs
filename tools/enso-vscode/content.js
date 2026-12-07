@@ -8,7 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { cargoManifest } = require("./projects");
+const { cargoManifest, outputRel } = require("./projects");
 
 const CONTENT = "content";
 /** Notes about the content (README.md), not content: the browser doesn't list them. */
@@ -168,12 +168,12 @@ function thumbnailsStale(out) {
 /**
  * The arguments of `cargo` that draw the thumbnails of content folder
  * `rel` of `project` (enso-preview's `enso-thumbnails`, into
- * `target/<rel>/@thumbnails/`; only what changed is drawn again), run in
+ * `<its output folder>/@thumbnails/`, `projects.outputRel`; only what changed is drawn again), run in
  * the project.
  * @param {string} rel @param {string} [project]
  */
 function thumbnailsArgs(rel, project) {
-  return ["run", "--quiet", "--manifest-path", cargoManifest(project), "-p", "enso-preview", "--bin", "enso-thumbnails", "--", rel, `target/${rel}`];
+  return ["run", "--quiet", "--manifest-path", cargoManifest(project), "-p", "enso-preview", "--bin", "enso-thumbnails", "--", rel, outputRel(project || "", rel)];
 }
 
 /**

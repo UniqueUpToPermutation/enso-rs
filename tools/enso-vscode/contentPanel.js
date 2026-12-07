@@ -181,7 +181,7 @@ function attach(view, t) {
   watcher.onDidDelete(changedSoon);
   // The thumbnails, again whenever they're drawn (after each build).
   const sendThumbnails = () => post(content.readThumbnails(out));
-  const index = `target/${rel}/${content.THUMBNAILS}/index.json`;
+  const index = `${projects.outputRel(dir, rel)}/${content.THUMBNAILS}/index.json`;
   const thumbnailWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), index));
   thumbnailWatcher.onDidChange(sendThumbnails);
   thumbnailWatcher.onDidCreate(sendThumbnails);
@@ -212,7 +212,7 @@ function attach(view, t) {
     clearTimeout(builtTimer);
     builtTimer = setTimeout(drawIfStale, 500);
   };
-  const manifestWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), `target/${rel}/${content.MANIFEST}`));
+  const manifestWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), `${projects.outputRel(dir, rel)}/${content.MANIFEST}`));
   manifestWatcher.onDidChange(builtSoon);
   manifestWatcher.onDidCreate(builtSoon);
 

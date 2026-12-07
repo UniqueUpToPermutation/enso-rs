@@ -1983,3 +1983,13 @@ an icon like the materials').** Agent's choices:
   changes); the terminal line is gone, so two runs never write the same
   files. Double-clicking a scene goes inside it and opens it in the
   scene editor (owner's request); a library only goes inside.
+- **An example's content is built where its own app builds it**
+  (2026-12-07). The enso source folder is a project in VS Code, and an
+  example's `content/` is one of its content folders, so the extension
+  looked for its build in `enso-rs/target/crates/…/content`, where only
+  VS Code's Build wrote. The app, the scene editor and the tests build
+  into the example's own `target/content`, so the content browser saw
+  nothing built and drew no thumbnails. Now a content folder directly
+  in a folder with an `enso.toml` is built to that project's
+  `target/content` (`projects.outputRel`), one rule for the build
+  command, the browser, the inspector and `enso-thumbnails`.

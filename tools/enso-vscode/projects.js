@@ -253,7 +253,7 @@ const WORKSPACE_FILE = "enso.code-workspace";
 function buildContentCommand(rel = CONTENT_DIR, dir = "") {
   const base = `cargo run --manifest-path ${cargoManifest(dir)} -p enso-content --bin enso-content-builder`;
   // Double quotes work in every shell VS Code opens (bash, zsh, PowerShell, cmd).
-  return rel === CONTENT_DIR ? base : `${base} -- "${rel}" "target/${rel}"`;
+  return rel === CONTENT_DIR ? base : `${base} -- "${rel}" "${outputRel(dir, rel)}"`;
 }
 
 /**
@@ -272,12 +272,31 @@ function cargoManifest(dir) {
 }
 
 /**
- * Where content folder `rel` of project `dir` is built to: `target/content`
- * for the project's own, `target/<rel>` for others (as `buildContentCommand`).
+ * Where content folder `rel` of project `dir` is built to, relative to
+ * `dir` and `/` separated: `target/content` for the project's own; for
+ * one directly in a project of its own inside this one (`enso.toml` beside
+ * it, as enso's example projects are inside the enso source folder) that
+ * project's `target/content`, where its app, its scene editor and its
+ * tests build it too; `target/<rel>` for others.
+ * @param {string} dir @param {string} rel
+ */
+function outputRel(dir, rel) {
+  if (rel === CONTENT_DIR) return `target/${CONTENT_DIR}`;
+  const parts = rel.split("/");
+  const owner = parts.slice(0, -1).join("/");
+  if (parts[parts.length - 1] === CONTENT_DIR && owner && isProject(path.join(dir, ...owner.split("/")))) {
+    return `${owner}/target/${CONTENT_DIR}`;
+  }
+  return `target/${rel}`;
+}
+
+/**
+ * Where content folder `rel` of project `dir` is built to (`outputRel`),
+ * as `buildContentCommand` builds it.
  * @param {string} dir @param {string} rel
  */
 function outputFolder(dir, rel) {
-  return path.join(dir, "target", ...rel.split("/"));
+  return path.join(dir, ...outputRel(dir, rel).split("/"));
 }
 
 /** The name of content folders: the project's own, and any inside a crate. */
@@ -343,6 +362,7 @@ module.exports = {
   buildContentCommand,
   cargoManifest,
   outputFolder,
+  outputRel,
   contentFolders,
   CONTENT_DIR,
   ENSO_LINK,

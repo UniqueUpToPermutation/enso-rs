@@ -9,6 +9,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const projects = require("../projects");
+const content = require("../content");
 
 function scratch() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "enso-projects-test-"));
@@ -106,6 +107,15 @@ test("the enso source folder is its own enso: its content builds with its own Ca
     path.join(enso, "target", "crates", "enso-asset", "content"),
   );
   assert.strictEqual(projects.outputFolder(enso, "content"), path.join(enso, "target", "content"));
+  // A project of its own inside it (an example): built where its app builds it.
+  const example = path.join(enso, "crates", "enso-examples", "projects", "lights");
+  fs.mkdirSync(path.join(example, "content"), { recursive: true });
+  fakeProject(example, "lights", []);
+  const rel = "crates/enso-examples/projects/lights/content";
+  assert.strictEqual(projects.outputRel(enso, rel), "crates/enso-examples/projects/lights/target/content");
+  assert.strictEqual(projects.outputFolder(enso, rel), path.join(example, "target", "content"));
+  assert.match(projects.buildContentCommand(rel, enso), /-- "crates\/enso-examples\/projects\/lights\/content" "crates\/enso-examples\/projects\/lights\/target\/content"$/);
+  assert.deepStrictEqual(content.thumbnailsArgs(rel, enso).slice(-2), [rel, "crates/enso-examples/projects/lights/target/content"]);
 });
 
 test("a file is located in its project's innermost content folder", () => {
