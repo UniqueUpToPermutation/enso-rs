@@ -1888,3 +1888,11 @@ an icon like the materials').** Agent's choices:
   and texture graphs alike, so nothing else had to learn about calls. A
   function file inspected on its own still has no preview: there is no
   call to give its inputs.
+- **Scenes made of generators** (owner, 2026-12-07; design draft in
+  docs/design/scene-generators.md): a scene holds generator graphs,
+  each making textures, materials and meshes; generators read each
+  other's outputs; no standalone generated assets; prefabs (scenes)
+  placed into levels. Owner's choices: generators inline in the scene
+  file; one generator may mix kinds from the start; a scene may name
+  another's outputs by path and part; placement parameters designed now,
+  built later.

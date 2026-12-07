@@ -165,6 +165,10 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/scene-editor.md](docs/design/scene-editor.md): **the scene editor in VS Code** (decided,
   being built): a scene editor tab (viewport streamed from a helper engine, the file's text, undo, save),
   the Scene panel (entity tree), entities in the Properties tab, a move/rotate/scale gizmo
+- [design/scene-generators.md](docs/design/scene-generators.md): **scenes made of generators**
+  (draft, 2026-12-07): generator graphs inline in a scene, each making textures, materials and
+  meshes; generators reading each other's outputs; no standalone generated assets; prefabs placed
+  into levels
 
 Keep this wiki current: if you change a design or learn a non-obvious fact,
 update the matching page in the same change.

@@ -1,7 +1,8 @@
 # Asset graphs: generating content
 
 Status: **step 1 built (textures, a texture at a time)**; meshes, scenes and mixing them still
-to come.
+to come. **Being changed** (2026-12-07): generated assets stop being files of their own and
+become outputs of generators inside scenes: see [scene-generators.md](scene-generators.md).
 
 ## The brief (owner, 2026-12-07)
 
