@@ -150,7 +150,7 @@ pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>)
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, fill);
     let square = Rect::from_min_size(rect.min + vec2(6.0, 6.0), Vec2::splat(side - 12.0));
-    art(&painter, square, look.is_dir, preview, &visuals);
+    art(&painter, square, look.is_dir, path, preview, &visuals);
     if look.has_settings {
         painter.circle_filled(square.right_top() + vec2(-8.0, 8.0), 4.0, visuals.selection.stroke.color);
     }
@@ -171,7 +171,19 @@ pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>)
 
 /// A tile's square: the preview (an image fitted in, a font's "Aa"), or an
 /// icon (a folder, a file, a warning when the preview failed).
-pub fn art(painter: &Painter, square: Rect, is_dir: bool, preview: Option<&Preview>, visuals: &egui::Visuals) {
+/// The icon a file without a picture of its own is drawn with, by its
+/// name, and its colour (VS Code's for that kind of symbol); `None`: the
+/// plain file icon.
+pub fn file_glyph(path: &str) -> Option<(char, Color32)> {
+    let name = file_name(path).to_ascii_lowercase();
+    if name.ends_with(".function.toml") {
+        // VS Code's function/method symbol, in its purple (symbolIcon.functionForeground).
+        return Some((icons::by_name("symbol-method")?, Color32::from_rgb(0xB1, 0x80, 0xD7)));
+    }
+    None
+}
+
+pub fn art(painter: &Painter, square: Rect, is_dir: bool, path: &str, preview: Option<&Preview>, visuals: &egui::Visuals) {
     painter.rect_filled(square, 4.0, visuals.extreme_bg_color);
     let side = square.width();
     let icon = |glyph: char, color: Color32| {
@@ -194,7 +206,10 @@ pub fn art(painter: &Painter, square: Rect, is_dir: bool, preview: Option<&Previ
         }
         Some(Preview::Failed(_)) => icon(icons::WARNING, visuals.warn_fg_color),
         Some(Preview::Requested) => icon(icons::FILE_MEDIA, visuals.weak_text_color()),
-        None => icon(icons::FILE_BINARY, visuals.weak_text_color()),
+        None => match file_glyph(path) {
+            Some((glyph, color)) => icon(glyph, color),
+            None => icon(icons::FILE_BINARY, visuals.weak_text_color()),
+        },
     }
 }
 
@@ -348,7 +363,7 @@ pub fn asset_field(
         painter.rect(rect, 4.0, fill, widget.bg_stroke, egui::StrokeKind::Inside);
         let square = Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(height - 6.0));
         let missing = Preview::Failed(String::new());
-        art(&painter, square, false, if found { previews.get(value) } else { Some(&missing) }, &visuals);
+        art(&painter, square, false, value, if found { previews.get(value) } else { Some(&missing) }, &visuals);
         let left = square.right() + 8.0;
         let room = rect.right() - left - 20.0;
         let name = elided(ui, file_name(value), FontId::proportional(13.0), visuals.strong_text_color(), room);
@@ -404,6 +419,12 @@ mod tests {
                 {"path":"textures/logo.png","mtime":2},{"path":"scenes/a.gen.toml"}]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn functions_have_an_icon() {
+        assert!(file_glyph("functions/Rim.Function.toml").is_some());
+        assert_eq!(file_glyph("textures/a.png"), None);
     }
 
     #[test]
