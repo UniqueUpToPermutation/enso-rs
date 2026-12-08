@@ -165,8 +165,9 @@ show it there. Its top line is the folder's path and icon buttons
 
 - **Assets:** tiles with previews. Click a tile to edit its settings,
   click the background to edit the folder's; double-click opens a file
-  (a scene opens in the scene editor and the browser goes inside it, to
-  its generators and what it uses; a `.gen.toml` library goes inside);
+  (a scene in the scene editor); the arrow in the corner of a scene's
+  or `.gen.toml` library's tile goes inside it: its generators and the
+  assets it uses;
   once the content is built, tiles show thumbnails, drawn in the
   background (the first time compiles the drawing program, which takes
   a minute; it says what it did in the enso output channel);

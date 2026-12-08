@@ -103,6 +103,32 @@ pub struct TileLook {
     pub label: Option<String>,
 }
 
+/// A small button in the bottom-right corner of a tile's preview square
+/// (`tile`: the tile's rect, `side` its `TileLook::side`), showing
+/// `glyph`, saying `tip` on hover; `salt` names it (the tile's path). Made
+/// after the tile, so it's on top: a click on it isn't the tile's.
+pub fn corner_button(ui: &mut Ui, tile: Rect, side: f32, salt: &str, glyph: char, tip: &str) -> Response {
+    let square = Rect::from_min_size(tile.min + vec2(6.0, 6.0), Vec2::splat(side - 12.0));
+    let button = Rect::from_min_size(square.right_bottom() - vec2(26.0, 26.0), Vec2::splat(22.0));
+    let response = ui.interact(button, ui.scope_id().with(("corner", salt)), Sense::click()).on_hover_text(tip);
+    if ui.is_rect_visible(button) {
+        let visuals = ui.visuals();
+        let (fill, color) = if response.hovered() {
+            (visuals.selection.bg_fill, visuals.selection.stroke.color)
+        } else {
+            (visuals.window_fill.gamma_multiply(0.85), visuals.text_color())
+        };
+        let painter = ui.painter_at(tile);
+        painter.rect_filled(button, 4.0, fill);
+        painter.rect_stroke(button, 4.0, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        painter.text(button.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
 /// One tile: a preview square and the name under it (the name and the
 /// kind elided to fit).
 pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>) -> Response {

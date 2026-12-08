@@ -42,11 +42,12 @@
 //! `@thumbnails/<file>` (the extension reads those from the output
 //! folder); a library's, its first output's.
 //!
-//! **Inside a scene or library** ([`crate::inside`]): double-clicking one
-//! goes in (its Open is in the context menu): its generators' outputs,
+//! **Inside a scene or library** ([`crate::inside`]): the arrow in the
+//! corner of its tile (or *Go Inside* in its menu) goes in; double-clicking
+//! it opens it in VS Code, as any file. Inside: its generators' outputs,
 //! then the other assets it names, as tiles; the breadcrumb (or Up) comes
 //! back out. Double-clicking an output opens the inspector on it; a named
-//! file is opened (or gone into).
+//! file is opened (a scene or library has the arrow too).
 //!
 //! Settings are layered as the build layers them (`enso_content::plan`):
 //! the importer's defaults, then the folder files (`textures.toml`) from
@@ -205,12 +206,6 @@ pub fn file_name(path: &str) -> &str {
 pub fn is_generator(path: &str) -> bool {
     let name = file_name(path).to_ascii_lowercase();
     name.ends_with(".gen.toml") || name.ends_with(".scene.toml")
-}
-
-/// Whether `path` is a generator library (`.gen.toml`, any case): only
-/// generators, no entities.
-pub fn is_library(path: &str) -> bool {
-    file_name(path).to_ascii_lowercase().ends_with(".gen.toml")
 }
 
 /// Whether `path` is a material function (`.function.toml`, any case).
@@ -548,7 +543,7 @@ impl ContentBrowser {
     }
 
     /// Go into the scene or library `path`: its generators' outputs and
-    /// what it names (as double-clicking it does).
+    /// what it names (as the arrow in the corner of its tile does).
     pub fn go_inside(&mut self, path: &str) {
         self.state.go_inside(path);
     }
@@ -669,18 +664,6 @@ impl State {
         match serde_json::to_string(request) {
             Ok(json) => self.outgoing.push(json),
             Err(err) => self.error = Some(err.to_string()),
-        }
-    }
-
-    /// A file double-clicked: a scene or library goes inside (a scene opens
-    /// in its editor too: its view beside the browser); anything else opens.
-    fn double_click(&mut self, file: &str) {
-        if is_generator(file) {
-            self.go_inside(file);
-            self.post(&ContentRequest::Picked);
-        }
-        if !is_library(file) {
-            self.post(&ContentRequest::Open { path: file.to_owned() });
         }
     }
 
@@ -1163,8 +1146,11 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
             for file in &files {
                 let response = tile(ui, s, file, false);
-                if response.double_clicked() {
-                    s.double_click(file);
+                if inside_arrow(ui, s, &response, file) {
+                    s.go_inside(file);
+                    s.post(&ContentRequest::Picked);
+                } else if response.double_clicked() {
+                    s.post(&ContentRequest::Open { path: file.clone() });
                 } else if response.clicked() {
                     s.selected = Some(file.clone());
                     s.post(&ContentRequest::Picked);
@@ -1206,8 +1192,8 @@ fn assets(ui: &mut Ui, s: &mut State) {
 /// Inside the scene or library `file` ([`crate::inside`]): its
 /// generators' outputs, then the other assets it names, as tiles with
 /// their thumbnails. Double-click: an output (or another file's) opens the
-/// inspector on it; a named file opens, or a scene or library is gone
-/// into.
+/// inspector on it; a named file opens (a scene's or library's arrow goes
+/// inside it).
 fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
     let Some(text) = s.text(file).map(str::to_owned) else {
         ui.weak("Reading it…");
@@ -1260,10 +1246,11 @@ fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
                 let response = inside_tile(ui, s, reference, kind);
                 let open = |s: &mut State| match part {
                     Some(_) => s.post(&ContentRequest::InspectMaterial { path: reference.clone() }),
-                    None if is_generator(target) => s.go_inside(target),
                     None => s.post(&ContentRequest::Open { path: target.to_owned() }),
                 };
-                if response.double_clicked() {
+                if part.is_none() && inside_arrow(ui, s, &response, target) {
+                    s.go_inside(target);
+                } else if response.double_clicked() {
                     open(s);
                 } else if response.clicked() {
                     s.inside_selected = Some(reference.clone());
@@ -1293,6 +1280,17 @@ fn enso_split(path: &str) -> (&str, Option<&str>) {
 /// A tile inside a scene or library: an output (`file#gen.out`, named by
 /// its part) or a file, with its thumbnail (or its own preview), a drag
 /// source like any file (an asset field takes an output's path too).
+/// The arrow in the corner of a scene's or library's tile (`is_generator`):
+/// whether it was clicked, to go inside (double-clicking the tile opens the
+/// file instead).
+fn inside_arrow(ui: &mut Ui, s: &State, tile: &egui::Response, file: &str) -> bool {
+    if !is_generator(file) {
+        return false;
+    }
+    let arrow = icons::by_name("arrow-right").unwrap_or('→');
+    assets::corner_button(ui, tile.rect, s.tile, file, arrow, "Go inside: its generators and the assets it uses").clicked()
+}
+
 fn inside_tile(ui: &mut Ui, s: &mut State, path: &str, kind: String) -> egui::Response {
     let (_, part) = enso_split(path);
     let look = assets::TileLook {
@@ -2030,8 +2028,33 @@ mod tests {
         assert_eq!(b.state.inside, None);
     }
 
+    /// A scene's tile: its corner arrow goes inside; double-clicking the
+    /// tile opens it in VS Code (as any file).
     #[test]
-    fn double_click() {
+    fn arrow_goes_inside_double_click_opens() {
+        let ctx = egui::Context::default();
+        let mut b = ContentBrowser::new();
+        b.receive(
+            &serde_json::json!({ "type": "content", "project": "p", "dirs": [],
+                "files": [{ "path": "main.scene.toml", "text": "[[entity]]\nname = \"a\"\n" }, { "path": "logo.png", "size": 3 }] })
+            .to_string(),
+        );
+        let mut time = 0.0;
+        let mut frame = |b: &mut ContentBrowser, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| b.ui(ui));
+            out.textures_delta.clear();
+        };
+        let click = |at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
+        };
         let opened = |b: &mut ContentBrowser| -> Vec<String> {
             b.take_outgoing()
                 .into_iter()
@@ -2040,18 +2063,32 @@ mod tests {
                 .map(|m| m["path"].as_str().unwrap().to_owned())
                 .collect()
         };
-        let mut b = browser();
+        frame(&mut b, vec![]);
+        let tile = b.state.drag_sources.iter().find(|(_, p)| p == "main.scene.toml").map(|(r, _)| *r).unwrap();
         b.take_outgoing();
-        // A scene: inside, and its editor opened.
-        b.state.double_click("scenes/main.scene.toml");
-        assert_eq!(b.state.inside.as_deref(), Some("scenes/main.scene.toml"));
-        assert_eq!(opened(&mut b), ["scenes/main.scene.toml"]);
-        // A library: only inside.
-        b.state.double_click("lib/rock.gen.toml");
-        assert_eq!(b.state.inside.as_deref(), Some("lib/rock.gen.toml"));
-        assert!(opened(&mut b).is_empty());
-        // Anything else: opened.
-        b.state.double_click("ui/logo.png");
-        assert_eq!(opened(&mut b), ["ui/logo.png"]);
+
+        // The arrow: bottom-right of the preview square.
+        let side = b.state.tile;
+        let arrow = tile.min + vec2(6.0 + side - 12.0 - 15.0, 6.0 + side - 12.0 - 15.0);
+        for events in click(arrow) {
+            frame(&mut b, events);
+        }
+        assert_eq!(b.state.inside.as_deref(), Some("main.scene.toml"), "the arrow goes inside");
+        assert!(opened(&mut b).is_empty(), "and opens nothing");
+
+        // Back out; double-click the tile (away from the arrow): opened, not gone into.
+        b.open_folder("");
+        frame(&mut b, vec![]);
+        let middle = tile.center();
+        let button = |pressed| egui::Event::PointerButton { pos: middle, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        // A second on: the arrow's click and these would be a triple click.
+        for _ in 0..60 {
+            frame(&mut b, vec![]);
+        }
+        frame(&mut b, vec![egui::Event::PointerMoved(middle)]);
+        frame(&mut b, vec![button(true), button(false)]);
+        frame(&mut b, vec![button(true), button(false)]);
+        assert_eq!(b.state.inside, None, "double-click doesn't go inside");
+        assert_eq!(opened(&mut b), ["main.scene.toml"]);
     }
 }

@@ -613,15 +613,19 @@ in a project. Builds go to `target/<rel>` of the enso folder
   with no preview of its own (not a picture or font) shows its asset's, a
   library its first output's, each asked for once (named by what it's
   drawn from). **Going inside** (owner, 2026-12-07, "Go inside"):
-  double-clicking a scene or library (`is_generator`; a scene also opens
-  in the scene editor, beside: `State::double_click`), or *Go Inside* in
+  the arrow in the corner of a scene's or library's tile (`is_generator`;
+  `inside_arrow`, `assets::corner_button`: an `interact` made after the
+  tile, so it's on top), or *Go Inside* in
   its menu, shows its generators' outputs and the other assets it names
   (`enso_webview::inside`, read from the file's text: files of the
   content folder and `file#gen.out` strings), as tiles with thumbnails;
   the breadcrumb ends in the file, Up is Back. Double-click an output:
   `inspect_material { path: "file#gen.out" }`, the inspector opened on
   that output (materialPanel.js `inspect` splits the part: `wanted` for
-  one opening, `show` for one open); a named file opens, or is gone into.
+  one opening, `show` for one open); a named file opens (a scene or
+  library has the arrow too). Double-clicking a scene or library opens it
+  in VS Code, as any file (owner, 2026-12-08: "Just double clicking should
+  just open it in vscode").
   Otherwise double-click opens a file,
   right-click: Open / Reveal / *Inspect Generators* (`.gen.toml` or
   `.scene.toml`, `is_generator`: `inspect_material { path }`, below) / *Inspect Function* / open its
