@@ -29,7 +29,11 @@ values) and every later one only the time.
   `scene clock` (`SceneClock`), `scene uploader` (`enso_ecs::SceneUploader`:
   `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
   section; its tags go unmatched without content, a warning), `default scene`
-  (`DefaultScene`), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
+  (`DefaultScene`), `animate` (`Animate`, `animate.rs`: plays every
+  `enso_ecs::Animator`; timeline.md §3), `track control links`
+  (`enso_ecs::TrackControlLinks`, late: every game block's unlinked
+  `Out<TrackControl>` → `animate`'s drained input, so any number may control
+  tracks, no tag), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
   blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
   labels; `with_scene(Option<Resource<Scene>>)` for the default scene).
   `DefaultScene` (`#[state]` scene + done): once `In<Assets<SceneBackend>>`

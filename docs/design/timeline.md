@@ -1,6 +1,6 @@
 # Design: animation tracks and the timeline
 
-**Status:** decided (2026-12-08), being built (§8). Owner's decisions are
+**Status:** decided (2026-12-08), being built (§8: steps 1–2 built). Owner's decisions are
 under *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-08)
@@ -95,13 +95,19 @@ numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
   them the same step.
 - **The `Animate` block** (enso-sim, in the sim's Parallel): reads the step
   (`SIM_STEP`), every `Animator`, and the game's track commands; advances
-  each track's time by `dt × speed` while playing; samples each track;
+  each track's time by `dt × speed` while playing, then applies the
+  commands (a track started this step starts from where it is; one sought
+  shows the time asked for); samples each track;
   writes each animated component: the base table with the animated fields
   set, made by the registry. It is the only writer of `Animator`s.
-- **The game controls tracks** through `TrackControl`, an output game
-  blocks link to `Animate` by the `TRACK_CONTROL` tag: `play(name)`,
-  `stop(name)`, `seek(name, seconds)`, `set_speed(name, speed)`, for every
-  instance or one (`on(instance)`). Applied the step they're written.
+- **The game controls tracks** through `TrackControl`, an output any
+  number of game blocks declare (`#[output] tracks: Out<TrackControl>`, no
+  tag): `play(name)`, `stop(name)`, `seek(name, seconds)`,
+  `set_speed(name, speed)`, for every instance or one (`on(instance)`).
+  Applied the step they're written. A late block, `TrackControlLinks`,
+  links every unlinked one in the Parallel phase to `Animate`'s input
+  (drained), as database store gathers stores: a tag would allow only one
+  provider (`AmbiguousTag`), and warn in every game that has none.
 - An animated component belongs to its tracks: a game block writing the
   same component is overwritten (no order between them).
 

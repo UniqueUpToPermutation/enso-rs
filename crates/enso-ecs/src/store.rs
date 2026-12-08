@@ -6,7 +6,7 @@ use std::{any::Any, collections::HashMap, sync::Arc};
 use enso_asset::AssetKey;
 use enso_block::{Mark, Marked, Merge, MergeMode, PortType};
 
-use crate::{Component, Entity, Parent, Prefab, Scene, World};
+use crate::{Component, DynamicValue, Entity, Parent, Prefab, Scene, World};
 use enso_asset::Resource;
 
 /// Staged writes of component `T`, applied by database store at the end of the
@@ -41,6 +41,30 @@ impl<T: Component> Store<T> {
     }
 
     /// Writes staged so far this step.
+    pub fn len(&self) -> usize {
+        self.writes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+}
+
+/// Staged writes of components whose types are chosen at run time (made by
+/// [`ComponentRegistry::make`](crate::ComponentRegistry::maker) from TOML):
+/// what a scene's tracks animate. Applied by database store with the typed
+/// [`Store`]s (last writer wins among them too).
+#[derive(Default)]
+pub struct DynamicStore {
+    writes: Vec<(Entity, Box<dyn DynamicValue>)>,
+}
+
+impl DynamicStore {
+    /// Give `entity` this value (added, or replacing its type's).
+    pub fn set(&mut self, entity: Entity, value: Box<dyn DynamicValue>) {
+        self.writes.push((entity, value));
+    }
+
     pub fn len(&self) -> usize {
         self.writes.len()
     }
@@ -181,6 +205,7 @@ macro_rules! drained {
 }
 drained!(Store<T>, writes, Component);
 drained!(AssetStore<T>, writes, Component);
+drained!(DynamicStore, writes);
 drained!(Spawn, spawned);
 drained!(Instantiate, instances);
 drained!(Despawn, entities);
@@ -241,6 +266,15 @@ fn apply_store<T: Component>(buffer: &mut dyn Any, world: &mut World, resolve: &
             (None, _) => false,
         };
         if !applied {
+            world.count_dropped();
+        }
+    }
+}
+
+fn apply_dynamic_store(buffer: &mut dyn Any, world: &mut World, resolve: &mut Resolve) {
+    let Some(store) = buffer.downcast_mut::<DynamicStore>() else { return };
+    for (entity, value) in store.writes.drain(..) {
+        if !resolve.real(entity).is_some_and(|entity| value.insert_into(world, entity)) {
             world.count_dropped();
         }
     }
@@ -307,6 +341,12 @@ impl<T: Component> Marked for Store<T> {
 impl<T: Component> Marked for AssetStore<T> {
     fn mark() -> Mark {
         mark(PortType::merging::<AssetStore<T>>(), Stage::Write, apply_asset_store::<T>)
+    }
+}
+
+impl Marked for DynamicStore {
+    fn mark() -> Mark {
+        mark(PortType::merging::<DynamicStore>(), Stage::Write, apply_dynamic_store)
     }
 }
 

@@ -51,9 +51,11 @@
 //! clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
 //! ```
 
+mod animate;
 mod blocks;
 mod module;
 
+pub use animate::Animate;
 pub use blocks::{
     DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, workstream, workstream_with,
     workstream_with_parallel,

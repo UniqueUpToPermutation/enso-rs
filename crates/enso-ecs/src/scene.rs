@@ -14,7 +14,11 @@ use enso_asset::{
 use enso_block::{Block, Inbox, Io, Out, Ports, Tag};
 use serde::{Deserialize, Serialize};
 
-use crate::{AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent};
+use crate::{
+    AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent,
+    animation::{Animator, AnimatorData, Group},
+};
+use enso_animation::Track;
 
 /// A scene as everyone sees it: its entities, in file order, with their
 /// names and parents (by index). Its data, the entities' components, is a
@@ -67,13 +71,19 @@ impl Asset for Scene {
 /// [entity.Prefab]                 # another scene, instantiated here
 /// scene = "scenes/tree.scene.toml"
 ///
+/// [[track]]                       # animation (enso_animation::Track): a field of an entity's component
+/// entity = "ring"
+/// field = "Transform.rotation_degrees"
+/// loop = true
+/// keys = [{ time = 0, value = [0, 0, 0] }, { time = 4, value = [0, 360, 0], interpolation = "linear" }]
+///
 /// [generators.cube.outputs.mesh]  # the scene's generators (enso_asset::graph): `#cube.mesh`
 /// kind = "mesh"
 /// value = { op = "cube", size = 0.4 }
 /// ```
 ///
-/// Compiling checks the file's shape (names, parents, no cycles) and keeps
-/// its entities as TOML (its generators are built apart, to
+/// Compiling checks the file's shape (names, parents, no cycles, tracks
+/// naming its entities) and keeps its entities and tracks as TOML (its generators are built apart, to
 /// `<scene>.gen`, by the generator importer); loading reads the components through the
 /// [`ComponentRegistry`] (the global one), so a component unknown to the
 /// running program fails the load, naming the entity.
@@ -95,17 +105,23 @@ fn invalid(message: impl Into<String>) -> ContentError {
     ContentError::Invalid(message.into())
 }
 
-/// The file's entities, checked, and the file's text without anything
-/// else (its generators, built by the generator importer).
-fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>), ContentError> {
+/// One `[[track]]` of a file, checked: the index of the entity it animates.
+struct FileTrack {
+    track: Track,
+    entity: usize,
+}
+
+/// The file's entities and tracks, checked, and the file's text without
+/// anything else (its generators, built by the generator importer).
+fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, Vec<FileTrack>), ContentError> {
     let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
     let mut table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
-    if let Some(key) = table.keys().find(|k| !matches!(k.as_str(), "entity" | "generators" | "parameters")) {
+    if let Some(key) = table.keys().find(|k| !matches!(k.as_str(), "entity" | "track" | "generators" | "parameters")) {
         return Err(invalid(format!(
-            "`{key}`: a scene file has [[entity]] tables, and its generators' [generators] and [parameters]"
+            "`{key}`: a scene file has [[entity]] and [[track]] tables, and its generators' [generators] and [parameters]"
         )));
     }
-    table.retain(|k, _| k == "entity");
+    table.retain(|k, _| k == "entity" || k == "track");
     let list = match table.get("entity") {
         None => &Vec::new(),
         Some(toml::Value::Array(list)) => list,
@@ -166,7 +182,30 @@ fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>), ContentError> {
             }
         }
     }
-    Ok((table, entities))
+    let tracks = read_tracks(&table, &entities)?;
+    Ok((table, entities, tracks))
+}
+
+/// The file's `[[track]]` tables, each checked and naming one of `entities`.
+fn read_tracks(table: &toml::Table, entities: &[FileEntity]) -> Result<Vec<FileTrack>, ContentError> {
+    let list = match table.get("track") {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(list)) => list,
+        Some(_) => return Err(invalid("`track`: write each as [[track]]")),
+    };
+    let mut tracks = Vec::new();
+    for (i, value) in list.iter().enumerate() {
+        let track: Track =
+            value.clone().try_into().map_err(|err: toml::de::Error| invalid(format!("track {}: {}", i + 1, err.message())))?;
+        let here = format!("track {} ({})", i + 1, track.label());
+        track.check().map_err(|err| invalid(format!("{here}: {err}")))?;
+        let entity = entities
+            .iter()
+            .position(|e| e.name.as_deref() == Some(track.entity.as_str()))
+            .ok_or_else(|| invalid(format!("{here}: no entity is named `{}`", track.entity)))?;
+        tracks.push(FileTrack { track, entity });
+    }
+    Ok(tracks)
 }
 
 impl Importer for SceneImporter {
@@ -180,7 +219,7 @@ impl Importer for SceneImporter {
     const VERSION: u32 = 1;
 
     fn compile(source: &[u8], _params: &SceneParams) -> Result<Vec<u8>, ContentError> {
-        let (table, _) = read(source)?;
+        let (table, ..) = read(source)?;
         Ok(toml::to_string(&table).map_err(|err| invalid(err.to_string()))?.into_bytes())
     }
 
@@ -202,7 +241,7 @@ impl SceneImporter {
 /// registered skipped (named) rather than failing it.
 fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(Scene, DynamicDelta, Vec<String>), ContentError> {
     {
-        let (_, file) = read(compiled)?;
+        let (_, file, tracks) = read(compiled)?;
         let mut skipped: Vec<String> = Vec::new();
         let mut delta = DynamicDelta::new();
         let ids: Vec<Entity> = file.iter().map(|_| delta.spawn()).collect();
@@ -231,10 +270,64 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
             }
             Ok::<_, ContentError>(())
         })?;
+        if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown)? {
+            let id = delta.spawn();
+            delta.set(id, Name::new("animation"));
+            delta.set(id, animator);
+        }
         let front =
             Scene { entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect() };
         Ok((front, delta, skipped))
     }
+}
+
+/// The scene's tracks as an [`Animator`] for its entities `ids` (`None`:
+/// it has none); each animated component checked by making it with its
+/// tracks' first keys. With `skip_unknown`, tracks of components nobody
+/// registered are left out.
+fn animator(
+    file: &[FileEntity],
+    tracks: Vec<FileTrack>,
+    ids: &[Entity],
+    registry: &ComponentRegistry,
+    skip_unknown: bool,
+) -> Result<Option<Animator>, ContentError> {
+    let mut kept: Vec<Track> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
+    for FileTrack { track, entity } in tracks {
+        let (component, field) = track.target().map(|(c, f)| (c.to_owned(), f.to_owned())).expect("checked by read");
+        let Some(make) = registry.maker(&component) else {
+            if skip_unknown {
+                continue;
+            }
+            return Err(invalid(format!("track `{}`: no component type is registered as `{component}`", track.label())));
+        };
+        let index = kept.len();
+        match groups.iter_mut().find(|g| g.target == entity && g.component == component) {
+            Some(group) => group.tracks.push((index, field)),
+            None => {
+                let base = file[entity]
+                    .components
+                    .iter()
+                    .find(|(name, _)| *name == component)
+                    .and_then(|(_, value)| value.as_table().cloned())
+                    .unwrap_or_default();
+                groups.push(Group { target: entity, component, base, make, tracks: vec![(index, field)] });
+            }
+        }
+        kept.push(track);
+    }
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    for group in &groups {
+        let firsts = group.tracks.iter().map(|(i, field)| (field.as_str(), kept[*i].keys[0].value));
+        group.make_with(firsts).map_err(|err| {
+            let who = file[group.target].name.as_deref().unwrap_or("?");
+            invalid(format!("the tracks of `{who}`'s {}: {err}", group.component))
+        })?;
+    }
+    Ok(Some(Animator::new(AnimatorData { tracks: kept, groups }, ids.to_vec())))
 }
 
 // ---- in a world ------------------------------------------------------------------------

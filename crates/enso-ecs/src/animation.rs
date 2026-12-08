@@ -1,0 +1,342 @@
+//! A scene's animation tracks in a world (docs/design/timeline.md §3):
+//! [`Animator`], the component an instance's tracks live in, and
+//! [`TrackControl`], how game blocks play them. The sim's `Animate` block
+//! advances and applies them; the editor samples them at its playhead.
+
+use std::{any::TypeId, sync::Arc};
+
+use enso_animation::{Track, Value};
+use enso_block::{Block, InterfaceKind, Mark, Marked, Merge, MergeMode, Phase, PortType, Ports, Registrar, Unlinked};
+
+use crate::{Component, DynamicValue, Entity, registry::MakeFn};
+
+/// The tracks of one instance of a scene, on an entity of their own (a
+/// child of the instance's entity): what they animate (the instance's
+/// entities), each animated component's base (its table in the file), and
+/// each track's playback. Made by loading a scene that has tracks.
+#[derive(Clone)]
+pub struct Animator {
+    data: Arc<AnimatorData>,
+    /// The entities the tracks animate (mapped to each instance's own).
+    targets: Vec<Entity>,
+    playback: Vec<Playback>,
+}
+
+/// What every instance of a scene shares.
+pub(crate) struct AnimatorData {
+    pub tracks: Vec<Track>,
+    pub groups: Vec<Group>,
+}
+
+/// One animated component of one entity: its tracks, applied together.
+pub(crate) struct Group {
+    /// Index into `targets`.
+    pub target: usize,
+    /// Its registered name (`Transform`).
+    pub component: String,
+    /// The component as the file has it (empty if the entity has none).
+    pub base: toml::Table,
+    pub make: MakeFn,
+    /// Indices into `tracks`, and the field each sets.
+    pub tracks: Vec<(usize, String)>,
+}
+
+/// Where a track is and whether it moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playback {
+    /// Seconds since it started (its value is the track's at this time:
+    /// wrapped when looping).
+    pub time: f32,
+    pub playing: bool,
+    /// Seconds of track per second (1: as keyed; negative: backwards).
+    pub speed: f32,
+}
+
+impl Component for Animator {
+    fn map_entities(&mut self, map: &mut dyn FnMut(Entity) -> Entity) {
+        for target in &mut self.targets {
+            *target = map(*target);
+        }
+    }
+}
+
+impl std::fmt::Debug for Animator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Animator").field("tracks", &self.data.tracks.len()).field("targets", &self.targets).finish()
+    }
+}
+
+impl Animator {
+    pub(crate) fn new(data: AnimatorData, targets: Vec<Entity>) -> Self {
+        let playback = data.tracks.iter().map(|t| Playback { time: 0.0, playing: t.autoplay, speed: 1.0 }).collect();
+        Self { data: Arc::new(data), targets, playback }
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.data.tracks
+    }
+
+    /// Track `i`'s playback.
+    pub fn playback(&self, i: usize) -> Option<Playback> {
+        self.playback.get(i).copied()
+    }
+
+    /// The entities the tracks animate.
+    pub fn targets(&self) -> &[Entity] {
+        &self.targets
+    }
+
+    /// Move every playing track on by `dt` seconds (times its speed).
+    pub fn advance(&mut self, dt: f32) {
+        for p in &mut self.playback {
+            if p.playing {
+                p.time += dt * p.speed;
+            }
+        }
+    }
+
+    /// Do `action` to every track called `track` ([`Track::label`]).
+    /// Whether one was.
+    pub fn control(&mut self, track: &str, action: TrackAction) -> bool {
+        let mut found = false;
+        for (t, p) in self.data.tracks.iter().zip(&mut self.playback) {
+            if t.name.as_deref() == Some(track) || (t.name.is_none() && t.label() == track) {
+                found = true;
+                match action {
+                    TrackAction::Play => p.playing = true,
+                    TrackAction::Stop => p.playing = false,
+                    TrackAction::Seek(time) => p.time = time,
+                    TrackAction::Speed(speed) => p.speed = speed,
+                }
+            }
+        }
+        found
+    }
+
+    /// Each animated component as its tracks make it now: the target, and
+    /// the value (or why it couldn't be made: a key the component refuses).
+    pub fn values(&self) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + '_ {
+        self.values_with(|i| self.playback[i].time)
+    }
+
+    /// The same, every track at `time` seconds (looping ones wrapped),
+    /// whatever its playback: the editor's playhead.
+    pub fn values_at(&self, time: f32) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + '_ {
+        self.values_with(move |_| time)
+    }
+
+    fn values_with<'a>(
+        &'a self,
+        time_of: impl Fn(usize) -> f32 + Copy + 'a,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
+        self.data.groups.iter().filter_map(move |group| {
+            let entity = *self.targets.get(group.target)?;
+            let samples =
+                group.tracks.iter().filter_map(|(i, field)| Some((field.as_str(), self.data.tracks[*i].value_at(time_of(*i))?)));
+            Some((entity, group.make_with(samples)))
+        })
+    }
+}
+
+impl Group {
+    /// The component: its base with each `(field, value)` set.
+    pub(crate) fn make_with<'a>(
+        &self,
+        samples: impl IntoIterator<Item = (&'a str, Value)>,
+    ) -> Result<Box<dyn DynamicValue>, String> {
+        let mut table = self.base.clone();
+        for (field, value) in samples {
+            set_field(&mut table, field, value);
+        }
+        (self.make)(toml::Value::Table(table))
+    }
+}
+
+/// Set `field` of a component's table to `value`, as a file writes it. A
+/// rotation written one way replaces the other (`rotation_degrees`, a
+/// `Transform`'s Euler angles, and `rotation`, its quaternion).
+pub(crate) fn set_field(table: &mut toml::Table, field: &str, value: Value) {
+    let numbers = value.as_slice();
+    let value = if value.is_number() {
+        toml::Value::Float(numbers[0] as f64)
+    } else {
+        toml::Value::Array(numbers.iter().map(|&x| toml::Value::Float(x as f64)).collect())
+    };
+    match field {
+        "rotation_degrees" => {
+            table.remove("rotation");
+        }
+        "rotation" => {
+            table.remove("rotation_degrees");
+        }
+        _ => {}
+    }
+    table.insert(field.to_owned(), value);
+}
+
+// ---- the game's control ------------------------------------------------------------------
+
+/// Game blocks play a scene's tracks through this output: any number of
+/// blocks, each with an unlinked `Out<TrackControl>`, which
+/// [`TrackControlLinks`] links to the sim's `Animate` block (as database
+/// store gathers stores). Tracks by name (a track's `name`, else
+/// `entity.Component.field`), in every instance, or in one
+/// ([`on`](Self::on)). Applied the step they're written.
+///
+/// ```ignore
+/// #[output]
+/// pub tracks: Out<TrackControl>,
+/// // in process:
+/// io.write(&self.tracks).play("intro");
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct TrackControl {
+    commands: Vec<TrackCommand>,
+}
+
+/// One thing done to tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackCommand {
+    /// The instance's entity (the one with the `Prefab`); `None`: every
+    /// instance.
+    pub instance: Option<Entity>,
+    pub track: String,
+    pub action: TrackAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackAction {
+    /// Move from where it is.
+    Play,
+    /// Stay where it is (its value holds).
+    Stop,
+    /// Go to this many seconds.
+    Seek(f32),
+    /// Seconds of track per second.
+    Speed(f32),
+}
+
+impl TrackControl {
+    fn push(&mut self, instance: Option<Entity>, track: &str, action: TrackAction) -> &mut Self {
+        self.commands.push(TrackCommand { instance, track: track.to_owned(), action });
+        self
+    }
+
+    pub fn play(&mut self, track: &str) -> &mut Self {
+        self.push(None, track, TrackAction::Play)
+    }
+
+    pub fn stop(&mut self, track: &str) -> &mut Self {
+        self.push(None, track, TrackAction::Stop)
+    }
+
+    pub fn seek(&mut self, track: &str, seconds: f32) -> &mut Self {
+        self.push(None, track, TrackAction::Seek(seconds))
+    }
+
+    pub fn set_speed(&mut self, track: &str, speed: f32) -> &mut Self {
+        self.push(None, track, TrackAction::Speed(speed))
+    }
+
+    /// The same, for one instance's tracks only.
+    pub fn on(&mut self, instance: Entity) -> InstanceTracks<'_> {
+        InstanceTracks { control: self, instance }
+    }
+
+    /// The commands, in order.
+    pub fn commands(&self) -> &[TrackCommand] {
+        &self.commands
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    /// Take the commands out, leaving it empty.
+    pub fn take(&mut self) -> Vec<TrackCommand> {
+        std::mem::take(&mut self.commands)
+    }
+}
+
+/// [`TrackControl::on`]: one instance's tracks.
+pub struct InstanceTracks<'a> {
+    control: &'a mut TrackControl,
+    instance: Entity,
+}
+
+impl InstanceTracks<'_> {
+    pub fn play(&mut self, track: &str) -> &mut Self {
+        self.control.push(Some(self.instance), track, TrackAction::Play);
+        self
+    }
+
+    pub fn stop(&mut self, track: &str) -> &mut Self {
+        self.control.push(Some(self.instance), track, TrackAction::Stop);
+        self
+    }
+
+    pub fn seek(&mut self, track: &str, seconds: f32) -> &mut Self {
+        self.control.push(Some(self.instance), track, TrackAction::Seek(seconds));
+        self
+    }
+
+    pub fn set_speed(&mut self, track: &str, speed: f32) -> &mut Self {
+        self.control.push(Some(self.instance), track, TrackAction::Speed(speed));
+        self
+    }
+}
+
+/// Marked, so [`TrackControlLinks`] finds every block's.
+impl Marked for TrackControl {
+    fn mark() -> Mark {
+        Mark { kind: TypeId::of::<TrackControl>(), info: Arc::new(PortType::merging::<TrackControl>()) }
+    }
+}
+
+/// Links every block's unlinked `Out<TrackControl>` in a workstream's
+/// Parallel phase to every unlinked `In<TrackControl>` there (the sim's
+/// `Animate`, which drains them): game blocks write [`TrackControl`]
+/// without a tag, as many as like. A late block; it does nothing when it
+/// runs.
+#[derive(Default)]
+pub struct TrackControlLinks;
+
+impl Ports for TrackControlLinks {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        "Links every game block's track control (play, stop, seek, speed) to the block that plays the tracks."
+    }
+}
+
+impl Block for TrackControlLinks {
+    fn register_late(&mut self, r: &mut Registrar<'_>, unlinked: &[Unlinked]) {
+        let of = |kind: InterfaceKind| {
+            unlinked
+                .iter()
+                .filter(move |u| u.kind == kind && u.phase == Some(Phase::Parallel))
+                .filter(|u| u.type_id == TypeId::of::<TrackControl>())
+        };
+        for to in of(InterfaceKind::In) {
+            for from in of(InterfaceKind::Out) {
+                // Same type, so this can't fail but for a bug: never panic in a build.
+                let _ = r.connect_late(from.port, to.port);
+            }
+        }
+    }
+}
+
+/// Several game blocks may write it: `Animate` drains them all.
+impl Merge for TrackControl {
+    fn supports(mode: MergeMode) -> bool {
+        matches!(mode, MergeMode::Single | MergeMode::Drain)
+    }
+    fn clear(&mut self) {
+        self.commands.clear();
+    }
+    /// Never called: copying isn't supported (see `supports`).
+    fn merge(&mut self, _other: &Self, _mode: MergeMode) {}
+    fn drain(&mut self, other: &mut Self) {
+        self.commands.append(&mut other.commands);
+    }
+}

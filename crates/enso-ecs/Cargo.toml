@@ -19,4 +19,6 @@ glam.workspace = true
 # Registered components are read from scene files: serde, from TOML values.
 serde.workspace = true
 toml.workspace = true
+# A scene's [[track]] tables, and sampling them.
+enso-animation.workspace = true
 thiserror.workspace = true

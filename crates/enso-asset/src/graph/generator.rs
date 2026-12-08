@@ -304,12 +304,13 @@ impl GeneratorFile {
     }
 
     /// What of a scene's (or library's) text is its generators: the file
-    /// without its `[[entity]]` tables, as TOML (`None`: no generators or
+    /// without its `[[entity]]` and `[[track]]` tables, as TOML (`None`: no generators or
     /// parameters in it, or it doesn't parse). What a build checks to know
     /// whether a scene's generators changed.
     pub fn section(text: &str) -> Option<String> {
         let mut table = text.parse::<toml::Table>().ok()?;
         table.remove("entity");
+        table.remove("track");
         if !table.contains_key("generators") && !table.contains_key("parameters") {
             return None;
         }
@@ -317,13 +318,13 @@ impl GeneratorFile {
     }
 
     /// Read a scene's or library's generators. Every problem found is
-    /// returned. A scene's `[[entity]]` tables are its own, not read here.
+    /// returned. A scene's `[[entity]]` and `[[track]]` tables are its own, not read here.
     pub fn parse(text: &str) -> Result<GeneratorFile, Vec<GeneratorError>> {
         let table = text.parse::<toml::Table>().map_err(|err| vec![GeneratorError::file(err.message())])?;
         let mut errors = Vec::new();
-        for key in table.keys().filter(|k| !matches!(k.as_str(), "parameters" | "generators" | "entity")) {
+        for key in table.keys().filter(|k| !matches!(k.as_str(), "parameters" | "generators" | "entity" | "track")) {
             errors.push(GeneratorError::file(format!(
-                "unknown key `{key}` (generators are in [parameters] and [generators]; a scene's entities in [[entity]])"
+                "unknown key `{key}` (generators are in [parameters] and [generators]; a scene's entities in [[entity]], its animation in [[track]])"
             )));
         }
         let mut file = GeneratorFile::default();

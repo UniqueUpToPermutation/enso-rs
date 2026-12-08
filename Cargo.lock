@@ -1335,6 +1335,7 @@ name = "enso-ecs"
 version = "0.1.0"
 dependencies = [
  "atomic_refcell",
+ "enso-animation",
  "enso-asset",
  "enso-block",
  "glam 0.34.2",

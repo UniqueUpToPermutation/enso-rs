@@ -82,6 +82,24 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `global()` = `LazyLock<RwLock<_>>` with the builtins (`Transform`)),
   `ComponentError { Unknown, Invalid { name, message }, NameTaken }`;
   `choices(name)`: the type's `field_choices`.
+- `animation.rs` (timeline.md §3): `Animator` (a scene instance's tracks
+  on an entity of their own, `Name` "animation", a child of the instance:
+  `Arc<AnimatorData { tracks, groups }>` shared by instances, `targets`
+  (mapped by `map_entities`, so each instance animates its own), per track
+  `Playback { time, playing, speed }`; `advance(dt)`, `control(name,
+  TrackAction)`, `values()` (now) / `values_at(t)` (the editor's playhead):
+  per animated component the base table (the file's, or empty) with each
+  track's field set (`set_field`: `rotation_degrees` replaces `rotation`
+  and back), made by the registry's `MakeFn`), `TrackControl` (the game's
+  commands, `Marked`, drained) and `TrackControlLinks` (late: links every
+  unlinked `Out<TrackControl>` to every `In<TrackControl>` in Parallel). The
+  format and sampling are `enso-animation`'s (`Track`, `Key`, `Value`,
+  `Interpolation`).
+- `registry.rs` also: `DynamicValue` (a boxed component of a type chosen
+  at run time: `insert_into(world, entity)`, `as_any`, `into_any`),
+  `MakeFn` (`maker(name)`: TOML → `Box<dyn DynamicValue>`), `type_of(name)`;
+  `store.rs`'s `DynamicStore` stages them (Stage::Write, with the typed
+  stores).
 - `choices.rs`: `field_choices::<T>()`, the words each enum field of a
   struct takes in files, for editors' drop-downs. No reflection: `T` is
   read from a probe deserializer holding no data, which notes the
@@ -96,8 +114,12 @@ blocks, port marks, order edges and `MergeMode::Drain`
   (`scene.toml` → `scene`, config `scenes.toml`; `read` checks the shape:
   `[[entity]]` (and the scene's generators, `[generators]`/`[parameters]`,
   built by the generator importer, left out here), names unique, `parent`
-  by name, components are tables, no cycles; compiled = the entities
-  re-serialised; `SceneImporter::load_known` loads skipping components
+  by name, components are tables, no cycles; `[[track]]`s checked
+  (`enso_animation::Track::check`, naming an entity); compiled = the
+  entities and tracks re-serialised; loading a scene with tracks adds one
+  more entity, last, with its `Animator` (each animated component made once
+  with the first keys to check it; `load_known` leaves out tracks of
+  unknown components); `SceneImporter::load_known` loads skipping components
   nobody registered (named), for tools with only the engine's
   (thumbnails); `load` spawns
   one delta entity per file entity, sets `Name`, `Parent`, then each

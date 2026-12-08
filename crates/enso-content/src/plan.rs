@@ -156,10 +156,10 @@ pub(crate) fn plan(content: &Path, out: &Path, importers: &Importers) -> Result<
     };
     for rel in files.iter().filter(|f| enso_asset::graph::GeneratorFile::is_library(f)) {
         if read(rel).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| {
-            t.parse::<toml::Table>().is_ok_and(|t| t.contains_key("entity"))
+            t.parse::<toml::Table>().is_ok_and(|t| t.contains_key("entity") || t.contains_key("track"))
         }) {
             warnings.push(format!(
-                "{rel}: its [[entity]] tables aren't used: a `.gen.toml` is a library of generators; entities go in a `.scene.toml` (which may hold generators too)"
+                "{rel}: its [[entity]] and [[track]] tables aren't used: a `.gen.toml` is a library of generators; entities and their tracks go in a `.scene.toml` (which may hold generators too)"
             ));
         }
     }

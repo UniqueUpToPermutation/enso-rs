@@ -83,10 +83,12 @@ mod hierarchy;
 mod query;
 mod registry;
 mod scene;
+mod animation;
 mod storage;
 mod store;
 mod world;
 
+pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks};
 pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
 pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
@@ -94,10 +96,10 @@ pub use dynamic::DynamicDelta;
 pub use entity::Entity;
 pub use hierarchy::{Children, Name, Parent, PropagateTransforms, WorldTransform, propagate_transforms};
 pub use query::{AssetView, Assets, Query, QueryData, QueryView, Term, With, Without};
-pub use registry::{ComponentError, ComponentRegistry};
+pub use registry::{ComponentError, ComponentRegistry, DynamicValue, MakeFn};
 pub use scene::{MAX_SCENE_DEPTH, Prefab, Scene, SceneBackend, SceneUploader, SceneEntity, SceneImporter, SceneParams};
 pub use storage::{AssetSet, SparseSet};
-pub use store::{AssetStore, Despawn, Instantiate, Spawn, Store};
+pub use store::{AssetStore, Despawn, DynamicStore, Instantiate, Spawn, Store};
 pub use world::World;
 
 use std::sync::Arc;

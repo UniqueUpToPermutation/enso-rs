@@ -85,6 +85,8 @@ pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
 ///   made of them;
 /// - [`DefaultScene`]: instantiates the default scene once it's here, and
 ///   starts the scene's time;
+/// - [`Animate`](crate::Animate): plays scenes' animation tracks (the game
+///   controls them through [`TrackControl`](enso_ecs::TrackControl));
 /// - [`PropagateTransforms`]: the entities' [`WorldTransform`](enso_ecs::WorldTransform)s
 ///   (what the renderer draws by), from this step's `Transform`s: a late
 ///   child, so it runs after every block that writes them;
@@ -96,6 +98,7 @@ pub struct SimParallel {
     pub scene_clock: Child<SceneClock>,
     pub scene_uploader: Child<SceneUploader>,
     pub default_scene: Child<DefaultScene>,
+    pub animate: Child<crate::Animate>,
     pub propagate_transforms: Child<PropagateTransforms>,
     /// The default scene, until [`DefaultScene`] gets it.
     scene: Option<Resource<Scene>>,
@@ -148,6 +151,9 @@ impl Block for SimParallel {
         self.scene_clock = r.child("scene clock", SceneClock::default());
         self.scene_uploader = r.child("scene uploader", SceneUploader::default());
         self.default_scene = r.child("default scene", DefaultScene::new(self.scene.take()));
+        self.animate = r.child("animate", crate::Animate::default());
+        // Late: links the game's track control to `animate` (see `TrackControlLinks`).
+        r.late_child("track control links", enso_ecs::TrackControlLinks, LateScope::Parallel);
         // Late: it takes every block's transform writes (see `PropagateTransforms`).
         self.propagate_transforms =
             r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel);

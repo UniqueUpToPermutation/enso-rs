@@ -2,14 +2,14 @@
 //! (docs/design/scenes.md S10).
 
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     collections::{BTreeMap, HashMap},
     sync::{LazyLock, RwLock},
 };
 
 use serde::de::DeserializeOwned;
 
-use crate::{Component, DynamicDelta, Entity};
+use crate::{Component, DynamicDelta, Entity, World};
 
 /// Reads a value of one registered type into a delta.
 type SetFn = fn(&mut DynamicDelta, Entity, toml::Value) -> Result<(), toml::de::Error>;
@@ -23,10 +23,41 @@ fn set<T: Component + Clone + DeserializeOwned>(
     Ok(())
 }
 
+/// A component of a type chosen at run time ([`ComponentRegistry::make`]),
+/// ready to give to an entity (staged in a [`DynamicStore`](crate::DynamicStore)).
+pub trait DynamicValue: Any + Send + Sync {
+    /// Give it to `entity` (`false`: the world has no such entity).
+    fn insert_into(self: Box<Self>, world: &mut World, entity: Entity) -> bool;
+    /// As `Any`, to take a known type out (`downcast`).
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    /// As `Any`, to look at a known type (`downcast_ref`).
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<T: Component> DynamicValue for T {
+    fn insert_into(self: Box<Self>, world: &mut World, entity: Entity) -> bool {
+        world.insert(entity, *self)
+    }
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Makes a value of one registered type from TOML (the message: why not).
+pub type MakeFn = fn(toml::Value) -> Result<Box<dyn DynamicValue>, String>;
+
+fn make<T: Component + DeserializeOwned>(value: toml::Value) -> Result<Box<dyn DynamicValue>, String> {
+    value.try_into::<T>().map(|v| Box::new(v) as Box<dyn DynamicValue>).map_err(|e| e.message().to_owned())
+}
+
 struct Entry {
     component: TypeId,
     type_name: &'static str,
     set: SetFn,
+    make: MakeFn,
     choices: fn() -> BTreeMap<String, Vec<String>>,
 }
 
@@ -105,6 +136,7 @@ impl ComponentRegistry {
             component: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             set: set::<T>,
+            make: make::<T>,
             choices: crate::field_choices::<T>,
         };
         self.by_name.insert(name.into(), entry);
@@ -118,6 +150,17 @@ impl ComponentRegistry {
     /// The name `T` is registered under.
     pub fn name_of<T: Component>(&self) -> Option<&str> {
         self.by_name.iter().find(|(_, e)| e.component == TypeId::of::<T>()).map(|(name, _)| name.as_str())
+    }
+
+    /// The type registered as `name`.
+    pub fn type_of(&self, name: &str) -> Option<TypeId> {
+        self.by_name.get(name).map(|entry| entry.component)
+    }
+
+    /// The function making `name`'s type from TOML, to keep and call
+    /// without the registry (each step, for an animated component).
+    pub fn maker(&self, name: &str) -> Option<MakeFn> {
+        self.by_name.get(name).map(|entry| entry.make)
     }
 
     /// Every registered name, sorted.

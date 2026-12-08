@@ -1,0 +1,246 @@
+//! A scene's animation tracks in a world (docs/design/timeline.md §3):
+//! the file's `[[track]]`s checked and kept, `Animator`s made by loading,
+//! instances animating their own entities, playback, `DynamicStore`.
+
+use std::sync::Arc;
+
+use enso_asset::{ContentPort, Registry, Resource, Transform, glam::Vec3, import::{Importer, LoadContext}};
+use enso_block::{Block, Io, Nothing, Out, Ports, Workstream};
+use enso_ecs::{
+    Animator, Component, ComponentRegistry, DynamicDelta, DynamicStore, Ecs, Entity, Instantiate, Name, Parent, Prefab,
+    Scene, SceneBackend, SceneImporter, SceneParams, TrackAction, TrackControl, World,
+};
+
+fn compile(text: &str) -> Result<Vec<u8>, String> {
+    SceneImporter::compile(text.as_bytes(), &SceneParams::default()).map_err(|e| e.to_string())
+}
+
+fn load(text: &str) -> Result<(Scene, DynamicDelta), String> {
+    let cx = LoadContext::new(Registry::new());
+    SceneImporter::load(&compile(text)?, &cx).map_err(|e| e.to_string())
+}
+
+/// A brightness, to animate a number.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Glow {
+    level: f32,
+    #[serde(default)]
+    color: [f32; 3],
+}
+impl Component for Glow {}
+
+fn register_glow() {
+    ComponentRegistry::global().write().unwrap().add::<Glow>("Glow").unwrap();
+}
+
+/// `cube` moving up over two seconds, its `Glow` stepping, and a spin
+/// keyed in degrees on `lid` (which has a quaternion rotation in the file).
+const SCENE: &str = r#"
+[[entity]]
+name = "cube"
+[entity.Transform]
+translation = [1, 0, 0]
+scale = 2
+[entity.Glow]
+level = 0.5
+color = [1, 0, 0]
+
+[[entity]]
+name = "lid"
+parent = "cube"
+[entity.Transform]
+rotation = [0, 0, 0, 1]
+
+[[track]]
+entity = "cube"
+field = "Transform.translation"
+keys = [{ time = 0, value = [1, 0, 0] }, { time = 2, value = [1, 4, 0], interpolation = "linear" }]
+
+[[track]]
+entity = "cube"
+field = "Glow.level"
+name = "pulse"
+loop = true
+autoplay = false
+keys = [{ time = 0, value = 0, interpolation = "constant" }, { time = 1, value = 1, interpolation = "constant" }]
+length = 2
+
+[[track]]
+entity = "lid"
+field = "Transform.rotation_degrees"
+keys = [{ time = 0, value = [0, 0, 0], interpolation = "linear" }, { time = 1, value = [0, 90, 0] }]
+"#;
+
+fn animator_of(data: &DynamicDelta) -> (Entity, Animator) {
+    data.entities().find_map(|e| data.get::<Animator>(e).map(|a| (e, a.clone()))).expect("an animator")
+}
+
+/// `entity`'s value of `T` made by the animator at `time`.
+fn value_at<T: Component + Clone>(animator: &Animator, time: f32, entity: Entity) -> Option<T> {
+    animator.values_at(time).filter(|(e, _)| *e == entity).find_map(|(_, v)| v.ok()?.into_any().downcast::<T>().ok().map(|b| *b))
+}
+
+#[test]
+fn tracks_are_checked_when_the_scene_builds_and_kept() {
+    let compiled = String::from_utf8(compile(SCENE).unwrap()).unwrap();
+    assert!(compiled.contains("[[track]]") && compiled.contains("Glow.level"), "{compiled}");
+    let err = |text: &str| compile(&format!("[[entity]]\nname = \"a\"\n{text}")).unwrap_err();
+    assert!(err("[[track]]\nentity = \"b\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]").contains("`b`"));
+    assert!(err("[[track]]\nentity = \"a\"\nfield = \"x\"\nkeys = [{ time = 0, value = 1 }]").contains("Component.field"));
+    assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = []").contains("no keys"));
+    assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]\nspeed = 2").contains("track 1"));
+    assert!(compile("track = 3").unwrap_err().contains("[[track]]"));
+}
+
+#[test]
+fn loading_makes_an_animator_for_the_scenes_entities() {
+    register_glow();
+    let (scene, data) = load(SCENE).unwrap();
+    assert_eq!(scene.entities.len(), 2, "the animator isn't one of the file's entities");
+    let ids: Vec<Entity> = data.entities().collect();
+    assert_eq!(ids.len(), 3, "one more entity: the animator, last");
+    let (at, animator) = animator_of(&data);
+    assert_eq!((at, data.get::<Name>(at)), (ids[2], Some(&Name::new("animation"))));
+    assert_eq!(animator.targets(), &ids[..2]);
+    assert_eq!(animator.tracks().len(), 3);
+
+    // Halfway: moved halfway; the rest of the base kept (scale 2).
+    let cube: Transform = value_at(&animator, 1.0, ids[0]).unwrap();
+    assert_eq!((cube.translation, cube.scale), (Vec3::new(1.0, 2.0, 0.0), Vec3::splat(2.0)));
+    // A number field; the rest of the component as the file has it.
+    assert_eq!(value_at::<Glow>(&animator, 1.5, ids[0]), Some(Glow { level: 1.0, color: [1.0, 0.0, 0.0] }));
+    assert_eq!(value_at::<Glow>(&animator, 2.5, ids[0]).unwrap().level, 0.0, "looping (length 2)");
+    // Keyed in degrees, though the file's base is a quaternion.
+    let lid: Transform = value_at(&animator, 1.0, ids[1]).unwrap();
+    let (_, y, _) = lid.rotation.to_euler(enso_asset::glam::EulerRot::XYZ);
+    assert!((y.to_degrees() - 90.0).abs() < 1e-3, "{y}");
+}
+
+#[test]
+fn a_track_the_component_refuses_fails_the_load() {
+    register_glow();
+    let bad = "[[entity]]\nname = \"a\"\n[entity.Glow]\nlevel = 1\n\
+               [[track]]\nentity = \"a\"\nfield = \"Glow.level\"\nkeys = [{ time = 0, value = [1, 2] }]\n";
+    let err = load(bad).unwrap_err();
+    assert!(err.contains("`a`") && err.contains("Glow"), "{err}");
+    let unknown = "[[entity]]\nname = \"a\"\n[[track]]\nentity = \"a\"\nfield = \"Teapot.spout\"\nkeys = [{ time = 0, value = 1 }]\n";
+    assert!(load(unknown).unwrap_err().contains("Teapot"));
+    // A tool knowing only the engine's components leaves such tracks out.
+    let cx = LoadContext::new(Registry::new());
+    let (_, data, _) = SceneImporter::load_known(&compile(unknown).unwrap(), &cx).unwrap();
+    assert_eq!(data.len(), 1, "no animator: no track left");
+}
+
+#[test]
+fn playback_is_controlled_by_name() {
+    register_glow();
+    let (_, data) = load(SCENE).unwrap();
+    let (_, mut animator) = animator_of(&data);
+    let pulse = 1;
+    assert!(animator.playback(0).unwrap().playing && !animator.playback(pulse).unwrap().playing, "autoplay = false waits");
+    animator.advance(0.5);
+    assert_eq!((animator.playback(0).unwrap().time, animator.playback(pulse).unwrap().time), (0.5, 0.0));
+    assert!(animator.control("pulse", TrackAction::Play));
+    assert!(animator.control("pulse", TrackAction::Speed(2.0)));
+    animator.advance(0.5);
+    assert_eq!(animator.playback(pulse).unwrap().time, 1.0);
+    assert!(animator.control("cube.Transform.translation", TrackAction::Seek(0.25)), "unnamed: by its label");
+    assert!(animator.control("cube.Transform.translation", TrackAction::Stop));
+    animator.advance(1.0);
+    assert_eq!(animator.playback(0).unwrap().time, 0.25);
+    assert!(!animator.control("nobody", TrackAction::Play));
+    // The values follow the playback.
+    let ids: Vec<Entity> = data.entities().collect();
+    let now = animator.values().find(|(e, _)| *e == ids[0]).unwrap();
+    assert!(now.1.is_ok());
+
+    let mut control = TrackControl::default();
+    control.play("pulse").seek("pulse", 1.0).on(ids[0]).stop("pulse");
+    let commands = control.take();
+    assert_eq!(commands.len(), 3);
+    assert_eq!((commands[2].instance, commands[2].action), (Some(ids[0]), TrackAction::Stop));
+    assert!(control.is_empty());
+}
+
+// ---- in a world ------------------------------------------------------------------------
+
+/// Instantiates `scene` twice, side by side.
+#[derive(Ports, Default)]
+struct PlaceTwo {
+    scene: Option<Resource<Scene>>,
+    #[output]
+    instantiate: Out<Instantiate>,
+}
+
+impl Block for PlaceTwo {
+    fn process(&mut self, io: &Io) {
+        let Some(scene) = self.scene.take() else { return };
+        let mut out = io.write(self.instantiate);
+        out.instantiate(&scene, None);
+        out.instantiate(&scene, None);
+    }
+}
+
+#[test]
+fn each_instance_animates_its_own_entities() {
+    register_glow();
+    let (_, data) = load(SCENE).unwrap();
+    let registry = Registry::new();
+    let ecs = Ecs::new();
+    let resource = registry.insert(&ContentPort::made_in_code(|_| {}), "gen:anim", Scene::default(), data.clone());
+    ecs.world_mut().set_asset(resource.key(), SceneBackend::Loaded(Arc::new(data)));
+    let place = PlaceTwo { scene: Some(resource), ..PlaceTwo::default() };
+    let mut ws = Workstream::build(enso_ecs::phased(&ecs, Nothing, place, Nothing)).unwrap();
+    ws.step();
+
+    let world = ecs.world();
+    let animators: Vec<(Entity, Animator)> = world.storage::<Animator>().unwrap().iter().map(|(e, a)| (e, a.clone())).collect();
+    assert_eq!(animators.len(), 2);
+    for (at, animator) in &animators {
+        let instance = world.get::<Parent>(*at).unwrap().get();
+        assert!(world.get::<Prefab>(instance).is_some(), "under its instance");
+        for &target in animator.targets() {
+            assert!(is_under(&world, target, instance), "animates its own instance's entities");
+        }
+    }
+    assert_ne!(animators[0].1.targets(), animators[1].1.targets());
+}
+
+fn is_under(world: &World, mut entity: Entity, ancestor: Entity) -> bool {
+    while let Some(parent) = world.get::<Parent>(entity) {
+        if parent.get() == ancestor {
+            return true;
+        }
+        entity = parent.get();
+    }
+    false
+}
+
+/// Writes a `Glow` made from TOML through a `DynamicStore`.
+#[derive(Ports, Default)]
+struct WriteGlow {
+    target: Option<Entity>,
+    #[output]
+    out: Out<DynamicStore>,
+}
+
+impl Block for WriteGlow {
+    fn process(&mut self, io: &Io) {
+        let Some(target) = self.target.take() else { return };
+        let make = ComponentRegistry::global().read().unwrap().maker("Glow").unwrap();
+        let value = make(toml::from_str::<toml::Value>("level = 3.0").unwrap()).unwrap();
+        io.write(self.out).set(target, value);
+    }
+}
+
+#[test]
+fn a_dynamic_store_writes_a_type_chosen_at_run_time() {
+    register_glow();
+    let ecs = Ecs::new();
+    let target = ecs.world_mut().spawn();
+    let block = WriteGlow { target: Some(target), ..WriteGlow::default() };
+    let mut ws = Workstream::build(enso_ecs::phased(&ecs, Nothing, block, Nothing)).unwrap();
+    ws.step();
+    assert_eq!(ecs.world().get::<Glow>(target), Some(&Glow { level: 3.0, color: [0.0; 3] }));
+}
