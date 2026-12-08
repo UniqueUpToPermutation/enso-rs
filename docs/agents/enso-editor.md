@@ -94,6 +94,13 @@ drawn, and the handle held).
   instance is made **before** the old one is despawned, so what both use
   isn't released and loaded again. A text that doesn't load returns the
   error; the last one stays drawn. The same text again changes nothing.
+- **The playhead** (timeline.md §4): `set_time(seconds)` (the `time`
+  command). `settle` applies every `Animator` in the world at it
+  (`values_at`: every track at that time, looping ones wrapped, whatever
+  its playback), nested scenes' too, but only when due (a new text, a new
+  time, a scene loaded): not every frame, so a gizmo drag on an animated
+  entity holds until the text comes back. The animator's entity is left
+  out of `entities` (and the count `scene` returns): it isn't the file's.
 - **Cameras:** the scene's are removed from the world (the renderer looks
   through the first `Camera` it finds), so only the editor's
   `OrbitCamera` is looked through. The first in the file is kept as
@@ -179,7 +186,9 @@ nearest, so the entity stays under the pointer at any angle.
   drag on the middle box → moved across the camera's view, under the
   pointer; an eighth turn on the Z ring → `rotation_degrees`
   ≈ [0, 0, ±45]; a drag out along the X scale handle → scale x > 1 only;
-  50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays).
+  50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays);
+  a track on the cube's translation: still 2 entities, x 0 at time 0, 1 at
+  1 s, 2 past the end.
 - `crates/enso-examples/tests/editor_helper.rs`: `run_helper` on a
   thread, its stdin a `std::io::pipe`, its stdout a shared buffer,
   acknowledging frames as VS Code does: `ready`, `hello` and a snapshot

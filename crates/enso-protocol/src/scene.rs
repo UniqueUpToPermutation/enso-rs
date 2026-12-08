@@ -34,6 +34,9 @@ pub enum SceneCommand {
     /// The camera back where it started (the scene's camera, else the
     /// whole scene in view).
     Home,
+    /// The timeline's playhead, in seconds: the scene is drawn with every
+    /// animation track at that time (looping ones wrapped). 0 to start.
+    Time { seconds: f32 },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -155,6 +158,8 @@ mod tests {
         assert_eq!(unknown, SceneCommand::Unknown);
         let moved = SceneEvent::Moved { entity: 2, translation: Some([1.0, 0.0, 0.5]), rotation_degrees: None, scale: None };
         assert_eq!(serde_json::to_string(&moved).unwrap(), r#"{"type":"moved","entity":2,"translation":[1.0,0.0,0.5]}"#);
+        let time: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":1.5}"#).unwrap();
+        assert_eq!(time, SceneCommand::Time { seconds: 1.5 });
         let mode: SceneCommand = serde_json::from_str(r#"{"type":"gizmo","mode":"rotate"}"#).unwrap();
         assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
     }

@@ -255,6 +255,7 @@ impl Block for EditScene {
                 }
                 SceneCommand::Resize { width, height } => self.editor.resize(width, height),
                 SceneCommand::Home => self.editor.home(),
+                SceneCommand::Time { seconds } => self.editor.set_time(seconds),
                 // AwaitEditor's.
                 SceneCommand::Frame | SceneCommand::Quit | SceneCommand::Unknown => {}
             }

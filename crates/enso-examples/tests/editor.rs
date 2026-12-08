@@ -7,7 +7,7 @@ use std::{path::PathBuf, thread, time::Duration};
 
 use enso_editor::{GizmoMode, Handle, Image, Session};
 use enso_protocol::scene::{Pointer, PointerButton, PointerKind, SceneEvent};
-use enso_visual::{Camera, glam::Vec2};
+use enso_visual::{Camera, Transform, glam::Vec2};
 
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 150;
@@ -164,5 +164,21 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let error = session.editor.scene("[[entity]]\n[entity.Nope]\n").unwrap_err();
     assert!(error.contains("Nope"), "{error}");
     assert_eq!(session.editor.len(), 2);
+
+    // Animated: drawn as its track is at the timeline's playhead.
+    let animated = format!(
+        "{SCENE}\n[[track]]\nentity = \"cube\"\nfield = \"Transform.translation\"\n\
+         keys = [{{ time = 0, value = [0, 0, 0], interpolation = \"linear\" }}, {{ time = 2, value = [2, 0, 0] }}]\n"
+    );
+    assert_eq!(session.editor.scene(&animated), Ok(2), "the file's entities, not its tracks'");
+    session.render().unwrap();
+    let x = |s: &Session| s.editor.world().get::<Transform>(s.editor.entity(1).unwrap()).unwrap().translation.x;
+    assert_eq!(x(&session), 0.0);
+    session.editor.set_time(1.0);
+    session.render().unwrap();
+    assert!((x(&session) - 1.0).abs() < 1e-5, "{}", x(&session));
+    session.editor.set_time(5.0);
+    session.render().unwrap();
+    assert_eq!(x(&session), 2.0, "past the end: the last key holds");
     session.stop();
 }

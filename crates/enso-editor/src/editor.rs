@@ -10,7 +10,7 @@
 //! workstream as a `RenderDelta` ([`Editor::frame`]), as the sim's does.
 
 use enso_block::Engine;
-use enso_ecs::{Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
+use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent};
 use enso_visual::{
     Camera, RenderDelta, RenderSceneGlobals, Transform,
@@ -116,6 +116,12 @@ pub struct Editor {
     drag: Option<Drag>,
     look: Option<Look>,
     pointer: Vec2,
+    /// The timeline's playhead, in seconds: every animation track is drawn
+    /// at it (looping ones wrapped).
+    time: f32,
+    /// The tracks are to be applied again (a new text, playhead or loaded
+    /// scene): not every frame, so a drag on an animated entity holds.
+    animate_due: bool,
 }
 
 impl Editor {
@@ -158,6 +164,8 @@ impl Editor {
             drag: None,
             look: None,
             pointer: Vec2::ZERO,
+            time: 0.0,
+            animate_due: false,
         }
     }
 
@@ -228,12 +236,14 @@ impl Editor {
         // The new one first, then the old one away: what both use stays
         // loaded (no release and load again).
         let root = self.world.spawn();
-        let entities = data.spawn_into(&mut self.world);
+        let mut entities = data.spawn_into(&mut self.world);
         for &entity in &entities {
             if self.world.get::<Parent>(entity).is_none() {
                 self.world.insert(entity, Parent::new(root));
             }
         }
+        // The file's entities: not its tracks' (the last, if it has some).
+        entities.retain(|&e| self.world.get::<Animator>(e).is_none());
         if let Some(old) = self.root.replace(root) {
             self.world.despawn(old);
         }
@@ -242,11 +252,27 @@ impl Editor {
         self.entities = entities;
         self.text = Some(text.to_owned());
         self.drag = None;
+        self.animate_due = true;
         if first {
             self.home_pending = true;
         }
         self.settle();
         Ok(self.entities.len())
+    }
+
+    /// Move the timeline's playhead to `seconds`: the scene is drawn with
+    /// every track at that time.
+    pub fn set_time(&mut self, seconds: f32) {
+        let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        if self.time != seconds {
+            self.time = seconds;
+            self.animate_due = true;
+        }
+    }
+
+    /// The playhead, in seconds.
+    pub fn time(&self) -> f32 {
+        self.time
     }
 
     /// Put the gizmo on the file's entity `index` (`None`: no gizmo).
@@ -447,6 +473,8 @@ impl Editor {
             Err(err) => SceneBackend::Failed(err),
         };
         self.world.set_asset(loaded.key, backend);
+        // A nested scene may bring tracks.
+        self.animate_due = true;
     }
 
     /// A scene content let go of.
@@ -480,6 +508,9 @@ impl Editor {
     /// editor's camera, every world transform from the hierarchy.
     fn settle(&mut self) {
         self.world.expand_prefabs();
+        if std::mem::take(&mut self.animate_due) {
+            self.animate();
+        }
         let cameras: Vec<Entity> = self
             .world
             .storage::<Camera>()
@@ -489,6 +520,20 @@ impl Editor {
             self.world.remove::<Camera>(entity);
         }
         propagate_transforms(&mut self.world);
+    }
+
+    /// Every animated component as its tracks make it at the playhead
+    /// (nested scenes' too). A value a component refuses is skipped.
+    fn animate(&mut self) {
+        let animators: Vec<Animator> =
+            self.world.storage::<Animator>().map(|s| s.iter().map(|(_, a)| a.clone()).collect()).unwrap_or_default();
+        for animator in &animators {
+            for (target, value) in animator.values_at(self.time) {
+                if let Ok(value) = value {
+                    value.insert_into(&mut self.world, target);
+                }
+            }
+        }
     }
 
     /// The camera with every entity of the scene in view.
