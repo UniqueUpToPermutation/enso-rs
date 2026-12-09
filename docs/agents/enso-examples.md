@@ -32,7 +32,8 @@ cargo xtask golden                             # review failures (examples/golde
   game fns: `load::<T>(game, path)` (a resource through content's port,
   to hold what a block changes, e.g. a material's parameters),
   `register_component::<T>(name)`; `Orbit { index }` (a component scene
-  files give things in a ring: what game blocks move them by); `hue`.
+  files give things in a ring: what a game block tells them apart by:
+  text's note glow, tentacles' phase, notes' keys); `hue`.
 - `src/headless.rs`: `render(name, game, time, (w, h), out)`: the
   project's own `config/engine.toml`, but modules `content` and `sim`
   only (content built into `out`, `rate` 1e6: no pacing; sim
@@ -41,6 +42,16 @@ cargo xtask golden                             # review failures (examples/golde
   `Target`, then the three workstreams taken out and stepped in turn
   (content, sim, render) until the render world's scene time reaches
   `time` (at most 2000 rounds; block failures are errors). Returns RGBA8.
+- **Motion is tracks** (2026-12-08, docs/design/timeline.md): every
+  scene's `[[track]]`s (after its entities, before its generators) circle
+  the camera (`Camera.eye`, keyed every 30°, a closed loop), turn rings
+  (a parent entity, `rotation_degrees` 0 → ∓360 linear: `ring`, `lamps`,
+  `orbs`, `notes`, `decal turn`), bob things (`translation` keyed at a
+  sine's extremes and zeros, a closed loop) and spin or pulse them
+  (`rotation_degrees`, `scale`). `lights` and `sprites` have no game
+  blocks. What tracks can't key stays in code: material parameters
+  (`static_mesh`'s `Glow`, `sky`'s `Sun`, `text`'s `Ring`: note energy),
+  `tentacles`' joint poses, `notes`' melody and sparks.
 - `src/<scene>.rs`: `game` (registers components, loads what it holds,
   adds its blocks) and its blocks. Blocks request `SIM_STEP` (the
   scene's time), query by component (`Orbit`, `Name`, the draw) and
@@ -67,8 +78,8 @@ cargo xtask golden                             # review failures (examples/golde
   its light. Only the first 16 reach shaders, directional first.
 
 - **Camera and sky** are scene entities' components (`[entity.Camera]`,
-  `[entity.Sky]`): game blocks write `Camera` (keeping the file's
-  `target`), never `RenderSceneGlobals` (the sim writes it every step).
+  `[entity.Sky]`): tracks key `Camera.eye` (the file's `target` kept),
+  nothing writes `RenderSceneGlobals` but the sim (every step).
 - **The images match the old enso-visual examples** (2026-12-03,
   within the tolerance), but `sprites`, 0.1% off: a few overlapping
   translucent dots drawn in another order. Moving things are where the

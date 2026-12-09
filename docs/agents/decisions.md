@@ -2020,3 +2020,19 @@ design/timeline.md):
   Properties still shows base values (open question in the design).
 - **The playhead is per scene editor**, kept by the extension; playing
   runs in the Timeline (it wraps after the longest track's end).
+
+**2026-12-08: the examples' motion as tracks (owner: "rebuild all of the
+examples that require moving things with timelines instead").** Agent's
+choices:
+- **Rings turn as a parent** (`ring`, `lamps`, `orbs`, …: one linear
+  `rotation_degrees` track) with each thing placed in it by the file,
+  rather than every thing keyed around a circle.
+- **Closed loops are smooth** (`Track::seamless`): needed for circles and
+  bobs keyed as cycles, and what an animator expects of a loop.
+- **Periods rounded** (8 s, 30 s, …) from the old formulas' rates: a loop
+  must close on a whole turn; the golden images changed (each reviewed).
+- **What tracks can't key stays in code:** material parameters, a
+  skeleton's pose, the notes' melody and spawned sparks.
+- **Animated components that name assets are made in their scene's
+  load context**, kept by the `Animator`: keying `MeshDraw.color` from
+  Properties failed to load ("read with no LoadContext entered").

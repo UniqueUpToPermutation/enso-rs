@@ -279,24 +279,46 @@ impl Track {
         })
     }
 
+    /// Whether the loop closes on itself: looping, a key at 0 and one at
+    /// the loop's end with the same value. Then the curve runs on through
+    /// the end into the start: the first and last keys' slopes see the keys
+    /// on the loop's other side, so a cycle (a circle, a bob) has no hitch.
+    pub fn seamless(&self) -> bool {
+        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else { return false };
+        self.looping && self.keys.len() >= 3 && first.time == 0.0 && last.time == self.length() && first.value == last.value
+    }
+
     /// Key `k`'s automatic, clamped slope (value per second), per number:
-    /// its neighbours' slope, flat at the first and last key and at a local
-    /// extreme, and at most 3× either side's own slope, so the curve never
-    /// overshoots its keys (monotone, as Fritsch–Carlson).
+    /// its neighbours' slope, flat at the first and last key (unless the
+    /// loop is [`seamless`](Track::seamless)) and at a local extreme, and at
+    /// most 3× either side's own slope, so the curve never overshoots its
+    /// keys (monotone, as Fritsch–Carlson).
     fn slope(&self, k: usize) -> Value {
         let keys = &self.keys;
         let mut out = keys[k].value.zip(keys[k].value, |_, _| 0.0);
-        if k == 0 || k + 1 >= keys.len() {
+        let last = keys.len() - 1;
+        // The neighbours: (time, value) before and after.
+        let (p, n) = if k > 0 && k < last {
+            ((keys[k - 1].time, keys[k - 1].value), (keys[k + 1].time, keys[k + 1].value))
+        } else if self.seamless() {
+            let length = self.length();
+            let (before, after) = (&keys[last - 1], &keys[1]);
+            if k == 0 {
+                ((before.time - length, before.value), (after.time, after.value))
+            } else {
+                ((before.time, before.value), (after.time + length, after.value))
+            }
+        } else {
             return out;
-        }
-        let (p, c, n) = (&keys[k - 1], &keys[k], &keys[k + 1]);
+        };
+        let c = &keys[k];
         for i in 0..c.value.len() {
-            let left = (c.value.values[i] - p.value.values[i]) / (c.time - p.time);
-            let right = (n.value.values[i] - c.value.values[i]) / (n.time - c.time);
+            let left = (c.value.values[i] - p.1.values[i]) / (c.time - p.0);
+            let right = (n.1.values[i] - c.value.values[i]) / (n.0 - c.time);
             if left * right <= 0.0 {
                 continue; // an extreme, or flat on a side
             }
-            let m = (n.value.values[i] - p.value.values[i]) / (n.time - p.time);
+            let m = (n.1.values[i] - p.1.values[i]) / (n.0 - p.0);
             let limit = 3.0 * left.abs().min(right.abs());
             out.values[i] = m.clamp(-limit, limit);
         }
@@ -443,5 +465,35 @@ keys = [{ time = 0.5, value = 2 }]
         t.length = Some(4.0);
         assert!(close(t.value_at(3.0).unwrap().as_slice()[0], 360.0));
         assert!(close(t.value_at(5.0).unwrap().as_slice()[0], 180.0));
+    }
+
+    /// A closed loop (a key at 0 and at its end, the same value) runs
+    /// smoothly through its end: a circle keyed every 30° stays round, with
+    /// no hitch where it starts again.
+    #[test]
+    fn a_closed_loop_has_no_hitch() {
+        use Interpolation::Bezier as B;
+        let keys: Vec<(f32, [f32; 2])> = (0..=12)
+            .map(|k| {
+                let a = (k % 12) as f32 * std::f32::consts::TAU / 12.0;
+                (k as f32, [a.cos(), a.sin()])
+            })
+            .collect();
+        let keys: Vec<(f32, &[f32], Interpolation)> = keys.iter().map(|(t, v)| (*t, &v[..], B)).collect();
+        let mut circle = track(&keys);
+        circle.looping = true;
+        assert!(circle.seamless());
+        for i in 0..=240 {
+            let v = circle.value_at(i as f32 / 20.0).unwrap();
+            let [x, y] = [v.as_slice()[0], v.as_slice()[1]];
+            assert!(((x * x + y * y).sqrt() - 1.0).abs() < 0.01, "at {}: radius {}", i as f32 / 20.0, (x * x + y * y).sqrt());
+        }
+        // Moving at the start as at the end (not held flat there).
+        let speed = |c: &Track, t: f32| (c.value_at(t + 0.01).unwrap().as_slice()[1] - c.value_at(t).unwrap().as_slice()[1]) / 0.01;
+        let (start, end) = (speed(&circle, 0.0), speed(&circle, 11.99));
+        assert!(start > 0.4 && (start - end).abs() < 0.05, "{start} {end}");
+        // Not looping: the ends stay flat.
+        circle.looping = false;
+        assert!(!circle.seamless() && speed(&circle, 0.0) < 0.05);
     }
 }

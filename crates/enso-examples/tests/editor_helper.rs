@@ -102,7 +102,9 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
         let mut registry = enso_engine::Registry::new();
         enso_content::register(&mut registry);
         enso_visual::register(&mut registry);
-        enso_sim::register_with_game(&mut registry, enso_examples::static_mesh::game);
+        // A game with `Orbit`, which SCENE uses (static_mesh's has no
+        // components of its own now its motion is tracks).
+        enso_sim::register_with_game(&mut registry, enso_examples::text::game);
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("content").join("editor_helper");
         let code = enso_editor::run_helper(
             &enso_examples::project_dir("static_mesh"),

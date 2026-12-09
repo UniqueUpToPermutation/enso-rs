@@ -35,7 +35,9 @@ fn session() -> Session {
     let mut registry = enso_engine::Registry::new();
     enso_content::register(&mut registry);
     enso_visual::register(&mut registry);
-    enso_sim::register_with_game(&mut registry, enso_examples::static_mesh::game);
+    // A game with a component of its own (`Orbit`): static_mesh's has none
+    // now its motion is tracks; text's game needs nothing loaded.
+    enso_sim::register_with_game(&mut registry, enso_examples::text::game);
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("content").join("editor");
     let mut session =
         Session::start(&enso_examples::project_dir("static_mesh"), &registry, Some(&out)).expect("the helper starts");

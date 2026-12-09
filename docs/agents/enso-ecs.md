@@ -90,7 +90,10 @@ blocks, port marks, order edges and `MergeMode::Drain`
   TrackAction)`, `values()` (now) / `values_at(t)` (the editor's playhead):
   per animated component the base table (the file's, or empty) with each
   track's field set (`set_field`: `rotation_degrees` replaces `rotation`
-  and back), made by the registry's `MakeFn`), `TrackControl` (the game's
+  and back), made by the registry's `MakeFn` inside the scene's own
+  `LoadContext` and file, kept in `AnimatorData::load`, so a table naming
+  assets (`MeshDraw.color` animated) reads them on any thread),
+  `TrackControl` (the game's
   commands, `Marked`, drained) and `TrackControlLinks` (late: links every
   unlinked `Out<TrackControl>` to every `In<TrackControl>` in Parallel). The
   format and sampling are `enso-animation`'s (`Track`, `Key`, `Value`,

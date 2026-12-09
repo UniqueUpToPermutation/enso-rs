@@ -8,6 +8,8 @@ use std::{any::TypeId, sync::Arc};
 use enso_animation::{Track, Value};
 use enso_block::{Block, InterfaceKind, Mark, Marked, Merge, MergeMode, Phase, PortType, Ports, Registrar, Unlinked};
 
+use enso_asset::import::LoadContext;
+
 use crate::{Component, DynamicValue, Entity, registry::MakeFn};
 
 /// The tracks of one instance of a scene, on an entity of their own (a
@@ -26,6 +28,25 @@ pub struct Animator {
 pub(crate) struct AnimatorData {
     pub tracks: Vec<Track>,
     pub groups: Vec<Group>,
+    /// Where the scene was loaded (its context, and its file): an animated
+    /// component's table may name assets (`MeshDraw`'s `mesh`, a
+    /// `#gen.out`), read as they were when the scene loaded.
+    pub load: Option<(LoadContext, Option<String>)>,
+}
+
+impl AnimatorData {
+    /// `group`'s component: its base with each `(field, value)` set, made
+    /// where the scene was loaded.
+    pub(crate) fn make<'a>(
+        &self,
+        group: &Group,
+        samples: impl IntoIterator<Item = (&'a str, Value)>,
+    ) -> Result<Box<dyn DynamicValue>, String> {
+        match &self.load {
+            Some((cx, path)) => cx.reenter(path.as_deref(), || group.make_with(samples)),
+            None => group.make_with(samples),
+        }
+    }
 }
 
 /// One animated component of one entity: its tracks, applied together.
@@ -133,7 +154,7 @@ impl Animator {
             let entity = *self.targets.get(group.target)?;
             let samples =
                 group.tracks.iter().filter_map(|(i, field)| Some((field.as_str(), self.data.tracks[*i].value_at(time_of(*i))?)));
-            Some((entity, group.make_with(samples)))
+            Some((entity, self.data.make(group, samples)))
         })
     }
 }

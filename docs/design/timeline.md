@@ -61,6 +61,14 @@ keys = [
 - Bezier handles are automatic and clamped (Blender's *Auto Clamped*): a
   key's slope is its neighbours' slope, flat at a local extreme and at the
   first and last key. That is a cubic Hermite curve with those slopes.
+  A **closed loop** (looping, a key at 0 and one at the loop's end, the
+  same value: `Track::seamless`) runs on through its end: the first and
+  last keys' slopes see the keys across the loop, so a circle keyed every
+  30° stays round (within 1%) and a bob has no hitch.
+- A component whose table names assets (`MeshDraw`'s `mesh` and
+  `material`, a `#gen.out`) is made each step where the scene was loaded:
+  the `Animator` keeps the scene's `LoadContext` and file
+  (`LoadContext::reenter`).
 - A track names an entity and a component it has, or one it doesn't have:
   then its other fields are the component's defaults.
 - Tracks name only the file's own entities. Entities inside a nested

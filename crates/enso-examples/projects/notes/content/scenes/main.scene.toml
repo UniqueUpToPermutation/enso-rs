@@ -138,6 +138,22 @@ material = "#key.material"
 [entity.Orbit]
 index = 11
 
+# ------------------------------------------------------------------------
+# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+
+# The camera sways side to side (40 s).
+[[track]]
+entity = "camera"
+field = "Camera.eye"
+loop = true
+keys = [
+  { time = 0, value = [0, 4.5, 8] },
+  { time = 10, value = [2, 4.5, 8] },
+  { time = 20, value = [0, 4.5, 8] },
+  { time = 30, value = [-2, 4.5, 8] },
+  { time = 40, value = [0, 4.5, 8] },
+]
+
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).

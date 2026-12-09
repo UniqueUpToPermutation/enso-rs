@@ -1,5 +1,6 @@
 # The scene: a camera, a sphere at the origin, a ring of twelve cubes.
-# The game (src/static_mesh.rs) turns the ring and the camera.
+# Its tracks (below) turn the ring, bob and tumble the cubes and circle the
+# camera; the game (src/static_mesh.rs) sets the sphere's glow.
 
 [[entity]]
 name = "camera"
@@ -12,112 +13,427 @@ mesh = "#sphere.mesh"
 material = "#blob.material"
 
 [[entity]]
+name = "ring"
+[entity.Transform]
+
+[[entity]]
 name = "cube 0"
+parent = "ring"
+[entity.Transform]
+translation = [3, 0, 0]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [1, 0, 0, 1]
-[entity.Orbit]
-index = 0
 
 [[entity]]
 name = "cube 1"
+parent = "ring"
+[entity.Transform]
+translation = [2.5981, 0, 1.5]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [1, 0.5, 0, 1]
-[entity.Orbit]
-index = 1
 
 [[entity]]
 name = "cube 2"
+parent = "ring"
+[entity.Transform]
+translation = [1.5, 0, 2.5981]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [1, 1, 0, 1]
-[entity.Orbit]
-index = 2
 
 [[entity]]
 name = "cube 3"
+parent = "ring"
+[entity.Transform]
+translation = [0, 0, 3]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.5, 1, 0, 1]
-[entity.Orbit]
-index = 3
 
 [[entity]]
 name = "cube 4"
+parent = "ring"
+[entity.Transform]
+translation = [-1.5, 0, 2.5981]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0, 1, 0, 1]
-[entity.Orbit]
-index = 4
 
 [[entity]]
 name = "cube 5"
+parent = "ring"
+[entity.Transform]
+translation = [-2.5981, 0, 1.5]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0, 1, 0.5, 1]
-[entity.Orbit]
-index = 5
 
 [[entity]]
 name = "cube 6"
+parent = "ring"
+[entity.Transform]
+translation = [-3, 0, 0]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0, 1, 1, 1]
-[entity.Orbit]
-index = 6
 
 [[entity]]
 name = "cube 7"
+parent = "ring"
+[entity.Transform]
+translation = [-2.5981, 0, -1.5]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0, 0.5, 1, 1]
-[entity.Orbit]
-index = 7
 
 [[entity]]
 name = "cube 8"
+parent = "ring"
+[entity.Transform]
+translation = [-1.5, 0, -2.5981]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0, 0, 1, 1]
-[entity.Orbit]
-index = 8
 
 [[entity]]
 name = "cube 9"
+parent = "ring"
+[entity.Transform]
+translation = [0, 0, -3]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.5, 0, 1, 1]
-[entity.Orbit]
-index = 9
 
 [[entity]]
 name = "cube 10"
+parent = "ring"
+[entity.Transform]
+translation = [1.5, 0, -2.5981]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [1, 0, 1, 1]
-[entity.Orbit]
-index = 10
 
 [[entity]]
 name = "cube 11"
+parent = "ring"
+[entity.Transform]
+translation = [2.5981, 0, -1.5]
 [entity.MeshDraw]
 mesh = "#cube.mesh"
 material = "#cube.material"
 color = [1, 0, 0.5, 1]
-[entity.Orbit]
-index = 11
+
+# ------------------------------------------------------------------------
+# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+
+# The camera circles the scene once in 30 s.
+[[track]]
+entity = "camera"
+field = "Camera.eye"
+loop = true
+keys = [
+  { time = 0, value = [0, 3, 7] },
+  { time = 2.5, value = [3.5, 3, 6.0622] },
+  { time = 5, value = [6.0622, 3, 3.5] },
+  { time = 7.5, value = [7, 3, 0] },
+  { time = 10, value = [6.0622, 3, -3.5] },
+  { time = 12.5, value = [3.5, 3, -6.0622] },
+  { time = 15, value = [0, 3, -7] },
+  { time = 17.5, value = [-3.5, 3, -6.0622] },
+  { time = 20, value = [-6.0622, 3, -3.5] },
+  { time = 22.5, value = [-7, 3, 0] },
+  { time = 25, value = [-6.0622, 3, 3.5] },
+  { time = 27.5, value = [-3.5, 3, 6.0622] },
+  { time = 30, value = [0, 3, 7] },
+]
+
+# The ring turns once in 8 s, carrying the cubes.
+[[track]]
+entity = "ring"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 0, 0], interpolation = "linear" },
+  { time = 8, value = [0, -360, 0] },
+]
+
+# Cube 0 bobs (3 s), a little after the one before it.
+[[track]]
+entity = "cube 0"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [3, 0, 0] },
+  { time = 0.75, value = [3, 0.4, 0] },
+  { time = 1.5, value = [3, 0, 0] },
+  { time = 2.25, value = [3, -0.4, 0] },
+  { time = 3, value = [3, 0, 0] },
+]
+
+# And tumbles: twice around X and three times around Y in 12 s.
+[[track]]
+entity = "cube 0"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 0, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1080, 0] },
+]
+
+[[track]]
+entity = "cube 1"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [2.5981, 0.1918, 1.5] },
+  { time = 0.5113, value = [2.5981, 0.4, 1.5] },
+  { time = 1.2613, value = [2.5981, 0, 1.5] },
+  { time = 2.0113, value = [2.5981, -0.4, 1.5] },
+  { time = 2.7613, value = [2.5981, 0, 1.5] },
+  { time = 3, value = [2.5981, 0.1918, 1.5] },
+]
+
+[[track]]
+entity = "cube 1"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 14.3239, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1094.3239, 0] },
+]
+
+[[track]]
+entity = "cube 2"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [1.5, 0.3366, 2.5981] },
+  { time = 0.2725, value = [1.5, 0.4, 2.5981] },
+  { time = 1.0225, value = [1.5, 0, 2.5981] },
+  { time = 1.7725, value = [1.5, -0.4, 2.5981] },
+  { time = 2.5225, value = [1.5, 0, 2.5981] },
+  { time = 3, value = [1.5, 0.3366, 2.5981] },
+]
+
+[[track]]
+entity = "cube 2"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 28.6479, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1108.6479, 0] },
+]
+
+[[track]]
+entity = "cube 3"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [0, 0.399, 3] },
+  { time = 0.0338, value = [0, 0.4, 3] },
+  { time = 0.7838, value = [0, 0, 3] },
+  { time = 1.5338, value = [0, -0.4, 3] },
+  { time = 2.2838, value = [0, 0, 3] },
+  { time = 3, value = [0, 0.399, 3] },
+]
+
+[[track]]
+entity = "cube 3"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 42.9718, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1122.9718, 0] },
+]
+
+[[track]]
+entity = "cube 4"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [-1.5, 0.3637, 2.5981] },
+  { time = 0.5451, value = [-1.5, 0, 2.5981] },
+  { time = 1.2951, value = [-1.5, -0.4, 2.5981] },
+  { time = 2.0451, value = [-1.5, 0, 2.5981] },
+  { time = 2.7951, value = [-1.5, 0.4, 2.5981] },
+  { time = 3, value = [-1.5, 0.3637, 2.5981] },
+]
+
+[[track]]
+entity = "cube 4"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 57.2958, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1137.2958, 0] },
+]
+
+[[track]]
+entity = "cube 5"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [-2.5981, 0.2394, 1.5] },
+  { time = 0.3063, value = [-2.5981, 0, 1.5] },
+  { time = 1.0563, value = [-2.5981, -0.4, 1.5] },
+  { time = 1.8063, value = [-2.5981, 0, 1.5] },
+  { time = 2.5563, value = [-2.5981, 0.4, 1.5] },
+  { time = 3, value = [-2.5981, 0.2394, 1.5] },
+]
+
+[[track]]
+entity = "cube 5"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 71.6197, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1151.6197, 0] },
+]
+
+[[track]]
+entity = "cube 6"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [-3, 0.0564, 0] },
+  { time = 0.0676, value = [-3, 0, 0] },
+  { time = 0.8176, value = [-3, -0.4, 0] },
+  { time = 1.5676, value = [-3, 0, 0] },
+  { time = 2.3176, value = [-3, 0.4, 0] },
+  { time = 3, value = [-3, 0.0564, 0] },
+]
+
+[[track]]
+entity = "cube 6"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 85.9437, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1165.9437, 0] },
+]
+
+[[track]]
+entity = "cube 7"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [-2.5981, -0.1403, -1.5] },
+  { time = 0.5789, value = [-2.5981, -0.4, -1.5] },
+  { time = 1.3289, value = [-2.5981, 0, -1.5] },
+  { time = 2.0789, value = [-2.5981, 0.4, -1.5] },
+  { time = 2.8289, value = [-2.5981, 0, -1.5] },
+  { time = 3, value = [-2.5981, -0.1403, -1.5] },
+]
+
+[[track]]
+entity = "cube 7"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 100.2676, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1180.2676, 0] },
+]
+
+[[track]]
+entity = "cube 8"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [-1.5, -0.3027, -2.5981] },
+  { time = 0.3401, value = [-1.5, -0.4, -2.5981] },
+  { time = 1.0901, value = [-1.5, 0, -2.5981] },
+  { time = 1.8401, value = [-1.5, 0.4, -2.5981] },
+  { time = 2.5901, value = [-1.5, 0, -2.5981] },
+  { time = 3, value = [-1.5, -0.3027, -2.5981] },
+]
+
+[[track]]
+entity = "cube 8"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 114.5916, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1194.5916, 0] },
+]
+
+[[track]]
+entity = "cube 9"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [0, -0.391, -3] },
+  { time = 0.1014, value = [0, -0.4, -3] },
+  { time = 0.8514, value = [0, 0, -3] },
+  { time = 1.6014, value = [0, 0.4, -3] },
+  { time = 2.3514, value = [0, 0, -3] },
+  { time = 3, value = [0, -0.391, -3] },
+]
+
+[[track]]
+entity = "cube 9"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 128.9155, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1208.9155, 0] },
+]
+
+[[track]]
+entity = "cube 10"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [1.5, -0.3836, -2.5981] },
+  { time = 0.6127, value = [1.5, 0, -2.5981] },
+  { time = 1.3627, value = [1.5, 0.4, -2.5981] },
+  { time = 2.1127, value = [1.5, 0, -2.5981] },
+  { time = 2.8627, value = [1.5, -0.4, -2.5981] },
+  { time = 3, value = [1.5, -0.3836, -2.5981] },
+]
+
+[[track]]
+entity = "cube 10"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 143.2394, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1223.2394, 0] },
+]
+
+[[track]]
+entity = "cube 11"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [2.5981, -0.2822, -1.5] },
+  { time = 0.3739, value = [2.5981, 0, -1.5] },
+  { time = 1.1239, value = [2.5981, 0.4, -1.5] },
+  { time = 1.8739, value = [2.5981, 0, -1.5] },
+  { time = 2.6239, value = [2.5981, -0.4, -1.5] },
+  { time = 3, value = [2.5981, -0.2822, -1.5] },
+]
+
+[[track]]
+entity = "cube 11"
+field = "Transform.rotation_degrees"
+loop = true
+keys = [
+  { time = 0, value = [0, 157.5634, 0], interpolation = "linear" },
+  { time = 12, value = [720, 1237.5634, 0] },
+]
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
@@ -181,3 +497,11 @@ value = { op = "cube", size = 0.8 }
 [generators.sphere.outputs.mesh]
 kind = "mesh"
 value = { op = "sphere", radius = 1.2, segments = 64, rings = 32 }
+
+[[track]]
+entity = "cube 7"
+field = "MeshDraw.color"
+keys = [
+  { time = 0, value = [0.56, 1.36, 1.35, 1] },
+  { time = 0.4982, value = [0, 0.5, 1, 1] },
+]

@@ -45,6 +45,42 @@ fn register_model() {
     ComponentRegistry::global().write().unwrap().add::<Model>("Model").unwrap();
 }
 
+/// An asset and a number: a draw with an animated colour.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lamp {
+    mesh: Resource<Mesh>,
+    glow: f32,
+}
+impl Component for Lamp {}
+
+/// A track on a component that names an asset (`MeshDraw.color`): its
+/// values are made where the scene was loaded (its context, its file for
+/// `#gen.out`), at load and later on any thread, which has neither entered.
+#[test]
+fn animated_components_name_assets_as_their_scene_did() {
+    ComponentRegistry::global().write().unwrap().add::<Lamp>("Lamp").unwrap();
+    let root = folder("animated assets");
+    let file = "[[entity]]\nname = \"lamp\"\n[entity.Lamp]\nmesh = \"#box.mesh\"\nglow = 0.0\n\n\
+                [[track]]\nentity = \"lamp\"\nfield = \"Lamp.glow\"\n\
+                keys = [{ time = 0, value = 0, interpolation = \"linear\" }, { time = 2, value = 1 }]\n\n\
+                [generators.box.outputs.mesh]\nkind = \"mesh\"\nvalue = { op = \"cube\", size = 1.0 }\n";
+    write(&root, "lamp.scene.toml", file);
+    let cx = LoadContext::new(Registry::new());
+    cx.set_port(ContentPort::direct_in::<MeshImporter>(&root, &cx, |_| {}));
+    let (_, data) = cx.within("lamp.scene.toml", || SceneImporter::load(&compile(file).unwrap(), &cx)).unwrap();
+    let animator = data.entities().find_map(|e| data.get::<enso_ecs::Animator>(e).cloned()).expect("an animator");
+    let lamp = std::thread::spawn(move || {
+        let (_, value) = animator.values_at(1.0).next().expect("the lamp's");
+        value.map(|v| v.into_any().downcast::<Lamp>().map(|l| *l).expect("a Lamp"))
+    })
+    .join()
+    .unwrap()
+    .expect("made");
+    assert_eq!(lamp.glow, 0.5);
+    assert_eq!(lamp.mesh.get().unwrap().indices, 36, "the scene's own #box.mesh");
+}
+
 // ---- the file -------------------------------------------------------------------------
 
 #[test]

@@ -197,6 +197,23 @@ impl LoadContext {
         Ok(format!("{file}{part}"))
     }
 
+    /// The file [`within`](Self::within) names on this thread, if any: what
+    /// a `#part` read now is a part of.
+    pub fn current_within() -> Option<String> {
+        WITHIN.with(|w| w.borrow().clone())
+    }
+
+    /// Run `f` as the loading of a file was run: inside this context, and
+    /// [`within`](Self::within) `path` if given. For what reads a file's
+    /// values again later (a scene's animated components, made each step
+    /// from their tables, which name assets by path).
+    pub fn reenter<R>(&self, path: Option<&str>, f: impl FnOnce() -> R) -> R {
+        self.enter(|| match path {
+            Some(path) => self.within(path, f),
+            None => f(),
+        })
+    }
+
     /// This thread's current context ([`enter`](Self::enter)), if any.
     pub fn current() -> Option<LoadContext> {
         CURRENT.with(|c| c.borrow().clone())

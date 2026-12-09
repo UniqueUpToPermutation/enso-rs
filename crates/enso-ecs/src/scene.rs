@@ -270,7 +270,8 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
             }
             Ok::<_, ContentError>(())
         })?;
-        if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown)? {
+        let load = (cx.clone(), LoadContext::current_within());
+        if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown, load)? {
             let id = delta.spawn();
             delta.set(id, Name::new("animation"));
             delta.set(id, animator);
@@ -291,6 +292,7 @@ fn animator(
     ids: &[Entity],
     registry: &ComponentRegistry,
     skip_unknown: bool,
+    load: (LoadContext, Option<String>),
 ) -> Result<Option<Animator>, ContentError> {
     let mut kept: Vec<Track> = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
@@ -320,14 +322,15 @@ fn animator(
     if kept.is_empty() {
         return Ok(None);
     }
-    for group in &groups {
-        let firsts = group.tracks.iter().map(|(i, field)| (field.as_str(), kept[*i].keys[0].value));
-        group.make_with(firsts).map_err(|err| {
+    let data = AnimatorData { tracks: kept, groups, load: Some(load) };
+    for group in &data.groups {
+        let firsts = group.tracks.iter().map(|(i, field)| (field.as_str(), data.tracks[*i].keys[0].value));
+        data.make(group, firsts).map_err(|err| {
             let who = file[group.target].name.as_deref().unwrap_or("?");
             invalid(format!("the tracks of `{who}`'s {}: {err}", group.component))
         })?;
     }
-    Ok(Some(Animator::new(AnimatorData { tracks: kept, groups }, ids.to_vec())))
+    Ok(Some(Animator::new(data, ids.to_vec())))
 }
 
 // ---- in a world ------------------------------------------------------------------------

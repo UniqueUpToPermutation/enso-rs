@@ -1,7 +1,8 @@
 //! A twelve-key keyboard playing a melody, each note a glow on its key
 //! and a spark rising from it (`projects/notes`). The scene file holds the
 //! keys (each with an [`Orbit`]: its key number); [`Play`] strikes the
-//! melody, spawns each strike's [`Spark`] and despawns it when it fades.
+//! melody, spawns each strike's [`Spark`] and despawns it when it fades;
+//! a track sways the camera (docs/design/timeline.md).
 //!
 //! (The enso-visual example also listened to MIDI inputs; here that waits
 //! for MIDI to reach the engine as a module.)
@@ -11,7 +12,7 @@ use enso_ecs::{Component, Despawn, Query, Spawn, Store};
 use enso_engine::ModuleError;
 use enso_sim::{Game, SIM_STEP, SimStep};
 use enso_visual::{
-    Camera, InstanceValues, MaterialValues, Param, Transform,
+    InstanceValues, MaterialValues, Param, Transform,
     enso_asset::{Material, Mesh, Resource},
     glam::Vec3,
     static_mesh::MeshDraw,
@@ -62,7 +63,7 @@ pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
 ///
 /// Each step, at the scene's time: strikes the melody's notes that are
 /// due (a spark each), lights the keys, moves and fades the sparks
-/// (despawning the spent ones), and moves the camera.
+/// (despawning the spent ones).
 #[derive(Ports)]
 pub struct Play {
     #[input(requests = SIM_STEP)]
@@ -71,8 +72,6 @@ pub struct Play {
     pub keys: In<Query<(Orbit,)>>,
     #[input]
     pub sparks: In<Query<(Spark,)>>,
-    #[input]
-    pub cameras: In<Query<(Camera,)>>,
     #[input]
     pub values: In<Query<(MaterialValues,)>>,
     #[output]
@@ -87,8 +86,6 @@ pub struct Play {
     pub set_transforms: Out<Store<Transform>>,
     #[output]
     pub set_instances: Out<Store<InstanceValues>>,
-    #[output]
-    pub set_cameras: Out<Store<Camera>>,
     #[output]
     pub set_values: Out<Store<MaterialValues>>,
     spark_mesh: Resource<Mesh>,
@@ -117,7 +114,6 @@ impl Play {
             step: In::default(),
             keys: In::default(),
             sparks: In::default(),
-            cameras: In::default(),
             values: In::default(),
             spawn: Out::default(),
             despawn: Out::default(),
@@ -125,7 +121,6 @@ impl Play {
             set_draws: Out::default(),
             set_transforms: Out::default(),
             set_instances: Out::default(),
-            set_cameras: Out::default(),
             set_values: Out::default(),
             spark_mesh,
             spark_material,
@@ -157,11 +152,6 @@ impl Block for Play {
     fn process(&mut self, io: &Io) {
         let time = io.read(self.step).time;
         let t = time as f32;
-
-        let mut set = io.write(self.set_cameras);
-        for (entity, (camera,)) in io.read(self.cameras).view().iter() {
-            set.set(entity, Camera { eye: Vec3::new((t * 0.15).sin() * 2.0, 4.5, 8.0), ..*camera });
-        }
 
         let mut set = io.write(self.set_values);
         for (entity, (values,)) in io.read(self.values).view().iter() {

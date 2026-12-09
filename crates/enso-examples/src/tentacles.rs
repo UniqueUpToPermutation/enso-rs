@@ -1,17 +1,14 @@
 //! Skinned tentacles swaying under a dusk sky (`projects/tentacles`). The
 //! scene file places them (each with an [`Orbit`]: its phase); the mesh
-//! and skeleton are files too (`tube`, `chain`). [`Sway`] poses their
-//! joints and moves the camera.
+//! and skeleton are files too (`tube`, `chain`); a track circles the
+//! camera (docs/design/timeline.md). [`Sway`] poses their joints (a
+//! skeleton's pose isn't a field tracks can key).
 
 use enso_block::{Block, In, Io, Out, Ports};
 use enso_ecs::{Query, Store};
 use enso_engine::ModuleError;
 use enso_sim::{Game, SIM_STEP, SimStep};
-use enso_visual::{
-    Camera, Pose,
-    glam::{Quat, Vec3},
-    skinned_mesh::SkinnedDraw,
-};
+use enso_visual::{Pose, glam::Quat, skinned_mesh::SkinnedDraw};
 
 use crate::Orbit;
 
@@ -28,30 +25,20 @@ pub fn game(game: &mut Game<'_>) -> Result<(), ModuleError> {
 /// the same moment (the golden-image test relies on it).
 ///
 /// Each step, at the scene's time: every tentacle's pose (its rest pose,
-/// each joint bent by a travelling wave) and the camera's eye.
+/// each joint bent by a travelling wave).
 #[derive(Ports, Default)]
 pub struct Sway {
     #[input(requests = SIM_STEP)]
     pub step: In<SimStep>,
     #[input]
     pub tentacles: In<Query<(Orbit, SkinnedDraw)>>,
-    #[input]
-    pub cameras: In<Query<(Camera,)>>,
     #[output]
     pub set_poses: Out<Store<Pose>>,
-    #[output]
-    pub set_cameras: Out<Store<Camera>>,
 }
 
 impl Block for Sway {
     fn process(&mut self, io: &Io) {
         let t = io.read(self.step).time as f32;
-
-        let mut set = io.write(self.set_cameras);
-        for (entity, (camera,)) in io.read(self.cameras).view().iter() {
-            let eye = Vec3::new((t * 0.1).sin() * 7.0, 3.5, (t * 0.1).cos() * 7.0);
-            set.set(entity, Camera { eye, ..*camera });
-        }
 
         let mut set = io.write(self.set_poses);
         for (entity, (orbit, draw)) in io.read(self.tentacles).view().iter() {
