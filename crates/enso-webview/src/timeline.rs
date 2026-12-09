@@ -697,10 +697,11 @@ impl TimelineApp {
             }
             let mut t = self.time;
             let drag = egui::DragValue::new(&mut t).speed(0.01).range(0.0..=f32::MAX).max_decimals(3).suffix(" s");
-            if ui.add(drag).on_hover_text("The playhead").changed() {
+            if steady(ui, "00.000 s", drag).on_hover_text("The playhead").changed() {
                 self.set_time(t);
             }
-            ui.weak(format!("frame {}", (self.time * self.fps).round() as i64)).on_hover_text("←/→: a frame back or on");
+            let frame = egui::Label::new(RichText::new(format!("frame {}", (self.time * self.fps).round() as i64)).weak());
+            steady(ui, "frame 0000", frame).on_hover_text("←/→: a frame back or on");
             if ui.button(icon("screen-full", '⛶').to_string()).on_hover_text("Fit the animation in view").clicked() {
                 self.fit = true;
             }
@@ -728,7 +729,8 @@ impl TimelineApp {
         let Some(key) = self.selected_track().and_then(|t| t.keys.get(k)).copied() else { return };
         ui.label(RichText::new(&self.rows[track].field).strong());
         let mut time = key.time;
-        let response = ui.add(egui::DragValue::new(&mut time).speed(0.01).range(0.0..=f32::MAX).max_decimals(3).suffix(" s"));
+        let response =
+            steady(ui, "00.000 s", egui::DragValue::new(&mut time).speed(0.01).range(0.0..=f32::MAX).max_decimals(3).suffix(" s"));
         if response.changed() {
             self.set_key_local(track, k, |key| key.time = time);
         }
@@ -761,7 +763,7 @@ impl TimelineApp {
             let (mut changed, mut done) = (false, false);
             for v in &mut values {
                 let speed = if part == Part::Rotation { 0.5 } else { 0.01 };
-                let response = ui.add(egui::DragValue::new(v).speed(speed).max_decimals(4));
+                let response = steady(ui, "-000.000", egui::DragValue::new(v).speed(speed).max_decimals(4));
                 changed |= response.changed();
                 done |= (response.changed() && !response.dragged()) || response.drag_stopped();
             }
@@ -1102,6 +1104,17 @@ impl TimelineApp {
 }
 
 /// The codicon `name`, else `fallback`.
+/// Adds `widget` at a fixed width, that of `widest` in the body font plus
+/// a button's padding, so a number whose digits change (the playhead
+/// while playing, a value while dragging) doesn't move what follows it.
+/// Text inside is centred; wider text still shows, overflowing.
+fn steady(ui: &mut Ui, widest: &str, widget: impl egui::Widget) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = ui.painter().layout_no_wrap(widest.to_owned(), font, Color32::WHITE).size().x;
+    let size = vec2(text + 2.0 * ui.spacing().button_padding.x, ui.spacing().interact_size.y);
+    ui.add_sized(size, widget)
+}
+
 fn icon(name: &str, fallback: char) -> char {
     icons::by_name(name).unwrap_or(fallback)
 }

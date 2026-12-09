@@ -1285,7 +1285,10 @@ Design: [design/timeline.md](../design/timeline.md) §5.
 - **Snap** (`snap`, on): `snap(t, fps, frames)`; Shift inverts it while
   dragging a key, scrubbing or double-clicking. The length field is drawn
   with its value raised into its range (a `DragValue` clamps a 0 shown and
-  reports a change otherwise). The names column is `names_width`, dragged
+  reports a change otherwise). Numbers that change while playing or
+  dragging (the playhead, the frame, a key's time and values) are drawn
+  at a fixed width (`steady`: their widest text), so the bar doesn't
+  jump. The names column is `names_width`, dragged
   by an edge hit-box over the ruler and rows.
 - **Asks by kind:** `time { seconds, animation }` (the editor's
   `setTime`: sent to the helper as `time`, again when it restarts; a
