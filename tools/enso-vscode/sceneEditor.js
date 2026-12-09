@@ -167,6 +167,10 @@ function attach(context, panel, document, dir, rel, file, log) {
       editor.selected = index;
       if (helper && ready) helper.send({ type: "select", entity: index });
       showEntity();
+      // Picked (in the Scene panel too, which doesn't make this tab
+      // active): Properties shows it, whatever it followed before (a
+      // content browser's selection).
+      if (index !== null) properties.follow(source);
       if (index !== null && vscode.workspace.getConfiguration("enso").get("properties.revealOnSelect", true)) {
         properties.reveal();
       }

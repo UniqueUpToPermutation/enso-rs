@@ -1222,7 +1222,10 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   their labels dimmed; editing or keying one writes it as any other
   (owner 2026-12-09: an animated `Camera.eye` the file didn't write
   wasn't shown).
-  Selecting reveals the tab (`enso.properties.revealOnSelect`).
+  Selecting reveals the tab (`enso.properties.revealOnSelect`) and makes
+  it follow this scene editor (`properties.follow`): picking in the Scene
+  panel doesn't make the editor's tab active, so Properties kept showing
+  what it followed before (a content browser's selection).
   - A field the helper gave words for (`ready { choices }`: an enum's,
     found by `enso_ecs::field_choices`) is a drop-down
     (`sceneEditor.js` `withChoices` puts them on the field; a word not
