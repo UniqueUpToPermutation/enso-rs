@@ -546,7 +546,7 @@ function pageHtml(webview, media) {
   button.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   #modes { display: flex; gap: 1px; margin-right: 6px; }
   #snap { display: flex; gap: 1px; margin-right: 6px; align-items: stretch; }
-  #snap input { width: 48px; height: 26px; box-sizing: border-box; padding: 0 4px; font: inherit; border-radius: 2px;
+  #snap input { width: 64px; height: 26px; box-sizing: border-box; padding: 0 4px; font: inherit; border-radius: 2px;
                 background: var(--vscode-input-background); color: var(--vscode-input-foreground);
                 border: 1px solid var(--vscode-input-border, transparent); }
   #snap:not(.on) input { opacity: 0.55; }
