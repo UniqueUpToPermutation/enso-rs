@@ -224,6 +224,11 @@ value and interpolation above; drag it in time (Shift: snapping the
 other way); Delete removes it; double-click a row to add a key there.
 Drag the names column's edge to resize it. Ctrl+scroll zooms.
 
+In the scene editor's **Properties**, a value naming an asset (a file, or
+a generator's output like `#key.material`) is a tile with its preview:
+click it to pick another of the same kind, from the content folder's
+files and the outputs of its scenes and libraries.
+
 The scene editor's **Properties** shows every field of a component the
 engine knows the defaults of, the ones the file leaves out dimmed (their
 default); editing one writes it into the file.

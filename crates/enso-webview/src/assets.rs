@@ -11,7 +11,7 @@ use enso_ui::icons;
 use serde::Deserialize;
 
 use crate::{
-    content::{FileInfo, file_name, folders_down_to, parent},
+    content::{FileInfo, Thumbnail, file_name, folders_down_to, parent},
     history,
     preview::{Preview, Previews},
 };
@@ -28,6 +28,91 @@ pub struct Listing {
     pub dirs: BTreeSet<String>,
     #[serde(default, deserialize_with = "files_by_path")]
     pub files: BTreeMap<String, FileInfo>,
+    /// The built content's thumbnails, by asset path (a file, or
+    /// `file#gen.out`): `@thumbnails/index.json`'s items.
+    #[serde(default)]
+    pub thumbnails: BTreeMap<String, Thumbnail>,
+    /// Every scene's and library's generators' outputs, from their texts
+    /// (`files`' `text`): [`index_outputs`](Self::index_outputs).
+    #[serde(skip)]
+    pub outputs: Vec<Output>,
+}
+
+/// A generator's output in a scene or library of the content folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    /// The scene or library (`scenes/main.scene.toml`).
+    pub file: String,
+    /// `<generator>.<output>` (`small.material`).
+    pub name: String,
+    /// `texture`, `material`, `mesh` (`?` if it doesn't say).
+    pub kind: String,
+}
+
+impl Output {
+    /// How a file names it: `#name` in its own file, else `file#name`.
+    pub fn value(&self, from: &str) -> String {
+        if self.file == from { format!("#{}", self.name) } else { format!("{}#{}", self.file, self.name) }
+    }
+}
+
+/// What an asset field's value names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssetRef {
+    /// A file of the content folder (maybe missing).
+    File(String),
+    /// A generator's output: its file (the scene itself for `#gen.out`)
+    /// and `gen.out`.
+    Output { file: String, name: String },
+}
+
+impl AssetRef {
+    /// What `value` (a string in scene `scene`) names, if it names an
+    /// asset: a file ([`is_asset_path`]), or an output (`#gen.out`, its
+    /// scene's own; `file#gen.out`, another's).
+    pub fn of(value: &str, listing: &Listing, scene: &str) -> Option<Self> {
+        match value.split_once('#') {
+            Some((file, name)) => {
+                let named = name.contains('.') && !name.starts_with('.') && !name.ends_with('.');
+                let well_formed = named && !value.contains(char::is_whitespace);
+                let file = if file.is_empty() { scene } else { file };
+                (well_formed && !file.is_empty()).then(|| Self::Output { file: file.to_owned(), name: name.to_owned() })
+            }
+            None => is_asset_path(value, listing).then(|| Self::File(value.to_owned())),
+        }
+    }
+
+    /// Its path as the content browser and the thumbnails name it (`file`
+    /// or `file#gen.out`).
+    pub fn path(&self) -> String {
+        match self {
+            Self::File(path) => path.clone(),
+            Self::Output { file, name } => format!("{file}#{name}"),
+        }
+    }
+
+    /// What kind of asset it is: a file's by its name, an output's as its
+    /// generator says (else its thumbnail's, else its name's last part:
+    /// `rock.albedo`… `small.material` is a material).
+    pub fn kind(&self, listing: &Listing) -> String {
+        match self {
+            Self::File(path) => kind_of(path),
+            Self::Output { file, name } => listing
+                .output(file, name)
+                .map(|o| o.kind.clone())
+                .filter(|k| k != "?")
+                .or_else(|| listing.thumbnails.get(&self.path()).map(|t| t.kind.clone()))
+                .unwrap_or_else(|| name.rsplit('.').next().unwrap_or_default().to_owned()),
+        }
+    }
+
+    /// Whether the content folder has it.
+    pub fn exists(&self, listing: &Listing) -> bool {
+        match self {
+            Self::File(path) => listing.contains(path),
+            Self::Output { file, name } => listing.output(file, name).is_some(),
+        }
+    }
 }
 
 fn files_by_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, FileInfo>, D::Error> {
@@ -43,7 +128,54 @@ impl Listing {
     pub fn contains(&self, path: &str) -> bool {
         self.files.contains_key(path)
     }
+
+    /// Find every scene's and library's outputs ([`outputs`](Self::outputs))
+    /// in their texts; one that doesn't read has none.
+    pub fn index_outputs(&mut self) {
+        self.outputs.clear();
+        for (path, info) in &self.files {
+            let Some(text) = info.text.as_deref().filter(|_| path.ends_with(".scene.toml") || path.ends_with(".gen.toml")) else {
+                continue;
+            };
+            if let Ok(found) = crate::inside::inside(text, |p| self.files.contains_key(p)) {
+                let outputs = found.outputs.into_iter();
+                self.outputs.extend(outputs.map(|(name, kind)| Output { file: path.clone(), name, kind }));
+            }
+        }
+    }
+
+    pub fn output(&self, file: &str, name: &str) -> Option<&Output> {
+        self.outputs.iter().find(|o| o.file == file && o.name == name)
+    }
+
+    /// The preview of `asset` to show: a picture's or font's own, else its
+    /// thumbnail (`@thumbnails/<file>`, asked for once: it's named by what
+    /// it's drawn from), if drawn. Paths to ask the extension for go into
+    /// `reads`.
+    pub fn preview<'p>(&self, asset: &AssetRef, previews: &'p mut Previews, reads: &mut Vec<String>) -> Option<&'p Preview> {
+        let path = match asset {
+            AssetRef::File(path) if crate::preview::has_preview(path) => {
+                if !self.contains(path) {
+                    return None;
+                }
+                if previews.request(path, self.mtime(path)) {
+                    reads.push(path.clone());
+                }
+                path.clone()
+            }
+            _ => {
+                let file = &self.thumbnails.get(&asset.path())?.file;
+                let path = format!("@thumbnails/{file}");
+                if previews.get(&path).is_none() && previews.request(&path, 0.0) {
+                    reads.push(path.clone());
+                }
+                path
+            }
+        };
+        previews.get(&path)
+    }
 }
+
 
 /// What's in `dir`: its folders, then its files, those whose name contains
 /// `filter` (any case) and that `keep` keeps.
@@ -159,13 +291,8 @@ pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>)
     let name = elided(ui, look.label.as_deref().unwrap_or(file_name(path)), FontId::proportional(12.0), color, side - 8.0);
     let text_pos = egui::pos2(rect.center().x - name.size().x / 2.0, square.bottom() + 6.0);
     painter.galley(text_pos, name, visuals.text_color());
-    painter.text(
-        egui::pos2(rect.center().x, square.bottom() + 22.0),
-        Align2::CENTER_TOP,
-        &look.kind,
-        FontId::proportional(10.0),
-        visuals.weak_text_color(),
-    );
+    let kind = elided(ui, &look.kind, FontId::proportional(10.0), visuals.weak_text_color(), side - 8.0);
+    painter.galley(egui::pos2(rect.center().x - kind.size().x / 2.0, square.bottom() + 22.0), kind, visuals.weak_text_color());
     response.on_hover_text(path)
 }
 
@@ -270,16 +397,21 @@ pub struct AssetPicker {
 const PICKER_TILE: f32 = 76.0;
 
 impl AssetPicker {
-    /// Draw it: the way up, a filter, then the folders holding files of
-    /// `kind` and those files (`current` highlighted). Previews are asked
-    /// for as with the content browser (`reads`: paths whose bytes to ask
-    /// the extension for). Returns the file clicked.
+    /// Draw it: the way up, a filter, then the folders holding assets of
+    /// `kind`, those files, and the outputs of that kind of the scenes and
+    /// libraries there (`current`, an [`AssetRef::path`], highlighted).
+    /// Previews are asked for as with the content browser (`reads`: paths
+    /// whose bytes to ask the extension for). Returns the value to write
+    /// for the asset clicked, as scene `scene` names it (its own outputs
+    /// `#gen.out`).
+    #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         listing: &Listing,
         kind: &str,
         current: &str,
+        scene: &str,
         previews: &mut Previews,
         reads: &mut Vec<String>,
     ) -> Option<String> {
@@ -297,12 +429,24 @@ impl AssetPicker {
         });
         ui.separator();
         let of_kind = |path: &str| kind_of(path) == kind;
+        let outputs_of_kind: Vec<&Output> = listing.outputs.iter().filter(|o| o.kind == kind).collect();
         // Folders with something to choose in them, at any depth.
-        let useful = |dir: &str| listing.files.keys().any(|f| f.starts_with(&format!("{dir}/")) && of_kind(f));
+        let below = |dir: &str, path: &str| path.starts_with(&format!("{dir}/"));
+        let useful = |dir: &str| {
+            listing.files.keys().any(|f| below(dir, f) && of_kind(f)) || outputs_of_kind.iter().any(|o| below(dir, &o.file))
+        };
         let (dirs, files) = entries(&listing.dirs, &listing.files, &self.folder, &self.filter, of_kind);
         let dirs: Vec<String> = dirs.into_iter().filter(|d| useful(d)).collect();
+        let filter = self.filter.to_lowercase();
+        // This scene's own first, then the others' here, in file order.
+        let mut outputs: Vec<&Output> = outputs_of_kind
+            .iter()
+            .copied()
+            .filter(|o| parent(&o.file) == self.folder && (filter.is_empty() || o.name.to_lowercase().contains(&filter)))
+            .collect();
+        outputs.sort_by_key(|o| o.file != scene);
         egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-            if dirs.is_empty() && files.is_empty() {
+            if dirs.is_empty() && files.is_empty() && outputs.is_empty() {
                 ui.weak(if kind.is_empty() { "Nothing here.".to_owned() } else { format!("No {kind} here.") });
             }
             ui.horizontal_wrapped(|ui| {
@@ -327,21 +471,40 @@ impl AssetPicker {
                         chosen = Some(file.clone());
                     }
                 }
+                for output in outputs {
+                    let asset = AssetRef::Output { file: output.file.clone(), name: output.name.clone() };
+                    let path = asset.path();
+                    let from = if output.file == scene { "this scene".to_owned() } else { file_name(&output.file).to_owned() };
+                    let look = TileLook {
+                        side: PICKER_TILE,
+                        // Where it's from (its kind is the field's).
+                        kind: from,
+                        selected: path == current,
+                        label: Some(output.name.clone()),
+                        ..TileLook::default()
+                    };
+                    let preview = listing.preview(&asset, previews, reads);
+                    if tile(ui, &path, &look, preview).clicked() {
+                        chosen = Some(output.value(scene));
+                    }
+                }
             });
         });
         chosen
     }
 }
 
-/// An asset field: the asset `value` names as a small tile (its preview,
-/// name, kind and folder; a warning if the content folder hasn't it).
-/// Clicking it opens an [`AssetPicker`] for files of the same kind below
+/// An asset field: the asset `value` names (a file, or a generator's
+/// output: [`AssetRef`]; in scene `scene`) as a small tile (its preview,
+/// name, kind and where it is; a warning if the content folder hasn't it).
+/// Clicking it opens an [`AssetPicker`] for assets of the same kind below
 /// it. `drag_hover`: where a drag from outside is (over the field: it's
 /// highlighted, the drop would land there).
-/// Returns its response (for drop zones) and the file chosen.
+/// Returns its response (for drop zones) and the value chosen.
 pub fn asset_field(
     ui: &mut Ui,
     value: &str,
+    scene: &str,
     listing: &Listing,
     previews: &mut Previews,
     reads: &mut Vec<String>,
@@ -351,10 +514,10 @@ pub fn asset_field(
     let width = ui.available_width().max(120.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let drop_here = drag_hover.is_some_and(|p| rect.contains(p));
-    let found = listing.contains(value);
-    if found && previews.request(value, listing.mtime(value)) {
-        reads.push(value.to_owned());
-    }
+    let asset = AssetRef::of(value, listing, scene).unwrap_or_else(|| AssetRef::File(value.to_owned()));
+    let found = asset.exists(listing);
+    let kind = asset.kind(listing);
+    let preview = listing.preview(&asset, previews, reads).cloned();
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals().clone();
         let widget = if drop_here { &visuals.widgets.active } else { visuals.widgets.style(&response) };
@@ -363,16 +526,21 @@ pub fn asset_field(
         painter.rect(rect, 4.0, fill, widget.bg_stroke, egui::StrokeKind::Inside);
         let square = Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(height - 6.0));
         let missing = Preview::Failed(String::new());
-        art(&painter, square, false, value, if found { previews.get(value) } else { Some(&missing) }, &visuals);
+        let (name, from) = match &asset {
+            AssetRef::File(path) => (file_name(path).to_owned(), parent(path).to_owned()),
+            AssetRef::Output { file, name } if file == scene => (name.clone(), "this scene".to_owned()),
+            AssetRef::Output { file, name } => (name.clone(), file.clone()),
+        };
+        art(&painter, square, false, &asset.path(), if found { preview.as_ref() } else { Some(&missing) }, &visuals);
         let left = square.right() + 8.0;
         let room = rect.right() - left - 20.0;
-        let name = elided(ui, file_name(value), FontId::proportional(13.0), visuals.strong_text_color(), room);
+        let name = elided(ui, &name, FontId::proportional(13.0), visuals.strong_text_color(), room);
         painter.galley(egui::pos2(left, rect.top() + 4.0), name, visuals.strong_text_color());
-        let below = if found {
-            let folder = parent(value);
-            if folder.is_empty() { kind_of(value) } else { format!("{} · {folder}", kind_of(value)) }
-        } else {
-            "not in the content folder".to_owned()
+        let below = match (&asset, found) {
+            (_, true) if from.is_empty() => kind.clone(),
+            (_, true) => format!("{kind} · {from}"),
+            (AssetRef::File(_), false) => "not in the content folder".to_owned(),
+            (AssetRef::Output { .. }, false) => format!("no such output in {}", file_name(&from)),
         };
         let color = if found { visuals.weak_text_color() } else { visuals.warn_fg_color };
         let below = elided(ui, &below, FontId::proportional(11.0), color, room);
@@ -396,10 +564,14 @@ pub fn asset_field(
         .show(|ui| {
             let mut picker: AssetPicker = ui.data_mut(|d| d.get_temp(popup_id)).unwrap_or_default();
             if !was_open {
-                // Opened: where the current file is.
-                picker = AssetPicker { folder: parent(value).to_owned(), filter: String::new() };
+                // Opened: where the current asset (or its file) is.
+                let file = match &asset {
+                    AssetRef::File(path) => path,
+                    AssetRef::Output { file, .. } => file,
+                };
+                picker = AssetPicker { folder: parent(file).to_owned(), filter: String::new() };
             }
-            chosen = picker.ui(ui, listing, &kind_of(value), value, previews, reads);
+            chosen = picker.ui(ui, listing, &kind, &asset.path(), scene, previews, reads);
             ui.data_mut(|d| d.insert_temp(popup_id, picker));
         });
     if chosen.is_some() {
@@ -437,6 +609,38 @@ mod tests {
         assert_eq!(kind_of("README"), "");
     }
 
+    /// A scene's and a library's outputs are assets like files: found in
+    /// their texts, with their kinds, named `#gen.out` in their own file.
+    #[test]
+    fn generator_outputs_are_assets() {
+        let mut l: Listing = serde_json::from_str(
+            r#"{"root":"/p/content","dirs":["scenes"],"files":[
+                {"path":"scenes/a.scene.toml","text":"[[entity]]\n[generators.box.outputs.mesh]\nkind = \"mesh\"\n[generators.small.outputs.material]\nkind = \"material\"\n"},
+                {"path":"scenes/lib.gen.toml","text":"[generators.rock.outputs.albedo]\nkind = \"texture\"\n"}],
+               "thumbnails":{"scenes/lib.gen.toml#rock.albedo":{"file":"r.png","kind":"texture"}}}"#,
+        )
+        .unwrap();
+        l.index_outputs();
+        let scene = "scenes/a.scene.toml";
+        let own = AssetRef::of("#small.material", &l, scene).unwrap();
+        assert_eq!(own, AssetRef::Output { file: scene.into(), name: "small.material".into() });
+        assert_eq!((own.kind(&l), own.exists(&l)), ("material".to_owned(), true));
+        let other = AssetRef::of("scenes/lib.gen.toml#rock.albedo", &l, scene).unwrap();
+        assert_eq!((other.kind(&l), other.path()), ("texture".to_owned(), "scenes/lib.gen.toml#rock.albedo".to_owned()));
+        let gone = AssetRef::of("#gone.mesh", &l, scene).unwrap();
+        assert!(!gone.exists(&l), "an output its file doesn't have: still an asset field, shown missing");
+        assert_eq!(gone.kind(&l), "mesh", "by its name");
+        assert_eq!(AssetRef::of("#nothing", &l, scene), None);
+        assert_eq!(l.output(scene, "box.mesh").unwrap().value(scene), "#box.mesh");
+        assert_eq!(l.output("scenes/lib.gen.toml", "rock.albedo").unwrap().value(scene), "scenes/lib.gen.toml#rock.albedo");
+
+        // The output's thumbnail is what's shown.
+        let (mut previews, mut reads) = (Previews::default(), Vec::new());
+        l.preview(&other, &mut previews, &mut reads);
+        l.preview(&other, &mut previews, &mut reads);
+        assert_eq!(reads, ["@thumbnails/r.png"], "asked for once");
+    }
+
     #[test]
     fn asset_paths_and_entries() {
         let l = listing();
@@ -462,9 +666,12 @@ mod tests {
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icons::install(ui.ctx());
-                let (_, chosen) = asset_field(ui, "textures/logo.png", &l, &mut previews, &mut reads, None);
+                let (_, chosen) = asset_field(ui, "textures/logo.png", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
                 assert_eq!(chosen, None);
-                assert_eq!(picker.ui(ui, &l, "mesh", "meshes/cube.mesh.toml", &mut previews, &mut reads), None);
+                let (_, chosen) = asset_field(ui, "#box.mesh", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                assert_eq!(chosen, None);
+                let current = "meshes/cube.mesh.toml";
+                assert_eq!(picker.ui(ui, &l, "mesh", current, "scenes/a.scene.toml", &mut previews, &mut reads), None);
             });
             output.textures_delta.clear();
         }

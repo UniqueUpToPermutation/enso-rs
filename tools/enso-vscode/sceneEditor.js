@@ -107,6 +107,8 @@ function textOf(document) {
  */
 function attach(context, panel, document, dir, rel, file, log) {
   const contentRoot = path.join(dir, ...rel.split("/"));
+  // Where it's built: the thumbnails (of generators' outputs too) are there.
+  const out = projects.outputFolder(dir, rel);
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
   /** @param {any} message */
@@ -149,7 +151,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     handle: (message) => {
       if (message && message.type === "entity_change") change(message.entity, message.change);
       // An asset field's preview (the scene's content folder).
-      if (message && message.type === "read") properties.send(content.readPreview(contentRoot, message.path));
+      if (message && message.type === "read") properties.send(content.readAsset(contentRoot, out, message.path));
     },
     undo: () => history("undo"),
     redo: () => history("redo"),
@@ -206,9 +208,18 @@ function attach(context, panel, document, dir, rel, file, log) {
   // The content folder, for asset fields and their pickers: listed now and
   // again a little after it changes (the key matches the content
   // browser's, which its drags carry).
+  // Scenes' and libraries' texts go too (their generators' outputs are
+  // assets to pick: this one's as it is in the editor), and the built
+  // thumbnails' index (outputs' pictures).
   const sendAssets = () => {
     const { dirs, files } = content.scanContent(contentRoot);
-    const listing = { root: projects.pathKey(contentRoot), dirs, files: files.map(({ path: p, size, mtime }) => ({ path: p, size, mtime })) };
+    const generators = (/** @type {string} */ p) => p.endsWith(".scene.toml") || p.endsWith(".gen.toml");
+    const listed = files.map(({ path: p, size, mtime, text }) => {
+      if (!generators(p)) return { path: p, size, mtime };
+      return { path: p, size, mtime, text: p === file ? textOf(document) : text };
+    });
+    const { items } = content.readThumbnails(out);
+    const listing = { root: projects.pathKey(contentRoot), dirs, files: listed, thumbnails: items };
     properties.setContext(source, { type: "assets", listing });
   };
   sendAssets();
@@ -222,6 +233,13 @@ function attach(context, panel, document, dir, rel, file, log) {
   watcher.onDidCreate(assetsSoon);
   watcher.onDidDelete(assetsSoon);
   watcher.onDidChange(assetsSoon);
+  // The thumbnails, again whenever they're drawn (after each build).
+  const thumbnailWatcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(vscode.Uri.file(out), `${content.THUMBNAILS}/index.json`),
+  );
+  thumbnailWatcher.onDidChange(assetsSoon);
+  thumbnailWatcher.onDidCreate(assetsSoon);
+  thumbnailWatcher.onDidDelete(assetsSoon);
   properties.track(source);
   properties.follow(source);
   panel.onDidChangeViewState(() => {
@@ -239,7 +257,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     const state = {
       type: "entity",
       source: source.key,
-      model: model && { ...withChoices(model, choices), file: path.basename(file), available: components, error: loadError },
+      model: model && { ...withChoices(model, choices), file: path.basename(file), scene: file, available: components, error: loadError },
     };
     properties.update(source, state);
   };
@@ -447,6 +465,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     commit();
     clearTimeout(assetsTimer);
     watcher.dispose();
+    thumbnailWatcher.dispose();
     properties.forget(source);
     stop();
   });

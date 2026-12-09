@@ -1249,24 +1249,35 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
     editor) and `undo`/`redo` run there.
   - **Asset fields** (owner, 2026-12-05): the source's `context` (sent
     before its state whenever it's followed: `propertiesView.setContext`)
-    is `assets { listing: { root, dirs, files } }`, the scene's content
-    folder (`content.scanContent`, without the TOML texts), sent again
-    300 ms after a change there (a file watcher); its `read { path }` is
-    answered with `content.readPreview` from that folder. A text value
-    that names a file in it, or looks like a path (a folder and an
-    extension, no spaces: missing → a warning), is drawn as
-    `assets::asset_field`: a 40 px tile (preview, name, kind · folder,
-    a chevron). Clicked, an egui `Popup` drops down an `AssetPicker` (its
-    folder and filter kept in egui's memory per field; opened at the
-    current file's folder): the breadcrumb, a filter, the folders that
-    hold files of the field's kind (`assets::kind_of`, by name: `mesh`,
-    `material`, `texture`, `font`, …) and those files as tiles; a click
-    sets the value (`set`). Each field is a drop zone (`zone`:
+    is `assets { listing: { root, dirs, files, thumbnails } }`, the
+    scene's content folder (`content.scanContent`; the texts of scenes
+    and libraries only, this scene's as the editor has it; `thumbnails`
+    the built folder's `@thumbnails/index.json` items), sent again 300 ms
+    after a change there or to the thumbnails' index (file watchers); its
+    `read { path }` is answered with `content.readAsset` (`@thumbnails/`
+    from the build folder). The view finds every output of those texts
+    (`Listing::index_outputs`, with `inside::inside`, as the content
+    browser goes inside). **Every value naming an asset is a tile, never
+    text** (owner, 2026-12-09) (`assets::AssetRef::of`): a file in the
+    folder, or anything like a path (a folder and an extension, no
+    spaces: missing → a warning), or a generator's output (`#gen.out`,
+    the scene's own: the model's `scene` path; `file#gen.out`). Drawn as
+    `assets::asset_field`: a 40 px tile (preview: a picture's or font's
+    own, else its thumbnail (`Listing::preview`); name; kind · folder,
+    or · this scene / its file; a chevron). Clicked, an egui `Popup`
+    drops down an `AssetPicker` (its folder and filter kept in egui's
+    memory per field; opened at the current asset's folder): the
+    breadcrumb, a filter, the folders that hold assets of the field's
+    kind (a file's by name, `assets::kind_of`; an output's as its
+    generator says), those files and the outputs of that kind of the
+    scenes and libraries there (this scene's first) as tiles; a click
+    sets the value (`set`; this scene's own output written `#gen.out`). Each field is a drop zone (`zone`:
     component and key); the page (`acceptAssetDrops`) takes only
     `application/x-enso-asset` drags, over a zone, and hands the drop to
     the app as `asset_drop { zone, path, root }`: set if the root is the
-    scene's content folder and the file is of the field's kind, else an
-    error shown above.
+    scene's content folder and the asset (a file, or an output dragged
+    from inside a scene or library) is of the field's kind, else an error
+    shown above.
 
 ## The Timeline (`enso-webview/src/timeline.rs`, `timelinePanel.js`)
 

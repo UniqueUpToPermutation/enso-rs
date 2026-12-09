@@ -31,7 +31,7 @@ use egui::{Pos2, Rect, RichText, Ui};
 use enso_ui::{humanize, icons};
 
 use crate::{
-    assets::{self, Listing},
+    assets::{self, AssetRef, Listing},
     preview::Previews,
 };
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,10 @@ pub struct EntityModel {
     /// The scene file's name (shown).
     #[serde(default)]
     pub file: String,
+    /// Its path in the content folder: what its own outputs (`#gen.out`)
+    /// are outputs of.
+    #[serde(default)]
+    pub scene: String,
     /// Its place in the file (the index of its `[[entity]]`).
     pub entity: usize,
     #[serde(default)]
@@ -175,10 +179,13 @@ impl EntityView {
         self.drag_hover = pos;
     }
 
-    /// `path` (in the content folder) was dropped on the asset field
-    /// `zone`: set it, if it's the same kind of asset.
-    pub fn drop_asset(&mut self, zone_key: &str, path: &str) -> Result<(), String> {
+    /// `path` (in the content folder `listing`: a file, or `file#gen.out`
+    /// from inside a scene or library) was dropped on the asset field
+    /// `zone`: set it, if it's the same kind of asset (this scene's own
+    /// output written `#gen.out`).
+    pub fn drop_asset(&mut self, zone_key: &str, path: &str, listing: &Listing) -> Result<(), String> {
         let Some((component, key)) = zone_key.split_once('\u{1f}') else { return Err("not an asset field".into()) };
+        let scene = self.model.as_ref().map(|m| m.scene.clone()).unwrap_or_default();
         let current = self
             .model
             .as_ref()
@@ -187,11 +194,16 @@ impl EntityView {
             .and_then(|f| f.value.as_ref())
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let (want, got) = (assets::kind_of(current), assets::kind_of(path));
+        let kind = |value: &str| AssetRef::of(value, listing, &scene).map(|a| a.kind(listing)).unwrap_or_default();
+        let (want, got) = (kind(current), kind(path));
         if want != got {
             return Err(format!("{key} takes a {want}, and {path} is a {}", if got.is_empty() { "file" } else { &got }));
         }
-        let value = Value::String(path.to_owned());
+        let value = match path.split_once('#') {
+            Some((file, name)) if file == scene => format!("#{name}"),
+            _ => path.to_owned(),
+        };
+        let value = Value::String(value);
         self.change(EntityChange::Set { component: component.to_owned(), key: key.to_owned(), value });
         Ok(())
     }
@@ -266,6 +278,7 @@ impl EntityView {
     }
 
     fn component(&mut self, ui: &mut Ui, component: &ComponentModel, assets: &mut AssetsAt<'_>) {
+        let scene = self.model.as_ref().map(|m| m.scene.clone()).unwrap_or_default();
         let id = ui.make_persistent_id(("component", &component.name));
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
             .show_header(ui, |ui| {
@@ -310,16 +323,21 @@ impl EntityView {
                             }
                         });
                         ui.push_id(&field.key, |ui| {
+                            // A value naming an asset (a file, or a generator's
+                            // output) is a tile opening the picker, never text.
                             let asset = match (&field.value, assets.listing) {
-                                (Some(Value::String(path)), Some(listing)) if assets::is_asset_path(path, listing) => {
-                                    Some((path.clone(), listing))
+                                (Some(Value::String(value)), Some(listing))
+                                    if AssetRef::of(value, listing, &scene).is_some() =>
+                                {
+                                    Some((value.clone(), listing))
                                 }
                                 _ => None,
                             };
-                            let changed = if let Some((path, listing)) = asset {
+                            let changed = if let Some((value, listing)) = asset {
                                 let (response, chosen) = assets::asset_field(
                                     ui,
-                                    &path,
+                                    &value,
+                                    &scene,
                                     listing,
                                     assets.previews,
                                     &mut assets.reads,
@@ -563,8 +581,9 @@ mod tests {
     fn drops_set_assets_of_the_same_kind() {
         let mut view = EntityView::new(Some(model()));
         let mesh = zone("MeshDraw", "mesh");
-        assert!(view.drop_asset(&mesh, "textures/logo.png").unwrap_err().contains("takes a mesh"));
-        view.drop_asset(&mesh, "meshes/ball.mesh.toml").unwrap();
+        let listing = listing();
+        assert!(view.drop_asset(&mesh, "textures/logo.png", &listing).unwrap_err().contains("takes a mesh"));
+        view.drop_asset(&mesh, "meshes/ball.mesh.toml", &listing).unwrap();
         let value = Value::String("meshes/ball.mesh.toml".into());
         let set = EntityChange::Set { component: "MeshDraw".into(), key: "mesh".into(), value };
         assert_eq!(view.take_changes(), Some((1, vec![set])));

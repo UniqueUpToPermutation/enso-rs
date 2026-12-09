@@ -230,12 +230,17 @@ impl PropertiesApp {
                     // Another folder: the same path is another file.
                     self.previews = Previews::default();
                 }
+                let mut listing = listing;
+                listing.index_outputs();
                 self.assets = Some(listing);
             }
             Ok(PropertiesMessage::AssetDrop { zone, path, root }) => {
                 let here = self.assets.as_ref().map(|a| a.root.as_str());
                 let result = match &mut self.shown {
-                    Shown::Entity(view, _) if here == Some(root.as_str()) => view.drop_asset(&zone, &path),
+                    Shown::Entity(view, _) if here == Some(root.as_str()) => match &self.assets {
+                        Some(listing) => view.drop_asset(&zone, &path, listing),
+                        None => Ok(()),
+                    },
                     Shown::Entity(..) => Err(format!("{path} is in another content folder than this scene's")),
                     _ => Ok(()),
                 };
