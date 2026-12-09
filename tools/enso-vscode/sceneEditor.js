@@ -489,6 +489,8 @@ const ICONS = [
     `<svg viewBox="0 0 16 16"><rect x="1.5" y="8.5" width="6" height="6"/><path d="M7.5 8.5l7-7M10 1.5h4.5V6"/></svg>`,
   ],
 ];
+/** The snap button's icon: a horseshoe magnet. */
+const MAGNET_ICON = `<svg viewBox="0 0 16 16"><path d="M3 2.5v6a5 5 0 0 0 10 0v-6h-3v6a2 2 0 0 1-4 0v-6zM3 5.5h3M10 5.5h3"/></svg>`;
 /** The Home button's icon: a house. */
 const HOME_ICON = `<svg viewBox="0 0 16 16"><path d="M1.5 7.5L8 1.8l6.5 5.7M3.5 6v8.5h3.5v-4h2v4h3.5V6"/></svg>`;
 
@@ -543,6 +545,11 @@ function pageHtml(webview, media) {
   button:hover { background: var(--vscode-button-secondaryHoverBackground); }
   button.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   #modes { display: flex; gap: 1px; margin-right: 6px; }
+  #snap { display: flex; gap: 1px; margin-right: 6px; align-items: stretch; }
+  #snap input { width: 48px; height: 26px; box-sizing: border-box; padding: 0 4px; font: inherit; border-radius: 2px;
+                background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+                border: 1px solid var(--vscode-input-border, transparent); }
+  #snap:not(.on) input { opacity: 0.55; }
   #status { position: absolute; left: 0; right: 0; top: 40%; text-align: center; white-space: pre-wrap; padding: 0 2em;
             color: var(--vscode-descriptionForeground); }
   #status-box { position: absolute; inset: 0; pointer-events: none; }
@@ -554,7 +561,7 @@ function pageHtml(webview, media) {
 </head>
 <body>
 <div id="viewport"><img id="view" alt=""></div>
-<div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
+<div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
 <script nonce="${nonce}" src="${script}"></script>

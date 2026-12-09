@@ -33,7 +33,7 @@
 //! extension sends the text again once it has them.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use enso_animation::{Animation, Clip, DEFAULT_FPS, Interpolation, MAIN, TimelineSettings, Track, Tracks, Value as TrackValue};
+use enso_animation::{Animation, Clip, DEFAULT_FPS, Interpolation, Key, MAIN, Part, Sample, TimelineSettings, Track, Tracks, Value as TrackValue, degrees_near};
 use enso_ui::icons;
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +91,10 @@ pub enum EditKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         interpolation: Option<&'static str>,
     },
+    /// A `Transform` track's key `key`: its part `part` set (`None`: taken
+    /// away; its last: the key goes).
+    #[serde(rename = "set_key")]
+    SetPart { key: usize, part: &'static str, value: Option<Vec<f32>> },
     DeleteKey { key: usize },
     DeleteTrack,
 }
@@ -249,7 +253,7 @@ pub struct TimelineApp {
     reselect: Option<(usize, f32)>,
     drag: Option<KeyDrag>,
     /// Values being typed or dragged in the bars (sent once let go).
-    value_edit: Option<Vec<f32>>,
+    value_edit: Option<(Part, Vec<f32>)>,
     name_edit: Option<String>,
     length_edit: Option<f32>,
     fps_edit: Option<f32>,
@@ -410,26 +414,62 @@ impl TimelineApp {
     }
 
     /// Track `track`'s value at `time`, as its animation plays it.
-    fn value_at(&self, track: &Track, time: f32) -> Option<TrackValue> {
+    fn value_at(&self, track: &Track, time: f32) -> Option<Sample> {
         match self.clips.iter().find(|c| c.animation.name == track.animation) {
             Some(clip) => clip.value_at(track, time),
             None => track.sample(time, None),
         }
     }
 
-    /// Key track `track`'s own value at `time` (a key where there was none).
+    /// Track `track`'s parts at `time` as keys write them (a rotation in
+    /// degrees near the nearest rotation key's), each with the field it
+    /// keys (`Light.intensity`; `Transform.translation`).
+    fn keyable_at(&self, track: &Track, time: f32) -> Vec<(Part, String, Vec<f32>)> {
+        let Some(sample) = self.value_at(track, time) else { return Vec::new() };
+        match sample {
+            Sample::Value(value) => vec![(Part::Value, track.field.clone(), value.as_slice().to_vec())],
+            Sample::Pose(pose) => {
+                let field = |part: Part| format!("{}.{}", track.field, part.word());
+                let mut out = Vec::new();
+                if let Some(t) = pose.translation {
+                    out.push((Part::Translation, field(Part::Translation), t.to_array().to_vec()));
+                }
+                if let Some(q) = pose.rotation {
+                    let nearest = track
+                        .keys
+                        .iter()
+                        .filter_map(|k| k.rotation_degrees.map(|d| (k.time, d)))
+                        .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
+                        .map_or([0.0; 3], |(_, d)| d);
+                    out.push((Part::Rotation, field(Part::Rotation), degrees_near(q, nearest).to_vec()));
+                }
+                if let Some(s) = pose.scale {
+                    out.push((Part::Scale, field(Part::Scale), s.as_slice().to_vec()));
+                }
+                out
+            }
+        }
+    }
+
+    /// Key track `track`'s own value at `time` (a key where there was
+    /// none): a `Transform` track's every part.
     fn key_at(&mut self, track: usize, time: f32) {
         let Some(row) = self.rows.get(track) else { return };
         let Ok(t) = &row.track else { return };
-        let Some(value) = self.value_at(t, time) else { return };
-        let request = TimelineRequest::Key {
-            animation: row.animation.clone(),
-            entity: row.entity.clone(),
-            field: row.field.clone(),
-            time,
-            value: value.as_slice().to_vec(),
-        };
-        self.post(&request);
+        let requests: Vec<TimelineRequest> = self
+            .keyable_at(t, time)
+            .into_iter()
+            .map(|(_, field, value)| TimelineRequest::Key {
+                animation: row.animation.clone(),
+                entity: row.entity.clone(),
+                field,
+                time,
+                value,
+            })
+            .collect();
+        for request in &requests {
+            self.post(request);
+        }
     }
 
     /// `t` on the frame grid when snapping (`invert`: Shift held), else to
@@ -697,22 +737,55 @@ impl TimelineApp {
             self.reselect = Some((track, time));
             self.edit(track, EditKind::SetKey { key: k, time: Some(time), value: None, interpolation: None });
         }
-        let mut values = self.value_edit.clone().unwrap_or_else(|| key.value.as_slice().to_vec());
-        let (mut changed, mut done) = (false, false);
-        for v in &mut values {
-            let response = ui.add(egui::DragValue::new(v).speed(0.01).max_decimals(4));
-            changed |= response.changed();
-            done |= (response.changed() && !response.dragged()) || response.drag_stopped();
-        }
-        if changed {
-            self.value_edit = Some(values.clone());
-            if let Some(value) = TrackValue::vector(&values) {
-                self.set_key_local(track, k, |key| key.value = value);
+        let Some(t) = self.selected_track().cloned() else { return };
+        let parts: Vec<Part> = t.parts().collect();
+        for part in parts {
+            let label = part_label(part);
+            let Some(value) = key.part(part) else {
+                // A part the track has but this key hasn't: add it, as it is there.
+                let add = ui.small_button(format!("{} {label}", icons::ADD)).on_hover_text("Key this part here too, at its value here");
+                if add.clicked()
+                    && let Some((_, _, value)) = self.keyable_at(&t, key.time).into_iter().find(|(p, ..)| *p == part)
+                {
+                    self.edit(track, EditKind::SetPart { key: k, part: part.word(), value: Some(value) });
+                }
+                continue;
+            };
+            if !label.is_empty() {
+                ui.label(label);
             }
-        }
-        if done {
-            self.value_edit = None;
-            self.edit(track, EditKind::SetKey { key: k, time: None, value: Some(values), interpolation: None });
+            let mut values = match &self.value_edit {
+                Some((p, values)) if *p == part => values.clone(),
+                _ => value.as_slice().to_vec(),
+            };
+            let (mut changed, mut done) = (false, false);
+            for v in &mut values {
+                let speed = if part == Part::Rotation { 0.5 } else { 0.01 };
+                let response = ui.add(egui::DragValue::new(v).speed(speed).max_decimals(4));
+                changed |= response.changed();
+                done |= (response.changed() && !response.dragged()) || response.drag_stopped();
+            }
+            if changed {
+                self.value_edit = Some((part, values.clone()));
+                if let Some(value) = TrackValue::from_slice(&values) {
+                    self.set_key_local(track, k, |key| {
+                        key.set_part(part, Some(value));
+                    });
+                }
+            }
+            if done {
+                self.value_edit = None;
+                let kind = match part {
+                    Part::Value => EditKind::SetKey { key: k, time: None, value: Some(values), interpolation: None },
+                    _ => EditKind::SetPart { key: k, part: part.word(), value: Some(values) },
+                };
+                self.edit(track, kind);
+            }
+            if part != Part::Value
+                && ui.small_button(icon("close", '×').to_string()).on_hover_text(format!("Take {} out of this key", label.to_lowercase())).clicked()
+            {
+                self.edit(track, EditKind::SetPart { key: k, part: part.word(), value: None });
+            }
         }
         let mut picked = None;
         egui::ComboBox::from_id_salt("interpolation").selected_text(key.interpolation.word()).show_ui(ui, |ui| {
@@ -927,13 +1000,24 @@ impl TimelineApp {
             let label = if let Some(error) = &error {
                 ui.add(egui::Label::new(RichText::new(format!("{} {}", icons::WARNING, row.field)).color(visuals.warn_fg_color)).truncate())
                     .on_hover_text(error)
+            } else if let Some(track) = row.track.as_ref().ok().filter(|t| t.is_pose()) {
+                // A Transform: one row, the parts it keys after its name.
+                let parts: Vec<&str> = track.parts().map(part_label).collect();
+                let mut text = egui::text::LayoutJob::default();
+                text.append(&row.field, 0.0, egui::TextFormat { color: visuals.text_color(), ..Default::default() });
+                text.append(&format!("  {}", parts.join(" · ")), 0.0, egui::TextFormat {
+                    color: visuals.weak_text_color(),
+                    font_id: FontId::proportional(11.0),
+                    ..Default::default()
+                });
+                ui.add(egui::Label::new(text).truncate())
             } else {
                 ui.add(egui::Label::new(&row.field).truncate())
             };
             if let Ok(track) = &row.track
                 && let Some(value) = self.value_at(track, self.time)
             {
-                label.on_hover_text(format!("{} at the playhead", values_text(value.as_slice())));
+                label.on_hover_text(format!("{} at the playhead", sample_text(&value)));
             }
         });
 
@@ -960,6 +1044,22 @@ impl TimelineApp {
             let shift = ui.input(|i| i.modifiers.shift);
             let t = self.snap(self.window.time(lane, at.x), shift).max(0.0);
             self.key_at(i, t);
+        }
+        // How each key goes on to the next: a thin line (linear), a bar
+        // (constant: held); smooth, nothing.
+        for (a, b) in track.keys.iter().zip(track.keys.iter().skip(1)) {
+            let (xa, xb) = (self.window.x(lane, a.time), self.window.x(lane, b.time));
+            let color = visuals.weak_text_color();
+            match a.interpolation {
+                Interpolation::Linear => {
+                    painter.line_segment([pos2(xa, mid), pos2(xb, mid)], Stroke::new(1.0, color.gamma_multiply(0.7)));
+                }
+                Interpolation::Constant => {
+                    let bar = Rect::from_min_max(pos2(xa, mid - 3.0), pos2(xb, mid + 3.0));
+                    painter.rect_filled(bar, 1.0, color.gamma_multiply(0.35));
+                }
+                Interpolation::Bezier => {}
+            }
         }
         for (k, key) in track.keys.iter().enumerate() {
             let dragging = self.drag.filter(|d| d.track == i && d.key == k);
@@ -992,11 +1092,11 @@ impl TimelineApp {
                 seconds(time),
                 trim(time * self.fps),
                 key.interpolation.word(),
-                values_text(key.value.as_slice())
+                key_text(key)
             ));
             let on = selected && self.key == Some(k);
             let fill = if on { visuals.selection.stroke.color } else if response.hovered() { visuals.strong_text_color() } else { visuals.text_color() };
-            mark(&painter, center, key.interpolation, fill, visuals.extreme_bg_color);
+            mark(&painter, center, fill, visuals.extreme_bg_color);
         }
     }
 }
@@ -1006,19 +1106,50 @@ fn icon(name: &str, fallback: char) -> char {
     icons::by_name(name).unwrap_or(fallback)
 }
 
-/// A key's mark: a circle (`bezier`), a diamond (`linear`) or a square (`constant`).
-fn mark(painter: &egui::Painter, c: Pos2, way: Interpolation, fill: Color32, outline: Color32) {
-    let stroke = Stroke::new(1.0, outline);
-    match way {
-        Interpolation::Bezier => {
-            painter.circle(c, MARK, fill, stroke);
-        }
-        Interpolation::Linear => {
-            let points = vec![c + vec2(0.0, -MARK - 1.0), c + vec2(MARK + 1.0, 0.0), c + vec2(0.0, MARK + 1.0), c + vec2(-MARK - 1.0, 0.0)];
-            painter.add(Shape::convex_polygon(points, fill, stroke));
-        }
-        Interpolation::Constant => {
-            painter.rect(Rect::from_center_size(c, Vec2::splat(MARK * 1.8)), 0.0, fill, stroke, egui::StrokeKind::Middle);
+/// A key's mark: a diamond (its interpolation is drawn on the lane after it).
+fn mark(painter: &egui::Painter, c: Pos2, fill: Color32, outline: Color32) {
+    let r = MARK + 1.0;
+    let points = vec![c + vec2(0.0, -r), c + vec2(r, 0.0), c + vec2(0.0, r), c + vec2(-r, 0.0)];
+    painter.add(Shape::convex_polygon(points, fill, Stroke::new(1.0, outline)));
+}
+
+/// What the key bar calls a part (a field's value: nothing).
+fn part_label(part: Part) -> &'static str {
+    match part {
+        Part::Value => "",
+        Part::Translation => "Move",
+        Part::Rotation => "Turn °",
+        Part::Scale => "Scale",
+    }
+}
+
+/// A key's value or parts, for a tooltip: `2.5`, `Move [0, 1, 0] · Turn ° [0, 90, 0]`.
+fn key_text(key: &Key) -> String {
+    key.parts()
+        .filter_map(|part| {
+            let value = values_text(key.part(part)?.as_slice());
+            Some(if part == Part::Value { value } else { format!("{} {value}", part_label(part)) })
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A track's value at a time, for a tooltip (a rotation in degrees).
+fn sample_text(sample: &Sample) -> String {
+    match sample {
+        Sample::Value(v) => values_text(v.as_slice()),
+        Sample::Pose(pose) => {
+            let mut parts = Vec::new();
+            if let Some(t) = pose.translation {
+                parts.push(format!("Move {}", values_text(&t.to_array())));
+            }
+            if let Some(q) = pose.rotation {
+                parts.push(format!("Turn ° {}", values_text(&enso_animation::degrees(q))));
+            }
+            if let Some(s) = pose.scale {
+                parts.push(format!("Scale {}", values_text(s.as_slice())));
+            }
+            parts.join(" · ")
         }
     }
 }
@@ -1073,10 +1204,10 @@ loop = true
 [[track]]
 animation = "bounce"
 entity = "cube"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0] },
-  { time = 2, value = [0, 1, 0], interpolation = "linear" },
+  { time = 0, translation = [0, 0, 0] },
+  { time = 2, translation = [0, 1, 0], rotation_degrees = [0, 90, 0], interpolation = "linear" },
 ]
 
 [[track]]
@@ -1148,6 +1279,7 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         app.pick("bounce".into());
         app.take_outgoing();
         app.edit(0, EditKind::SetKey { key: 1, time: Some(1.5), value: None, interpolation: None });
+        app.edit(0, EditKind::SetPart { key: 1, part: "rotation_degrees", value: None });
         app.key_at(0, 1.0);
         app.set_time(0.25);
         app.edit_animation(AnimationEdit::Set { name: "bounce".into(), length: Some(None), looping: Some(false), autoplay: None });
@@ -1156,8 +1288,11 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         assert_eq!(
             app.take_outgoing(),
             [
-                r#"{"type":"track_edit","edit":{"kind":"set_key","key":1,"time":1.5,"track":0,"entity":"cube","field":"Transform.translation"}}"#,
+                r#"{"type":"track_edit","edit":{"kind":"set_key","key":1,"time":1.5,"track":0,"entity":"cube","field":"Transform"}}"#,
+                r#"{"type":"track_edit","edit":{"kind":"set_key","key":1,"part":"rotation_degrees","value":null,"track":0,"entity":"cube","field":"Transform"}}"#,
+                // A Transform keyed: each part it has, as it is there.
                 r#"{"type":"key","animation":"bounce","entity":"cube","field":"Transform.translation","time":1.0,"value":[0.0,0.5,0.0]}"#,
+                r#"{"type":"key","animation":"bounce","entity":"cube","field":"Transform.rotation_degrees","time":1.0,"value":[0.0,90.0,0.0]}"#,
                 r#"{"type":"time","seconds":0.25,"animation":"bounce"}"#,
                 r#"{"type":"animation_edit","edit":{"kind":"set","name":"bounce","length":null,"loop":false}}"#,
                 r#"{"type":"animation_edit","edit":{"kind":"rename","name":"bounce","to":"hop"}}"#,
@@ -1175,8 +1310,8 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         app.track = Some(0);
         app.key = Some(0);
         app.reselect = Some((0, 3.0));
-        let moved = SCENE.replace("{ time = 0, value = [0, 0, 0] },\n  { time = 2, value = [0, 1, 0], interpolation = \"linear\" },",
-            "{ time = 2, value = [0, 1, 0], interpolation = \"linear\" },\n  { time = 3, value = [0, 0, 0] },");
+        let moved = SCENE.replace("{ time = 0, translation = [0, 0, 0] },\n  { time = 2, translation = [0, 1, 0], rotation_degrees = [0, 90, 0], interpolation = \"linear\" },",
+            "{ time = 2, translation = [0, 1, 0], rotation_degrees = [0, 90, 0], interpolation = \"linear\" },\n  { time = 3, translation = [0, 0, 0] },");
         app.receive(&scene(&moved, 0.0));
         assert_eq!((app.track, app.key), (Some(0), Some(1)));
         // Another animation: its track isn't selectable here.

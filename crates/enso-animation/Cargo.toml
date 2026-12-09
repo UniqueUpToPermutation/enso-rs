@@ -6,6 +6,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Rotations: quaternions and slerp (already the workspace's math; builds for WebAssembly).
+glam.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

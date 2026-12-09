@@ -35,8 +35,8 @@ value = 0
 
 [[track]]
 entity = "ball"
-field = "Transform.translation"
-keys = [{ time = 0, value = [0, 0, 0], interpolation = "linear" }, { time = 10, value = [10, 0, 0] }]
+field = "Transform"
+keys = [{ time = 0, translation = [0, 0, 0], interpolation = "linear" }, { time = 10, translation = [10, 0, 0] }]
 
 [[animation]]
 name = "glow"

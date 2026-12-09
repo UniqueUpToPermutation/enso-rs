@@ -187,280 +187,415 @@ keys = [
 [[track]]
 animation = "ring"
 entity = "ring"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 8, value = [0, -360, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [0, -90, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [0, -180, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, -270, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [0, -360, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 0"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [3, 0, 0] },
-  { time = 0.75, value = [3, 0.4, 0] },
-  { time = 1.5, value = [3, 0, 0] },
-  { time = 2.25, value = [3, -0.4, 0] },
-  { time = 3, value = [3, 0, 0] },
+  { time = 0, translation = [3, 0, 0] },
+  { time = 0.75, translation = [3, 0.4, 0] },
+  { time = 1.5, translation = [3, 0, 0] },
+  { time = 2.25, translation = [3, -0.4, 0] },
+  { time = 3, translation = [3, 0, 0] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 0"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1080, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 90, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 180, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 270, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 360, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 450, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 540, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 630, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 720, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 810, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 900, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 990, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1080, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 1"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [2.5981, 0.1918, 1.5] },
-  { time = 0.5113, value = [2.5981, 0.4, 1.5] },
-  { time = 1.2613, value = [2.5981, 0, 1.5] },
-  { time = 2.0113, value = [2.5981, -0.4, 1.5] },
-  { time = 2.7613, value = [2.5981, 0, 1.5] },
-  { time = 3, value = [2.5981, 0.1918, 1.5] },
+  { time = 0, translation = [2.5981, 0.1918, 1.5] },
+  { time = 0.5113, translation = [2.5981, 0.4, 1.5] },
+  { time = 1.2613, translation = [2.5981, 0, 1.5] },
+  { time = 2.0113, translation = [2.5981, -0.4, 1.5] },
+  { time = 2.7613, translation = [2.5981, 0, 1.5] },
+  { time = 3, translation = [2.5981, 0.1918, 1.5] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 1"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 14.3239, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1094.3239, 0] },
+  { time = 0, rotation_degrees = [0, 14.3239, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 104.3239, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 194.3239, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 284.3239, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 374.3239, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 464.3239, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 554.3239, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 644.3239, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 734.3239, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 824.3239, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 914.3239, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1004.3239, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1094.3239, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 2"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1.5, 0.3366, 2.5981] },
-  { time = 0.2725, value = [1.5, 0.4, 2.5981] },
-  { time = 1.0225, value = [1.5, 0, 2.5981] },
-  { time = 1.7725, value = [1.5, -0.4, 2.5981] },
-  { time = 2.5225, value = [1.5, 0, 2.5981] },
-  { time = 3, value = [1.5, 0.3366, 2.5981] },
+  { time = 0, translation = [1.5, 0.3366, 2.5981] },
+  { time = 0.2725, translation = [1.5, 0.4, 2.5981] },
+  { time = 1.0225, translation = [1.5, 0, 2.5981] },
+  { time = 1.7725, translation = [1.5, -0.4, 2.5981] },
+  { time = 2.5225, translation = [1.5, 0, 2.5981] },
+  { time = 3, translation = [1.5, 0.3366, 2.5981] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 2"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 28.6479, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1108.6479, 0] },
+  { time = 0, rotation_degrees = [0, 28.6479, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 118.6479, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 208.6479, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 298.6479, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 388.6479, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 478.6479, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 568.6479, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 658.6479, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 748.6479, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 838.6479, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 928.6479, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1018.6479, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1108.6479, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 3"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0.399, 3] },
-  { time = 0.0338, value = [0, 0.4, 3] },
-  { time = 0.7838, value = [0, 0, 3] },
-  { time = 1.5338, value = [0, -0.4, 3] },
-  { time = 2.2838, value = [0, 0, 3] },
-  { time = 3, value = [0, 0.399, 3] },
+  { time = 0, translation = [0, 0.399, 3] },
+  { time = 0.0338, translation = [0, 0.4, 3] },
+  { time = 0.7838, translation = [0, 0, 3] },
+  { time = 1.5338, translation = [0, -0.4, 3] },
+  { time = 2.2838, translation = [0, 0, 3] },
+  { time = 3, translation = [0, 0.399, 3] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 3"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 42.9718, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1122.9718, 0] },
+  { time = 0, rotation_degrees = [0, 42.9718, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 132.9718, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 222.9718, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 312.9718, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 402.9718, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 492.9718, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 582.9718, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 672.9718, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 762.9718, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 852.9718, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 942.9718, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1032.9718, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1122.9718, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 4"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.5, 0.3637, 2.5981] },
-  { time = 0.5451, value = [-1.5, 0, 2.5981] },
-  { time = 1.2951, value = [-1.5, -0.4, 2.5981] },
-  { time = 2.0451, value = [-1.5, 0, 2.5981] },
-  { time = 2.7951, value = [-1.5, 0.4, 2.5981] },
-  { time = 3, value = [-1.5, 0.3637, 2.5981] },
+  { time = 0, translation = [-1.5, 0.3637, 2.5981] },
+  { time = 0.5451, translation = [-1.5, 0, 2.5981] },
+  { time = 1.2951, translation = [-1.5, -0.4, 2.5981] },
+  { time = 2.0451, translation = [-1.5, 0, 2.5981] },
+  { time = 2.7951, translation = [-1.5, 0.4, 2.5981] },
+  { time = 3, translation = [-1.5, 0.3637, 2.5981] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 4"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 57.2958, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1137.2958, 0] },
+  { time = 0, rotation_degrees = [0, 57.2958, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 147.2958, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 237.2958, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 327.2958, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 417.2958, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 507.2958, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 597.2958, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 687.2958, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 777.2958, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 867.2958, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 957.2958, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1047.2958, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1137.2958, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 5"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-2.5981, 0.2394, 1.5] },
-  { time = 0.3063, value = [-2.5981, 0, 1.5] },
-  { time = 1.0563, value = [-2.5981, -0.4, 1.5] },
-  { time = 1.8063, value = [-2.5981, 0, 1.5] },
-  { time = 2.5563, value = [-2.5981, 0.4, 1.5] },
-  { time = 3, value = [-2.5981, 0.2394, 1.5] },
+  { time = 0, translation = [-2.5981, 0.2394, 1.5] },
+  { time = 0.3063, translation = [-2.5981, 0, 1.5] },
+  { time = 1.0563, translation = [-2.5981, -0.4, 1.5] },
+  { time = 1.8063, translation = [-2.5981, 0, 1.5] },
+  { time = 2.5563, translation = [-2.5981, 0.4, 1.5] },
+  { time = 3, translation = [-2.5981, 0.2394, 1.5] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 5"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 71.6197, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1151.6197, 0] },
+  { time = 0, rotation_degrees = [0, 71.6197, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 161.6197, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 251.6197, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 341.6197, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 431.6197, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 521.6197, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 611.6197, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 701.6197, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 791.6197, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 881.6197, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 971.6197, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1061.6197, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1151.6197, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 6"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-3, 0.0564, 0] },
-  { time = 0.0676, value = [-3, 0, 0] },
-  { time = 0.8176, value = [-3, -0.4, 0] },
-  { time = 1.5676, value = [-3, 0, 0] },
-  { time = 2.3176, value = [-3, 0.4, 0] },
-  { time = 3, value = [-3, 0.0564, 0] },
+  { time = 0, translation = [-3, 0.0564, 0] },
+  { time = 0.0676, translation = [-3, 0, 0] },
+  { time = 0.8176, translation = [-3, -0.4, 0] },
+  { time = 1.5676, translation = [-3, 0, 0] },
+  { time = 2.3176, translation = [-3, 0.4, 0] },
+  { time = 3, translation = [-3, 0.0564, 0] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 6"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 85.9437, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1165.9437, 0] },
+  { time = 0, rotation_degrees = [0, 85.9437, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 175.9437, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 265.9437, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 355.9437, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 445.9437, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 535.9437, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 625.9437, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 715.9437, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 805.9437, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 895.9437, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 985.9437, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1075.9437, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1165.9437, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 7"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-2.5981, -0.1403, -1.5] },
-  { time = 0.5789, value = [-2.5981, -0.4, -1.5] },
-  { time = 1.3289, value = [-2.5981, 0, -1.5] },
-  { time = 2.0789, value = [-2.5981, 0.4, -1.5] },
-  { time = 2.8289, value = [-2.5981, 0, -1.5] },
-  { time = 3, value = [-2.5981, -0.1403, -1.5] },
+  { time = 0, translation = [-2.5981, -0.1403, -1.5] },
+  { time = 0.5789, translation = [-2.5981, -0.4, -1.5] },
+  { time = 1.3289, translation = [-2.5981, 0, -1.5] },
+  { time = 2.0789, translation = [-2.5981, 0.4, -1.5] },
+  { time = 2.8289, translation = [-2.5981, 0, -1.5] },
+  { time = 3, translation = [-2.5981, -0.1403, -1.5] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 7"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 100.2676, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1180.2676, 0] },
+  { time = 0, rotation_degrees = [0, 100.2676, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 190.2676, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 280.2676, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 370.2676, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 460.2676, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 550.2676, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 640.2676, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 730.2676, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 820.2676, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 910.2676, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 1000.2676, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1090.2676, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1180.2676, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 8"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.5, -0.3027, -2.5981] },
-  { time = 0.3401, value = [-1.5, -0.4, -2.5981] },
-  { time = 1.0901, value = [-1.5, 0, -2.5981] },
-  { time = 1.8401, value = [-1.5, 0.4, -2.5981] },
-  { time = 2.5901, value = [-1.5, 0, -2.5981] },
-  { time = 3, value = [-1.5, -0.3027, -2.5981] },
+  { time = 0, translation = [-1.5, -0.3027, -2.5981] },
+  { time = 0.3401, translation = [-1.5, -0.4, -2.5981] },
+  { time = 1.0901, translation = [-1.5, 0, -2.5981] },
+  { time = 1.8401, translation = [-1.5, 0.4, -2.5981] },
+  { time = 2.5901, translation = [-1.5, 0, -2.5981] },
+  { time = 3, translation = [-1.5, -0.3027, -2.5981] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 8"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 114.5916, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1194.5916, 0] },
+  { time = 0, rotation_degrees = [0, 114.5916, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 204.5916, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 294.5916, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 384.5916, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 474.5916, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 564.5916, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 654.5916, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 744.5916, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 834.5916, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 924.5916, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 1014.5916, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1104.5916, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1194.5916, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 9"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, -0.391, -3] },
-  { time = 0.1014, value = [0, -0.4, -3] },
-  { time = 0.8514, value = [0, 0, -3] },
-  { time = 1.6014, value = [0, 0.4, -3] },
-  { time = 2.3514, value = [0, 0, -3] },
-  { time = 3, value = [0, -0.391, -3] },
+  { time = 0, translation = [0, -0.391, -3] },
+  { time = 0.1014, translation = [0, -0.4, -3] },
+  { time = 0.8514, translation = [0, 0, -3] },
+  { time = 1.6014, translation = [0, 0.4, -3] },
+  { time = 2.3514, translation = [0, 0, -3] },
+  { time = 3, translation = [0, -0.391, -3] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 9"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 128.9155, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1208.9155, 0] },
+  { time = 0, rotation_degrees = [0, 128.9155, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 218.9155, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 308.9155, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 398.9155, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 488.9155, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 578.9155, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 668.9155, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 758.9155, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 848.9155, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 938.9155, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 1028.9155, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1118.9155, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1208.9155, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 10"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1.5, -0.3836, -2.5981] },
-  { time = 0.6127, value = [1.5, 0, -2.5981] },
-  { time = 1.3627, value = [1.5, 0.4, -2.5981] },
-  { time = 2.1127, value = [1.5, 0, -2.5981] },
-  { time = 2.8627, value = [1.5, -0.4, -2.5981] },
-  { time = 3, value = [1.5, -0.3836, -2.5981] },
+  { time = 0, translation = [1.5, -0.3836, -2.5981] },
+  { time = 0.6127, translation = [1.5, 0, -2.5981] },
+  { time = 1.3627, translation = [1.5, 0.4, -2.5981] },
+  { time = 2.1127, translation = [1.5, 0, -2.5981] },
+  { time = 2.8627, translation = [1.5, -0.4, -2.5981] },
+  { time = 3, translation = [1.5, -0.3836, -2.5981] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 10"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 143.2394, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1223.2394, 0] },
+  { time = 0, rotation_degrees = [0, 143.2394, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 233.2394, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 323.2394, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 413.2394, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 503.2394, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 593.2394, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 683.2394, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 773.2394, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 863.2394, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 953.2394, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 1043.2394, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1133.2394, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1223.2394, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "cube 11"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [2.5981, -0.2822, -1.5] },
-  { time = 0.3739, value = [2.5981, 0, -1.5] },
-  { time = 1.1239, value = [2.5981, 0.4, -1.5] },
-  { time = 1.8739, value = [2.5981, 0, -1.5] },
-  { time = 2.6239, value = [2.5981, -0.4, -1.5] },
-  { time = 3, value = [2.5981, -0.2822, -1.5] },
+  { time = 0, translation = [2.5981, -0.2822, -1.5] },
+  { time = 0.3739, translation = [2.5981, 0, -1.5] },
+  { time = 1.1239, translation = [2.5981, 0.4, -1.5] },
+  { time = 1.8739, translation = [2.5981, 0, -1.5] },
+  { time = 2.6239, translation = [2.5981, -0.4, -1.5] },
+  { time = 3, translation = [2.5981, -0.2822, -1.5] },
 ]
 
 [[track]]
 animation = "tumble"
 entity = "cube 11"
-field = "Transform.rotation_degrees"
-keys = [
-  { time = 0, value = [0, 157.5634, 0], interpolation = "linear" },
-  { time = 12, value = [720, 1237.5634, 0] },
-]
+field = "Transform"
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
 
 # ------------------------------------------------------------------------
+keys = [
+  { time = 0, rotation_degrees = [0, 157.5634, 0], interpolation = "linear" },
+  { time = 1, rotation_degrees = [60, 247.5634, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [120, 337.5634, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [180, 427.5634, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [240, 517.5634, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [300, 607.5634, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [360, 697.5634, 0], interpolation = "linear" },
+  { time = 7, rotation_degrees = [420, 787.5634, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [480, 877.5634, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [540, 967.5634, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [600, 1057.5634, 0], interpolation = "linear" },
+  { time = 11, rotation_degrees = [660, 1147.5634, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [720, 1237.5634, 0] },
+]
 [generators.blob]
 # A breathing sphere: displaced along its normal, with a rim glow. Its glow
 # colour and wobble are set by the game (src/static_mesh.rs).

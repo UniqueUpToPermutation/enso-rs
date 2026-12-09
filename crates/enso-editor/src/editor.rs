@@ -11,7 +11,7 @@
 
 use enso_block::Engine;
 use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
-use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent};
+use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, Snap};
 use enso_visual::{
     Camera, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{
@@ -76,6 +76,8 @@ struct Drag {
     turned: f32,
     /// Whether it has moved yet (`moving` said).
     moved: bool,
+    /// Ctrl (Cmd) held at the last move: snapping the other way.
+    ctrl: bool,
 }
 
 /// What a drag on the viewport (not on the gizmo) does.
@@ -109,8 +111,9 @@ pub struct Editor {
     /// Home once the scene is placed (it was loaded, or Home asked).
     home_pending: bool,
     selected: Option<usize>,
-    /// What the gizmo does.
+    /// What the gizmo does, and how its drags snap.
     mode: GizmoMode,
+    snap: Snap,
     /// The gizmo handle under the pointer.
     hover: Option<Handle>,
     drag: Option<Drag>,
@@ -160,6 +163,7 @@ impl Editor {
             orbit,
             home_pending: true,
             mode: GizmoMode::Translate,
+            snap: Snap::default(),
             selected: None,
             hover: None,
             drag: None,
@@ -305,6 +309,15 @@ impl Editor {
         self.mode
     }
 
+    /// How gizmo drags snap from now on (Ctrl/Cmd held: the other way).
+    pub fn set_snap(&mut self, snap: Snap) {
+        self.snap = snap;
+    }
+
+    pub fn snap(&self) -> Snap {
+        self.snap
+    }
+
     /// The gizmo handle under the pointer, or being dragged.
     pub fn active_handle(&self) -> Option<Handle> {
         self.drag.map(|d| d.handle).or(self.hover)
@@ -330,7 +343,8 @@ impl Editor {
                 }
             }
             PointerKind::Move => {
-                if let Some(drag) = self.drag {
+                if let Some(mut drag) = self.drag {
+                    drag.ctrl = pointer.ctrl;
                     if let Some(event) = self.drag_to(drag, at) {
                         events.push(event);
                     }
@@ -412,6 +426,7 @@ impl Editor {
             last: at - centre,
             turned: 0.0,
             moved: false,
+            ctrl: false,
         });
     }
 
@@ -421,15 +436,20 @@ impl Editor {
         let entity = *self.entities.get(drag.entity)?;
         let gizmo = drag.gizmo;
         let mut transform = drag.start;
+        // In whole steps when snapping (Ctrl/Cmd: the other way).
+        let snapping = self.snap.on != drag.ctrl;
+        let step = |x: f32, size: f32| if snapping && size.is_finite() && size > 0.0 { (x / size).round() * size } else { x };
+        let snap = self.snap;
         match (gizmo.mode, drag.handle) {
             (GizmoMode::Translate, Handle::Axis(axis)) => {
                 let along = gizmo.along(gizmo.axes[axis], at)?;
-                let world = gizmo.origin + gizmo.axes[axis] * (along - drag.along);
+                let world = gizmo.origin + gizmo.axes[axis] * step(along - drag.along, snap.translate);
                 transform.translation = drag.to_parent.transform_point3(world);
             }
             (GizmoMode::Translate, Handle::Plane(_) | Handle::Centre) => {
                 let now = gizmo.on_plane(plane_normal(&gizmo, drag.handle)?, at)?;
-                transform.translation = drag.to_parent.transform_point3(gizmo.origin + (now - drag.grab));
+                let offset = (now - drag.grab).to_array().map(|x| step(x, snap.translate));
+                transform.translation = drag.to_parent.transform_point3(gizmo.origin + Vec3::from(offset));
             }
             (GizmoMode::Rotate, Handle::Axis(axis)) => {
                 let now = at - gizmo.screen(gizmo.origin)?;
@@ -445,6 +465,7 @@ impl Editor {
                 // anticlockwise.
                 let toward = gizmo.axes[axis].dot(gizmo.eye - gizmo.origin) > 0.0;
                 let angle = if toward { -drag.turned } else { drag.turned };
+                let angle = step(angle.to_degrees(), snap.rotate_degrees).to_radians();
                 let turn = Quat::from_axis_angle(gizmo.axes[axis], angle);
                 transform.rotation =
                     (drag.parent_rotation.inverse() * turn * drag.parent_rotation * drag.start.rotation).normalize();
@@ -454,12 +475,25 @@ impl Editor {
                 if drag.along.abs() < 1e-6 {
                     return None;
                 }
-                transform.scale[axis] = drag.start.scale[axis] * (along / drag.along).max(0.01);
+                let start = drag.start.scale[axis];
+                let scaled = start * (along / drag.along).max(0.01);
+                // A step bigger, or smaller, never to nothing.
+                let snapped = start + step(scaled - start, snap.scale);
+                transform.scale[axis] = if snapped > 0.0 { snapped } else { scaled };
             }
             (GizmoMode::Scale, Handle::Centre) => {
                 let moved = at - drag.pointer;
                 // Right or up: bigger; doubled every 100 pixels.
-                transform.scale = drag.start.scale * ((moved.x - moved.y) / 100.0).exp2();
+                let mut factor = ((moved.x - moved.y) / 100.0).exp2();
+                // Snapped on its largest axis, the others in proportion.
+                let largest = drag.start.scale.abs().max_element();
+                if largest > 0.0 {
+                    let snapped = largest + step(largest * factor - largest, snap.scale);
+                    if snapped > 0.0 {
+                        factor = snapped / largest;
+                    }
+                }
+                transform.scale = drag.start.scale * factor;
             }
             _ => return None,
         }

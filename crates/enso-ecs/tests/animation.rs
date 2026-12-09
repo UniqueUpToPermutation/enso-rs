@@ -34,8 +34,9 @@ fn register_glow() {
     ComponentRegistry::global().write().unwrap().add::<Glow>("Glow").unwrap();
 }
 
-/// `cube` moving up over two seconds and a spin keyed in degrees on `lid`
-/// (which has a quaternion rotation in the file), in the main animation;
+/// `cube` moving up over two seconds (its Transform's translation only) and
+/// a spin keyed in degrees on `lid` (which has a quaternion rotation in the
+/// file), in the main animation;
 /// `cube`'s `Glow` stepping in `pulse`, looping, waiting for the game.
 const SCENE: &str = r#"
 [[entity]]
@@ -61,8 +62,8 @@ length = 2
 
 [[track]]
 entity = "cube"
-field = "Transform.translation"
-keys = [{ time = 0, value = [1, 0, 0] }, { time = 2, value = [1, 4, 0], interpolation = "linear" }]
+field = "Transform"
+keys = [{ time = 0, translation = [1, 0, 0] }, { time = 2, translation = [1, 4, 0], interpolation = "linear" }]
 
 [[track]]
 animation = "pulse"
@@ -72,8 +73,8 @@ keys = [{ time = 0, value = 0, interpolation = "constant" }, { time = 1, value =
 
 [[track]]
 entity = "lid"
-field = "Transform.rotation_degrees"
-keys = [{ time = 0, value = [0, 0, 0], interpolation = "linear" }, { time = 1, value = [0, 90, 0] }]
+field = "Transform"
+keys = [{ time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" }, { time = 1, rotation_degrees = [0, 90, 0] }]
 "#;
 
 fn animator_of(data: &DynamicDelta) -> (Entity, Animator) {
@@ -92,6 +93,7 @@ fn tracks_are_checked_when_the_scene_builds_and_kept() {
     let err = |text: &str| compile(&format!("[[entity]]\nname = \"a\"\n{text}")).unwrap_err();
     assert!(err("[[track]]\nentity = \"b\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]").contains("`b`"));
     assert!(err("[[track]]\nentity = \"a\"\nfield = \"x\"\nkeys = [{ time = 0, value = 1 }]").contains("Component.field"));
+    assert!(err("[[track]]\nentity = \"a\"\nfield = \"Transform.scale\"\nkeys = [{ time = 0, value = 1 }]").contains("one track"));
     assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = []").contains("no keys"));
     assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]\nloop = true").contains("track 1"));
     assert!(err("[[animation]]\nname = \"x\"\n[[animation]]\nname = \"x\"").contains("two animations"));
@@ -126,10 +128,12 @@ fn loading_makes_an_animator_for_the_scenes_entities() {
     let only = |name| animator.values_at(1.5, Some(name)).filter(|(e, _)| *e == ids[0]).filter_map(|(_, v)| v.ok()?.into_any().downcast::<Glow>().ok()).next();
     assert_eq!(only("main").unwrap().level, 0.5, "pulse not shown: the file's level");
     assert_eq!(only("pulse").unwrap().level, 1.0);
-    // Keyed in degrees, though the file's base is a quaternion.
+    // Keyed in degrees, though the file's base is a quaternion; slerped.
     let lid: Transform = value_at(&animator, 1.0, ids[1]).unwrap();
     let (_, y, _) = lid.rotation.to_euler(enso_asset::glam::EulerRot::XYZ);
     assert!((y.to_degrees() - 90.0).abs() < 1e-3, "{y}");
+    let half: Transform = value_at(&animator, 0.5, ids[1]).unwrap();
+    assert!(half.rotation.abs_diff_eq(enso_asset::glam::Quat::from_rotation_y(45f32.to_radians()), 1e-5));
 }
 
 #[test]

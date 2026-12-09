@@ -6,7 +6,7 @@
 use std::{path::PathBuf, thread, time::Duration};
 
 use enso_editor::{GizmoMode, Handle, Image, Session};
-use enso_protocol::scene::{Pointer, PointerButton, PointerKind, SceneEvent};
+use enso_protocol::scene::{Pointer, PointerButton, PointerKind, SceneEvent, Snap};
 use enso_visual::{Camera, Transform, glam::Vec2};
 
 const WIDTH: u32 = 200;
@@ -67,7 +67,7 @@ fn render_until_drawn(session: &mut Session) -> Image {
 }
 
 fn pointer(kind: PointerKind, at: Vec2) -> Pointer {
-    Pointer { kind, x: at.x, y: at.y, button: PointerButton::Left, shift: false, delta: 0.0 }
+    Pointer { kind, x: at.x, y: at.y, button: PointerButton::Left, shift: false, ctrl: false, delta: 0.0 }
 }
 
 /// A gizmo drag from `from` to `to`: moving, then what it changed.
@@ -92,7 +92,9 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let home = session.editor.orbit().camera();
     assert!(home.eye.distance(enso_visual::glam::Vec3::new(0.0, 1.5, 4.0)) < 1e-3, "home: the scene's camera");
 
-    // Selected: the gizmo is drawn on it.
+    // Selected: the gizmo is drawn on it. (Not snapping, to measure drags.)
+    assert!(session.editor.snap().on, "snapping is on to start");
+    session.editor.set_snap(Snap { on: false, ..Snap::default() });
     session.editor.select(Some(1));
     let image = session.render().unwrap();
     let gizmo = session.editor.gizmo().expect("a gizmo on the cube");
@@ -162,6 +164,38 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let even = 2f32.sqrt(); // 50 pixels: half of doubling
     assert!((sx / x - even).abs() < 1e-3 && (sy - even).abs() < 1e-3 && (sz - even).abs() < 1e-3, "{:?}", [sx, sy, sz]);
 
+    // Snapping: a turn in whole 15° steps from where it was; Ctrl held, free.
+    session.editor.set_snap(Snap::default());
+    session.editor.set_mode(GizmoMode::Rotate);
+    session.render().unwrap();
+    let rotation = |s: &Session| s.editor.world().get::<Transform>(s.editor.entity(1).unwrap()).unwrap().rotation;
+    let gizmo = session.editor.gizmo().unwrap();
+    let centre = gizmo.screen(gizmo.origin).unwrap();
+    let on_ring = *gizmo.ring(2).iter().find(|&&p| gizmo.hit(p) == Some(Handle::Axis(2))).expect("the Z ring is seen");
+    let turned = centre + Vec2::from_angle(40f32.to_radians()).rotate(on_ring - centre);
+    let before = rotation(&session);
+    drag(&mut session, on_ring, turned);
+    let snapped = before.angle_between(rotation(&session)).to_degrees();
+    assert!((snapped - 45.0).abs() < 0.01, "40° snapped to 45°: {snapped}");
+    let before = rotation(&session);
+    let held = |kind, at: Vec2| Pointer { ctrl: true, ..pointer(kind, at) };
+    session.editor.pointer(held(PointerKind::Down, on_ring));
+    session.editor.pointer(held(PointerKind::Move, on_ring.lerp(turned, 0.5)));
+    session.editor.pointer(held(PointerKind::Move, turned));
+    session.editor.pointer(held(PointerKind::Up, turned));
+    let free = before.angle_between(rotation(&session)).to_degrees();
+    assert!((free - 40.0).abs() < 1.0, "Ctrl held: not snapped: {free}");
+    // A move in whole 0.25s.
+    session.editor.set_mode(GizmoMode::Translate);
+    session.render().unwrap();
+    let gizmo = session.editor.gizmo().unwrap();
+    let (from, tip) = gizmo.line(0).unwrap();
+    let x = |s: &Session| s.editor.world().get::<Transform>(s.editor.entity(1).unwrap()).unwrap().translation.x;
+    let start = x(&session);
+    drag(&mut session, tip, tip + (tip - from).normalize() * 90.0);
+    let moved = x(&session) - start;
+    assert!(moved > 0.2 && ((moved / 0.25) - (moved / 0.25).round()).abs() < 1e-3, "moved in steps of 0.25: {moved}");
+
     // A text that doesn't load: refused, the last one stays.
     let error = session.editor.scene("[[entity]]\n[entity.Nope]\n").unwrap_err();
     assert!(error.contains("Nope"), "{error}");
@@ -169,8 +203,8 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
 
     // Animated: drawn as its track is at the timeline's playhead.
     let animated = format!(
-        "{SCENE}\n[[track]]\nentity = \"cube\"\nfield = \"Transform.translation\"\n\
-         keys = [{{ time = 0, value = [0, 0, 0], interpolation = \"linear\" }}, {{ time = 2, value = [2, 0, 0] }}]\n"
+        "{SCENE}\n[[track]]\nentity = \"cube\"\nfield = \"Transform\"\n\
+         keys = [{{ time = 0, translation = [0, 0, 0], interpolation = \"linear\" }}, {{ time = 2, translation = [2, 0, 0] }}]\n"
     );
     assert_eq!(session.editor.scene(&animated), Ok(2), "the file's entities, not its tracks'");
     session.render().unwrap();

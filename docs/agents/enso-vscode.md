@@ -1150,7 +1150,12 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   `currentColor`, so no font in the page's CSP; tooltips name them; also
   W / E / R with no modifier; the mode kept in
   the webview's state and sent as `gizmo { mode }` again when a helper is
-  `ready`, and remembered by the extension for a restart); Home; a status while the helper builds and starts, and *Restart the
+  `ready`, and remembered by the extension for a restart); Home;
+  **snapping** (`#snap`: a magnet button and the translate / rotate° /
+  scale increments, in the webview's state as `snap`, sent as `snap {
+  on, translate, rotate_degrees, scale }` on change and on `ready`; a
+  pointer event carries `ctrl` (Ctrl or Cmd), which inverts it while
+  dragging; W / E / R ignore keys typed in the inputs); a status while the helper builds and starts, and *Restart the
   helper* if it stops (cargo's last stderr lines shown); a load error as
   a banner until the next good text.
 - **Undo and save are VS Code's own:** the document is the one file the
@@ -1317,6 +1322,19 @@ Design: [design/timeline.md](../design/timeline.md) §5.
   Keys are written one inline table a line. `renameEntity` renames its
   tracks' `entity`; `deleteEntity` and `removeComponent` delete their
   tracks (with the comments just above them).
+- **A `Transform` is one track** (`field = "Transform"`, keys of
+  `translation` / `rotation_degrees` / `scale`): `isKey` takes a value key
+  or a key of parts; `trackFields` lists it as `Transform.<part>` for
+  each part a key has (so Properties marks them); `keyTrack` sends a
+  `Transform.<part>` to `keyPose` (the part set on the key at that time,
+  else a key of only that part; a rotation written near the nearest
+  rotation key by `nearDegrees`, as `enso_animation::degrees_near` does,
+  so slerp's 180° rule holds; a scale fitted to the track's shape);
+  `editTrack`'s `set_key` takes `part` with `value` (null removes the
+  part; a key left with none goes). The view's key bar shows a Transform
+  key's parts (*Move*, *Turn °*, *Scale*), each removable (×), the
+  missing ones added (*+ Move* …). Every key is a diamond; a linear
+  segment is a line, a constant one a bar.
 - **Keying from Properties:** `entityModel(text, index, animation)` marks
   fields a track of that animation animates (`animated`); `entity.rs` draws a key button (a diamond, filled when
   animated) before every number or 1–4-number value, sending

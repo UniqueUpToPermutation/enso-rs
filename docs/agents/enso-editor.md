@@ -130,6 +130,12 @@ drawn, and the handle held).
     it took hold (at least 0.01×); the middle box scales evenly, doubling
     every 100 px right or up.
   - `Editor::gizmo()` is the gizmo as drawn (tests find handles with it).
+- **Snapping** (`snap { on, translate, rotate_degrees, scale }`,
+  `Editor::set_snap`; on, 0.25 / 15° / 0.1 by default; `Pointer.ctrl`
+  inverts it for the move): translate rounds the distance along the axis
+  (a plane handle: each world axis of the offset), rotate the swept
+  angle, scale the axis's factor to increments (an even scale: the
+  largest axis's new size, the others in proportion).
 - **`OffscreenTarget::resize`** (enso-visual): `resize` swaps in a
   texture of another size behind a lock, so GPU backends survive a
   viewport resize (a new render workstream wouldn't get the assets

@@ -214,7 +214,10 @@ name's field renames it, 🗑 deletes it with its tracks. Each has a length
 default) snaps keys and the playhead to.
 
 Below, a row per animated field of that animation, grouped by entity,
-keys as marks (circle: smooth, diamond: linear, square: constant). Drag
+keys as diamonds (a line to the next: linear; a bar: constant; nothing:
+smooth). A `Transform` is one row: a key holds whichever of its position,
+rotation and scale were keyed then (*+ Move*, *+ Turn*, *+ Scale* add
+one; × removes it), and rotations turn the short way between keys. Drag
 on the ruler to move the playhead (the scene editor draws the animation
 there); ▶ or Space plays; ←/→ step a frame. Click a key to edit its time,
 value and interpolation above; drag it in time (Shift: snapping the
@@ -226,6 +229,11 @@ tab: it is keyed at the playhead, in the Timeline's animation (filled:
 the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
+
+In the scene editor, the magnet button beside Move / Rotate / Scale turns
+**snapping** on (it is by default): moves go in steps of 0.25, turns of
+15°, scales of 0.1; the fields beside it change the steps. Hold Ctrl (Cmd
+on a Mac) while dragging to do the opposite.
 
 ## Settings
 

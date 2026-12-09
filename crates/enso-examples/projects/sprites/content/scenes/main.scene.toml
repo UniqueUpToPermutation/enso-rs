@@ -337,388 +337,394 @@ keys = [
 [[track]]
 animation = "decal"
 entity = "decal turn"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 20, value = [0, 360, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 5, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 10, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 15, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 20, rotation_degrees = [0, 360, 0] },
 ]
 
 [[track]]
 animation = "orbs"
 entity = "orbs"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 16, value = [0, -360, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [0, -90, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [0, -180, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, -270, 0], interpolation = "linear" },
+  { time = 16, rotation_degrees = [0, -360, 0] },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 0"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1, 1.2, 0] },
-  { time = 1, value = [1, 1.7, 0] },
-  { time = 2, value = [1, 1.2, 0] },
-  { time = 3, value = [1, 0.7, 0] },
-  { time = 4, value = [1, 1.2, 0] },
+  { time = 0, translation = [1, 1.2, 0] },
+  { time = 1, translation = [1, 1.7, 0] },
+  { time = 2, translation = [1, 1.2, 0] },
+  { time = 3, translation = [1, 0.7, 0] },
+  { time = 4, translation = [1, 1.2, 0] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 0"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1 },
-  { time = 0.5, value = 1.3333 },
-  { time = 1, value = 1 },
-  { time = 1.5, value = 0.6667 },
-  { time = 2, value = 1 },
+  { time = 0, scale = 1 },
+  { time = 0.5, scale = 1.3333 },
+  { time = 1, scale = 1 },
+  { time = 1.5, scale = 0.6667 },
+  { time = 2, scale = 1 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 1"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1.9821, 1.4997, 0.9545] },
-  { time = 0.5907, value = [1.9821, 1.7, 0.9545] },
-  { time = 1.5907, value = [1.9821, 1.2, 0.9545] },
-  { time = 2.5907, value = [1.9821, 0.7, 0.9545] },
-  { time = 3.5907, value = [1.9821, 1.2, 0.9545] },
-  { time = 4, value = [1.9821, 1.4997, 0.9545] },
+  { time = 0, translation = [1.9821, 1.4997, 0.9545] },
+  { time = 0.5907, translation = [1.9821, 1.7, 0.9545] },
+  { time = 1.5907, translation = [1.9821, 1.2, 0.9545] },
+  { time = 2.5907, translation = [1.9821, 0.7, 0.9545] },
+  { time = 3.5907, translation = [1.9821, 1.2, 0.9545] },
+  { time = 4, translation = [1.9821, 1.4997, 0.9545] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 1"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.1165 },
-  { time = 0.3863, value = 1.3333 },
-  { time = 0.8863, value = 1 },
-  { time = 1.3863, value = 0.6667 },
-  { time = 1.8863, value = 1 },
-  { time = 2, value = 1.1165 },
+  { time = 0, scale = 1.1165 },
+  { time = 0.3863, scale = 1.3333 },
+  { time = 0.8863, scale = 1 },
+  { time = 1.3863, scale = 0.6667 },
+  { time = 1.8863, scale = 1 },
+  { time = 2, scale = 1.1165 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 2"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1.1223, 1.6798, 1.4073] },
-  { time = 0.1815, value = [1.1223, 1.7, 1.4073] },
-  { time = 1.1815, value = [1.1223, 1.2, 1.4073] },
-  { time = 2.1815, value = [1.1223, 0.7, 1.4073] },
-  { time = 3.1815, value = [1.1223, 1.2, 1.4073] },
-  { time = 4, value = [1.1223, 1.6798, 1.4073] },
+  { time = 0, translation = [1.1223, 1.6798, 1.4073] },
+  { time = 0.1815, translation = [1.1223, 1.7, 1.4073] },
+  { time = 1.1815, translation = [1.1223, 1.2, 1.4073] },
+  { time = 2.1815, translation = [1.1223, 0.7, 1.4073] },
+  { time = 3.1815, translation = [1.1223, 1.2, 1.4073] },
+  { time = 4, translation = [1.1223, 1.6798, 1.4073] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 2"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.2184 },
-  { time = 0.2726, value = 1.3333 },
-  { time = 0.7726, value = 1 },
-  { time = 1.2726, value = 0.6667 },
-  { time = 1.7726, value = 1 },
-  { time = 2, value = 1.2184 },
+  { time = 0, scale = 1.2184 },
+  { time = 0.2726, scale = 1.3333 },
+  { time = 0.7726, scale = 1 },
+  { time = 1.2726, scale = 0.6667 },
+  { time = 1.7726, scale = 1 },
+  { time = 2, scale = 1.2184 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 3"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0.3115, 1.6683, 1.3649] },
-  { time = 0.7722, value = [0.3115, 1.2, 1.3649] },
-  { time = 1.7722, value = [0.3115, 0.7, 1.3649] },
-  { time = 2.7722, value = [0.3115, 1.2, 1.3649] },
-  { time = 3.7722, value = [0.3115, 1.7, 1.3649] },
-  { time = 4, value = [0.3115, 1.6683, 1.3649] },
+  { time = 0, translation = [0.3115, 1.6683, 1.3649] },
+  { time = 0.7722, translation = [0.3115, 1.2, 1.3649] },
+  { time = 1.7722, translation = [0.3115, 0.7, 1.3649] },
+  { time = 2.7722, translation = [0.3115, 1.2, 1.3649] },
+  { time = 3.7722, translation = [0.3115, 1.7, 1.3649] },
+  { time = 4, translation = [0.3115, 1.6683, 1.3649] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 3"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.2926 },
-  { time = 0.159, value = 1.3333 },
-  { time = 0.659, value = 1 },
-  { time = 1.159, value = 0.6667 },
-  { time = 1.659, value = 1 },
-  { time = 2, value = 1.2926 },
+  { time = 0, scale = 1.2926 },
+  { time = 0.159, scale = 1.3333 },
+  { time = 0.659, scale = 1 },
+  { time = 1.159, scale = 0.6667 },
+  { time = 1.659, scale = 1 },
+  { time = 2, scale = 1.2926 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 4"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-0.2225, 1.4699, 0.9749] },
-  { time = 0.363, value = [-0.2225, 1.2, 0.9749] },
-  { time = 1.363, value = [-0.2225, 0.7, 0.9749] },
-  { time = 2.363, value = [-0.2225, 1.2, 0.9749] },
-  { time = 3.363, value = [-0.2225, 1.7, 0.9749] },
-  { time = 4, value = [-0.2225, 1.4699, 0.9749] },
+  { time = 0, translation = [-0.2225, 1.4699, 0.9749] },
+  { time = 0.363, translation = [-0.2225, 1.2, 0.9749] },
+  { time = 1.363, translation = [-0.2225, 0.7, 0.9749] },
+  { time = 2.363, translation = [-0.2225, 1.2, 0.9749] },
+  { time = 3.363, translation = [-0.2225, 1.7, 0.9749] },
+  { time = 4, translation = [-0.2225, 1.4699, 0.9749] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 4"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.33 },
-  { time = 0.0453, value = 1.3333 },
-  { time = 0.5453, value = 1 },
-  { time = 1.0453, value = 0.6667 },
-  { time = 1.5453, value = 1 },
-  { time = 2, value = 1.33 },
+  { time = 0, scale = 1.33 },
+  { time = 0.0453, scale = 1.3333 },
+  { time = 0.5453, scale = 1 },
+  { time = 1.0453, scale = 0.6667 },
+  { time = 1.5453, scale = 1 },
+  { time = 2, scale = 1.33 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 5"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.3717, 1.1637, 1.72] },
-  { time = 0.9537, value = [-1.3717, 0.7, 1.72] },
-  { time = 1.9537, value = [-1.3717, 1.2, 1.72] },
-  { time = 2.9537, value = [-1.3717, 1.7, 1.72] },
-  { time = 3.9537, value = [-1.3717, 1.2, 1.72] },
-  { time = 4, value = [-1.3717, 1.1637, 1.72] },
+  { time = 0, translation = [-1.3717, 1.1637, 1.72] },
+  { time = 0.9537, translation = [-1.3717, 0.7, 1.72] },
+  { time = 1.9537, translation = [-1.3717, 1.2, 1.72] },
+  { time = 2.9537, translation = [-1.3717, 1.7, 1.72] },
+  { time = 3.9537, translation = [-1.3717, 1.2, 1.72] },
+  { time = 4, translation = [-1.3717, 1.1637, 1.72] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 5"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.3257 },
-  { time = 0.4316, value = 1 },
-  { time = 0.9316, value = 0.6667 },
-  { time = 1.4316, value = 1 },
-  { time = 1.9316, value = 1.3333 },
-  { time = 2, value = 1.3257 },
+  { time = 0, scale = 1.3257 },
+  { time = 0.4316, scale = 1 },
+  { time = 0.9316, scale = 0.6667 },
+  { time = 1.4316, scale = 1 },
+  { time = 1.9316, scale = 1.3333 },
+  { time = 2, scale = 1.3257 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 6"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.6217, 0.872, 0.781] },
-  { time = 0.5445, value = [-1.6217, 0.7, 0.781] },
-  { time = 1.5445, value = [-1.6217, 1.2, 0.781] },
-  { time = 2.5445, value = [-1.6217, 1.7, 0.781] },
-  { time = 3.5445, value = [-1.6217, 1.2, 0.781] },
-  { time = 4, value = [-1.6217, 0.872, 0.781] },
+  { time = 0, translation = [-1.6217, 0.872, 0.781] },
+  { time = 0.5445, translation = [-1.6217, 0.7, 0.781] },
+  { time = 1.5445, translation = [-1.6217, 1.2, 0.781] },
+  { time = 2.5445, translation = [-1.6217, 1.7, 0.781] },
+  { time = 3.5445, translation = [-1.6217, 1.2, 0.781] },
+  { time = 4, translation = [-1.6217, 0.872, 0.781] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 6"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.2803 },
-  { time = 0.3179, value = 1 },
-  { time = 0.8179, value = 0.6667 },
-  { time = 1.3179, value = 1 },
-  { time = 1.8179, value = 1.3333 },
-  { time = 2, value = 1.2803 },
+  { time = 0, scale = 1.2803 },
+  { time = 0.3179, scale = 1 },
+  { time = 0.8179, scale = 0.6667 },
+  { time = 1.3179, scale = 1 },
+  { time = 1.8179, scale = 1.3333 },
+  { time = 2, scale = 1.2803 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 7"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.4, 0.7112, 0] },
-  { time = 0.1352, value = [-1.4, 0.7, 0] },
-  { time = 1.1352, value = [-1.4, 1.2, 0] },
-  { time = 2.1352, value = [-1.4, 1.7, 0] },
-  { time = 3.1352, value = [-1.4, 1.2, 0] },
-  { time = 4, value = [-1.4, 0.7112, 0] },
+  { time = 0, translation = [-1.4, 0.7112, 0] },
+  { time = 0.1352, translation = [-1.4, 0.7, 0] },
+  { time = 1.1352, translation = [-1.4, 1.2, 0] },
+  { time = 2.1352, translation = [-1.4, 1.7, 0] },
+  { time = 3.1352, translation = [-1.4, 1.2, 0] },
+  { time = 4, translation = [-1.4, 0.7112, 0] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 7"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.1995 },
-  { time = 0.2042, value = 1 },
-  { time = 0.7042, value = 0.6667 },
-  { time = 1.2042, value = 1 },
-  { time = 1.7042, value = 1.3333 },
-  { time = 2, value = 1.1995 },
+  { time = 0, scale = 1.1995 },
+  { time = 0.2042, scale = 1 },
+  { time = 0.7042, scale = 0.6667 },
+  { time = 1.2042, scale = 1 },
+  { time = 1.7042, scale = 1.3333 },
+  { time = 2, scale = 1.1995 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 8"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-0.901, 0.7456, -0.4339] },
-  { time = 0.726, value = [-0.901, 1.2, -0.4339] },
-  { time = 1.726, value = [-0.901, 1.7, -0.4339] },
-  { time = 2.726, value = [-0.901, 1.2, -0.4339] },
-  { time = 3.726, value = [-0.901, 0.7, -0.4339] },
-  { time = 4, value = [-0.901, 0.7456, -0.4339] },
+  { time = 0, translation = [-0.901, 0.7456, -0.4339] },
+  { time = 0.726, translation = [-0.901, 1.2, -0.4339] },
+  { time = 1.726, translation = [-0.901, 1.7, -0.4339] },
+  { time = 2.726, translation = [-0.901, 1.2, -0.4339] },
+  { time = 3.726, translation = [-0.901, 0.7, -0.4339] },
+  { time = 4, translation = [-0.901, 0.7456, -0.4339] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 8"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 1.0935 },
-  { time = 0.0905, value = 1 },
-  { time = 0.5905, value = 0.6667 },
-  { time = 1.0905, value = 1 },
-  { time = 1.5905, value = 1.3333 },
-  { time = 2, value = 1.0935 },
+  { time = 0, scale = 1.0935 },
+  { time = 0.0905, scale = 1 },
+  { time = 0.5905, scale = 0.6667 },
+  { time = 1.0905, scale = 1 },
+  { time = 1.5905, scale = 1.3333 },
+  { time = 2, scale = 1.0935 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 9"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.3717, 0.9614, -1.72] },
-  { time = 0.3167, value = [-1.3717, 1.2, -1.72] },
-  { time = 1.3167, value = [-1.3717, 1.7, -1.72] },
-  { time = 2.3167, value = [-1.3717, 1.2, -1.72] },
-  { time = 3.3167, value = [-1.3717, 0.7, -1.72] },
-  { time = 4, value = [-1.3717, 0.9614, -1.72] },
+  { time = 0, translation = [-1.3717, 0.9614, -1.72] },
+  { time = 0.3167, translation = [-1.3717, 1.2, -1.72] },
+  { time = 1.3167, translation = [-1.3717, 1.7, -1.72] },
+  { time = 2.3167, translation = [-1.3717, 1.2, -1.72] },
+  { time = 3.3167, translation = [-1.3717, 0.7, -1.72] },
+  { time = 4, translation = [-1.3717, 0.9614, -1.72] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 9"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 0.9758 },
-  { time = 0.4769, value = 0.6667 },
-  { time = 0.9769, value = 1 },
-  { time = 1.4769, value = 1.3333 },
-  { time = 1.9769, value = 1 },
-  { time = 2, value = 0.9758 },
+  { time = 0, scale = 0.9758 },
+  { time = 0.4769, scale = 0.6667 },
+  { time = 0.9769, scale = 1 },
+  { time = 1.4769, scale = 1.3333 },
+  { time = 1.9769, scale = 1 },
+  { time = 2, scale = 0.9758 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 10"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-0.4005, 1.2724, -1.7549] },
-  { time = 0.9074, value = [-0.4005, 1.7, -1.7549] },
-  { time = 1.9074, value = [-0.4005, 1.2, -1.7549] },
-  { time = 2.9074, value = [-0.4005, 0.7, -1.7549] },
-  { time = 3.9074, value = [-0.4005, 1.2, -1.7549] },
-  { time = 4, value = [-0.4005, 1.2724, -1.7549] },
+  { time = 0, translation = [-0.4005, 1.2724, -1.7549] },
+  { time = 0.9074, translation = [-0.4005, 1.7, -1.7549] },
+  { time = 1.9074, translation = [-0.4005, 1.2, -1.7549] },
+  { time = 2.9074, translation = [-0.4005, 0.7, -1.7549] },
+  { time = 3.9074, translation = [-0.4005, 1.2, -1.7549] },
+  { time = 4, translation = [-0.4005, 1.2724, -1.7549] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 10"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 0.8611 },
-  { time = 0.3632, value = 0.6667 },
-  { time = 0.8632, value = 1 },
-  { time = 1.3632, value = 1.3333 },
-  { time = 1.8632, value = 1 },
-  { time = 2, value = 0.8611 },
+  { time = 0, scale = 0.8611 },
+  { time = 0.3632, scale = 0.6667 },
+  { time = 0.8632, scale = 1 },
+  { time = 1.3632, scale = 1.3333 },
+  { time = 1.8632, scale = 1 },
+  { time = 2, scale = 0.8611 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 11"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0.3115, 1.5546, -1.3649] },
-  { time = 0.4982, value = [0.3115, 1.7, -1.3649] },
-  { time = 1.4982, value = [0.3115, 1.2, -1.3649] },
-  { time = 2.4982, value = [0.3115, 0.7, -1.3649] },
-  { time = 3.4982, value = [0.3115, 1.2, -1.3649] },
-  { time = 4, value = [0.3115, 1.5546, -1.3649] },
+  { time = 0, translation = [0.3115, 1.5546, -1.3649] },
+  { time = 0.4982, translation = [0.3115, 1.7, -1.3649] },
+  { time = 1.4982, translation = [0.3115, 1.2, -1.3649] },
+  { time = 2.4982, translation = [0.3115, 0.7, -1.3649] },
+  { time = 3.4982, translation = [0.3115, 1.2, -1.3649] },
+  { time = 4, translation = [0.3115, 1.5546, -1.3649] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 11"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 0.7639 },
-  { time = 0.2495, value = 0.6667 },
-  { time = 0.7495, value = 1 },
-  { time = 1.2495, value = 1.3333 },
-  { time = 1.7495, value = 1 },
-  { time = 2, value = 0.7639 },
+  { time = 0, scale = 0.7639 },
+  { time = 0.2495, scale = 0.6667 },
+  { time = 0.7495, scale = 1 },
+  { time = 1.2495, scale = 1.3333 },
+  { time = 1.7495, scale = 1 },
+  { time = 2, scale = 0.7639 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 12"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [0.6235, 1.6951, -0.7818] },
-  { time = 0.0889, value = [0.6235, 1.7, -0.7818] },
-  { time = 1.0889, value = [0.6235, 1.2, -0.7818] },
-  { time = 2.0889, value = [0.6235, 0.7, -0.7818] },
-  { time = 3.0889, value = [0.6235, 1.2, -0.7818] },
-  { time = 4, value = [0.6235, 1.6951, -0.7818] },
+  { time = 0, translation = [0.6235, 1.6951, -0.7818] },
+  { time = 0.0889, translation = [0.6235, 1.7, -0.7818] },
+  { time = 1.0889, translation = [0.6235, 1.2, -0.7818] },
+  { time = 2.0889, translation = [0.6235, 0.7, -0.7818] },
+  { time = 3.0889, translation = [0.6235, 1.2, -0.7818] },
+  { time = 4, translation = [0.6235, 1.6951, -0.7818] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 12"
-field = "Transform.scale"
+field = "Transform"
 keys = [
-  { time = 0, value = 0.6966 },
-  { time = 0.1358, value = 0.6667 },
-  { time = 0.6358, value = 1 },
-  { time = 1.1358, value = 1.3333 },
-  { time = 1.6358, value = 1 },
-  { time = 2, value = 0.6966 },
+  { time = 0, scale = 0.6966 },
+  { time = 0.1358, scale = 0.6667 },
+  { time = 0.6358, scale = 1 },
+  { time = 1.1358, scale = 1.3333 },
+  { time = 1.6358, scale = 1 },
+  { time = 2, scale = 0.6966 },
 ]
 
 [[track]]
 animation = "float"
 entity = "orb 13"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [1.9821, 1.638, -0.9545] },
-  { time = 0.6797, value = [1.9821, 1.2, -0.9545] },
-  { time = 1.6797, value = [1.9821, 0.7, -0.9545] },
-  { time = 2.6797, value = [1.9821, 1.2, -0.9545] },
-  { time = 3.6797, value = [1.9821, 1.7, -0.9545] },
-  { time = 4, value = [1.9821, 1.638, -0.9545] },
+  { time = 0, translation = [1.9821, 1.638, -0.9545] },
+  { time = 0.6797, translation = [1.9821, 1.2, -0.9545] },
+  { time = 1.6797, translation = [1.9821, 0.7, -0.9545] },
+  { time = 2.6797, translation = [1.9821, 1.2, -0.9545] },
+  { time = 3.6797, translation = [1.9821, 1.7, -0.9545] },
+  { time = 4, translation = [1.9821, 1.638, -0.9545] },
 ]
 
 [[track]]
 animation = "pulse"
 entity = "orb 13"
-field = "Transform.scale"
-keys = [
-  { time = 0, value = 0.6675 },
-  { time = 0.0221, value = 0.6667 },
-  { time = 0.5221, value = 1 },
-  { time = 1.0221, value = 1.3333 },
-  { time = 1.5221, value = 1 },
-  { time = 2, value = 0.6675 },
-]
+field = "Transform"
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
 
 # ------------------------------------------------------------------------
+keys = [
+  { time = 0, scale = 0.6675 },
+  { time = 0.0221, scale = 0.6667 },
+  { time = 0.5221, scale = 1 },
+  { time = 1.0221, scale = 1.3333 },
+  { time = 1.5221, scale = 1 },
+  { time = 2, scale = 0.6675 },
+]
 [generators.decal]
 # A sprite: functions/sprite. Inputs left to their defaults are the
 # material's constants (slots), so all sprites share a shader.

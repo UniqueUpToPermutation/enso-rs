@@ -75,11 +75,15 @@ impl Asset for Scene {
 /// name = "turn"
 /// loop = true
 ///
-/// [[track]]                       # a field of an entity's component, in an animation (enso_animation::Track)
+/// [[track]]                       # a field of an entity's component, or its Transform, in an animation (enso_animation::Track)
 /// animation = "turn"
 /// entity = "ring"
-/// field = "Transform.rotation_degrees"
-/// keys = [{ time = 0, value = [0, 0, 0] }, { time = 4, value = [0, 360, 0], interpolation = "linear" }]
+/// field = "Transform"             # the parts its keys have; rotations slerp, so at most 180° a key
+/// keys = [
+///   { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+///   { time = 2, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+///   { time = 4, rotation_degrees = [0, 360, 0] },
+/// ]
 ///
 /// [generators.cube.outputs.mesh]  # the scene's generators (enso_asset::graph): `#cube.mesh`
 /// kind = "mesh"
@@ -319,7 +323,7 @@ fn animator(
     let mut kept: Vec<Track> = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
     for FileTrack { track, entity } in tracks {
-        let (component, field) = track.target().map(|(c, f)| (c.to_owned(), f.to_owned())).expect("checked by read");
+        let (component, field) = track.target().map(|(c, f)| (c.to_owned(), f.map(str::to_owned))).expect("checked by read");
         let Some(make) = registry.maker(&component) else {
             if skip_unknown {
                 continue;
@@ -354,7 +358,7 @@ fn animator(
     }
     let data = AnimatorData { tracks: file_tracks.tracks, clips, clip_of, groups, load: Some(load) };
     for group in &data.groups {
-        let firsts = group.tracks.iter().map(|(i, field)| (field.as_str(), data.tracks[*i].keys[0].value));
+        let firsts = group.tracks.iter().map(|(i, field)| (field.as_deref(), data.tracks[*i].keys[0].sample()));
         data.make(group, firsts).map_err(|err| {
             let who = file[group.target].name.as_deref().unwrap_or("?");
             invalid(format!("the tracks of `{who}`'s {}: {err}", group.component))

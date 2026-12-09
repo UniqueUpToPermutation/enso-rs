@@ -43,11 +43,32 @@ pub enum SceneCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         animation: Option<String>,
     },
+    /// How gizmo drags snap (on to start; Ctrl/Cmd held while dragging:
+    /// the other way).
+    Snap(Snap),
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
     #[serde(other)]
     Unknown,
+}
+
+/// Gizmo drags in steps: a move in whole `translate`s along each axis, a
+/// turn in whole `rotate_degrees`, a scale in whole `scale`s (on its
+/// largest axis when scaling evenly). A step of 0 doesn't snap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snap {
+    pub on: bool,
+    pub translate: f32,
+    pub rotate_degrees: f32,
+    pub scale: f32,
+}
+
+impl Default for Snap {
+    fn default() -> Self {
+        Self { on: true, translate: 0.25, rotate_degrees: 15.0, scale: 0.1 }
+    }
 }
 
 /// The gizmo's three widgets.
@@ -78,6 +99,9 @@ pub struct Pointer {
     /// Shift held: dragging pans instead of turning.
     #[serde(default)]
     pub shift: bool,
+    /// Ctrl (Cmd) held: a gizmo drag snaps the other way.
+    #[serde(default)]
+    pub ctrl: bool,
     /// `wheel`: how far, in lines (positive: towards the user, zooming out).
     #[serde(default)]
     pub delta: f32,
@@ -155,6 +179,7 @@ mod tests {
                 y: 4.0,
                 button: PointerButton::Right,
                 shift: false,
+                ctrl: false,
                 delta: 0.0
             })
         );
@@ -170,5 +195,7 @@ mod tests {
         assert_eq!(shown, SceneCommand::Time { seconds: 2.0, animation: Some("intro".into()) });
         let mode: SceneCommand = serde_json::from_str(r#"{"type":"gizmo","mode":"rotate"}"#).unwrap();
         assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
+        let snap: SceneCommand = serde_json::from_str(r#"{"type":"snap","on":false,"rotate_degrees":5}"#).unwrap();
+        assert_eq!(snap, SceneCommand::Snap(Snap { on: false, rotate_degrees: 5.0, ..Snap::default() }));
     }
 }

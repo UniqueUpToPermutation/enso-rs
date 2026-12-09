@@ -120,80 +120,104 @@ keys = [
 [[track]]
 animation = "spin"
 entity = "cube 0"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 12, value = [0, 360, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 360, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 1"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 14.3239, 0], interpolation = "linear" },
-  { time = 12, value = [0, 374.3239, 0] },
+  { time = 0, rotation_degrees = [0, 14.3239, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 104.3239, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 194.3239, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 284.3239, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 374.3239, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 2"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 28.6479, 0], interpolation = "linear" },
-  { time = 12, value = [0, 388.6479, 0] },
+  { time = 0, rotation_degrees = [0, 28.6479, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 118.6479, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 208.6479, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 298.6479, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 388.6479, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 3"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 42.9718, 0], interpolation = "linear" },
-  { time = 12, value = [0, 402.9718, 0] },
+  { time = 0, rotation_degrees = [0, 42.9718, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 132.9718, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 222.9718, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 312.9718, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 402.9718, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 4"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 57.2958, 0], interpolation = "linear" },
-  { time = 12, value = [0, 417.2958, 0] },
+  { time = 0, rotation_degrees = [0, 57.2958, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 147.2958, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 237.2958, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 327.2958, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 417.2958, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 5"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 71.6197, 0], interpolation = "linear" },
-  { time = 12, value = [0, 431.6197, 0] },
+  { time = 0, rotation_degrees = [0, 71.6197, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 161.6197, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 251.6197, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 341.6197, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 431.6197, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 6"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 85.9437, 0], interpolation = "linear" },
-  { time = 12, value = [0, 445.9437, 0] },
+  { time = 0, rotation_degrees = [0, 85.9437, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 175.9437, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 265.9437, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 355.9437, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 445.9437, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube 7"
-field = "Transform.rotation_degrees"
-keys = [
-  { time = 0, value = [0, 100.2676, 0], interpolation = "linear" },
-  { time = 12, value = [0, 460.2676, 0] },
-]
+field = "Transform"
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
 
 # ------------------------------------------------------------------------
+keys = [
+  { time = 0, rotation_degrees = [0, 100.2676, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 190.2676, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 280.2676, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 370.2676, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 460.2676, 0] },
+]
 [generators.cube]
 # Lit by a fixed light; the draw's colour.
 

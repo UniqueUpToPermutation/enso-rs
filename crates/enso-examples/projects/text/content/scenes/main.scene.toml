@@ -274,17 +274,20 @@ keys = [
 [[track]]
 animation = "ring"
 entity = "notes"
-field = "Transform.rotation_degrees"
-keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 30, value = [0, 360, 0] },
-]
+field = "Transform"
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
 
 # ------------------------------------------------------------------------
+keys = [
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 7.5, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 15, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 22.5, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 30, rotation_degrees = [0, 360, 0] },
+]
 [generators.sky]
 # A gradient sky with a sun.
 

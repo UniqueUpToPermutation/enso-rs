@@ -119,64 +119,70 @@ loop = true
 [[track]]
 animation = "circle"
 entity = "lamps"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 0, 0], interpolation = "linear" },
-  { time = 8, value = [0, -360, 0] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 2, rotation_degrees = [0, -90, 0], interpolation = "linear" },
+  { time = 4, rotation_degrees = [0, -180, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, -270, 0], interpolation = "linear" },
+  { time = 8, rotation_degrees = [0, -360, 0] },
 ]
 
 [[track]]
 animation = "spin"
 entity = "cube"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 22.9183, 0], interpolation = "linear" },
-  { time = 12, value = [0, 382.9183, 0] },
+  { time = 0, rotation_degrees = [0, 22.9183, 0], interpolation = "linear" },
+  { time = 3, rotation_degrees = [0, 112.9183, 0], interpolation = "linear" },
+  { time = 6, rotation_degrees = [0, 202.9183, 0], interpolation = "linear" },
+  { time = 9, rotation_degrees = [0, 292.9183, 0], interpolation = "linear" },
+  { time = 12, rotation_degrees = [0, 382.9183, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "red lamp"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [2.4, 1.3, 0] },
-  { time = 1.5, value = [2.4, 1.6, 0] },
-  { time = 3, value = [2.4, 1.3, 0] },
-  { time = 4.5, value = [2.4, 1, 0] },
-  { time = 6, value = [2.4, 1.3, 0] },
+  { time = 0, translation = [2.4, 1.3, 0] },
+  { time = 1.5, translation = [2.4, 1.6, 0] },
+  { time = 3, translation = [2.4, 1.3, 0] },
+  { time = 4.5, translation = [2.4, 1, 0] },
+  { time = 6, translation = [2.4, 1.3, 0] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "green lamp"
-field = "Transform.translation"
+field = "Transform"
 keys = [
-  { time = 0, value = [-1.2, 1.5728, 2.0785] },
-  { time = 1.0901, value = [-1.2, 1.3, 2.0785] },
-  { time = 2.5901, value = [-1.2, 1, 2.0785] },
-  { time = 4.0901, value = [-1.2, 1.3, 2.0785] },
-  { time = 5.5901, value = [-1.2, 1.6, 2.0785] },
-  { time = 6, value = [-1.2, 1.5728, 2.0785] },
+  { time = 0, translation = [-1.2, 1.5728, 2.0785] },
+  { time = 1.0901, translation = [-1.2, 1.3, 2.0785] },
+  { time = 2.5901, translation = [-1.2, 1, 2.0785] },
+  { time = 4.0901, translation = [-1.2, 1.3, 2.0785] },
+  { time = 5.5901, translation = [-1.2, 1.6, 2.0785] },
+  { time = 6, translation = [-1.2, 1.5728, 2.0785] },
 ]
 
 [[track]]
 animation = "bob"
 entity = "blue lamp"
-field = "Transform.translation"
-keys = [
-  { time = 0, value = [-1.2, 1.073, -2.0785] },
-  { time = 0.6803, value = [-1.2, 1, -2.0785] },
-  { time = 2.1803, value = [-1.2, 1.3, -2.0785] },
-  { time = 3.6803, value = [-1.2, 1.6, -2.0785] },
-  { time = 5.1803, value = [-1.2, 1.3, -2.0785] },
-  { time = 6, value = [-1.2, 1.073, -2.0785] },
-]
+field = "Transform"
 
 # ========================================================================
 # The scene's generators: its materials and meshes, each an output the
 # entities above name as `#<generator>.<output>` (docs/design/scene-generators.md).
 
 # ------------------------------------------------------------------------
+keys = [
+  { time = 0, translation = [-1.2, 1.073, -2.0785] },
+  { time = 0.6803, translation = [-1.2, 1, -2.0785] },
+  { time = 2.1803, translation = [-1.2, 1.3, -2.0785] },
+  { time = 3.6803, translation = [-1.2, 1.6, -2.0785] },
+  { time = 5.1803, translation = [-1.2, 1.3, -2.0785] },
+  { time = 6, translation = [-1.2, 1.073, -2.0785] },
+]
 [generators.bulb]
 # A lamp's bulb: its draw colour, bright, unlit (it is the light), whiter
 # where it faces the camera.

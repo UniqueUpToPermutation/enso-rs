@@ -5,7 +5,7 @@
 
 use std::{any::TypeId, sync::Arc};
 
-use enso_animation::{Clip, Track, Value};
+use enso_animation::{Clip, Sample, Track};
 use enso_block::{Block, InterfaceKind, Mark, Marked, Merge, MergeMode, Phase, PortType, Ports, Registrar, Unlinked};
 
 use enso_asset::import::LoadContext;
@@ -45,7 +45,7 @@ impl AnimatorData {
     pub(crate) fn make<'a>(
         &self,
         group: &Group,
-        samples: impl IntoIterator<Item = (&'a str, Value)>,
+        samples: impl IntoIterator<Item = (Option<&'a str>, Sample)>,
     ) -> Result<Box<dyn DynamicValue>, String> {
         match &self.load {
             Some((cx, path)) => cx.reenter(path.as_deref(), || group.make_with(samples)),
@@ -63,8 +63,9 @@ pub(crate) struct Group {
     /// The component as the file has it (empty if the entity has none).
     pub base: toml::Table,
     pub make: MakeFn,
-    /// Indices into `tracks`, and the field each sets.
-    pub tracks: Vec<(usize, String)>,
+    /// Indices into `tracks`, and the field each sets (`None`: a
+    /// `Transform` track, the parts its keys have).
+    pub tracks: Vec<(usize, Option<String>)>,
 }
 
 /// Where an animation is and whether it moves.
@@ -175,7 +176,7 @@ impl Animator {
             let samples = group.tracks.iter().filter_map(move |(i, field)| {
                 let clip = &self.data.clips[self.data.clip_of[*i]];
                 let time = time_of(self.data.clip_of[*i])?;
-                Some((field.as_str(), clip.value_at(&self.data.tracks[*i], time)?))
+                Some((field.as_deref(), clip.value_at(&self.data.tracks[*i], time)?))
             });
             Some((entity, self.data.make(group, samples)))
         })
@@ -183,29 +184,47 @@ impl Animator {
 }
 
 impl Group {
-    /// The component: its base with each `(field, value)` set.
+    /// The component: its base with each `(field, sample)` set (a
+    /// `Transform`'s parts, with no field).
     pub(crate) fn make_with<'a>(
         &self,
-        samples: impl IntoIterator<Item = (&'a str, Value)>,
+        samples: impl IntoIterator<Item = (Option<&'a str>, Sample)>,
     ) -> Result<Box<dyn DynamicValue>, String> {
         let mut table = self.base.clone();
-        for (field, value) in samples {
-            set_field(&mut table, field, value);
+        for (field, sample) in samples {
+            match (field, sample) {
+                (Some(field), Sample::Value(value)) => set_field(&mut table, field, numbers(value.as_slice())),
+                (_, Sample::Pose(pose)) => {
+                    if let Some(t) = pose.translation {
+                        set_field(&mut table, "translation", numbers(&t.to_array()));
+                    }
+                    // As a quaternion: the slerped rotation, exactly.
+                    if let Some(q) = pose.rotation {
+                        set_field(&mut table, "rotation", numbers(&q.to_array()));
+                    }
+                    if let Some(s) = pose.scale {
+                        set_field(&mut table, "scale", numbers(s.as_slice()));
+                    }
+                }
+                (None, Sample::Value(_)) => {}
+            }
         }
         (self.make)(toml::Value::Table(table))
+    }
+}
+
+/// Numbers as a file writes them: one alone, more as a list.
+fn numbers(values: &[f32]) -> toml::Value {
+    match values {
+        [x] => toml::Value::Float(*x as f64),
+        _ => toml::Value::Array(values.iter().map(|&x| toml::Value::Float(x as f64)).collect()),
     }
 }
 
 /// Set `field` of a component's table to `value`, as a file writes it. A
 /// rotation written one way replaces the other (`rotation_degrees`, a
 /// `Transform`'s Euler angles, and `rotation`, its quaternion).
-pub(crate) fn set_field(table: &mut toml::Table, field: &str, value: Value) {
-    let numbers = value.as_slice();
-    let value = if value.is_number() {
-        toml::Value::Float(numbers[0] as f64)
-    } else {
-        toml::Value::Array(numbers.iter().map(|&x| toml::Value::Float(x as f64)).collect())
-    };
+pub(crate) fn set_field(table: &mut toml::Table, field: &str, value: toml::Value) {
     match field {
         "rotation_degrees" => {
             table.remove("rotation");

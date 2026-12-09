@@ -63,12 +63,18 @@ autoplay = true                       # default true; false: waits for the game
 [[track]]
 animation = "spin"                    # default "main"
 entity = "cube 0"                     # by name, as `parent` is
-field = "Transform.rotation_degrees"  # Component.field
+field = "Transform"                   # one track for the whole Transform
 keys = [
-  { time = 0.0, value = [0, 0, 0] },
-  { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
-  { time = 4.0, value = [0, 360, 0] },
+  { time = 0.0, rotation_degrees = [0, 0, 0], translation = [0, 0, 0] },
+  { time = 1.0, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 2.0, rotation_degrees = [0, 180, 0], translation = [0, 1, 0] },
+  { time = 4.0, rotation_degrees = [0, 360, 0], translation = [0, 0, 0] },
 ]
+
+[[track]]
+entity = "cube 0"
+field = "MeshDraw.color"              # any other field: Component.field, `value` keys
+keys = [{ time = 0.0, value = [1, 0, 0, 1] }, { time = 2.0, value = [0, 0, 1, 1] }]
 ```
 
 - **Animations** are those the file declares, in its order, then those
@@ -81,10 +87,23 @@ keys = [
   `bezier` (the default), `linear` or `constant`.
 - Values are as the file writes the field: a number, or a list of 2–4.
   Every key of a track has the same shape.
-- **Rotation is keyed as `rotation_degrees`** and interpolated per axis, as
-  Blender's Euler channels are, so 0 → 360 is a whole turn. (Going the short
-  way between quaternions would make a spin impossible to key.) Writing
-  `rotation_degrees` replaces the base's `rotation` quaternion, if it has one.
+- **A `Transform` is one track** (`field = "Transform"`; owner,
+  2026-12-09): each key holds any of `translation` ([x, y, z]),
+  `rotation_degrees` (Euler XYZ, as the Transform's file form) and `scale`
+  (a number or [x, y, z]), the parts keyed at that time. Each part plays
+  over the keys that have it, so a key may move without turning; parts no
+  key has keep the base's value, so two animations (one moving, one
+  turning) still combine. `Transform.<part>` tracks are refused.
+- **Rotations interpolate as rotations**: keys become quaternions; linear
+  is a slerp, bezier a cubic Bézier on the sphere (De Casteljau with
+  slerps, handles from the neighbours' angular velocity, averaged and
+  clamped like the numbers' slopes, still at a turn-back), constant holds.
+  Slerp goes the short way, so **consecutive rotation keys differ by at
+  most 180° on each axis** (checked); a spin is keyed every 90° or so.
+  Tools write new degrees near the neighbouring key
+  (`enso_animation::degrees_near`, `nearDegrees` in sceneText.js: the
+  same rotation's equivalent Euler angles), so keying never breaks that.
+  An animated rotation is written as the `rotation` quaternion.
 - Bezier handles are automatic and clamped (Blender's *Auto Clamped*): a
   key's slope is its neighbours' slope, flat at a local extreme and at the
   first and last key. That is a cubic Hermite curve with those slopes.
@@ -164,11 +183,13 @@ every one at that time.
   it's also added, renamed (its tracks follow), deleted (with its tracks),
   and its length (auto: its last key), loop and autoplay set; the scene's
   frame rate and **Snap** (on by default). Its tracks a row each grouped by
-  entity, keys as marks (circle `bezier`, diamond `linear`, square
-  `constant`), a time ruler (seconds, frame ticks when there's room, shaded
+  entity (a `Transform` row lists its parts), keys as diamonds, a line
+  between keys when `linear`, a bar when `constant`, a time ruler (seconds, frame ticks when there's room, shaded
   past the length) with the playhead (drag to scrub), play/pause (Space;
   round again at the length when looping, else stopping there; ←/→ a
-  frame), delete, and the selected key's time, value and interpolation.
+  frame), delete, and the selected key's time, value (a Transform key: its parts,
+  each removable, missing ones added with *+ Move*/*+ Turn*/*+ Scale*) and
+  interpolation.
   Keys are dragged in time (snapped to frames; Shift: the other way),
   deleted (Delete), added at the playhead (*+ Key*) or by double-clicking
   a row. The names column's edge drags. A track that doesn't check shows
@@ -192,7 +213,9 @@ every one at that time.
   entity gets a key button (◇; ◆ when the field has a track). It keys the
   shown value at the playhead. Editing a field that has a track, or
   dragging the gizmo on an animated `Transform`, keys the new value at the
-  playhead instead of changing the base.
+  playhead instead of changing the base. A `Transform` part keys into the
+  entity's Transform track (`keyPose`): set on the key at the playhead,
+  or a new key with only that part.
 - Renaming an entity renames it in its tracks; deleting an entity or
   removing a component deletes their tracks.
 - Properties shows the file's (base) values, not the values at the

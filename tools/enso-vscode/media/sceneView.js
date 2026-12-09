@@ -41,6 +41,7 @@ window.addEventListener("message", (e) => {
       showStatus("Loading the scene…");
       sendSize(true);
       setMode(mode);
+      setSnap(snap);
       return;
     case "frame":
       frame = { width: event.width, height: event.height };
@@ -97,7 +98,8 @@ const BUTTONS = ["left", "middle", "right"];
 /** @param {string} kind @param {PointerEvent | MouseEvent} e @param {object} [more] */
 function pointer(kind, e, more = {}) {
   const { x, y } = at(e);
-  send({ type: "pointer", kind, x, y, button: BUTTONS[e.button] || "left", shift: e.shiftKey, ...more });
+  const ctrl = e.ctrlKey || e.metaKey;
+  send({ type: "pointer", kind, x, y, button: BUTTONS[e.button] || "left", shift: e.shiftKey, ctrl, ...more });
 }
 
 /** A move waiting for the next animation frame (moves come faster than frames). */
@@ -159,6 +161,7 @@ for (const button of document.querySelectorAll("#modes button")) {
 const KEYS = /** @type {Record<string, string>} */ ({ w: "translate", e: "rotate", r: "scale" });
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target instanceof HTMLInputElement) return; // typing a step
   const next = KEYS[e.key.toLowerCase()];
   if (next) {
     e.preventDefault();
@@ -166,6 +169,45 @@ window.addEventListener("keydown", (e) => {
   }
 });
 setMode(mode);
+
+// ---- snapping --------------------------------------------------------------------------
+
+/**
+ * How the gizmo's drags snap (the helper's `snap` command): on, and the
+ * steps (move, turn in degrees, scale). Kept across the page's reloads.
+ * @typedef {{ on: boolean, translate: number, rotate_degrees: number, scale: number }} Snap
+ */
+/** @type {Snap} */
+const SNAP = { on: true, translate: 0.25, rotate_degrees: 15, scale: 0.1 };
+/** @type {Snap} */
+let snap = { ...SNAP, ...((vscode.getState() || {}).snap || {}) };
+const snapBox = /** @type {HTMLElement} */ (document.getElementById("snap"));
+const snapOn = /** @type {HTMLButtonElement} */ (document.getElementById("snap-on"));
+const STEPS = /** @type {[keyof Snap, HTMLInputElement][]} */ ([
+  ["translate", document.getElementById("snap-translate")],
+  ["rotate_degrees", document.getElementById("snap-rotate")],
+  ["scale", document.getElementById("snap-scale")],
+]);
+/** @param {Snap} next */
+function setSnap(next) {
+  snap = next;
+  vscode.setState({ ...(vscode.getState() || {}), snap });
+  snapOn.classList.toggle("on", snap.on);
+  snapBox.classList.toggle("on", snap.on);
+  for (const [key, input] of STEPS) {
+    if (document.activeElement !== input) input.value = String(snap[key]);
+  }
+  send({ type: "snap", ...snap });
+}
+snapOn.addEventListener("click", () => setSnap({ ...snap, on: !snap.on }));
+for (const [key, input] of STEPS) {
+  input.addEventListener("change", () => {
+    const value = Number(input.value);
+    // Not a number, or below 0: the step it was.
+    setSnap(Number.isFinite(value) && value >= 0 ? { ...snap, [key]: value } : snap);
+  });
+}
+setSnap(snap);
 
 home.addEventListener("click", () => send({ type: "home" }));
 restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));

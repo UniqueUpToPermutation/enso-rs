@@ -89,8 +89,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `Playback { time, playing, speed }`; `advance(dt)`, `control(name,
   TrackAction)`, `values()` (now) / `values_at(t)` (the editor's playhead):
   per animated component the base table (the file's, or empty) with each
-  track's field set (`set_field`: `rotation_degrees` replaces `rotation`
-  and back), made by the registry's `MakeFn` inside the scene's own
+  track's field set (`set_field`; a `Transform` track's `Pose` sets the
+  parts it has: `translation`, `rotation` as a quaternion (removing
+  `rotation_degrees`) and `scale`), made by the registry's `MakeFn` inside the scene's own
   `LoadContext` and file, kept in `AnimatorData::load`, so a table naming
   assets (`MeshDraw.color` animated) reads them on any thread),
   `TrackControl` (the game's

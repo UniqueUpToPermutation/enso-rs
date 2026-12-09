@@ -725,10 +725,18 @@ function tableEntries(lines, [start, end]) {
 }
 
 /**
- * A track's key: seconds, a number or 1–4 numbers, how it goes on to the
- * next (absent: `bezier`).
- * @typedef {{ time: number, value: number | number[], interpolation?: string }} TrackKey
+ * A track's key: seconds; a field's `value` (a number or 1–4 numbers), or
+ * the `Transform` parts keyed then (a `Transform` track: `translation`,
+ * `rotation_degrees`, `scale`); how it goes on to the next (absent:
+ * `bezier`).
+ * @typedef {{ time: number, value?: number | number[], translation?: number[], rotation_degrees?: number[],
+ *   scale?: number | number[], interpolation?: string }} TrackKey
  */
+
+/** A `Transform` track's parts, in the order keys write them. */
+const POSE_PARTS = ["translation", "rotation_degrees", "scale"];
+/** The field of a track animating a whole `Transform`. */
+const TRANSFORM = "Transform";
 
 /**
  * One `[[track]]` as written: `keys` null when they aren't readable here
@@ -742,15 +750,21 @@ const isValue = (v) =>
   (typeof v === "number" && Number.isFinite(v)) ||
   (Array.isArray(v) && v.length >= 1 && v.length <= 4 && v.every((x) => typeof x === "number" && Number.isFinite(x)));
 
+/** @param {any} v: 3 numbers. */
+const isThree = (v) => isValue(v) && Array.isArray(v) && v.length === 3;
+
+/** @param {string} part @param {any} v: a value part `part` can have. */
+const isPart = (part, v) => (part === "scale" ? isValue(v) && [0, 3].includes(shapeOf(v)) : isThree(v));
+
 /** @param {any} key @returns {key is TrackKey} */
-const isKey = (key) =>
-  key !== null &&
-  typeof key === "object" &&
-  !Array.isArray(key) &&
-  typeof key.time === "number" &&
-  Number.isFinite(key.time) &&
-  isValue(key.value) &&
-  (key.interpolation === undefined || typeof key.interpolation === "string");
+const isKey = (key) => {
+  if (key === null || typeof key !== "object" || Array.isArray(key)) return false;
+  if (typeof key.time !== "number" || !Number.isFinite(key.time)) return false;
+  if (key.interpolation !== undefined && typeof key.interpolation !== "string") return false;
+  const parts = POSE_PARTS.filter((p) => key[p] !== undefined);
+  if (key.value !== undefined) return parts.length === 0 && isValue(key.value);
+  return parts.length > 0 && parts.every((p) => isPart(p, key[p]));
+};
 
 /**
  * The tracks of `lines`, in file order (the Timeline's indices).
@@ -832,9 +846,34 @@ function trackFields(text, name, animation) {
   const fields = new Set();
   if (name === null) return fields;
   for (const track of tracks(text)) {
-    if (track.entity === name && track.field && (animation === undefined || track.animation === animation)) fields.add(track.field);
+    if (track.entity !== name || !track.field || (animation !== undefined && track.animation !== animation)) continue;
+    if (track.field !== TRANSFORM) {
+      fields.add(track.field);
+      continue;
+    }
+    // A Transform track: each part some key has.
+    for (const part of POSE_PARTS) {
+      if ((track.keys || []).some((k) => /** @type {any} */ (k)[part] !== undefined)) fields.add(`${TRANSFORM}.${part}`);
+    }
   }
   return fields;
+}
+
+/**
+ * Euler degrees `d` written as near `reference` as they can be: of the two
+ * ways to write a rotation (`[x, y, z]` and `[x + 180, 180 - y, z + 180]`),
+ * the nearer, each angle whole turns from the reference's. So a key added
+ * between rotation keys turns from them the way they do (at most 180° an
+ * axis), as enso-animation's `degrees_near`.
+ * @param {number[]} d @param {number[]} reference @returns {number[]}
+ */
+function nearDegrees(d, reference) {
+  const fit = (/** @type {number[]} */ e) => e.map((a, i) => a + Math.round((reference[i] - a) / 360) * 360);
+  const one = fit(d);
+  const other = fit([d[0] + 180, 180 - d[1], d[2] + 180]);
+  const off = (/** @type {number[]} */ e) => e.reduce((sum, a, i) => sum + Math.abs(a - reference[i]), 0);
+  // Rounded as values are written, so a turn shows as a whole number.
+  return (off(other) < off(one) ? other : one).map((a) => Math.round(a * 1e4) / 1e4);
 }
 
 /** @param {number | number[]} v */
@@ -856,7 +895,13 @@ function fitShape(value, n) {
 function keysText(keys) {
   const one = (/** @type {TrackKey} */ k) => {
     const interpolation = k.interpolation === undefined ? "" : `, interpolation = ${JSON.stringify(k.interpolation)}`;
-    return `  { time = ${number(k.time)}, value = ${formatValue(k.value)}${interpolation} },`;
+    const value =
+      k.value !== undefined
+        ? `value = ${formatValue(k.value)}`
+        : POSE_PARTS.filter((p) => /** @type {any} */ (k)[p] !== undefined)
+            .map((p) => `${p} = ${formatValue(/** @type {any} */ (k)[p])}`)
+            .join(", ");
+    return `  { time = ${number(k.time)}, ${value}${interpolation} },`;
   };
   return ["keys = [", ...keys.map(one), "]"];
 }
@@ -957,6 +1002,8 @@ function keyTrack(text, animation, entity, field, time, value) {
   if (!animation || !entity || !/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return null;
   if (!Number.isFinite(time) || time < 0 || !isValue(value)) return null;
   if (Array.isArray(value) && value.length === 1) value = value[0];
+  const [component, part] = field.split(".");
+  if (component === TRANSFORM) return POSE_PARTS.includes(part) ? keyPose(text, animation, entity, part, time, value) : null;
   let lines = text.split("\n");
   const track = trackList(lines).find((t) => t.animation === animation && t.entity === entity && t.field === field);
   if (!track) {
@@ -990,14 +1037,56 @@ function keyTrack(text, animation, entity, field, time, value) {
 }
 
 /**
+ * `text` with part `part` of entity `entity`'s Transform keyed at `time` in
+ * `animation`: into its Transform track there (the key at that time
+ * getting it, its other parts kept; else a new key with only it), else a
+ * new track at the end. A rotation is written near the nearest rotation
+ * key's degrees (`nearDegrees`); a scale in the shape the track's have.
+ * @param {string} text @param {string} animation @param {string} entity @param {string} part
+ * @param {number} time @param {number | number[]} value @returns {string | null}
+ */
+function keyPose(text, animation, entity, part, time, value) {
+  if (part === "scale" && Array.isArray(value) && value.length === 3 && value.every((x) => x === value[0])) value = value[0];
+  if (!isPart(part, value)) return null;
+  let lines = text.split("\n");
+  const track = trackList(lines).find((t) => t.animation === animation && t.entity === entity && t.field === TRANSFORM);
+  if (!track) {
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    const head = ["[[track]]", ...(animation === MAIN ? [] : [line("animation", animation)]), line("entity", entity), line("field", TRANSFORM)];
+    lines = [...lines, ...(lines.length ? [""] : []), ...head, ...keysText([{ time, [part]: value }]), ""];
+    return lines.join("\n");
+  }
+  if (!track.keys) return null;
+  /** @type {any[]} */
+  let keys = track.keys.map((k) => ({ ...k }));
+  const having = keys.filter((k) => k[part] !== undefined);
+  if (part === "rotation_degrees" && having.length) {
+    const nearest = having.reduce((a, b) => (Math.abs(b.time - time) < Math.abs(a.time - time) ? b : a));
+    value = nearDegrees(/** @type {number[]} */ (value), nearest.rotation_degrees);
+  }
+  if (part === "scale" && having.length && shapeOf(having[0].scale) !== shapeOf(value)) {
+    // The scales take one shape: the new one's, or a list for all.
+    const fitted = fitShape(value, shapeOf(having[0].scale));
+    if (fitted !== null) value = fitted;
+    else keys = keys.map((k) => (k.scale === undefined ? k : { ...k, scale: fitShape(k.scale, 3) }));
+  }
+  const same = keys.findIndex((k) => Math.abs(k.time - time) < SAME_TIME);
+  if (same >= 0) keys[same][part] = value;
+  else keys.push({ time, [part]: value });
+  return writeKeys(lines, track, keys).join("\n");
+}
+
+/**
  * An edit the Timeline asks for, on track `track` (its index), which must
  * still be `entity`'s `field` (else the text changed meanwhile: null):
- * - `set_key { key, time?, value?, interpolation? }`: a key moved or
- *   changed (`interpolation` `bezier`: the default, so not written);
+ * - `set_key { key, time?, value?, part?, interpolation? }`: a key moved
+ *   or changed (`interpolation` `bezier`: the default, so not written; a
+ *   Transform track's: `value` is part `part`'s, `null` taking it away,
+ *   the key going with its last part);
  * - `delete_key { key }` (its last: the track goes);
  * - `delete_track`.
  * @typedef {{ kind: string, track: number, entity: string, field: string, key?: number, time?: number,
- *   value?: any, interpolation?: string }} TrackEdit
+ *   value?: any, part?: string, interpolation?: string }} TrackEdit
  */
 
 const INTERPOLATIONS = ["bezier", "linear", "constant"];
@@ -1028,8 +1117,18 @@ function editTrack(text, edit) {
         if (!Number.isFinite(edit.time) || edit.time < 0) return null;
         key.time = edit.time;
       }
-      if (edit.value !== undefined) {
-        const value = isValue(edit.value) ? fitShape(edit.value, shapeOf(key.value)) : null;
+      if (edit.value !== undefined && track.field === TRANSFORM) {
+        const part = edit.part;
+        if (typeof part !== "string" || !POSE_PARTS.includes(part)) return null;
+        if (edit.value === null) delete /** @type {any} */ (key)[part];
+        else if (isPart(part, edit.value)) /** @type {any} */ (key)[part] = edit.value;
+        else return null;
+        if (!POSE_PARTS.some((p) => /** @type {any} */ (key)[p] !== undefined)) {
+          keys.splice(at, 1);
+          return writeKeys(lines, track, keys).join("\n");
+        }
+      } else if (edit.value !== undefined) {
+        const value = isValue(edit.value) && key.value !== undefined ? fitShape(edit.value, shapeOf(key.value)) : null;
         if (value === null) return null;
         key.value = value;
       }
@@ -1138,7 +1237,7 @@ function setFps(text, value) {
  */
 function dropTracksOf(lines, name, component) {
   const gone = trackList(lines).filter(
-    (t) => t.entity === name && (component === undefined || (t.field || "").startsWith(`${component}.`)),
+    (t) => t.entity === name && (component === undefined || t.field === component || (t.field || "").startsWith(`${component}.`)),
   );
   return gone.length ? removeTables(lines, gone.map((t) => t.range)) : lines;
 }

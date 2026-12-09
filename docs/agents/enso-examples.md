@@ -45,7 +45,8 @@ cargo xtask golden                             # review failures (examples/golde
 - **Motion is tracks** (2026-12-08, docs/design/timeline.md): every
   scene's `[[track]]`s (after its entities, before its generators) circle
   the camera (`Camera.eye`, keyed every 30°, a closed loop), turn rings
-  (a parent entity, `rotation_degrees` 0 → ∓360 linear: `ring`, `lamps`,
+  (a parent entity, a `Transform` track's `rotation_degrees` 0 → ∓360
+  linear, keyed every 90° since slerp turns the short way: `ring`, `lamps`,
   `orbs`, `notes`, `decal turn`), bob things (`translation` keyed at a
   sine's extremes and zeros, a closed loop) and spin or pulse them
   (`rotation_degrees`, `scale`). `lights` and `sprites` have no game

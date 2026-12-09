@@ -2057,3 +2057,24 @@ Agent's choices:
   first shown, the view picks; it only follows the extension when its
   animation is gone, so a message in flight can't flip it back.
 - **Snap is the view's** (on by default, not saved): Shift inverts it.
+
+## 2026-12-09: A Transform is one track; rotations slerp; gizmo snapping
+
+- **One track per `Transform`** (owner: "Transforms are only one track"):
+  `field = "Transform"`, each key holding any of `translation`,
+  `rotation_degrees`, `scale`. Asked whether every key holds the whole
+  transform, the owner chose **only the parts it animates**, so a bob in
+  one animation and a turn in another still combine. Keys may differ in
+  parts (each part plays over the keys that have it), so keying a move at
+  a time with only a turn doesn't invent values.
+- **Rotations as quaternions** (owner: "slerp, not interpolation of the
+  Euler angles"): linear slerps, bezier is a cubic Bézier on the sphere
+  with handles from the neighbours' angular velocity. The cost: a turn
+  over 180° between two keys can't be said, so keys differ by at most
+  180° per axis (checked) and the examples' spins are keyed every 90°.
+  Tools write new Euler degrees near the neighbouring key so they never
+  trip it.
+- **Gizmo snapping on by default**, Ctrl/Cmd inverting it (like the
+  Timeline's Shift), increments in the scene editor's toolbar.
+- **Timeline keys are all diamonds** (owner); interpolation is shown
+  between keys instead.

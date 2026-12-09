@@ -1,8 +1,10 @@
 //! Animations (docs/design/timeline.md): a scene file's `[[animation]]`s
 //! (each a length, looping or not, playing from the start or waiting for
 //! the game), their `[[track]]`s (each animating one field of one entity's
-//! component through keyframes), the `[timeline]`'s frame rate, and how a
-//! track's value at a time is found.
+//! component, or its whole `Transform`, through keyframes), the
+//! `[timeline]`'s frame rate, and how a track's value at a time is found:
+//! numbers each on a curve, rotations as quaternions (slerp; smooth ones a
+//! Bézier curve on the sphere of rotations).
 //!
 //! ```toml
 //! [timeline]
@@ -16,18 +18,26 @@
 //! [[track]]
 //! animation = "spin"
 //! entity = "cube 0"
-//! field = "Transform.rotation_degrees"
+//! field = "Transform"                # one track for the Transform: the parts it animates
 //! keys = [
-//!   { time = 0.0, value = [0, 0, 0] },
-//!   { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
-//!   { time = 4.0, value = [0, 360, 0] },
+//!   { time = 0.0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+//!   { time = 2.0, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+//!   { time = 4.0, rotation_degrees = [0, 360, 0] },
 //! ]
+//!
+//! [[track]]
+//! animation = "spin"
+//! entity = "lamp"
+//! field = "Light.intensity"           # a field: a value a key
+//! keys = [{ time = 0, value = 1.0 }, { time = 2, value = 3.0 }]
 //! ```
 //!
-//! Plain serde types and arithmetic, so the runtime (enso-ecs, enso-sim),
-//! the editor helper and the WebAssembly timeline share them. Sampling
-//! never allocates: a [`Value`] is up to four numbers, inline.
+//! Plain serde types and arithmetic (and glam's, for rotations), so the
+//! runtime (enso-ecs, enso-sim), the editor helper and the WebAssembly
+//! timeline share them. Sampling never allocates: a [`Value`] is up to four
+//! numbers, inline.
 
+use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The animation a track without `animation` belongs to.
@@ -63,8 +73,10 @@ impl Animation {
     }
 }
 
-/// One animated field, by name: `entity`'s `field` (`Component.field`), in
-/// an animation.
+/// One animated thing of one entity, by name, in an animation: a field
+/// (`field = "Component.field"`, keys with a `value`), or its whole
+/// `Transform` (`field = "Transform"`, keys with the parts it animates:
+/// `translation`, `rotation_degrees`, `scale`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
@@ -73,11 +85,14 @@ pub struct Track {
     pub animation: String,
     /// The entity's name in the scene file.
     pub entity: String,
-    /// `Component.field`: `Transform.translation`, `Light.intensity`.
+    /// `Component.field` (`Light.intensity`), or [`TRANSFORM`].
     pub field: String,
     /// In time order.
     pub keys: Vec<Key>,
 }
+
+/// The component a track animates whole, a part or more of it a key.
+pub const TRANSFORM: &str = "Transform";
 
 fn main_name() -> String {
     MAIN.to_owned()
@@ -95,16 +110,110 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// A keyframe: the field's value at a time.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// A keyframe: the field's value at a time, or a `Transform`'s parts.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
-    /// Seconds from the track's start.
+    /// Seconds from the animation's start.
     pub time: f32,
-    pub value: Value,
+    /// A field's value (a field's track).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// A `Transform` track's parts: those it animates, in every key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<[f32; 3]>,
+    /// Euler angles, X then Y then Z, as a `Transform` writes them; played
+    /// as quaternions (slerp), so neighbouring keys turn at most 180° about
+    /// an axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_degrees: Option<[f32; 3]>,
+    /// A number, or one a axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Value>,
     /// How the value goes from this key to the next.
     #[serde(default, skip_serializing_if = "Interpolation::is_default")]
     pub interpolation: Interpolation,
+}
+
+/// What a key holds: a field's value, or one of a `Transform`'s parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Value,
+    Translation,
+    Rotation,
+    Scale,
+}
+
+impl Part {
+    pub const ALL: [Part; 4] = [Part::Value, Part::Translation, Part::Rotation, Part::Scale];
+    /// A `Transform`'s.
+    pub const POSE: [Part; 3] = [Part::Translation, Part::Rotation, Part::Scale];
+
+    /// As the file writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Part::Value => "value",
+            Part::Translation => "translation",
+            Part::Rotation => "rotation_degrees",
+            Part::Scale => "scale",
+        }
+    }
+}
+
+impl Key {
+    /// A field's key.
+    pub fn new(time: f32, value: Value, interpolation: Interpolation) -> Self {
+        Self { time, value: Some(value), interpolation, ..Self::default() }
+    }
+
+    /// Part `part`, as numbers (rotation: its degrees).
+    pub fn part(&self, part: Part) -> Option<Value> {
+        match part {
+            Part::Value => self.value,
+            Part::Translation => self.translation.and_then(|v| Value::vector(&v)),
+            Part::Rotation => self.rotation_degrees.and_then(|v| Value::vector(&v)),
+            Part::Scale => self.scale,
+        }
+    }
+
+    /// Set (or with `None` take away) part `part`. A translation or
+    /// rotation of other than 3 numbers is refused (false).
+    pub fn set_part(&mut self, part: Part, value: Option<Value>) -> bool {
+        let three = |v: Option<Value>| match v {
+            None => Some(None),
+            Some(v) => <[f32; 3]>::try_from(v.as_slice()).ok().map(Some),
+        };
+        match part {
+            Part::Value => self.value = value,
+            Part::Scale => self.scale = value,
+            Part::Translation => match three(value) {
+                Some(v) => self.translation = v,
+                None => return false,
+            },
+            Part::Rotation => match three(value) {
+                Some(v) => self.rotation_degrees = v,
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The parts it has, in [`Part::ALL`]'s order.
+    pub fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        Part::ALL.into_iter().filter(|&p| self.part(p).is_some())
+    }
+
+    /// What it holds, as a sample: the track's value at its time.
+    pub fn sample(&self) -> Sample {
+        match self.value {
+            Some(value) => Sample::Value(value),
+            None => Sample::Pose(Pose {
+                translation: self.translation.map(Vec3::from),
+                rotation: self.rotation_degrees.map(quat),
+                scale: self.scale,
+            }),
+        }
+    }
 }
 
 /// How a track's value goes from a key to the next (Blender's names).
@@ -113,10 +222,11 @@ pub struct Key {
 pub enum Interpolation {
     /// Smoothly, with automatic clamped handles (Blender's *Auto Clamped*):
     /// flat at a local extreme and at the first and last key, never
-    /// overshooting.
+    /// overshooting. A rotation: the same on the sphere of rotations.
     #[default]
     Bezier,
-    /// In a straight line.
+    /// In a straight line; a rotation at a steady speed the short way
+    /// (slerp).
     Linear,
     /// The key's value until the next key.
     Constant,
@@ -160,6 +270,14 @@ impl Value {
         let mut out = [0.0; 4];
         out[..values.len()].copy_from_slice(values);
         Some(Self { len: values.len() as u8, values: out })
+    }
+
+    /// One number or 2–4 (`None`: none, or more).
+    pub fn from_slice(values: &[f32]) -> Option<Self> {
+        match values {
+            [x] => Some(Self::number(*x)),
+            _ => Self::vector(values),
+        }
     }
 
     /// Its numbers (one for a number).
@@ -215,41 +333,198 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
+/// A track's value at a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sample {
+    /// A field's.
+    Value(Value),
+    /// A `Transform`'s parts (those its track animates).
+    Pose(Pose),
+}
+
+impl Sample {
+    /// A field's value (`None`: a `Transform`'s parts).
+    pub fn value(&self) -> Option<Value> {
+        match self {
+            Sample::Value(v) => Some(*v),
+            Sample::Pose(_) => None,
+        }
+    }
+
+    /// A `Transform`'s parts (`None`: a field's value).
+    pub fn pose(&self) -> Option<Pose> {
+        match self {
+            Sample::Pose(p) => Some(*p),
+            Sample::Value(_) => None,
+        }
+    }
+}
+
+/// The parts of a `Transform` a track animates, at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pose {
+    pub translation: Option<Vec3>,
+    pub rotation: Option<Quat>,
+    /// A number, or one an axis.
+    pub scale: Option<Value>,
+}
+
+/// Euler degrees (X, then Y, then Z: as a `Transform` reads
+/// `rotation_degrees`) as a quaternion.
+pub fn quat(degrees: [f32; 3]) -> Quat {
+    let [x, y, z] = degrees.map(f32::to_radians);
+    Quat::from_euler(EulerRot::XYZ, x, y, z)
+}
+
+/// A quaternion as Euler degrees (X, then Y, then Z).
+pub fn degrees(rotation: Quat) -> [f32; 3] {
+    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    [x, y, z].map(f32::to_degrees)
+}
+
+/// `rotation` as Euler degrees (X, then Y, then Z) written as near
+/// `reference` as they can be: of the two ways to write it, the nearer,
+/// each angle a whole number of turns from the reference's. So a key added
+/// between keys turns from them the way they turn (at most 180° an axis).
+pub fn degrees_near(rotation: Quat, reference: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = degrees(rotation);
+    let near = |a: f32, r: f32| a + ((r - a) / 360.0).round() * 360.0;
+    let fit = |d: [f32; 3]| [near(d[0], reference[0]), near(d[1], reference[1]), near(d[2], reference[2])];
+    let (one, other) = (fit([x, y, z]), fit([x + 180.0, 180.0 - y, z + 180.0]));
+    let off = |d: [f32; 3]| (0..3).map(|i| (d[i] - reference[i]).abs()).sum::<f32>();
+    if off(other) < off(one) { other } else { one }
+}
+
+/// `q` or `-q` (the same rotation), whichever is nearer `to`: so going
+/// from `to` to it is the short way.
+fn align(q: Quat, to: Quat) -> Quat {
+    if q.dot(to) < 0.0 { -q } else { q }
+}
+
+/// A unit quaternion's logarithm: half its angle times its axis.
+fn log(q: Quat) -> Vec3 {
+    let v = Vec3::new(q.x, q.y, q.z);
+    let s = v.length();
+    if s < 1e-7 { v } else { v * (s.atan2(q.w) / s) }
+}
+
+/// [`log`]'s inverse.
+fn exp(v: Vec3) -> Quat {
+    let a = v.length();
+    if a < 1e-7 {
+        Quat::from_xyzw(v.x, v.y, v.z, 1.0).normalize()
+    } else {
+        let s = a.sin() / a;
+        Quat::from_xyzw(v.x * s, v.y * s, v.z * s, a.cos())
+    }
+}
+
 impl Track {
-    /// `entity.Component.field`, naming it in messages.
+    /// `entity.Component.field` (`entity.Transform`), naming it in messages.
     pub fn label(&self) -> String {
         format!("{}.{}", self.entity, self.field)
     }
 
-    /// The component and the field it animates (`None`: `field` isn't
-    /// `Component.field`).
-    pub fn target(&self) -> Option<(&str, &str)> {
-        let (component, field) = self.field.split_once('.')?;
-        (!component.is_empty() && !field.is_empty()).then_some((component, field))
+    /// Whether it animates a whole `Transform` (its keys' parts).
+    pub fn is_pose(&self) -> bool {
+        self.field == TRANSFORM
     }
 
-    /// Whether it's usable: a `Component.field`, keys in time order (none
-    /// negative, no two at one time), values of one shape. The message says
-    /// what's wrong.
-    pub fn check(&self) -> Result<(), String> {
-        if self.target().is_none() {
-            return Err(format!("`field` is `Component.field`, not `{}`", self.field));
+    /// The component and the field it animates (`None` for a `Transform`
+    /// track: the parts its keys have). `None` altogether: `field` is
+    /// neither.
+    pub fn target(&self) -> Option<(&str, Option<&str>)> {
+        if self.is_pose() {
+            return Some((TRANSFORM, None));
         }
-        let Some(first) = self.keys.first() else { return Err("it has no keys".into()) };
-        let mut last = -1.0;
+        let (component, field) = self.field.split_once('.')?;
+        (!component.is_empty() && !field.is_empty()).then_some((component, Some(field)))
+    }
+
+    /// The parts its keys hold, any of them (in [`Part::ALL`]'s order).
+    pub fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        Part::ALL.into_iter().filter(|&p| self.keys.iter().any(|k| k.part(p).is_some()))
+    }
+
+    /// Whether it's usable: a `Component.field` with a `value` in each key,
+    /// or a `Transform` with one or more of its parts in each (each part on
+    /// its own: played over the keys that have it); keys in time order
+    /// (none negative, no two at one time), each part of one shape, finite,
+    /// rotations turning at most 180° about an axis from one rotation key to
+    /// the next. The message says what's wrong.
+    pub fn check(&self) -> Result<(), String> {
+        if self.field.strip_prefix(TRANSFORM).is_some_and(|rest| rest.starts_with('.')) {
+            return Err(format!(
+                "a Transform is animated by one track: `field = \"Transform\"`, its keys' `translation`, `rotation_degrees` and `scale` (not `{}`)",
+                self.field
+            ));
+        }
+        if self.target().is_none() {
+            return Err(format!("`field` is `Component.field` or `Transform`, not `{}`", self.field));
+        }
+        if self.keys.is_empty() {
+            return Err("it has no keys".into());
+        }
+        let mut last: Option<&Key> = None;
         for key in &self.keys {
             if !key.time.is_finite() || key.time < 0.0 {
                 return Err(format!("a key's time is {}: times are seconds, from 0", key.time));
             }
-            if key.time <= last {
+            if last.is_some_and(|l| key.time <= l.time) {
                 return Err(format!("the key at {}s: keys are in time order, no two at one time", key.time));
             }
-            last = key.time;
-            if key.value.len() != first.value.len() {
-                return Err(format!("the key at {}s has {} numbers, the first key {}", key.time, key.value.len(), first.value.len()));
+            let here: Vec<Part> = key.parts().collect();
+            if self.is_pose() {
+                if here.is_empty() || here.contains(&Part::Value) {
+                    return Err(format!(
+                        "the key at {}s: a Transform's keys have `translation`, `rotation_degrees` or `scale` (no `value`)",
+                        key.time
+                    ));
+                }
+            } else if here != [Part::Value] {
+                return Err(format!("the key at {}s: a field's keys have a `value` (and no Transform parts)", key.time));
             }
-            if key.value.as_slice().iter().any(|x| !x.is_finite()) {
-                return Err(format!("the key at {}s: its value isn't a finite number", key.time));
+            last = Some(key);
+        }
+        for part in self.parts() {
+            let mut first: Option<(f32, Value)> = None;
+            let mut turned: Option<(f32, [f32; 3])> = None;
+            for key in &self.keys {
+                let Some(v) = key.part(part) else { continue };
+                if v.as_slice().iter().any(|x| !x.is_finite()) {
+                    return Err(format!("the key at {}s: its {} isn't finite numbers", key.time, part.word()));
+                }
+                if part == Part::Scale && v.len() != 1 && v.len() != 3 {
+                    return Err(format!("the key at {}s: a scale is a number or 3", key.time));
+                }
+                match first {
+                    Some((at, f)) if f.len() != v.len() => {
+                        return Err(format!(
+                            "the key at {}s: its {} has {} numbers, the one at {}s {}",
+                            key.time,
+                            part.word(),
+                            v.len(),
+                            at,
+                            f.len()
+                        ));
+                    }
+                    None => first = Some((key.time, v)),
+                    _ => {}
+                }
+                if let Some(b) = key.rotation_degrees.filter(|_| part == Part::Rotation) {
+                    if let Some((at, a)) = turned
+                        && let Some(axis) = (0..3).find(|&i| (b[i] - a[i]).abs() > 180.0 + 1e-3)
+                    {
+                        return Err(format!(
+                            "from {}s to {}s it turns {}° about {}: a rotation goes the short way (slerp), so key it in steps of at most 180°",
+                            at,
+                            key.time,
+                            trim(b[axis] - a[axis]),
+                            ["X", "Y", "Z"][axis]
+                        ));
+                    }
+                    turned = Some((key.time, b));
+                }
             }
         }
         Ok(())
@@ -263,91 +538,213 @@ impl Track {
     /// The value at `t` seconds into its animation (`cycle`: the
     /// animation's length when it loops, so a [`seamless`](Self::seamless)
     /// track runs smoothly through it): before the first key, its value;
-    /// after the last, the last's. `None`: no keys.
-    pub fn sample(&self, t: f32, cycle: Option<f32>) -> Option<Value> {
+    /// after the last, the last's (a `Transform`'s parts each over the keys
+    /// that have it). `None`: no keys.
+    pub fn sample(&self, t: f32, cycle: Option<f32>) -> Option<Sample> {
+        self.keys.first()?;
+        if !self.is_pose() {
+            return Some(Sample::Value(self.curve(Part::Value, t, cycle)?));
+        }
+        Some(Sample::Pose(Pose {
+            translation: self.curve(Part::Translation, t, cycle).map(|v| Vec3::new(v.values[0], v.values[1], v.values[2])),
+            rotation: self.rotation(t, cycle),
+            scale: self.curve(Part::Scale, t, cycle),
+        }))
+    }
+
+    /// Whether it closes on itself in an animation looping every `cycle`
+    /// seconds: each part keyed at 0 and at `cycle` with the same value (the
+    /// same rotation). Then the curve runs on through the end into the
+    /// start: the first and last keys' slopes see the keys on the loop's
+    /// other side, so a cycle (a circle, a bob, a spin) has no hitch.
+    pub fn seamless(&self, cycle: Option<f32>) -> bool {
+        let mut parts = self.parts().peekable();
+        parts.peek().is_some() && parts.all(|part| self.seamless_part(part, cycle))
+    }
+
+    /// [`seamless`](Self::seamless), for part `part`'s keys.
+    fn seamless_part(&self, part: Part, cycle: Option<f32>) -> bool {
+        let (Some(first), Some(last), Some(cycle)) = (self.first_with(part), self.last_with(part), cycle) else {
+            return false;
+        };
+        let (a, b) = (&self.keys[first], &self.keys[last]);
+        let same = match (a.rotation_degrees, b.rotation_degrees) {
+            (Some(x), Some(y)) if part == Part::Rotation => quat(x).dot(quat(y)).abs() > 1.0 - 1e-6,
+            _ => a.part(part) == b.part(part),
+        };
+        self.with(part).count() >= 3 && a.time == 0.0 && (b.time - cycle).abs() < 1e-4 && same
+    }
+
+    /// The keys with part `part` (indices).
+    fn with(&self, part: Part) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        (0..self.keys.len()).filter(move |&k| self.keys[k].part(part).is_some())
+    }
+
+    fn first_with(&self, part: Part) -> Option<usize> {
+        self.with(part).next()
+    }
+
+    fn last_with(&self, part: Part) -> Option<usize> {
+        self.with(part).next_back()
+    }
+
+    /// The key before `k` with part `part`, and the one after.
+    fn before(&self, k: usize, part: Part) -> Option<usize> {
+        (0..k).rev().find(|&i| self.keys[i].part(part).is_some())
+    }
+
+    fn after(&self, k: usize, part: Part) -> Option<usize> {
+        (k + 1..self.keys.len()).find(|&i| self.keys[i].part(part).is_some())
+    }
+
+    /// Key `k`'s part `part` (zeros if it has none).
+    fn at(&self, k: usize, part: Part) -> Value {
+        self.keys[k].part(part).unwrap_or(Value { len: 3, values: [0.0; 4] })
+    }
+
+    /// Key `k`'s rotation.
+    fn turn(&self, k: usize) -> Quat {
+        quat(self.keys[k].rotation_degrees.unwrap_or_default())
+    }
+
+    /// Among the keys with part `part`, the segment `t` is in: `Ok((i, j,
+    /// s))` from key `i` to key `j`, `s` from 0 to 1; `Err(k)`: before the
+    /// first or after the last, key `k`. `None`: no key has it.
+    fn segment(&self, part: Part, t: f32) -> Option<Result<(usize, usize, f32), usize>> {
+        let first = self.first_with(part)?;
+        let Some(i) = self.with(part).take_while(|&k| self.keys[k].time <= t).last() else { return Some(Err(first)) };
+        let Some(j) = self.after(i, part) else { return Some(Err(i)) };
+        let (a, b) = (&self.keys[i], &self.keys[j]);
+        Some(Ok((i, j, ((t - a.time) / (b.time - a.time)).clamp(0.0, 1.0))))
+    }
+
+    /// Key `k`'s neighbours with part `part` (their times and indices), the
+    /// loop's other side at the ends when that part is seamless; `None`: an
+    /// end of one that isn't.
+    fn neighbours(&self, k: usize, part: Part, cycle: Option<f32>) -> Option<((f32, usize), (f32, usize))> {
         let keys = &self.keys;
-        let first = keys.first()?;
-        // The first key after `t`.
-        let next = keys.partition_point(|k| k.time <= t);
-        if next == 0 {
-            return Some(first.value);
+        match (self.before(k, part), self.after(k, part)) {
+            (Some(p), Some(n)) => Some(((keys[p].time, p), (keys[n].time, n))),
+            (before, after) if self.seamless_part(part, cycle) => {
+                let (first, last) = (self.first_with(part)?, self.last_with(part)?);
+                let length = keys[last].time;
+                match (before, after) {
+                    // The first: the one before the last, a loop earlier.
+                    (None, Some(n)) => {
+                        let p = self.before(last, part)?;
+                        Some(((keys[p].time - length, p), (keys[n].time, n)))
+                    }
+                    // The last: the one after the first, a loop later.
+                    (Some(p), None) => {
+                        let n = self.after(first, part)?;
+                        Some(((keys[p].time, p), (keys[n].time + length, n)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
         }
-        if next == keys.len() {
-            return Some(keys[next - 1].value);
-        }
-        let (i, a, b) = (next - 1, &keys[next - 1], &keys[next]);
-        let h = b.time - a.time;
-        let s = ((t - a.time) / h).clamp(0.0, 1.0);
-        Some(match a.interpolation {
-            Interpolation::Constant => a.value,
-            Interpolation::Linear => a.value.zip(b.value, |x, y| x + (y - x) * s),
+    }
+
+    /// Part `part` (numbers, each on its own curve) at `t`; `None`: no key
+    /// has it.
+    fn curve(&self, part: Part, t: f32, cycle: Option<f32>) -> Option<Value> {
+        let (i, j, s) = match self.segment(part, t)? {
+            Ok(at) => at,
+            Err(k) => return Some(self.at(k, part)),
+        };
+        let (a, b) = (self.at(i, part), self.at(j, part));
+        let h = self.keys[j].time - self.keys[i].time;
+        Some(match self.keys[i].interpolation {
+            Interpolation::Constant => a,
+            Interpolation::Linear => a.zip(b, |x, y| x + (y - x) * s),
             Interpolation::Bezier => {
                 // Cubic Hermite with each key's automatic slope.
-                let (ma, mb) = (self.slope(i, cycle), self.slope(i + 1, cycle));
+                let (ma, mb) = (self.slope(i, part, cycle), self.slope(j, part, cycle));
                 let (s2, s3) = (s * s, s * s * s);
                 let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
-                let mut out = a.value;
-                for c in 0..a.value.len() {
-                    out.values[c] = h00 * a.value.values[c]
-                        + h10 * h * ma.values[c]
-                        + h01 * b.value.values[c]
-                        + h11 * h * mb.values[c];
+                let mut out = a;
+                for c in 0..a.len() {
+                    out.values[c] = h00 * a.values[c] + h10 * h * ma.values[c] + h01 * b.values[c] + h11 * h * mb.values[c];
                 }
                 out
             }
         })
     }
 
-    /// Whether it closes on itself in an animation looping every `cycle`
-    /// seconds: a key at 0 and one at `cycle` with the same value. Then the
-    /// curve runs on through the end into the start: the first and last
-    /// keys' slopes see the keys on the loop's other side, so a cycle (a
-    /// circle, a bob) has no hitch.
-    pub fn seamless(&self, cycle: Option<f32>) -> bool {
-        let (Some(first), Some(last), Some(cycle)) = (self.keys.first(), self.keys.last(), cycle) else { return false };
-        self.keys.len() >= 3 && first.time == 0.0 && (last.time - cycle).abs() < 1e-4 && first.value == last.value
-    }
-
-    /// Key `k`'s automatic, clamped slope (value per second), per number:
-    /// its neighbours' slope, flat at the first and last key (unless the
-    /// loop is [`seamless`](Track::seamless)) and at a local extreme, and at
-    /// most 3× either side's own slope, so the curve never overshoots its
-    /// keys (monotone, as Fritsch–Carlson).
-    fn slope(&self, k: usize, cycle: Option<f32>) -> Value {
-        let keys = &self.keys;
-        let mut out = keys[k].value.zip(keys[k].value, |_, _| 0.0);
-        let last = keys.len() - 1;
-        // The neighbours: (time, value) before and after.
-        let (p, n) = if k > 0 && k < last {
-            ((keys[k - 1].time, keys[k - 1].value), (keys[k + 1].time, keys[k + 1].value))
-        } else if self.seamless(cycle) {
-            let length = last_time(keys);
-            let (before, after) = (&keys[last - 1], &keys[1]);
-            if k == 0 {
-                ((before.time - length, before.value), (after.time, after.value))
-            } else {
-                ((before.time, before.value), (after.time + length, after.value))
-            }
-        } else {
-            return out;
-        };
-        let c = &keys[k];
-        for i in 0..c.value.len() {
-            let left = (c.value.values[i] - p.1.values[i]) / (c.time - p.0);
-            let right = (n.1.values[i] - c.value.values[i]) / (n.0 - c.time);
+    /// Key `k`'s automatic, clamped slope (value per second) of part
+    /// `part`, per number: its neighbours' slope, flat at the first and
+    /// last key (unless the loop is [`seamless`](Track::seamless)) and at a
+    /// local extreme, and at most 3× either side's own slope, so the curve
+    /// never overshoots its keys (monotone, as Fritsch–Carlson).
+    fn slope(&self, k: usize, part: Part, cycle: Option<f32>) -> Value {
+        let c = self.at(k, part);
+        let mut out = c.zip(c, |_, _| 0.0);
+        let Some(((tp, p), (tn, n))) = self.neighbours(k, part, cycle) else { return out };
+        let (p, n, tc) = (self.at(p, part), self.at(n, part), self.keys[k].time);
+        for i in 0..c.len() {
+            let left = (c.values[i] - p.values[i]) / (tc - tp);
+            let right = (n.values[i] - c.values[i]) / (tn - tc);
             if left * right <= 0.0 {
                 continue; // an extreme, or flat on a side
             }
-            let m = (n.1.values[i] - p.1.values[i]) / (n.0 - p.0);
+            let m = (n.values[i] - p.values[i]) / (tn - tp);
             let limit = 3.0 * left.abs().min(right.abs());
             out.values[i] = m.clamp(-limit, limit);
         }
         out
     }
+
+    /// The rotation at `t`: held (constant), slerped (linear), or a cubic
+    /// Bézier on the sphere (De Casteljau with slerps) whose handles are
+    /// each key's angular velocity, found as [`slope`](Self::slope) finds
+    /// a number's: so it eases in and out of its ends and through a turn
+    /// back, as a number does. `None`: no key has one.
+    fn rotation(&self, t: f32, cycle: Option<f32>) -> Option<Quat> {
+        let (i, j, s) = match self.segment(Part::Rotation, t)? {
+            Ok(at) => at,
+            Err(k) => return Some(self.turn(k)),
+        };
+        let a = self.turn(i);
+        let b = align(self.turn(j), a);
+        Some(match self.keys[i].interpolation {
+            Interpolation::Constant => a,
+            Interpolation::Linear => a.slerp(b, s),
+            Interpolation::Bezier => {
+                let h = self.keys[j].time - self.keys[i].time;
+                // The handles: a third of the way along each key's velocity.
+                let c1 = a * exp(self.spin(i, cycle) * (h / 3.0));
+                let c2 = b * exp(self.spin(j, cycle) * (-h / 3.0));
+                let (p01, p12, p23) = (a.slerp(c1, s), c1.slerp(c2, s), c2.slerp(b, s));
+                let (p012, p123) = (p01.slerp(p12, s), p12.slerp(p23, s));
+                p012.slerp(p123, s).normalize()
+            }
+        })
+    }
+
+    /// Key `k`'s automatic angular velocity (half-angle per second, in its
+    /// own frame, as [`log`] measures): its neighbours' average; none at an
+    /// end of one that isn't seamless, or where it turns back; at most 3×
+    /// either side's own.
+    fn spin(&self, k: usize, cycle: Option<f32>) -> Vec3 {
+        let Some(((tp, p), (tn, n))) = self.neighbours(k, Part::Rotation, cycle) else { return Vec3::ZERO };
+        let (q, tc) = (self.turn(k), self.keys[k].time);
+        let (qp, qn) = (align(self.turn(p), q), align(self.turn(n), q));
+        // Both in `q`'s frame: a rotation looks the same from either end.
+        let (left, right) = (log(qp.inverse() * q), log(q.inverse() * qn));
+        if left.dot(right) <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let m = (left + right) / (tn - tp);
+        let limit = 3.0 * (left.length() / (tc - tp)).min(right.length() / (tn - tc));
+        if m.length() > limit { m * (limit / m.length()) } else { m }
+    }
 }
 
-fn last_time(keys: &[Key]) -> f32 {
-    keys.last().map_or(0.0, |k| k.time)
+/// `90`, `-180.5`.
+fn trim(x: f32) -> String {
+    let s = format!("{:.3}", x);
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// The `[timeline]` table: how the scene is edited.
@@ -405,7 +802,7 @@ impl Clip {
     }
 
     /// Track `track`'s value `time` seconds after the animation started.
-    pub fn value_at(&self, track: &Track, time: f32) -> Option<Value> {
+    pub fn value_at(&self, track: &Track, time: f32) -> Option<Sample> {
         track.sample(self.local_time(time), self.cycle())
     }
 }
@@ -471,14 +868,10 @@ mod tests {
         Track {
             animation: MAIN.into(),
             entity: "e".into(),
-            field: "Transform.translation".into(),
+            field: "Mover.position".into(),
             keys: keys
                 .iter()
-                .map(|&(time, v, interpolation)| Key {
-                    time,
-                    value: if v.len() == 1 { Value::number(v[0]) } else { Value::vector(v).unwrap() },
-                    interpolation,
-                })
+                .map(|&(time, v, interpolation)| Key::new(time, Value::from_slice(v).unwrap(), interpolation))
                 .collect(),
         }
     }
@@ -513,11 +906,11 @@ length = 2
 [[track]]
 animation = "spin"
 entity = "cube"
-field = "Transform.rotation_degrees"
+field = "Transform"
 keys = [
-  { time = 0.0, value = [0, 0, 0] },
-  { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
-  { time = 4, value = [0, 360, 0] },
+  { time = 0.0, rotation_degrees = [0, 0, 0], scale = 1 },
+  { time = 2.0, rotation_degrees = [0, 180, 0], scale = 2, interpolation = "linear" },
+  { time = 4, rotation_degrees = [0, 360, 0], scale = 1 },
 ]
 
 [[track]]
@@ -537,10 +930,12 @@ keys = [{ time = 1, value = 3 }]
         let [spin, flash, range] = &file.tracks[..] else { panic!() };
         assert!(spin.check().is_ok());
         assert_eq!(spin.keys[1].interpolation, Interpolation::Linear);
-        assert_eq!(spin.keys[2].value.as_slice(), [0.0, 360.0, 0.0]);
-        assert_eq!(spin.target(), Some(("Transform", "rotation_degrees")));
-        assert_eq!(spin.label(), "cube.Transform.rotation_degrees");
-        assert!(flash.keys[0].value.is_number());
+        assert_eq!(spin.keys[2].rotation_degrees, Some([0.0, 360.0, 0.0]));
+        assert_eq!(spin.target(), Some(("Transform", None)));
+        assert_eq!(spin.parts().collect::<Vec<_>>(), [Part::Rotation, Part::Scale]);
+        assert_eq!(spin.label(), "cube.Transform");
+        assert!(flash.keys[0].value.unwrap().is_number());
+        assert_eq!(flash.target(), Some(("Light", Some("intensity"))));
         assert_eq!(range.animation, MAIN, "no animation: the main one");
         // The declared ones, then those only tracks name; lengths.
         let clips = file.clips();
@@ -576,6 +971,146 @@ keys = [{ time = 1, value = 3 }]
         let mut t = track(&[(0.0, &[0.0], L)]);
         t.field = "translation".into();
         assert!(t.check().unwrap_err().contains("Component.field"));
+        t.field = "Transform.translation".into();
+        assert!(t.check().unwrap_err().contains("one track"), "a Transform's parts aren't tracks of their own");
+        // A Transform's keys: parts, the same in each; turns under 180°.
+        let pose = |keys: &str| {
+            let text = format!("entity = 'e'\nfield = 'Transform'\nkeys = [{keys}]");
+            toml::from_str::<Track>(&text).unwrap().check()
+        };
+        assert!(pose("{ time = 0, translation = [0, 0, 0] }, { time = 1, translation = [1, 0, 0] }").is_ok());
+        assert!(pose("{ time = 0, value = 1 }").unwrap_err().contains("no `value`"));
+        assert!(pose("{ time = 0, translation = [0, 0, 0] }, { time = 1, scale = 2 }").is_ok(), "each key its own parts");
+        assert!(pose("{ time = 0, scale = 1 }, { time = 1, scale = [1, 2, 1] }").unwrap_err().contains("3 numbers"));
+        assert!(pose("{ time = 0, scale = [1, 2] }").unwrap_err().contains("a number or 3"));
+        assert!(pose("{ time = 0, rotation_degrees = [0, 0, 0] }, { time = 1, rotation_degrees = [0, 180, 0] }").is_ok());
+        let far = pose("{ time = 0, rotation_degrees = [0, 0, 0] }, { time = 1, rotation_degrees = [0, 360, 0] }").unwrap_err();
+        assert!(far.contains("360° about Y") && far.contains("at most 180"), "{far}");
+        let text = "entity = 'e'\nfield = 'Light.intensity'\nkeys = [{ time = 0, translation = [0, 0, 0] }]";
+        assert!(toml::from_str::<Track>(text).unwrap().check().unwrap_err().contains("have a `value`"));
+    }
+
+    fn pose_track(keys: &[(f32, [f32; 3], Interpolation)]) -> Track {
+        let keys = keys
+            .iter()
+            .map(|&(time, degrees, interpolation)| Key { time, rotation_degrees: Some(degrees), interpolation, ..Key::default() })
+            .collect();
+        Track { animation: MAIN.into(), entity: "e".into(), field: TRANSFORM.into(), keys }
+    }
+
+    fn rotation(t: &Track, at: f32, cycle: Option<f32>) -> Quat {
+        t.sample(at, cycle).unwrap().pose().unwrap().rotation.unwrap()
+    }
+
+    fn near(a: Quat, b: Quat) -> bool {
+        a.dot(b).abs() > 1.0 - 1e-5
+    }
+
+    /// Rotations are quaternions: slerped the short way at a steady speed,
+    /// whatever the Euler angles do on the way.
+    #[test]
+    fn rotations_slerp() {
+        use Interpolation::*;
+        let spin = pose_track(&[(0.0, [0.0, 0.0, 0.0], Linear), (1.0, [0.0, 90.0, 0.0], Linear)]);
+        assert!(near(rotation(&spin, 0.5, None), Quat::from_rotation_y(45f32.to_radians())));
+        assert!(near(rotation(&spin, 0.25, None), Quat::from_rotation_y(22.5f32.to_radians())), "steady");
+        // Two ways of writing one rotation (X 180 then Z 180 = Y 180): the
+        // same key, so nothing turns.
+        let same = pose_track(&[(0.0, [180.0, 0.0, 180.0], Linear), (1.0, [0.0, 180.0, 0.0], Linear)]);
+        assert!(near(rotation(&same, 0.5, None), Quat::from_rotation_y(std::f32::consts::PI)));
+        // Across two axes: on the great circle between them, not Euler's path.
+        let tilt = pose_track(&[(0.0, [0.0, 0.0, 0.0], Linear), (1.0, [90.0, 90.0, 0.0], Linear)]);
+        let (a, b) = (Quat::IDENTITY, quat([90.0, 90.0, 0.0]));
+        assert!(near(rotation(&tilt, 0.5, None), a.slerp(b, 0.5)));
+        let held = pose_track(&[(0.0, [0.0, 0.0, 0.0], Constant), (1.0, [0.0, 90.0, 0.0], Linear)]);
+        assert!(near(rotation(&held, 0.9, None), Quat::IDENTITY));
+        // Before the first key and after the last: held.
+        assert!(near(rotation(&spin, 5.0, None), Quat::from_rotation_y(90f32.to_radians())));
+    }
+
+    /// Smooth rotations ease in and out of their ends, pass through every
+    /// key, and run steadily through a middle key on one axis.
+    #[test]
+    fn smooth_rotations_ease() {
+        use Interpolation::Bezier as B;
+        let angle = |q: Quat| q.to_axis_angle().1.to_degrees();
+        let two = pose_track(&[(0.0, [0.0, 0.0, 0.0], B), (1.0, [0.0, 90.0, 0.0], B)]);
+        assert!((angle(rotation(&two, 0.5, None)) - 45.0).abs() < 1e-2, "halfway: the middle");
+        assert!(angle(rotation(&two, 0.1, None)) < 9.0 * 0.5, "eased out of the start");
+        let three = pose_track(&[(0.0, [0.0, 0.0, 0.0], B), (1.0, [0.0, 90.0, 0.0], B), (2.0, [0.0, 180.0, 0.0], B)]);
+        assert!(near(rotation(&three, 1.0, None), Quat::from_rotation_y(90f32.to_radians())));
+        let mut last = 0.0;
+        for i in 0..=200 {
+            let (axis, a) = rotation(&three, i as f32 / 100.0, None).to_axis_angle();
+            let a = if axis.y < 0.0 { -a } else { a }.to_degrees();
+            assert!(a >= last - 1e-3 && a <= 180.0 + 1e-3, "at {i}: {a}");
+            last = a;
+        }
+        // Through the middle key at the speed of a steady turn (90°/s).
+        let before = angle(rotation(&three, 0.99, None));
+        let after = angle(rotation(&three, 1.01, None));
+        assert!(((after - before) / 0.02 - 90.0).abs() < 2.0, "{before} {after}");
+    }
+
+    /// A spin keyed in quarter turns, looping: one steady turn, smooth
+    /// through where it starts again (0° and 360° are the same rotation).
+    #[test]
+    fn a_closed_spin_loops_smoothly() {
+        use Interpolation::Bezier as B;
+        let keys: Vec<(f32, [f32; 3], Interpolation)> = (0..=4).map(|k| (k as f32, [0.0, 90.0 * k as f32, 0.0], B)).collect();
+        let (file, spin) = clip(vec![pose_track(&keys)], true, None);
+        let t = &file.tracks[0];
+        assert!(t.check().is_ok() && t.seamless(spin.cycle()));
+        let at = |time: f32| spin.value_at(t, time).unwrap().pose().unwrap().rotation.unwrap();
+        for i in 0..80 {
+            let time = i as f32 / 10.0;
+            let expected = Quat::from_rotation_y((90.0 * time).to_radians());
+            assert!(near(at(time), expected), "at {time}: {:?}", degrees(at(time)));
+        }
+    }
+
+    /// A Transform track's other parts are numbers, each on its curve; only
+    /// the parts it has come out.
+    #[test]
+    fn poses_sample_their_parts() {
+        let text = "entity = 'e'\nfield = 'Transform'\nkeys = [{ time = 0, translation = [0, 0, 0], scale = 1, interpolation = 'linear' }, { time = 2, translation = [2, 4, 0], scale = 3 }]";
+        let t: Track = toml::from_str(text).unwrap();
+        let pose = t.sample(1.0, None).unwrap().pose().unwrap();
+        assert_eq!(pose.translation, Some(Vec3::new(1.0, 2.0, 0.0)));
+        assert_eq!(pose.scale, Some(Value::number(2.0)));
+        assert_eq!(pose.rotation, None);
+        // As written, written back.
+        let back: Track = toml::from_str(&toml::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        assert_eq!(t.keys[0].sample().pose().unwrap().translation, Some(Vec3::ZERO));
+
+        // Each part over the keys that have it: a rotation keyed at 0 and
+        // 4, a translation at 1 and 3, in one track.
+        let text = "entity = 'e'\nfield = 'Transform'\nkeys = [\
+            { time = 0, rotation_degrees = [0, 0, 0], interpolation = 'linear' },\
+            { time = 1, translation = [0, 0, 0], interpolation = 'linear' },\
+            { time = 3, translation = [4, 0, 0] },\
+            { time = 4, rotation_degrees = [0, 90, 0] }]";
+        let t: Track = toml::from_str(text).unwrap();
+        assert!(t.check().is_ok());
+        assert_eq!(t.parts().collect::<Vec<_>>(), [Part::Translation, Part::Rotation]);
+        let at = |time| t.sample(time, None).unwrap().pose().unwrap();
+        assert_eq!(at(2.0).translation, Some(Vec3::new(2.0, 0.0, 0.0)));
+        assert!(near(at(2.0).rotation.unwrap(), Quat::from_rotation_y(45f32.to_radians())), "across the translation's keys");
+        assert_eq!(at(0.5).translation, Some(Vec3::ZERO), "before its first key: held");
+    }
+
+    /// Euler angles for a rotation, written near its neighbours: so a key
+    /// added between keys passes the 180° check.
+    #[test]
+    fn degrees_are_written_near_their_neighbours() {
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+        // A Y turn past 90° reads back as X 180, Y 45, Z 180: written as Y 135.
+        let q = Quat::from_rotation_y(135f32.to_radians());
+        assert!(close(degrees_near(q, [0.0, 90.0, 0.0]), [0.0, 135.0, 0.0]), "{:?}", degrees_near(q, [0.0, 90.0, 0.0]));
+        // Whole turns from the neighbour: -225 near -180.
+        assert!(close(degrees_near(q, [0.0, -180.0, 0.0]), [0.0, -225.0, 0.0]), "{:?}", degrees_near(q, [0.0, -180.0, 0.0]));
+        assert!(near(quat(degrees_near(q, [400.0, 7.0, -30.0])), q));
     }
 
     #[test]
@@ -583,12 +1118,12 @@ keys = [{ time = 1, value = 3 }]
         use Interpolation::*;
         let t = track(&[(1.0, &[0.0, 10.0], Linear), (3.0, &[2.0, 20.0], Constant), (4.0, &[5.0, 0.0], Bezier)]);
         // Before the first key and after the last: held.
-        assert_eq!(t.sample(0.0, None).unwrap().as_slice(), [0.0, 10.0]);
-        assert_eq!(t.sample(9.0, None).unwrap().as_slice(), [5.0, 0.0]);
+        assert_eq!(t.sample(0.0, None).unwrap().value().unwrap().as_slice(), [0.0, 10.0]);
+        assert_eq!(t.sample(9.0, None).unwrap().value().unwrap().as_slice(), [5.0, 0.0]);
         // Linear, then constant up to the next key.
-        assert_eq!(t.sample(2.0, None).unwrap().as_slice(), [1.0, 15.0]);
-        assert_eq!(t.sample(3.9, None).unwrap().as_slice(), [2.0, 20.0]);
-        assert_eq!(t.sample(4.0, None).unwrap().as_slice(), [5.0, 0.0]);
+        assert_eq!(t.sample(2.0, None).unwrap().value().unwrap().as_slice(), [1.0, 15.0]);
+        assert_eq!(t.sample(3.9, None).unwrap().value().unwrap().as_slice(), [2.0, 20.0]);
+        assert_eq!(t.sample(4.0, None).unwrap().value().unwrap().as_slice(), [5.0, 0.0]);
     }
 
     #[test]
@@ -596,22 +1131,22 @@ keys = [{ time = 1, value = 3 }]
         use Interpolation::Bezier as B;
         // Ends are flat: halfway between two keys, the middle.
         let two = track(&[(0.0, &[0.0], B), (2.0, &[10.0], B)]);
-        assert!(close(two.sample(1.0, None).unwrap().as_slice()[0], 5.0));
+        assert!(close(two.sample(1.0, None).unwrap().value().unwrap().as_slice()[0], 5.0));
         // Eased: slower near the keys than linear.
-        assert!(two.sample(0.2, None).unwrap().as_slice()[0] < 1.0);
+        assert!(two.sample(0.2, None).unwrap().value().unwrap().as_slice()[0] < 1.0);
         // Rising through a middle key: the curve keeps rising (never dips
         // back), and stays within the keys' range.
         let rise = track(&[(0.0, &[0.0], B), (1.0, &[1.0], B), (1.1, &[10.0], B)]);
         let mut last = -1.0;
         for i in 0..=110 {
-            let v = rise.sample(i as f32 / 100.0, None).unwrap().as_slice()[0];
+            let v = rise.sample(i as f32 / 100.0, None).unwrap().value().unwrap().as_slice()[0];
             assert!(v >= last - 1e-5 && (-1e-5..=10.0 + 1e-5).contains(&v), "at {i}: {v}");
             last = v;
         }
         // A peak is flat: no overshoot above it.
         let peak = track(&[(0.0, &[0.0], B), (1.0, &[1.0], B), (2.0, &[0.0], B)]);
         for i in 0..=200 {
-            assert!(peak.sample(i as f32 / 100.0, None).unwrap().as_slice()[0] <= 1.0 + 1e-5);
+            assert!(peak.sample(i as f32 / 100.0, None).unwrap().value().unwrap().as_slice()[0] <= 1.0 + 1e-5);
         }
     }
 
@@ -622,7 +1157,7 @@ keys = [{ time = 1, value = 3 }]
         use Interpolation::Linear as L;
         let spin = track(&[(0.0, &[0.0], L), (2.0, &[360.0], L)]);
         let (file, once) = clip(vec![spin.clone()], false, None);
-        let at = |c: &Clip, t: f32| c.value_at(&file.tracks[0], t).unwrap().as_slice()[0];
+        let at = |c: &Clip, t: f32| c.value_at(&file.tracks[0], t).unwrap().value().unwrap().as_slice()[0];
         assert!(close(at(&once, 3.0), 360.0), "not looping: held");
         let (_, looping) = clip(vec![spin.clone()], true, None);
         assert!(close(at(&looping, 3.0), 180.0));
@@ -649,12 +1184,12 @@ keys = [{ time = 1, value = 3 }]
         let t = &file.tracks[0];
         assert!(t.seamless(circle.cycle()));
         for i in 0..=240 {
-            let v = circle.value_at(t, i as f32 / 20.0).unwrap();
+            let v = circle.value_at(t, i as f32 / 20.0).unwrap().value().unwrap();
             let [x, y] = [v.as_slice()[0], v.as_slice()[1]];
             assert!(((x * x + y * y).sqrt() - 1.0).abs() < 0.01, "at {}: radius {}", i as f32 / 20.0, (x * x + y * y).sqrt());
         }
         // Moving at the start as at the end (not held flat there).
-        let speed = |c: &Clip, at: f32| (c.value_at(t, at + 0.01).unwrap().as_slice()[1] - c.value_at(t, at).unwrap().as_slice()[1]) / 0.01;
+        let speed = |c: &Clip, at: f32| (c.value_at(t, at + 0.01).unwrap().value().unwrap().as_slice()[1] - c.value_at(t, at).unwrap().value().unwrap().as_slice()[1]) / 0.01;
         let (start, end) = (speed(&circle, 0.0), speed(&circle, 11.99));
         assert!(start > 0.4 && (start - end).abs() < 0.05, "{start} {end}");
         // Not looping: the ends stay flat.
