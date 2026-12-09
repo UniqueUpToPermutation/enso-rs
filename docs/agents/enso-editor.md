@@ -94,10 +94,12 @@ drawn, and the handle held).
   instance is made **before** the old one is despawned, so what both use
   isn't released and loaded again. A text that doesn't load returns the
   error; the last one stays drawn. The same text again changes nothing.
-- **The playhead** (timeline.md §4): `set_time(seconds)` (the `time`
-  command). `settle` applies every `Animator` in the world at it
-  (`values_at`: every track at that time, looping ones wrapped, whatever
-  its playback), nested scenes' too, but only when due (a new text, a new
+- **The playhead** (timeline.md §4): `set_time(seconds, animation)` (the
+  `time` command; the Timeline's animation). `settle` applies every
+  `Animator` in the world at it (`values_at(time, animation)`: that
+  animation's tracks at that time, wrapped when it loops, the others'
+  fields at the file's values; none named: every animation; whatever its
+  playback), nested scenes' too, but only when due (a new text, a new
   time, a scene loaded): not every frame, so a gizmo drag on an animated
   entity holds until the text comes back. The animator's entity is left
   out of `entities` (and the count `scene` returns): it isn't the file's.

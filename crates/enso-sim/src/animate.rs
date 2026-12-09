@@ -58,17 +58,17 @@ impl Block for Animate {
             present.insert(entity);
             let instance = parent.map(|p| p.get());
             let mine: Vec<_> = commands.iter().filter(|c| c.instance.is_none() || c.instance == instance).collect();
-            let playing = (0..animator.tracks().len()).any(|i| animator.playback(i).is_some_and(|p| p.playing));
+            let playing = (0..animator.animations().len()).any(|i| animator.playback(i).is_some_and(|p| p.playing));
             if !playing && mine.is_empty() && self.seen.contains(&entity) {
                 continue; // nothing moves
             }
             self.seen.insert(entity);
             let mut animator = animator.clone();
-            // Moved on first: a track started this step starts from where
-            // it is; one sought shows the time asked for.
+            // Moved on first: an animation started this step starts from
+            // where it is; one sought shows the time asked for.
             animator.advance(dt);
             for command in mine {
-                animator.control(&command.track, command.action);
+                animator.control(&command.animation, command.action);
             }
             for (target, value) in animator.values() {
                 // A value the component refuses (checked when loaded) is skipped.

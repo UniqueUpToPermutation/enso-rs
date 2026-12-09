@@ -82,13 +82,25 @@ material = "#cube.material"
 color = [1, 0.2, 0.8, 1]
 
 # ------------------------------------------------------------------------
-# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+# The animations (docs/design/timeline.md): each plays from the scene's
+# start and loops; their tracks below.
 
 # The camera circles once in 30 s.
+[[animation]]
+name = "camera"
+length = 30
+loop = true
+
+# Each cube turns once in 12 s.
+[[animation]]
+name = "spin"
+length = 12
+loop = true
+
 [[track]]
+animation = "camera"
 entity = "camera"
 field = "Camera.eye"
-loop = true
 keys = [
   { time = 0, value = [0, 1.5, 6] },
   { time = 2.5, value = [3, 1.5, 5.1962] },
@@ -105,74 +117,73 @@ keys = [
   { time = 30, value = [0, 1.5, 6] },
 ]
 
-# Each cube turns once in 12 s.
 [[track]]
+animation = "spin"
 entity = "cube 0"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 0, 0], interpolation = "linear" },
   { time = 12, value = [0, 360, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 1"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 14.3239, 0], interpolation = "linear" },
   { time = 12, value = [0, 374.3239, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 2"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 28.6479, 0], interpolation = "linear" },
   { time = 12, value = [0, 388.6479, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 3"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 42.9718, 0], interpolation = "linear" },
   { time = 12, value = [0, 402.9718, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 4"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 57.2958, 0], interpolation = "linear" },
   { time = 12, value = [0, 417.2958, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 5"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 71.6197, 0], interpolation = "linear" },
   { time = 12, value = [0, 431.6197, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 6"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 85.9437, 0], interpolation = "linear" },
   { time = 12, value = [0, 445.9437, 0] },
 ]
 
 [[track]]
+animation = "spin"
 entity = "cube 7"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 100.2676, 0], interpolation = "linear" },
   { time = 12, value = [0, 460.2676, 0] },

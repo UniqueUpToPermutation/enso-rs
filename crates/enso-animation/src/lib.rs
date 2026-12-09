@@ -1,12 +1,22 @@
-//! Animation tracks (docs/design/timeline.md): a scene file's `[[track]]`
-//! tables, each animating one field of one entity's component through
-//! keyframes, and how a track's value at a time is found.
+//! Animations (docs/design/timeline.md): a scene file's `[[animation]]`s
+//! (each a length, looping or not, playing from the start or waiting for
+//! the game), their `[[track]]`s (each animating one field of one entity's
+//! component through keyframes), the `[timeline]`'s frame rate, and how a
+//! track's value at a time is found.
 //!
 //! ```toml
+//! [timeline]
+//! fps = 24
+//!
+//! [[animation]]
+//! name = "spin"
+//! length = 4.0
+//! loop = true
+//!
 //! [[track]]
+//! animation = "spin"
 //! entity = "cube 0"
 //! field = "Transform.rotation_degrees"
-//! loop = true
 //! keys = [
 //!   { time = 0.0, value = [0, 0, 0] },
 //!   { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
@@ -20,32 +30,61 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// One animated field, by name: `entity`'s `field` (`Component.field`).
+/// The animation a track without `animation` belongs to.
+pub const MAIN: &str = "main";
+
+/// The frame rate keys snap to while editing, when the file has none.
+pub const DEFAULT_FPS: f32 = 24.0;
+
+/// An animation: a named set of tracks played together, from its start to
+/// its length, then again (looping) or holding. The game plays, stops and
+/// seeks animations by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Track {
-    /// The entity's name in the scene file.
-    pub entity: String,
-    /// `Component.field`: `Transform.translation`, `Light.intensity`.
-    pub field: String,
-    /// What the game calls it (several tracks may share a name, and are
-    /// played together). Unnamed: [`Track::label`].
+pub struct Animation {
+    pub name: String,
+    /// Seconds (default: its tracks' last key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Start again after [`length`](Track::length); otherwise the last
-    /// key's value holds.
+    pub length: Option<f32>,
+    /// Start again after its length; otherwise every track holds its last
+    /// key's value.
     #[serde(default, rename = "loop", skip_serializing_if = "is_false")]
     pub looping: bool,
     /// Plays from when the scene starts; `false`: waits for the game.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub autoplay: bool,
-    /// The loop's length, in seconds (default: the last key's time).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub length: Option<f32>,
+}
+
+impl Animation {
+    /// An animation of that name with the defaults (what a track naming one
+    /// the file doesn't declare plays as).
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), length: None, looping: false, autoplay: true }
+    }
+}
+
+/// One animated field, by name: `entity`'s `field` (`Component.field`), in
+/// an animation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    /// The animation it's part of (default [`MAIN`]).
+    #[serde(default = "main_name", skip_serializing_if = "is_main")]
+    pub animation: String,
+    /// The entity's name in the scene file.
+    pub entity: String,
+    /// `Component.field`: `Transform.translation`, `Light.intensity`.
+    pub field: String,
     /// In time order.
     pub keys: Vec<Key>,
 }
 
+fn main_name() -> String {
+    MAIN.to_owned()
+}
+fn is_main(name: &String) -> bool {
+    name == MAIN
+}
 fn yes() -> bool {
     true
 }
@@ -177,9 +216,9 @@ impl<'de> Deserialize<'de> for Value {
 }
 
 impl Track {
-    /// What the game calls it: its `name`, else `entity.Component.field`.
+    /// `entity.Component.field`, naming it in messages.
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| format!("{}.{}", self.entity, self.field))
+        format!("{}.{}", self.entity, self.field)
     }
 
     /// The component and the field it animates (`None`: `field` isn't
@@ -190,8 +229,8 @@ impl Track {
     }
 
     /// Whether it's usable: a `Component.field`, keys in time order (none
-    /// negative, no two at one time), values of one shape, a positive
-    /// length. The message says what's wrong.
+    /// negative, no two at one time), values of one shape. The message says
+    /// what's wrong.
     pub fn check(&self) -> Result<(), String> {
         if self.target().is_none() {
             return Err(format!("`field` is `Component.field`, not `{}`", self.field));
@@ -213,11 +252,6 @@ impl Track {
                 return Err(format!("the key at {}s: its value isn't a finite number", key.time));
             }
         }
-        if let Some(length) = self.length
-            && !(length.is_finite() && length > 0.0)
-        {
-            return Err(format!("`length` is {length}: a positive number of seconds"));
-        }
         Ok(())
     }
 
@@ -226,26 +260,11 @@ impl Track {
         self.keys.last().map_or(0.0, |k| k.time)
     }
 
-    /// The loop's length: `length`, else the last key's time.
-    pub fn length(&self) -> f32 {
-        self.length.unwrap_or_else(|| self.end())
-    }
-
-    /// Where in the track `time` (seconds since it started playing) is:
-    /// wrapped into the loop when looping, else as is (before 0: 0).
-    pub fn local_time(&self, time: f32) -> f32 {
-        let length = self.length();
-        if self.looping && length > 0.0 { time.rem_euclid(length) } else { time.max(0.0) }
-    }
-
-    /// The value `time` seconds after it started playing (looping: wrapped).
-    pub fn value_at(&self, time: f32) -> Option<Value> {
-        self.sample(self.local_time(time))
-    }
-
-    /// The value at `t` in the track (not wrapped): before the first key,
-    /// its value; after the last, the last's. `None`: no keys.
-    pub fn sample(&self, t: f32) -> Option<Value> {
+    /// The value at `t` seconds into its animation (`cycle`: the
+    /// animation's length when it loops, so a [`seamless`](Self::seamless)
+    /// track runs smoothly through it): before the first key, its value;
+    /// after the last, the last's. `None`: no keys.
+    pub fn sample(&self, t: f32, cycle: Option<f32>) -> Option<Value> {
         let keys = &self.keys;
         let first = keys.first()?;
         // The first key after `t`.
@@ -264,7 +283,7 @@ impl Track {
             Interpolation::Linear => a.value.zip(b.value, |x, y| x + (y - x) * s),
             Interpolation::Bezier => {
                 // Cubic Hermite with each key's automatic slope.
-                let (ma, mb) = (self.slope(i), self.slope(i + 1));
+                let (ma, mb) = (self.slope(i, cycle), self.slope(i + 1, cycle));
                 let (s2, s3) = (s * s, s * s * s);
                 let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
                 let mut out = a.value;
@@ -279,13 +298,14 @@ impl Track {
         })
     }
 
-    /// Whether the loop closes on itself: looping, a key at 0 and one at
-    /// the loop's end with the same value. Then the curve runs on through
-    /// the end into the start: the first and last keys' slopes see the keys
-    /// on the loop's other side, so a cycle (a circle, a bob) has no hitch.
-    pub fn seamless(&self) -> bool {
-        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else { return false };
-        self.looping && self.keys.len() >= 3 && first.time == 0.0 && last.time == self.length() && first.value == last.value
+    /// Whether it closes on itself in an animation looping every `cycle`
+    /// seconds: a key at 0 and one at `cycle` with the same value. Then the
+    /// curve runs on through the end into the start: the first and last
+    /// keys' slopes see the keys on the loop's other side, so a cycle (a
+    /// circle, a bob) has no hitch.
+    pub fn seamless(&self, cycle: Option<f32>) -> bool {
+        let (Some(first), Some(last), Some(cycle)) = (self.keys.first(), self.keys.last(), cycle) else { return false };
+        self.keys.len() >= 3 && first.time == 0.0 && (last.time - cycle).abs() < 1e-4 && first.value == last.value
     }
 
     /// Key `k`'s automatic, clamped slope (value per second), per number:
@@ -293,15 +313,15 @@ impl Track {
     /// loop is [`seamless`](Track::seamless)) and at a local extreme, and at
     /// most 3× either side's own slope, so the curve never overshoots its
     /// keys (monotone, as Fritsch–Carlson).
-    fn slope(&self, k: usize) -> Value {
+    fn slope(&self, k: usize, cycle: Option<f32>) -> Value {
         let keys = &self.keys;
         let mut out = keys[k].value.zip(keys[k].value, |_, _| 0.0);
         let last = keys.len() - 1;
         // The neighbours: (time, value) before and after.
         let (p, n) = if k > 0 && k < last {
             ((keys[k - 1].time, keys[k - 1].value), (keys[k + 1].time, keys[k + 1].value))
-        } else if self.seamless() {
-            let length = self.length();
+        } else if self.seamless(cycle) {
+            let length = last_time(keys);
             let (before, after) = (&keys[last - 1], &keys[1]);
             if k == 0 {
                 ((before.time - length, before.value), (after.time, after.value))
@@ -326,11 +346,121 @@ impl Track {
     }
 }
 
-/// The tracks of a scene file: its `[[track]]` tables (none: empty).
+fn last_time(keys: &[Key]) -> f32 {
+    keys.last().map_or(0.0, |k| k.time)
+}
+
+/// The `[timeline]` table: how the scene is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineSettings {
+    /// Frames a second: what keys snap to in the Timeline (times stay
+    /// seconds).
+    #[serde(default = "default_fps")]
+    pub fps: f32,
+}
+
+fn default_fps() -> f32 {
+    DEFAULT_FPS
+}
+
+impl Default for TimelineSettings {
+    fn default() -> Self {
+        Self { fps: DEFAULT_FPS }
+    }
+}
+
+/// A scene file's animations: its `[timeline]`, `[[animation]]` and
+/// `[[track]]` tables (none: empty).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tracks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<TimelineSettings>,
+    #[serde(default, rename = "animation", skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<Animation>,
     #[serde(default, rename = "track")]
     pub tracks: Vec<Track>,
+}
+
+/// An animation as it plays: its settings, its tracks (indices into
+/// [`Tracks::tracks`]) and its length.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    pub animation: Animation,
+    pub tracks: Vec<usize>,
+    /// `length`, else its tracks' last key (0 with no keys).
+    pub length: f32,
+}
+
+impl Clip {
+    /// Where in it `time` (seconds since it started playing) is: wrapped
+    /// when looping, else as is (before 0: 0).
+    pub fn local_time(&self, time: f32) -> f32 {
+        if self.animation.looping && self.length > 0.0 { time.rem_euclid(self.length) } else { time.max(0.0) }
+    }
+
+    /// The loop's length when it loops (for [`Track::sample`]).
+    pub fn cycle(&self) -> Option<f32> {
+        (self.animation.looping && self.length > 0.0).then_some(self.length)
+    }
+
+    /// Track `track`'s value `time` seconds after the animation started.
+    pub fn value_at(&self, track: &Track, time: f32) -> Option<Value> {
+        track.sample(self.local_time(time), self.cycle())
+    }
+}
+
+impl Tracks {
+    /// The frame rate keys snap to.
+    pub fn fps(&self) -> f32 {
+        self.timeline.map_or(DEFAULT_FPS, |t| t.fps)
+    }
+
+    /// Every animation: those declared, in file order, then those only
+    /// tracks name (with the defaults), each with its tracks.
+    pub fn clips(&self) -> Vec<Clip> {
+        let mut clips: Vec<Clip> =
+            self.animations.iter().map(|a| Clip { animation: a.clone(), tracks: Vec::new(), length: 0.0 }).collect();
+        for (i, track) in self.tracks.iter().enumerate() {
+            let at = match clips.iter().position(|c| c.animation.name == track.animation) {
+                Some(at) => at,
+                None => {
+                    clips.push(Clip { animation: Animation::new(track.animation.clone()), tracks: Vec::new(), length: 0.0 });
+                    clips.len() - 1
+                }
+            };
+            clips[at].tracks.push(i);
+        }
+        for clip in &mut clips {
+            let end = clip.tracks.iter().map(|&i| self.tracks[i].end()).fold(0.0, f32::max);
+            clip.length = clip.animation.length.unwrap_or(end);
+        }
+        clips
+    }
+
+    /// Whether the animations are usable: names unique and not empty,
+    /// lengths positive, a frame rate positive (each track is checked by
+    /// [`Track::check`]).
+    pub fn check(&self) -> Result<(), String> {
+        for (i, a) in self.animations.iter().enumerate() {
+            if a.name.trim().is_empty() {
+                return Err("an [[animation]] has no name".into());
+            }
+            if self.animations[..i].iter().any(|b| b.name == a.name) {
+                return Err(format!("two animations are named `{}`", a.name));
+            }
+            if let Some(length) = a.length
+                && !(length.is_finite() && length > 0.0)
+            {
+                return Err(format!("animation `{}`: `length` is {length}: a positive number of seconds", a.name));
+            }
+        }
+        let fps = self.fps();
+        if !(fps.is_finite() && fps > 0.0) {
+            return Err(format!("[timeline] `fps` is {fps}: a positive number of frames a second"));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -339,12 +469,9 @@ mod tests {
 
     fn track(keys: &[(f32, &[f32], Interpolation)]) -> Track {
         Track {
+            animation: MAIN.into(),
             entity: "e".into(),
             field: "Transform.translation".into(),
-            name: None,
-            looping: false,
-            autoplay: true,
-            length: None,
             keys: keys
                 .iter()
                 .map(|&(time, v, interpolation)| Key {
@@ -356,6 +483,14 @@ mod tests {
         }
     }
 
+    /// One animation of `tracks`, looping or not.
+    fn clip(tracks: Vec<Track>, looping: bool, length: Option<f32>) -> (Tracks, Clip) {
+        let animation = Animation { name: MAIN.into(), length, looping, autoplay: true };
+        let tracks = Tracks { timeline: None, animations: vec![animation], tracks };
+        let clip = tracks.clips().remove(0);
+        (tracks, clip)
+    }
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
     }
@@ -363,10 +498,22 @@ mod tests {
     #[test]
     fn reads_the_file() {
         let text = r#"
+[timeline]
+fps = 30
+
+[[animation]]
+name = "spin"
+loop = true
+
+[[animation]]
+name = "flash"
+autoplay = false
+length = 2
+
 [[track]]
+animation = "spin"
 entity = "cube"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0.0, value = [0, 0, 0] },
   { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
@@ -374,30 +521,48 @@ keys = [
 ]
 
 [[track]]
+animation = "flash"
 entity = "lamp"
 field = "Light.intensity"
-name = "flash"
-autoplay = false
 keys = [{ time = 0.5, value = 2 }]
+
+[[track]]
+entity = "lamp"
+field = "Light.range"
+keys = [{ time = 1, value = 3 }]
 "#;
-        let tracks: Tracks = toml::from_str(text).unwrap();
-        let [spin, flash] = &tracks.tracks[..] else { panic!() };
-        assert!(spin.looping && spin.autoplay && spin.check().is_ok());
+        let file: Tracks = toml::from_str(text).unwrap();
+        assert!(file.check().is_ok());
+        assert_eq!(file.fps(), 30.0);
+        let [spin, flash, range] = &file.tracks[..] else { panic!() };
+        assert!(spin.check().is_ok());
         assert_eq!(spin.keys[1].interpolation, Interpolation::Linear);
         assert_eq!(spin.keys[2].value.as_slice(), [0.0, 360.0, 0.0]);
         assert_eq!(spin.target(), Some(("Transform", "rotation_degrees")));
         assert_eq!(spin.label(), "cube.Transform.rotation_degrees");
-        assert!(!flash.autoplay && flash.keys[0].value.is_number());
-        assert_eq!(flash.label(), "flash");
+        assert!(flash.keys[0].value.is_number());
+        assert_eq!(range.animation, MAIN, "no animation: the main one");
+        // The declared ones, then those only tracks name; lengths.
+        let clips = file.clips();
+        let names: Vec<&str> = clips.iter().map(|c| c.animation.name.as_str()).collect();
+        assert_eq!(names, ["spin", "flash", "main"]);
+        assert_eq!(clips.iter().map(|c| c.length).collect::<Vec<_>>(), [4.0, 2.0, 1.0]);
+        assert!(clips[0].animation.looping && !clips[1].animation.autoplay && clips[2].animation.autoplay);
+        assert_eq!(clips[2].tracks, [2]);
         // Written back as it was read (defaults left out).
-        let again: Tracks = toml::from_str(&toml::to_string(&tracks).unwrap()).unwrap();
-        assert_eq!(again, tracks);
-        assert!(!toml::to_string(&tracks).unwrap().contains("autoplay = true"));
+        let written = toml::to_string(&file).unwrap();
+        assert_eq!(toml::from_str::<Tracks>(&written).unwrap(), file);
+        assert!(!written.contains("autoplay = true") && !written.contains("animation = \"main\""), "{written}");
+        assert_eq!(Tracks::default().fps(), DEFAULT_FPS);
 
         let bad = |s: &str| toml::from_str::<Tracks>(s).err().map(|e| e.message().to_owned());
         assert!(bad("[[track]]\nentity='a'\nfield='T.x'\nkeys=[{time=0, value=[1,2,3,4,5]}]").unwrap().contains("2 to 4"));
         assert!(bad("[[track]]\nentity='a'\nfield='T.x'\nkeys=[{time=0, value='x'}]").is_some());
-        assert!(bad("[[track]]\nentity='a'\nfield='T.x'\nkeys=[]\nspeed=2").is_some(), "unknown keys refused");
+        assert!(bad("[[track]]\nentity='a'\nfield='T.x'\nkeys=[]\nloop=true").is_some(), "only animations loop");
+        let check = |s: &str| toml::from_str::<Tracks>(s).unwrap().check().unwrap_err();
+        assert!(check("[[animation]]\nname='a'\n[[animation]]\nname='a'").contains("two animations"));
+        assert!(check("[[animation]]\nname='a'\nlength=0").contains("length"));
+        assert!(check("[timeline]\nfps=0").contains("fps"));
     }
 
     #[test]
@@ -411,9 +576,6 @@ keys = [{ time = 0.5, value = 2 }]
         let mut t = track(&[(0.0, &[0.0], L)]);
         t.field = "translation".into();
         assert!(t.check().unwrap_err().contains("Component.field"));
-        t.field = "T.x".into();
-        t.length = Some(0.0);
-        assert!(t.check().unwrap_err().contains("length"));
     }
 
     #[test]
@@ -421,12 +583,12 @@ keys = [{ time = 0.5, value = 2 }]
         use Interpolation::*;
         let t = track(&[(1.0, &[0.0, 10.0], Linear), (3.0, &[2.0, 20.0], Constant), (4.0, &[5.0, 0.0], Bezier)]);
         // Before the first key and after the last: held.
-        assert_eq!(t.sample(0.0).unwrap().as_slice(), [0.0, 10.0]);
-        assert_eq!(t.sample(9.0).unwrap().as_slice(), [5.0, 0.0]);
+        assert_eq!(t.sample(0.0, None).unwrap().as_slice(), [0.0, 10.0]);
+        assert_eq!(t.sample(9.0, None).unwrap().as_slice(), [5.0, 0.0]);
         // Linear, then constant up to the next key.
-        assert_eq!(t.sample(2.0).unwrap().as_slice(), [1.0, 15.0]);
-        assert_eq!(t.sample(3.9).unwrap().as_slice(), [2.0, 20.0]);
-        assert_eq!(t.sample(4.0).unwrap().as_slice(), [5.0, 0.0]);
+        assert_eq!(t.sample(2.0, None).unwrap().as_slice(), [1.0, 15.0]);
+        assert_eq!(t.sample(3.9, None).unwrap().as_slice(), [2.0, 20.0]);
+        assert_eq!(t.sample(4.0, None).unwrap().as_slice(), [5.0, 0.0]);
     }
 
     #[test]
@@ -434,42 +596,45 @@ keys = [{ time = 0.5, value = 2 }]
         use Interpolation::Bezier as B;
         // Ends are flat: halfway between two keys, the middle.
         let two = track(&[(0.0, &[0.0], B), (2.0, &[10.0], B)]);
-        assert!(close(two.sample(1.0).unwrap().as_slice()[0], 5.0));
+        assert!(close(two.sample(1.0, None).unwrap().as_slice()[0], 5.0));
         // Eased: slower near the keys than linear.
-        assert!(two.sample(0.2).unwrap().as_slice()[0] < 1.0);
+        assert!(two.sample(0.2, None).unwrap().as_slice()[0] < 1.0);
         // Rising through a middle key: the curve keeps rising (never dips
         // back), and stays within the keys' range.
         let rise = track(&[(0.0, &[0.0], B), (1.0, &[1.0], B), (1.1, &[10.0], B)]);
         let mut last = -1.0;
         for i in 0..=110 {
-            let v = rise.sample(i as f32 / 100.0).unwrap().as_slice()[0];
+            let v = rise.sample(i as f32 / 100.0, None).unwrap().as_slice()[0];
             assert!(v >= last - 1e-5 && (-1e-5..=10.0 + 1e-5).contains(&v), "at {i}: {v}");
             last = v;
         }
         // A peak is flat: no overshoot above it.
         let peak = track(&[(0.0, &[0.0], B), (1.0, &[1.0], B), (2.0, &[0.0], B)]);
         for i in 0..=200 {
-            assert!(peak.sample(i as f32 / 100.0).unwrap().as_slice()[0] <= 1.0 + 1e-5);
+            assert!(peak.sample(i as f32 / 100.0, None).unwrap().as_slice()[0] <= 1.0 + 1e-5);
         }
     }
 
+    /// An animation loops at its length; a track ending sooner holds its
+    /// last key meanwhile.
     #[test]
-    fn loops() {
+    fn animations_loop() {
         use Interpolation::Linear as L;
-        let mut t = track(&[(0.0, &[0.0], L), (2.0, &[360.0], L)]);
-        assert!(close(t.value_at(3.0).unwrap().as_slice()[0], 360.0), "not looping: held");
-        t.looping = true;
-        assert!(close(t.value_at(3.0).unwrap().as_slice()[0], 180.0));
-        assert!(close(t.value_at(-0.5).unwrap().as_slice()[0], 270.0), "before 0 wraps too");
-        // A longer loop holds the last key until it starts again.
-        t.length = Some(4.0);
-        assert!(close(t.value_at(3.0).unwrap().as_slice()[0], 360.0));
-        assert!(close(t.value_at(5.0).unwrap().as_slice()[0], 180.0));
+        let spin = track(&[(0.0, &[0.0], L), (2.0, &[360.0], L)]);
+        let (file, once) = clip(vec![spin.clone()], false, None);
+        let at = |c: &Clip, t: f32| c.value_at(&file.tracks[0], t).unwrap().as_slice()[0];
+        assert!(close(at(&once, 3.0), 360.0), "not looping: held");
+        let (_, looping) = clip(vec![spin.clone()], true, None);
+        assert!(close(at(&looping, 3.0), 180.0));
+        assert!(close(at(&looping, -0.5), 270.0), "before 0 wraps too");
+        let (_, longer) = clip(vec![spin], true, Some(4.0));
+        assert!(close(at(&longer, 3.0), 360.0), "held until it starts again");
+        assert!(close(at(&longer, 5.0), 180.0));
     }
 
-    /// A closed loop (a key at 0 and at its end, the same value) runs
-    /// smoothly through its end: a circle keyed every 30° stays round, with
-    /// no hitch where it starts again.
+    /// A closed loop (a key at 0 and at the animation's length, the same
+    /// value) runs smoothly through its end: a circle keyed every 30°
+    /// stays round, with no hitch where it starts again.
     #[test]
     fn a_closed_loop_has_no_hitch() {
         use Interpolation::Bezier as B;
@@ -480,20 +645,20 @@ keys = [{ time = 0.5, value = 2 }]
             })
             .collect();
         let keys: Vec<(f32, &[f32], Interpolation)> = keys.iter().map(|(t, v)| (*t, &v[..], B)).collect();
-        let mut circle = track(&keys);
-        circle.looping = true;
-        assert!(circle.seamless());
+        let (file, circle) = clip(vec![track(&keys)], true, None);
+        let t = &file.tracks[0];
+        assert!(t.seamless(circle.cycle()));
         for i in 0..=240 {
-            let v = circle.value_at(i as f32 / 20.0).unwrap();
+            let v = circle.value_at(t, i as f32 / 20.0).unwrap();
             let [x, y] = [v.as_slice()[0], v.as_slice()[1]];
             assert!(((x * x + y * y).sqrt() - 1.0).abs() < 0.01, "at {}: radius {}", i as f32 / 20.0, (x * x + y * y).sqrt());
         }
         // Moving at the start as at the end (not held flat there).
-        let speed = |c: &Track, t: f32| (c.value_at(t + 0.01).unwrap().as_slice()[1] - c.value_at(t).unwrap().as_slice()[1]) / 0.01;
+        let speed = |c: &Clip, at: f32| (c.value_at(t, at + 0.01).unwrap().as_slice()[1] - c.value_at(t, at).unwrap().as_slice()[1]) / 0.01;
         let (start, end) = (speed(&circle, 0.0), speed(&circle, 11.99));
         assert!(start > 0.4 && (start - end).abs() < 0.05, "{start} {end}");
         // Not looping: the ends stay flat.
-        circle.looping = false;
-        assert!(!circle.seamless() && speed(&circle, 0.0) < 0.05);
+        let (_, once) = clip(vec![t.clone()], false, None);
+        assert!(!t.seamless(once.cycle()) && speed(&once, 0.0) < 0.05);
     }
 }

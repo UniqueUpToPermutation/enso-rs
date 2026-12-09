@@ -34,8 +34,9 @@ fn register_glow() {
     ComponentRegistry::global().write().unwrap().add::<Glow>("Glow").unwrap();
 }
 
-/// `cube` moving up over two seconds, its `Glow` stepping, and a spin
-/// keyed in degrees on `lid` (which has a quaternion rotation in the file).
+/// `cube` moving up over two seconds and a spin keyed in degrees on `lid`
+/// (which has a quaternion rotation in the file), in the main animation;
+/// `cube`'s `Glow` stepping in `pulse`, looping, waiting for the game.
 const SCENE: &str = r#"
 [[entity]]
 name = "cube"
@@ -52,19 +53,22 @@ parent = "cube"
 [entity.Transform]
 rotation = [0, 0, 0, 1]
 
+[[animation]]
+name = "pulse"
+loop = true
+autoplay = false
+length = 2
+
 [[track]]
 entity = "cube"
 field = "Transform.translation"
 keys = [{ time = 0, value = [1, 0, 0] }, { time = 2, value = [1, 4, 0], interpolation = "linear" }]
 
 [[track]]
+animation = "pulse"
 entity = "cube"
 field = "Glow.level"
-name = "pulse"
-loop = true
-autoplay = false
 keys = [{ time = 0, value = 0, interpolation = "constant" }, { time = 1, value = 1, interpolation = "constant" }]
-length = 2
 
 [[track]]
 entity = "lid"
@@ -78,7 +82,7 @@ fn animator_of(data: &DynamicDelta) -> (Entity, Animator) {
 
 /// `entity`'s value of `T` made by the animator at `time`.
 fn value_at<T: Component + Clone>(animator: &Animator, time: f32, entity: Entity) -> Option<T> {
-    animator.values_at(time).filter(|(e, _)| *e == entity).find_map(|(_, v)| v.ok()?.into_any().downcast::<T>().ok().map(|b| *b))
+    animator.values_at(time, None).filter(|(e, _)| *e == entity).find_map(|(_, v)| v.ok()?.into_any().downcast::<T>().ok().map(|b| *b))
 }
 
 #[test]
@@ -89,7 +93,12 @@ fn tracks_are_checked_when_the_scene_builds_and_kept() {
     assert!(err("[[track]]\nentity = \"b\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]").contains("`b`"));
     assert!(err("[[track]]\nentity = \"a\"\nfield = \"x\"\nkeys = [{ time = 0, value = 1 }]").contains("Component.field"));
     assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = []").contains("no keys"));
-    assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]\nspeed = 2").contains("track 1"));
+    assert!(err("[[track]]\nentity = \"a\"\nfield = \"T.x\"\nkeys = [{ time = 0, value = 1 }]\nloop = true").contains("track 1"));
+    assert!(err("[[animation]]\nname = \"x\"\n[[animation]]\nname = \"x\"").contains("two animations"));
+    assert!(err("[timeline]\nfps = -1").contains("fps"));
+    // The frame rate is the editor's: checked, not kept.
+    let kept = String::from_utf8(compile("[timeline]\nfps = 30\n[[animation]]\nname = \"a\"").unwrap()).unwrap();
+    assert!(!kept.contains("timeline") && kept.contains("[[animation]]"), "{kept}");
     assert!(compile("track = 3").unwrap_err().contains("[[track]]"));
 }
 
@@ -104,6 +113,8 @@ fn loading_makes_an_animator_for_the_scenes_entities() {
     assert_eq!((at, data.get::<Name>(at)), (ids[2], Some(&Name::new("animation"))));
     assert_eq!(animator.targets(), &ids[..2]);
     assert_eq!(animator.tracks().len(), 3);
+    let names: Vec<&str> = animator.animations().iter().map(|c| c.animation.name.as_str()).collect();
+    assert_eq!(names, ["pulse", "main"], "declared first, then those only tracks name");
 
     // Halfway: moved halfway; the rest of the base kept (scale 2).
     let cube: Transform = value_at(&animator, 1.0, ids[0]).unwrap();
@@ -111,6 +122,10 @@ fn loading_makes_an_animator_for_the_scenes_entities() {
     // A number field; the rest of the component as the file has it.
     assert_eq!(value_at::<Glow>(&animator, 1.5, ids[0]), Some(Glow { level: 1.0, color: [1.0, 0.0, 0.0] }));
     assert_eq!(value_at::<Glow>(&animator, 2.5, ids[0]).unwrap().level, 0.0, "looping (length 2)");
+    // One animation shown, the other's fields as the file has them.
+    let only = |name| animator.values_at(1.5, Some(name)).filter(|(e, _)| *e == ids[0]).filter_map(|(_, v)| v.ok()?.into_any().downcast::<Glow>().ok()).next();
+    assert_eq!(only("main").unwrap().level, 0.5, "pulse not shown: the file's level");
+    assert_eq!(only("pulse").unwrap().level, 1.0);
     // Keyed in degrees, though the file's base is a quaternion.
     let lid: Transform = value_at(&animator, 1.0, ids[1]).unwrap();
     let (_, y, _) = lid.rotation.to_euler(enso_asset::glam::EulerRot::XYZ);
@@ -137,18 +152,18 @@ fn playback_is_controlled_by_name() {
     register_glow();
     let (_, data) = load(SCENE).unwrap();
     let (_, mut animator) = animator_of(&data);
-    let pulse = 1;
-    assert!(animator.playback(0).unwrap().playing && !animator.playback(pulse).unwrap().playing, "autoplay = false waits");
+    let (pulse, main) = (0, 1);
+    assert!(animator.playback(main).unwrap().playing && !animator.playback(pulse).unwrap().playing, "autoplay = false waits");
     animator.advance(0.5);
-    assert_eq!((animator.playback(0).unwrap().time, animator.playback(pulse).unwrap().time), (0.5, 0.0));
+    assert_eq!((animator.playback(main).unwrap().time, animator.playback(pulse).unwrap().time), (0.5, 0.0));
     assert!(animator.control("pulse", TrackAction::Play));
     assert!(animator.control("pulse", TrackAction::Speed(2.0)));
     animator.advance(0.5);
     assert_eq!(animator.playback(pulse).unwrap().time, 1.0);
-    assert!(animator.control("cube.Transform.translation", TrackAction::Seek(0.25)), "unnamed: by its label");
-    assert!(animator.control("cube.Transform.translation", TrackAction::Stop));
+    assert!(animator.control("main", TrackAction::Seek(0.25)));
+    assert!(animator.control("main", TrackAction::Stop));
     animator.advance(1.0);
-    assert_eq!(animator.playback(0).unwrap().time, 0.25);
+    assert_eq!(animator.playback(main).unwrap().time, 0.25);
     assert!(!animator.control("nobody", TrackAction::Play));
     // The values follow the playback.
     let ids: Vec<Entity> = data.entities().collect();

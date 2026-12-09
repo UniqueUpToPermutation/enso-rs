@@ -71,7 +71,7 @@ fn animated_components_name_assets_as_their_scene_did() {
     let (_, data) = cx.within("lamp.scene.toml", || SceneImporter::load(&compile(file).unwrap(), &cx)).unwrap();
     let animator = data.entities().find_map(|e| data.get::<enso_ecs::Animator>(e).cloned()).expect("an animator");
     let lamp = std::thread::spawn(move || {
-        let (_, value) = animator.values_at(1.0).next().expect("the lamp's");
+        let (_, value) = animator.values_at(1.0, None).next().expect("the lamp's");
         value.map(|v| v.into_any().downcast::<Lamp>().map(|l| *l).expect("a Lamp"))
     })
     .join()

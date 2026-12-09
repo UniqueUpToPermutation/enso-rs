@@ -244,13 +244,25 @@ text = "B"
 index = 11
 
 # ------------------------------------------------------------------------
-# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+# The animations (docs/design/timeline.md): each plays from the scene's
+# start and loops; their tracks below.
 
-# The camera sways side to side (40 s).
+# The camera sways side to side.
+[[animation]]
+name = "camera"
+length = 40
+loop = true
+
+# The ring of notes turns once in 30 s.
+[[animation]]
+name = "ring"
+length = 30
+loop = true
+
 [[track]]
+animation = "camera"
 entity = "camera"
 field = "Camera.eye"
-loop = true
 keys = [
   { time = 0, value = [0, 1, 6.5] },
   { time = 10, value = [1.5, 1, 6.5] },
@@ -259,11 +271,10 @@ keys = [
   { time = 40, value = [0, 1, 6.5] },
 ]
 
-# The ring of notes turns once in 30 s.
 [[track]]
+animation = "ring"
 entity = "notes"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 0, 0], interpolation = "linear" },
   { time = 30, value = [0, 360, 0] },

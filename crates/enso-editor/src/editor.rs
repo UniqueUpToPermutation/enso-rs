@@ -116,9 +116,10 @@ pub struct Editor {
     drag: Option<Drag>,
     look: Option<Look>,
     pointer: Vec2,
-    /// The timeline's playhead, in seconds: every animation track is drawn
-    /// at it (looping ones wrapped).
+    /// The timeline's playhead, in seconds: `animation`'s tracks are drawn
+    /// at it (wrapped if it loops; `None`: every animation's).
     time: f32,
+    animation: Option<String>,
     /// The tracks are to be applied again (a new text, playhead or loaded
     /// scene): not every frame, so a drag on an animated entity holds.
     animate_due: bool,
@@ -165,6 +166,7 @@ impl Editor {
             look: None,
             pointer: Vec2::ZERO,
             time: 0.0,
+            animation: None,
             animate_due: false,
         }
     }
@@ -260,12 +262,14 @@ impl Editor {
         Ok(self.entities.len())
     }
 
-    /// Move the timeline's playhead to `seconds`: the scene is drawn with
-    /// every track at that time.
-    pub fn set_time(&mut self, seconds: f32) {
+    /// Move the timeline's playhead to `seconds` in `animation`: the scene
+    /// is drawn with its tracks at that time, the other animations' fields
+    /// as the file has them (`None`: every animation at that time).
+    pub fn set_time(&mut self, seconds: f32, animation: Option<String>) {
         let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-        if self.time != seconds {
+        if self.time != seconds || self.animation != animation {
             self.time = seconds;
+            self.animation = animation;
             self.animate_due = true;
         }
     }
@@ -528,7 +532,7 @@ impl Editor {
         let animators: Vec<Animator> =
             self.world.storage::<Animator>().map(|s| s.iter().map(|(_, a)| a.clone()).collect()).unwrap_or_default();
         for animator in &animators {
-            for (target, value) in animator.values_at(self.time) {
+            for (target, value) in animator.values_at(self.time, self.animation.as_deref()) {
                 if let Ok(value) = value {
                     value.insert_into(&mut self.world, target);
                 }

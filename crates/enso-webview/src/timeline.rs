@@ -1,32 +1,39 @@
 //! The **Timeline** view (docs/design/timeline.md §5): VS Code's bottom
-//! panel, beside Content. It shows the active scene editor's animation
-//! tracks (`[[track]]`s of its `.scene.toml`), a row each, grouped by
-//! entity, their keys as marks on a time ruler (a circle: `bezier`, a
-//! diamond: `linear`, a square: `constant`), and the playhead.
+//! panel, in a tab of its own. It shows one animation of the active scene
+//! editor's `.scene.toml` at a time (its `[[animation]]`s, picked in the
+//! bar; a file's tracks without one are in `main`): its tracks a row each,
+//! grouped by entity, their keys as marks on a time ruler (a circle:
+//! `bezier`, a diamond: `linear`, a square: `constant`), and the playhead.
 //!
-//! - Drag on the ruler to scrub; ▶ plays (the playhead runs to the longest
-//!   track's end and starts again), Space too.
+//! - The animation bar: pick, add (＋), rename (its name's field), delete
+//!   (with its tracks); its length (auto: its last key), loop, autoplay; the
+//!   scene's frame rate (`[timeline] fps`) and snapping to its frames (on
+//!   by default; Shift inverts it while dragging).
+//! - Drag on the ruler to scrub; ▶ plays (round again at the length if the
+//!   animation loops, else stopping there), Space too; ←/→ a frame.
 //! - Click a key to select it (its time, value and interpolation in the
-//!   bar above, edited there); drag it in time (snapped to 0.05 s; Shift:
-//!   free); Delete removes it. Double-click a row to key its value there.
-//! - A row's buttons: loop on/off, delete the track. Ctrl+scroll zooms,
-//!   Shift+scroll pans; ⛶ fits every key.
+//!   bar, edited there); drag it in time; Delete removes it. Double-click a
+//!   row to key its value there.
+//! - The names column's edge drags to widen it. Ctrl+scroll zooms,
+//!   Shift+scroll pans; ⛶ fits the animation.
 //!
 //! The view only reads the text (with `toml` and enso-animation, which
 //! also samples values); every change is asked of the extension by kind,
 //! which makes it in the text (tools/enso-vscode/sceneText.js `editTrack`,
-//! `keyTrack`: the same code keys from Properties and the gizmo):
+//! `keyTrack`, `editAnimation`, `setFps`: the same code keys from
+//! Properties and the gizmo, into this animation):
 //!
 //! ```text
-//! extension ──scene { file, text, time } · clear──▶ Timeline
-//!           ◀──time { seconds } · track_edit { edit } · key { entity, field, time, value } · undo · redo──
+//! extension ──scene { file, text, time, animation } · clear──▶ Timeline
+//!           ◀──time { seconds, animation } · track_edit { edit } · key { animation, entity, field, time, value }
+//!              · animation_edit { edit } · fps { fps } · undo · redo──
 //! ```
 //!
-//! Changes show at once in the view's copy; the extension sends the text
-//! again once it has them.
+//! Changes show at once in the view's copy where they're dragged; the
+//! extension sends the text again once it has them.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use enso_animation::{Interpolation, Track, Value as TrackValue};
+use enso_animation::{Animation, Clip, DEFAULT_FPS, Interpolation, MAIN, TimelineSettings, Track, Tracks, Value as TrackValue};
 use enso_ui::icons;
 use serde::{Deserialize, Serialize};
 
@@ -34,10 +41,8 @@ use crate::history::{self, HistoryRequest};
 
 /// A row's height, the ruler's too.
 const ROW: f32 = 22.0;
-/// The names column's width.
+/// The names column's width, until dragged.
 const NAMES: f32 = 230.0;
-/// A dragged key's time snaps to this (seconds), Shift held: free.
-const SNAP: f32 = 0.05;
 /// A key's mark: its half size.
 const MARK: f32 = 5.0;
 
@@ -45,8 +50,16 @@ const MARK: f32 = 5.0;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TimelineMessage {
-    /// The active scene editor's file (its name), its text, its playhead.
-    Scene { file: String, text: String, #[serde(default)] time: f32 },
+    /// The active scene editor's file (its name), its text, its playhead
+    /// and the animation it's in.
+    Scene {
+        file: String,
+        text: String,
+        #[serde(default)]
+        time: f32,
+        #[serde(default)]
+        animation: Option<String>,
+    },
     /// No scene editor is open.
     Clear,
     #[serde(other)]
@@ -79,49 +92,113 @@ pub enum EditKind {
         interpolation: Option<&'static str>,
     },
     DeleteKey { key: usize },
-    SetTrack {
-        #[serde(rename = "loop")]
-        looping: bool,
-    },
     DeleteTrack,
+}
+
+/// An edit of an animation, as sceneText.js's `editAnimation` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnimationEdit {
+    Add { name: String },
+    /// Its settings (what's `None` stays; `length: Some(None)`: its last key).
+    // `Option<Option<f32>>`: absent (unchanged), `null` (auto) or a number.
+    Set {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        length: Option<Option<f32>>,
+        #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+        looping: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        autoplay: Option<bool>,
+    },
+    /// Its table and its tracks.
+    Rename { name: String, to: String },
+    /// Its table and its tracks.
+    Delete { name: String },
 }
 
 /// What the view asks of the extension.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TimelineRequest {
-    /// The playhead moved (the scene editor draws the scene at it).
-    Time { seconds: f32 },
+    /// The playhead moved, or another animation was picked (the scene
+    /// editor draws that animation there, and keys into it).
+    Time { seconds: f32, animation: String },
     TrackEdit { edit: TrackEdit },
-    /// `value` keyed at `time` on `entity`'s `field` (into its track, or a
-    /// new one).
-    Key { entity: String, field: String, time: f32, value: Vec<f32> },
+    /// `value` keyed at `time` on `entity`'s `field` in `animation` (into
+    /// its track there, or a new one).
+    Key { animation: String, entity: String, field: String, time: f32, value: Vec<f32> },
+    AnimationEdit { edit: AnimationEdit },
+    /// The scene's frame rate (`[timeline] fps`).
+    Fps { fps: f32 },
 }
 
 /// One `[[track]]` of the file.
 #[derive(Debug, Clone)]
 struct Row {
+    animation: String,
     entity: String,
     field: String,
     /// The track, or why it can't be used (shown on its row).
     track: Result<Track, String>,
 }
 
-/// The rows of `text`'s tracks, in file order. Err: the text isn't TOML
-/// (being typed): the last rows stay.
-fn read_rows(text: &str) -> Result<Vec<Row>, String> {
+/// What the view reads of a scene's text.
+struct Read {
+    rows: Vec<Row>,
+    /// Every animation with its rows (indices) and length.
+    clips: Vec<Clip>,
+    fps: f32,
+}
+
+/// The tracks and animations of `text`, rows in file order. Err: the text
+/// isn't TOML (being typed), or its animations don't check: the last rows
+/// stay.
+fn read(text: &str) -> Result<Read, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_owned())?;
-    let Some(items) = table.get("track") else { return Ok(Vec::new()) };
-    let Some(items) = items.as_array() else { return Err("`track` is [[track]] tables".into()) };
-    Ok(items
-        .iter()
-        .map(|item| {
-            let text = |key| item.get(key).and_then(toml::Value::as_str).unwrap_or_default().to_owned();
-            let track = item.clone().try_into::<Track>().map_err(|e| e.message().to_owned());
-            let track = track.and_then(|t| t.check().map(|()| t));
-            Row { entity: text("entity"), field: text("field"), track }
-        })
-        .collect())
+    let rows = match table.get("track") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let text = |key| item.get(key).and_then(toml::Value::as_str).map(str::to_owned);
+                let track = item.clone().try_into::<Track>().map_err(|e| e.message().to_owned());
+                let track = track.and_then(|t| t.check().map(|()| t));
+                Row {
+                    animation: text("animation").unwrap_or_else(|| MAIN.to_owned()),
+                    entity: text("entity").unwrap_or_default(),
+                    field: text("field").unwrap_or_default(),
+                    track,
+                }
+            })
+            .collect(),
+        Some(_) => return Err("`track` is [[track]] tables".into()),
+    };
+    let animations = match table.get("animation") {
+        None => Vec::new(),
+        Some(value) => value.clone().try_into::<Vec<Animation>>().map_err(|e| format!("[[animation]]: {}", e.message()))?,
+    };
+    let timeline = match table.get("timeline") {
+        None => None,
+        Some(value) => Some(value.clone().try_into::<TimelineSettings>().map_err(|e| format!("[timeline]: {}", e.message()))?),
+    };
+    let tracks = Tracks { timeline, animations, tracks: Vec::new() };
+    tracks.check()?;
+    // As `Tracks::clips`, but over every row (a broken track's animation
+    // still listed), the lengths from the rows that read.
+    let mut clips: Vec<Clip> =
+        tracks.animations.iter().map(|a| Clip { animation: a.clone(), tracks: Vec::new(), length: 0.0 }).collect();
+    for (i, row) in rows.iter().enumerate() {
+        match clips.iter_mut().find(|c| c.animation.name == row.animation) {
+            Some(clip) => clip.tracks.push(i),
+            None => clips.push(Clip { animation: Animation::new(row.animation.clone()), tracks: vec![i], length: 0.0 }),
+        }
+    }
+    for clip in &mut clips {
+        let end = clip.tracks.iter().filter_map(|&i| rows[i].track.as_ref().ok()).map(Track::end).fold(0.0, f32::max);
+        clip.length = clip.animation.length.unwrap_or(end);
+    }
+    Ok(Read { rows, clips, fps: tracks.fps() })
 }
 
 /// The view's time window: the time at its left edge, and its zoom.
@@ -153,20 +230,32 @@ pub struct TimelineApp {
     /// The scene's file name, and its tracks' rows (none: no scene editor).
     file: Option<String>,
     rows: Vec<Row>,
+    /// The scene's animations, each with its rows and length.
+    clips: Vec<Clip>,
+    /// The scene's frame rate: what keys and the playhead snap to.
+    fps: f32,
     /// The text isn't TOML just now (the rows are the last that were).
     error: Option<String>,
+    /// The animation shown (one that only tracks name, or none yet).
+    animation: String,
     time: f32,
     playing: bool,
+    /// Keys and the playhead snap to frames (Shift: the other way).
+    snap: bool,
     /// The selected track (a row) and key.
     track: Option<usize>,
     key: Option<usize>,
     /// After a move: the key to select once the text comes back (its time).
     reselect: Option<(usize, f32)>,
     drag: Option<KeyDrag>,
-    /// The selected key's value being dragged in the bar (sent once let go).
+    /// Values being typed or dragged in the bars (sent once let go).
     value_edit: Option<Vec<f32>>,
+    name_edit: Option<String>,
+    length_edit: Option<f32>,
+    fps_edit: Option<f32>,
+    names_width: f32,
     window: Window,
-    /// Fit the window to the keys next frame (a new file).
+    /// Fit the window to the animation next frame (a new file or animation).
     fit: bool,
     outgoing: Vec<String>,
 }
@@ -176,14 +265,22 @@ impl Default for TimelineApp {
         Self {
             file: None,
             rows: Vec::new(),
+            clips: Vec::new(),
+            fps: DEFAULT_FPS,
             error: None,
+            animation: MAIN.to_owned(),
             time: 0.0,
             playing: false,
+            snap: true,
             track: None,
             key: None,
             reselect: None,
             drag: None,
             value_edit: None,
+            name_edit: None,
+            length_edit: None,
+            fps_edit: None,
+            names_width: NAMES,
             window: Window { start: 0.0, px_per_s: 100.0 },
             fit: true,
             outgoing: Vec::new(),
@@ -200,8 +297,9 @@ impl TimelineApp {
     pub fn receive(&mut self, json: &str) {
         let Ok(message) = serde_json::from_str::<TimelineMessage>(json) else { return };
         match message {
-            TimelineMessage::Scene { file, text, time } => {
-                if self.file.as_ref() != Some(&file) {
+            TimelineMessage::Scene { file, text, time, animation } => {
+                let new_file = self.file.as_ref() != Some(&file);
+                if new_file {
                     self.track = None;
                     self.key = None;
                     self.reselect = None;
@@ -212,16 +310,29 @@ impl TimelineApp {
                     self.time = time.max(0.0);
                 }
                 self.file = Some(file);
-                match read_rows(&text) {
-                    Ok(rows) => {
-                        self.rows = rows;
+                match read(&text) {
+                    Ok(read) => {
+                        self.rows = read.rows;
+                        self.clips = read.clips;
+                        self.fps = read.fps;
                         self.error = None;
                     }
                     Err(error) => self.error = Some(error),
                 }
+                // The editor's animation for a scene just shown; after that
+                // the view's (it's the one that picks), unless it's gone.
+                if new_file && let Some(name) = animation {
+                    self.animation = name;
+                }
+                if !self.clips.is_empty() && self.clip().is_none() {
+                    let name = self.clips[0].animation.name.clone();
+                    self.pick(name);
+                }
                 self.settle_selection();
             }
-            TimelineMessage::Clear => *self = Self { window: self.window, ..Self::default() },
+            TimelineMessage::Clear => {
+                *self = Self { window: self.window, names_width: self.names_width, snap: self.snap, ..Self::default() }
+            }
             TimelineMessage::Unknown => {}
         }
     }
@@ -236,8 +347,26 @@ impl TimelineApp {
         }
     }
 
-    /// The selection still pointing at a track and key the rows have (a
-    /// moved key found again by its time).
+    /// The animation shown, as it plays.
+    fn clip(&self) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.animation.name == self.animation)
+    }
+
+    /// Show animation `name` from its start.
+    fn pick(&mut self, name: String) {
+        self.animation = name;
+        self.time = 0.0;
+        self.playing = false;
+        self.track = None;
+        self.key = None;
+        self.name_edit = None;
+        self.length_edit = None;
+        self.fit = true;
+        self.post(&TimelineRequest::Time { seconds: 0.0, animation: self.animation.clone() });
+    }
+
+    /// The selection still pointing at a track (of the animation shown) and
+    /// key the rows have (a moved key found again by its time).
     fn settle_selection(&mut self) {
         if let Some((track, time)) = self.reselect.take()
             && let Some(Ok(t)) = self.rows.get(track).map(|r| r.track.as_ref())
@@ -245,7 +374,7 @@ impl TimelineApp {
             self.track = Some(track);
             self.key = t.keys.iter().position(|k| (k.time - time).abs() < 1e-3);
         }
-        if self.track.is_some_and(|t| t >= self.rows.len()) {
+        if self.track.is_some_and(|t| self.rows.get(t).is_none_or(|r| r.animation != self.animation)) {
             self.track = None;
         }
         let keys = self.selected_track().map_or(0, |t| t.keys.len());
@@ -253,6 +382,8 @@ impl TimelineApp {
             self.key = None;
         }
         self.value_edit = None;
+        self.length_edit = None;
+        self.fps_edit = None;
     }
 
     fn selected_track(&self) -> Option<&Track> {
@@ -263,7 +394,7 @@ impl TimelineApp {
         let seconds = seconds.max(0.0);
         if seconds != self.time {
             self.time = seconds;
-            self.post(&TimelineRequest::Time { seconds });
+            self.post(&TimelineRequest::Time { seconds, animation: self.animation.clone() });
         }
     }
 
@@ -274,12 +405,25 @@ impl TimelineApp {
         self.post(&TimelineRequest::TrackEdit { edit });
     }
 
+    fn edit_animation(&mut self, edit: AnimationEdit) {
+        self.post(&TimelineRequest::AnimationEdit { edit });
+    }
+
+    /// Track `track`'s value at `time`, as its animation plays it.
+    fn value_at(&self, track: &Track, time: f32) -> Option<TrackValue> {
+        match self.clips.iter().find(|c| c.animation.name == track.animation) {
+            Some(clip) => clip.value_at(track, time),
+            None => track.sample(time, None),
+        }
+    }
+
     /// Key track `track`'s own value at `time` (a key where there was none).
     fn key_at(&mut self, track: usize, time: f32) {
         let Some(row) = self.rows.get(track) else { return };
         let Ok(t) = &row.track else { return };
-        let Some(value) = t.value_at(time) else { return };
+        let Some(value) = self.value_at(t, time) else { return };
         let request = TimelineRequest::Key {
+            animation: row.animation.clone(),
             entity: row.entity.clone(),
             field: row.field.clone(),
             time,
@@ -288,9 +432,15 @@ impl TimelineApp {
         self.post(&request);
     }
 
-    /// Where the longest track ends (seconds; at least 1).
-    fn end(&self) -> f32 {
-        self.rows.iter().filter_map(|r| r.track.as_ref().ok()).map(Track::length).fold(1.0, f32::max)
+    /// `t` on the frame grid when snapping (`invert`: Shift held), else to
+    /// the millisecond.
+    fn snap(&self, t: f32, invert: bool) -> f32 {
+        snap(t, self.fps, self.snap != invert)
+    }
+
+    /// The animation's length (seconds; none or 0: at least 1 shown).
+    fn length(&self) -> f32 {
+        self.clip().map_or(0.0, |c| c.length)
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -302,62 +452,195 @@ impl TimelineApp {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.file.is_none() {
-                ui.weak("Open a scene (a .scene.toml) to see its animation tracks.");
+                ui.weak("Open a scene (a .scene.toml) to see its animations.");
                 return;
             }
             self.play(ui);
             self.keys_pressed(ui);
+            self.animation_bar(ui);
             self.toolbar(ui);
             ui.separator();
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{} {error}", icons::WARNING));
             }
-            if self.rows.is_empty() {
-                ui.weak(
-                    "No tracks. Select an entity and press the diamond beside a value in the Properties view to key it at the playhead.",
-                );
+            if !self.rows.iter().any(|r| r.animation == self.animation) {
+                ui.weak(format!(
+                    "No tracks in `{}`. Select an entity and press the diamond beside a value in the Properties view to key it at the playhead.",
+                    self.animation
+                ));
                 return;
             }
             self.tracks(ui);
         });
     }
 
-    /// Playing: the playhead moves on, round to the start after the end.
+    /// Play or pause; played at the end of one that doesn't loop: again
+    /// from the start.
+    fn toggle_play(&mut self) {
+        if !self.playing && let Some(clip) = self.clip()
+            && !clip.animation.looping
+            && self.time >= clip.length
+        {
+            self.set_time(0.0);
+        }
+        self.playing = !self.playing;
+    }
+
+    /// Playing: the playhead moves on; at the length, round to the start
+    /// (looping) or stopped there.
     fn play(&mut self, ui: &Ui) {
         if !self.playing {
             return;
         }
         let dt = ui.input(|i| i.stable_dt).min(0.1);
-        let end = self.end();
+        let (length, looping) = self.clip().map_or((0.0, false), |c| (c.length, c.animation.looping));
         let mut t = self.time + dt;
-        if t > end {
-            t = 0.0;
+        if t >= length {
+            if looping && length > 0.0 {
+                t = t.rem_euclid(length);
+            } else {
+                t = length;
+                self.playing = false;
+            }
         }
         self.set_time(t);
         ui.ctx().request_repaint();
     }
 
-    /// Space: play/pause; Delete: the selected key; Home: to the start.
+    /// Space: play/pause; Delete: the selected key; Home: to the start;
+    /// ←/→: a frame back or on.
     fn keys_pressed(&mut self, ui: &Ui) {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
         }
-        let (space, delete, home) = ui.input(|i| {
+        let (space, delete, home, left, right) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
                 i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
             )
         });
         if space {
-            self.playing = !self.playing;
+            self.toggle_play();
         }
         if home {
             self.set_time(0.0);
         }
+        if left || right {
+            let frame = (self.time * self.fps).round() + if right { 1.0 } else { -1.0 };
+            self.set_time(frame / self.fps);
+        }
         if delete && let (Some(track), Some(key)) = (self.track, self.key) {
             self.edit(track, EditKind::DeleteKey { key });
             self.key = None;
+        }
+    }
+
+    /// The animation: picked, added, renamed, deleted; its length, loop and
+    /// autoplay. The scene's frame rate and snapping.
+    fn animation_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("animation").selected_text(RichText::new(&self.animation).strong()).show_ui(ui, |ui| {
+                for clip in &self.clips {
+                    let name = &clip.animation.name;
+                    let text = format!("{name}  ·  {}{}", seconds(clip.length), if clip.animation.looping { " ↻" } else { "" });
+                    if ui.selectable_label(*name == self.animation, text).clicked() && *name != self.animation {
+                        picked = Some(name.clone());
+                    }
+                }
+            });
+            if let Some(name) = picked {
+                self.pick(name);
+            }
+            if ui.button(icons::ADD.to_string()).on_hover_text("A new animation").clicked() {
+                let taken = |name: &str| self.clips.iter().any(|c| c.animation.name == name) || name == self.animation;
+                let name = (1..).map(|n| if n == 1 { "animation".to_owned() } else { format!("animation {n}") }).find(|n| !taken(n));
+                if let Some(name) = name {
+                    self.edit_animation(AnimationEdit::Add { name: name.clone() });
+                    self.pick(name);
+                }
+            }
+            let exists = self.clip().is_some();
+            // Its name, typed: renamed once the field is left.
+            let mut name = self.name_edit.clone().unwrap_or_else(|| self.animation.clone());
+            let field = ui.add_enabled(exists, egui::TextEdit::singleline(&mut name).desired_width(110.0));
+            let field = field.on_hover_text("Rename the animation (its tracks follow)");
+            if field.changed() {
+                self.name_edit = Some(name);
+            }
+            if field.lost_focus()
+                && let Some(to) = self.name_edit.take()
+            {
+                let to = to.trim().to_owned();
+                if !to.is_empty() && to != self.animation && !self.clips.iter().any(|c| c.animation.name == to) {
+                    let name = std::mem::replace(&mut self.animation, to.clone());
+                    self.edit_animation(AnimationEdit::Rename { name, to });
+                    self.post(&TimelineRequest::Time { seconds: self.time, animation: self.animation.clone() });
+                }
+            }
+            let delete = ui.add_enabled(exists, egui::Button::new(icons::TRASH.to_string()));
+            if delete.on_hover_text("Delete the animation and its tracks").clicked() {
+                let name = self.animation.clone();
+                self.edit_animation(AnimationEdit::Delete { name });
+            }
+            ui.separator();
+            if let Some(clip) = self.clip().cloned() {
+                self.clip_settings(ui, &clip);
+                ui.separator();
+            }
+            let mut fps = self.fps_edit.unwrap_or(self.fps);
+            let drag = egui::DragValue::new(&mut fps).speed(0.1).range(1.0..=1000.0).max_decimals(3).suffix(" fps");
+            let response = ui.add(drag).on_hover_text("The scene's frame rate: what keys and the playhead snap to");
+            if response.changed() {
+                self.fps_edit = Some(fps);
+            }
+            if ((response.changed() && !response.dragged()) || response.drag_stopped())
+                && let Some(fps) = self.fps_edit.take()
+                && fps != self.fps
+            {
+                self.fps = fps;
+                self.post(&TimelineRequest::Fps { fps });
+            }
+            let tip = format!("Snap keys and the playhead to frames (1/{} s). Shift while dragging: the other way", trim(self.fps));
+            ui.toggle_value(&mut self.snap, format!("{} Snap", icon("magnet", '⌗'))).on_hover_text(tip);
+        });
+    }
+
+    /// The animation's length (auto: its last key), loop, autoplay.
+    fn clip_settings(&mut self, ui: &mut Ui, clip: &Clip) {
+        let name = clip.animation.name.clone();
+        let set = |length, looping, autoplay| AnimationEdit::Set { name: name.clone(), length, looping, autoplay };
+        let mut auto = clip.animation.length.is_none();
+        if ui.checkbox(&mut auto, "Auto").on_hover_text("Its length: its last key's time").changed() {
+            let length = if auto { None } else { Some(clip.length.max(1.0 / self.fps)) };
+            self.edit_animation(set(Some(length), None, None));
+        }
+        // In its range, so a 0 shown isn't clamped into a change.
+        let mut length = self.length_edit.unwrap_or(clip.length).max(0.001);
+        let drag = egui::DragValue::new(&mut length).speed(0.01).range(0.001..=f32::MAX).max_decimals(3).suffix(" s");
+        let response = ui.add_enabled(!auto, drag).on_hover_text("Its length: where it ends, or starts again");
+        if response.changed() && !auto {
+            self.length_edit = Some(self.snap(length, false).max(1.0 / 1000.0));
+        }
+        if !auto
+            && ((response.changed() && !response.dragged()) || response.drag_stopped())
+            && let Some(length) = self.length_edit.take()
+        {
+            self.edit_animation(set(Some(Some(length)), None, None));
+        }
+        let looping = clip.animation.looping;
+        let glyph = RichText::new(format!("{} Loop", icon("sync", '↻')));
+        let glyph = if looping { glyph.color(ui.visuals().selection.stroke.color) } else { glyph };
+        let tip = if looping { "Loops at its length: click to play once" } else { "Plays once: click to loop at its length" };
+        if ui.add(egui::Button::new(glyph).selected(looping)).on_hover_text(tip).clicked() {
+            self.edit_animation(set(None, Some(!looping), None));
+        }
+        let mut autoplay = clip.animation.autoplay;
+        if ui.checkbox(&mut autoplay, "Autoplay").on_hover_text("Plays when the scene starts; off: when the game says").changed() {
+            self.edit_animation(set(None, None, Some(autoplay)));
         }
     }
 
@@ -370,14 +653,15 @@ impl TimelineApp {
             let (glyph, tip) =
                 if self.playing { (icon("debug-pause", '⏸'), "Pause (Space)") } else { (icon("play", '▶'), "Play (Space)") };
             if ui.button(glyph.to_string()).on_hover_text(tip).clicked() {
-                self.playing = !self.playing;
+                self.toggle_play();
             }
             let mut t = self.time;
             let drag = egui::DragValue::new(&mut t).speed(0.01).range(0.0..=f32::MAX).max_decimals(3).suffix(" s");
             if ui.add(drag).on_hover_text("The playhead").changed() {
                 self.set_time(t);
             }
-            if ui.button(icon("screen-full", '⛶').to_string()).on_hover_text("Fit every key in view").clicked() {
+            ui.weak(format!("frame {}", (self.time * self.fps).round() as i64)).on_hover_text("←/→: a frame back or on");
+            if ui.button(icon("screen-full", '⛶').to_string()).on_hover_text("Fit the animation in view").clicked() {
                 self.fit = true;
             }
             let add = ui
@@ -393,6 +677,7 @@ impl TimelineApp {
             self.key_bar(ui);
         });
     }
+
 
     /// The selected key: its time, value and interpolation, edited; delete.
     fn key_bar(&mut self, ui: &mut Ui) {
@@ -456,15 +741,18 @@ impl TimelineApp {
         }
     }
 
-    /// The ruler, then a row per track (grouped by entity), the playhead over them.
+    /// The ruler, then a row per track of the animation (grouped by
+    /// entity), the playhead over them; the names column's edge drags.
     fn tracks(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        let lanes_left = ui.max_rect().left() + NAMES;
-        let lanes_width = (width - NAMES).max(40.0);
+        self.names_width = self.names_width.clamp(100.0, (width - 80.0).max(100.0));
+        let names = self.names_width;
+        let lanes_left = ui.max_rect().left() + names;
+        let lanes_width = (width - names).max(40.0);
         if self.fit {
             self.fit = false;
-            let end = self.end();
-            let px_per_s = ((lanes_width - 36.0) / end).max(1.0);
+            let end = self.length().max(1.0);
+            let px_per_s = ((lanes_width - 64.0) / end).max(1.0);
             // A little room left of 0, so a key there shows whole.
             self.window = Window { start: -12.0 / px_per_s, px_per_s };
         }
@@ -475,14 +763,15 @@ impl TimelineApp {
         if (scrub.clicked() || scrub.dragged())
             && let Some(at) = scrub.interact_pointer_pos()
         {
-            let t = self.window.time(ruler, at.x);
+            let shift = ui.input(|i| i.modifiers.shift);
+            let t = self.snap(self.window.time(ruler, at.x), shift);
             self.set_time(t);
         }
         self.draw_ruler(ui, ruler);
         self.zoom_and_pan(ui, ruler);
 
-        // Entities in the order the file first names them.
-        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        // The animation's rows, entities in the order the file first names them.
+        let mut order: Vec<usize> = (0..self.rows.len()).filter(|&i| self.rows[i].animation == self.animation).collect();
         let first = |entity: &str| self.rows.iter().position(|r| r.entity == entity).unwrap_or(0);
         order.sort_by_key(|&i| first(&self.rows[i].entity));
 
@@ -496,7 +785,8 @@ impl TimelineApp {
                     last_entity = Some(row.entity.as_str());
                     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
                     let name = if row.entity.is_empty() { "(no entity)" } else { row.entity.as_str() };
-                    ui.painter().text(
+                    let painter = ui.painter_at(Rect::from_min_max(rect.min, pos2(lanes_left - 4.0, rect.bottom())));
+                    painter.text(
                         pos2(rect.left() + 4.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         name,
@@ -507,10 +797,25 @@ impl TimelineApp {
                 self.row(ui, i, row, width, lanes_left, lanes_width);
             }
         });
+        let bottom = ui.max_rect().bottom().max(lanes_top);
+        // The names column's edge: drag to widen or narrow it.
+        let edge = Rect::from_min_max(pos2(lanes_left - 3.0, ruler.top()), pos2(lanes_left + 3.0, bottom));
+        let drag = ui.interact(edge, ui.make_persistent_id("names edge"), Sense::drag());
+        if drag.hovered() || drag.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if drag.dragged() {
+            self.names_width += drag.drag_delta().x;
+        }
+        let stroke = if drag.hovered() || drag.dragged() {
+            Stroke::new(2.0, ui.visuals().selection.stroke.color)
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        ui.painter().line_segment([pos2(lanes_left, ruler.top()), pos2(lanes_left, bottom)], stroke);
         // The playhead, over the ruler and every row.
         let x = self.window.x(ruler, self.time);
         if (ruler.left()..=ruler.right()).contains(&x) {
-            let bottom = ui.max_rect().bottom().max(lanes_top);
             let color = ui.visuals().selection.stroke.color;
             let painter = ui.painter_at(Rect::from_min_max(ruler.min, pos2(ruler.right(), bottom)));
             painter.line_segment([pos2(x, ruler.top()), pos2(x, bottom)], Stroke::new(1.5, color));
@@ -522,16 +827,38 @@ impl TimelineApp {
         }
     }
 
+    /// Past the animation's length, in a lane or the ruler: shaded, its end
+    /// a line.
+    fn shade_past_end(&self, painter: &egui::Painter, area: Rect, visuals: &egui::Visuals) {
+        let x = self.window.x(area, self.length());
+        if x < area.right() {
+            let past = Rect::from_min_max(pos2(x.max(area.left()), area.top()), area.max);
+            painter.rect_filled(past, 0.0, Color32::from_black_alpha(if visuals.dark_mode { 70 } else { 30 }));
+            painter.line_segment([pos2(x, area.top()), pos2(x, area.bottom())], Stroke::new(1.0, visuals.weak_text_color()));
+        }
+    }
+
     fn draw_ruler(&self, ui: &Ui, ruler: Rect) {
         let painter = ui.painter_at(ruler);
         let visuals = ui.visuals();
         painter.rect_filled(ruler, 0.0, visuals.faint_bg_color);
+        let to = self.window.time(ruler, ruler.right());
+        // Frames, when there's room to see them.
+        let frame = 1.0 / self.fps;
+        if frame * self.window.px_per_s >= 6.0 {
+            let first = (self.window.start / frame).floor().max(0.0) as i64;
+            let last = (to / frame).ceil() as i64;
+            for n in first..=last {
+                let x = self.window.x(ruler, n as f32 * frame);
+                painter.line_segment([pos2(x, ruler.bottom() - 3.0), pos2(x, ruler.bottom())], visuals.widgets.noninteractive.bg_stroke);
+            }
+        }
         let step = [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]
             .into_iter()
             .find(|s| s * self.window.px_per_s >= 56.0)
             .unwrap_or(120.0);
         let first = (self.window.start / step).floor() as i64;
-        let last = (self.window.time(ruler, ruler.right()) / step).ceil() as i64;
+        let last = (to / step).ceil() as i64;
         for n in first.max(0)..=last {
             let t = n as f32 * step;
             let x = self.window.x(ruler, t);
@@ -543,6 +870,11 @@ impl TimelineApp {
                 FontId::proportional(11.0),
                 visuals.weak_text_color(),
             );
+        }
+        self.shade_past_end(&painter, ruler, visuals);
+        if let Some(clip) = self.clip().filter(|c| c.animation.looping) {
+            let x = self.window.x(ruler, clip.length);
+            painter.text(pos2(x - 4.0, ruler.center().y - 2.0), Align2::RIGHT_CENTER, icon("sync", '↻'), FontId::proportional(11.0), visuals.text_color());
         }
     }
 
@@ -564,7 +896,7 @@ impl TimelineApp {
         self.window.start = self.window.start.max(-12.0 / self.window.px_per_s);
     }
 
-    /// Track `i`'s row: its name and buttons, then its lane of keys.
+    /// Track `i`'s row: its name and delete button, then its lane of keys.
     fn row(&mut self, ui: &mut Ui, i: usize, row: &Row, width: f32, lanes_left: f32, lanes_width: f32) {
         let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
         let names = Rect::from_min_max(rect.min, pos2(lanes_left, rect.bottom()));
@@ -581,10 +913,7 @@ impl TimelineApp {
             self.track = Some(i);
             self.key = None;
         }
-        let (component_field, error) = match &row.track {
-            Ok(_) => (row.field.clone(), None),
-            Err(error) => (row.field.clone(), Some(error.clone())),
-        };
+        let error = row.track.as_ref().err().cloned();
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(names.shrink2(vec2(4.0, 0.0)))
@@ -593,23 +922,16 @@ impl TimelineApp {
         if child.small_button(icons::TRASH.to_string()).on_hover_text("Delete this track").clicked() {
             self.edit(i, EditKind::DeleteTrack);
         }
-        if let Ok(track) = &row.track {
-            let glyph = RichText::new(icon("sync", '↻').to_string());
-            let glyph = if track.looping { glyph.color(visuals.selection.stroke.color) } else { glyph.weak() };
-            let tip = if track.looping { "Loops: click to play once" } else { "Plays once: click to loop" };
-            if child.add(egui::Button::new(glyph).frame(false)).on_hover_text(tip).clicked() {
-                self.edit(i, EditKind::SetTrack { looping: !track.looping });
-            }
-        }
         child.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add_space(12.0);
             let label = if let Some(error) = &error {
-                ui.colored_label(visuals.warn_fg_color, format!("{} {component_field}", icons::WARNING)).on_hover_text(error)
+                ui.add(egui::Label::new(RichText::new(format!("{} {}", icons::WARNING, row.field)).color(visuals.warn_fg_color)).truncate())
+                    .on_hover_text(error)
             } else {
-                ui.add(egui::Label::new(&component_field).truncate())
+                ui.add(egui::Label::new(&row.field).truncate())
             };
             if let Ok(track) = &row.track
-                && let Some(value) = track.value_at(self.time)
+                && let Some(value) = self.value_at(track, self.time)
             {
                 label.on_hover_text(format!("{} at the playhead", values_text(value.as_slice())));
             }
@@ -624,12 +946,8 @@ impl TimelineApp {
             }
             return;
         };
+        self.shade_past_end(&painter, lane, &visuals);
         let mid = lane.center().y;
-        // A looping track's end, where it starts again.
-        if track.looping {
-            let x = self.window.x(lane, track.length());
-            painter.line_segment([pos2(x, lane.top() + 3.0), pos2(x, lane.bottom() - 3.0)], Stroke::new(1.0, visuals.weak_text_color()));
-        }
         // Double-click: a key of the track's own value there.
         let background = ui.interact(lane, ui.make_persistent_id(("lane", i)), Sense::click());
         if background.clicked() {
@@ -639,7 +957,8 @@ impl TimelineApp {
         if background.double_clicked()
             && let Some(at) = background.interact_pointer_pos()
         {
-            let t = snap(self.window.time(lane, at.x), false);
+            let shift = ui.input(|i| i.modifiers.shift);
+            let t = self.snap(self.window.time(lane, at.x), shift).max(0.0);
             self.key_at(i, t);
         }
         for (k, key) in track.keys.iter().enumerate() {
@@ -656,8 +975,8 @@ impl TimelineApp {
             if response.dragged()
                 && let Some(at) = response.interact_pointer_pos()
             {
-                let free = ui.input(|i| i.modifiers.shift);
-                let t = snap(self.window.time(lane, at.x), free).max(0.0);
+                let shift = ui.input(|i| i.modifiers.shift);
+                let t = self.snap(self.window.time(lane, at.x), shift).max(0.0);
                 self.drag = Some(KeyDrag { track: i, key: k, time: t });
             }
             if response.drag_stopped()
@@ -669,8 +988,9 @@ impl TimelineApp {
                 self.edit(i, EditKind::SetKey { key: k, time: Some(drag.time), value: None, interpolation: None });
             }
             let response = response.on_hover_text(format!(
-                "{} · {} · {}",
+                "{} (frame {}) · {} · {}",
                 seconds(time),
+                trim(time * self.fps),
                 key.interpolation.word(),
                 values_text(key.value.as_slice())
             ));
@@ -703,9 +1023,10 @@ fn mark(painter: &egui::Painter, c: Pos2, way: Interpolation, fill: Color32, out
     }
 }
 
-/// `t` on the snapping grid (or to the millisecond, `free`).
-fn snap(t: f32, free: bool) -> f32 {
-    if free { (t * 1000.0).round() / 1000.0 } else { (t / SNAP).round() * SNAP }
+/// `t` on the grid of `fps` frames a second (`frames`), else to the
+/// millisecond.
+fn snap(t: f32, fps: f32, frames: bool) -> f32 {
+    if frames && fps > 0.0 { (t * fps).round() / fps } else { (t * 1000.0).round() / 1000.0 }
 }
 
 /// `1.5s`, `0.25s`.
@@ -741,10 +1062,18 @@ name = "cube"
 [entity.Transform]
 translation = [0, 0, 0]
 
+[timeline]
+fps = 10
+
+[[animation]]
+name = "bounce"
+length = 4
+loop = true
+
 [[track]]
+animation = "bounce"
 entity = "cube"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [0, 0, 0] },
   { time = 2, value = [0, 1, 0], interpolation = "linear" },
@@ -767,19 +1096,30 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         }
     }
 
-    /// Rows in file order; a track that doesn't check shows why; a text
-    /// that isn't TOML keeps the last rows.
+    /// Rows in file order; animations declared, then those only tracks
+    /// name; a track that doesn't check shows why; a text that isn't TOML
+    /// keeps the last rows.
     #[test]
-    fn reads_tracks_and_keeps_them_through_bad_text() {
+    fn reads_tracks_and_animations_and_keeps_them_through_bad_text() {
         let mut app = TimelineApp::new();
         app.receive(&scene(SCENE, 0.5));
         assert_eq!(app.rows.len(), 2);
         assert_eq!(app.rows[0].track.as_ref().unwrap().keys.len(), 2);
         assert!(app.rows[1].track.as_ref().unwrap_err().contains("time order"), "{:?}", app.rows[1].track);
-        assert_eq!(app.time, 0.5);
+        assert_eq!(app.clips.iter().map(|c| (c.animation.name.as_str(), c.length)).collect::<Vec<_>>(), [("bounce", 4.0), ("main", 0.0)]);
+        assert_eq!(app.fps, 10.0);
+        assert_eq!((app.animation.as_str(), app.time), ("main", 0.5), "the editor's (main, by default)");
+        assert!(app.take_outgoing().is_empty());
+        // None of the file's: the first, from its start, said to the editor.
+        let named = serde_json::json!({ "type": "scene", "file": "b.scene.toml", "text": SCENE, "time": 1.0, "animation": "gone" });
+        app.receive(&named.to_string());
+        assert_eq!((app.animation.as_str(), app.time), ("bounce", 0.0));
+        assert_eq!(app.take_outgoing(), [r#"{"type":"time","seconds":0.0,"animation":"bounce"}"#]);
         app.receive(&scene("[[track]\n", 0.0));
         assert_eq!(app.rows.len(), 2, "the last rows stay");
         assert!(app.error.is_some());
+        app.receive(&scene("[[animation]]\nname = \"a\"\n[[animation]]\nname = \"a\"\n", 0.0));
+        assert!(app.error.as_ref().is_some_and(|e| e.contains("two animations")), "{:?}", app.error);
         frame(&mut app, egui::RawInput::default());
         assert!(app.take_outgoing().is_empty(), "drawing asks for nothing");
         app.receive(r#"{"type":"clear"}"#);
@@ -787,22 +1127,41 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         frame(&mut app, egui::RawInput::default());
     }
 
-    /// Edits go out by kind, naming the track they were made on.
+    /// A scene just shown: the editor's animation, if the file has it.
     #[test]
-    fn edits_name_their_track() {
+    fn follows_the_editors_animation_when_shown() {
+        let mut app = TimelineApp::new();
+        let message = serde_json::json!({ "type": "scene", "file": "a.scene.toml", "text": SCENE, "time": 1.5, "animation": "main" });
+        app.receive(&message.to_string());
+        assert_eq!((app.animation.as_str(), app.time), ("main", 1.5));
+        assert!(app.take_outgoing().is_empty());
+        // Renamed away (by the text): the first there is, said to the editor.
+        app.receive(&serde_json::json!({ "type": "scene", "file": "a.scene.toml", "text": SCENE.replace("entity = \"lamp\"", "animation = \"glow\"\nentity = \"lamp\"") }).to_string());
+        assert_eq!(app.animation, "bounce");
+    }
+
+    /// Edits go out by kind, naming the track or animation they were made on.
+    #[test]
+    fn edits_name_what_they_change() {
         let mut app = TimelineApp::new();
         app.receive(&scene(SCENE, 0.0));
+        app.pick("bounce".into());
+        app.take_outgoing();
         app.edit(0, EditKind::SetKey { key: 1, time: Some(1.5), value: None, interpolation: None });
-        app.edit(0, EditKind::SetTrack { looping: false });
         app.key_at(0, 1.0);
         app.set_time(0.25);
+        app.edit_animation(AnimationEdit::Set { name: "bounce".into(), length: Some(None), looping: Some(false), autoplay: None });
+        app.edit_animation(AnimationEdit::Rename { name: "bounce".into(), to: "hop".into() });
+        app.post(&TimelineRequest::Fps { fps: 30.0 });
         assert_eq!(
             app.take_outgoing(),
             [
                 r#"{"type":"track_edit","edit":{"kind":"set_key","key":1,"time":1.5,"track":0,"entity":"cube","field":"Transform.translation"}}"#,
-                r#"{"type":"track_edit","edit":{"kind":"set_track","loop":false,"track":0,"entity":"cube","field":"Transform.translation"}}"#,
-                r#"{"type":"key","entity":"cube","field":"Transform.translation","time":1.0,"value":[0.0,0.5,0.0]}"#,
-                r#"{"type":"time","seconds":0.25}"#,
+                r#"{"type":"key","animation":"bounce","entity":"cube","field":"Transform.translation","time":1.0,"value":[0.0,0.5,0.0]}"#,
+                r#"{"type":"time","seconds":0.25,"animation":"bounce"}"#,
+                r#"{"type":"animation_edit","edit":{"kind":"set","name":"bounce","length":null,"loop":false}}"#,
+                r#"{"type":"animation_edit","edit":{"kind":"rename","name":"bounce","to":"hop"}}"#,
+                r#"{"type":"fps","fps":30.0}"#,
             ]
         );
     }
@@ -812,6 +1171,7 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
     fn a_moved_key_stays_selected() {
         let mut app = TimelineApp::new();
         app.receive(&scene(SCENE, 0.0));
+        app.pick("bounce".into());
         app.track = Some(0);
         app.key = Some(0);
         app.reselect = Some((0, 3.0));
@@ -819,33 +1179,57 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
             "{ time = 2, value = [0, 1, 0], interpolation = \"linear\" },\n  { time = 3, value = [0, 0, 0] },");
         app.receive(&scene(&moved, 0.0));
         assert_eq!((app.track, app.key), (Some(0), Some(1)));
-        // Another file: nothing selected.
-        app.receive(&serde_json::json!({ "type": "scene", "file": "other.scene.toml", "text": SCENE }).to_string());
+        // Another animation: its track isn't selectable here.
+        app.pick("main".into());
         assert_eq!((app.track, app.key), (None, None));
+        app.track = Some(0);
+        app.receive(&scene(&moved, 0.0));
+        assert_eq!(app.track, None);
     }
 
-    /// Playing moves the playhead and says so; Space toggles it.
+    /// Playing moves the playhead and says so, round at the length of one
+    /// that loops; one that doesn't stops at its end.
     #[test]
-    fn plays_and_wraps() {
+    fn plays_and_loops_or_stops() {
         let mut app = TimelineApp::new();
-        app.receive(&scene(SCENE, 1.99));
+        app.receive(&scene(SCENE, 0.0));
+        app.pick("bounce".into());
+        app.time = 3.99;
         let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
         frame(&mut app, egui::RawInput { events: vec![space(true), space(false)], ..Default::default() });
         assert!(app.playing);
         let ctx = egui::Context::default();
-        for _ in 0..3 {
-            ctx.run_ui(egui::RawInput { predicted_dt: 1.0 / 30.0, ..Default::default() }, |ui| app.ui(ui)).textures_delta.clear();
-        }
+        let run = |app: &mut TimelineApp| {
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput { predicted_dt: 1.0 / 30.0, ..Default::default() }, |ui| app.ui(ui)).textures_delta.clear();
+            }
+        };
+        run(&mut app);
         let out = app.take_outgoing();
         assert!(out.iter().all(|m| m.starts_with(r#"{"type":"time""#)), "{out:?}");
-        assert!(app.time < 1.0, "wrapped at the longest track's end: {}", app.time);
+        assert!(app.playing && app.time < 1.0, "round at its length: {}", app.time);
+        // Once, then stopped at the end.
+        let once = SCENE.replace("loop = true", "");
+        app.receive(&scene(&once, 0.0));
+        app.time = 3.95;
+        app.playing = true;
+        run(&mut app);
+        assert_eq!((app.playing, app.time), (false, 4.0), "at its length, past its last key");
+        app.toggle_play();
+        assert_eq!((app.playing, app.time), (true, 0.0), "played at its end: from the start");
     }
 
     #[test]
-    fn formats() {
+    fn formats_and_snaps() {
         assert_eq!(values_text(&[0.0, 1.5, -2.0]), "[0, 1.5, -2]");
         assert_eq!(seconds(0.25), "0.25s");
-        assert_eq!(snap(0.123, false), 0.1);
-        assert_eq!(snap(0.1234, true), 0.123);
+        assert_eq!(snap(0.123, 24.0, true), 3.0 / 24.0);
+        assert_eq!(snap(0.123, 10.0, true), 0.1);
+        assert_eq!(snap(0.1234, 24.0, false), 0.123);
+        let mut app = TimelineApp::new();
+        app.receive(&scene(SCENE, 0.0));
+        assert_eq!(app.length(), 0.0, "main: the lamp's track doesn't read");
+        assert_eq!(app.snap(0.26, false), 0.3, "on by default, to the scene's 10 fps");
+        assert_eq!(app.snap(0.26, true), 0.26, "Shift: free");
     }
 }

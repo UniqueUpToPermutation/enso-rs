@@ -34,9 +34,15 @@ pub enum SceneCommand {
     /// The camera back where it started (the scene's camera, else the
     /// whole scene in view).
     Home,
-    /// The timeline's playhead, in seconds: the scene is drawn with every
-    /// animation track at that time (looping ones wrapped). 0 to start.
-    Time { seconds: f32 },
+    /// The timeline's playhead, in seconds: the scene is drawn with
+    /// `animation`'s tracks at that time (wrapped if it loops), the other
+    /// animations' fields as the file has them (`None`: every animation at
+    /// that time). 0 to start.
+    Time {
+        seconds: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<String>,
+    },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -159,7 +165,9 @@ mod tests {
         let moved = SceneEvent::Moved { entity: 2, translation: Some([1.0, 0.0, 0.5]), rotation_degrees: None, scale: None };
         assert_eq!(serde_json::to_string(&moved).unwrap(), r#"{"type":"moved","entity":2,"translation":[1.0,0.0,0.5]}"#);
         let time: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":1.5}"#).unwrap();
-        assert_eq!(time, SceneCommand::Time { seconds: 1.5 });
+        assert_eq!(time, SceneCommand::Time { seconds: 1.5, animation: None });
+        let shown: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":2,"animation":"intro"}"#).unwrap();
+        assert_eq!(shown, SceneCommand::Time { seconds: 2.0, animation: Some("intro".into()) });
         let mode: SceneCommand = serde_json::from_str(r#"{"type":"gizmo","mode":"rotate"}"#).unwrap();
         assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
     }

@@ -1263,39 +1263,65 @@ Design: [design/timeline.md](../design/timeline.md) §5.
   under the content browser); `webviewHtml(…, "timeline")` runs
   `TimelineApp`. It follows `sceneEditor.currentEditor()` (its
   `onDidChange`: another editor, or its text changed) and posts
-  `scene { file, text, time }` or `clear`.
-- **Reads only.** `read_rows` parses the text as a `toml::Table` and each
-  `track` item into an enso-animation `Track` (then `check`), keeping the
-  entity and field even when it fails, so a broken track is a row with its
-  error. Text that isn't TOML (mid-typing) keeps the last rows.
-- **Asks by kind:** `time { seconds }` (the editor's `setTime`: sent to
-  the helper as `time`, again when it restarts), `track_edit { edit:
-  { kind: set_key | delete_key | set_track | delete_track, track, entity,
-  field, … } }` (`sceneText.editTrack`), `key { entity, field, time,
-  value }` (`sceneText.keyTrack`), `undo` / `redo` (the scene editor's
-  `history`). The panel applies them through the editor's `change(make)`
+  `scene { file, text, time, animation }` or `clear`.
+- **Reads only.** `read` parses the text as a `toml::Table`, each `track`
+  item into an enso-animation `Track` (then `check`), keeping its
+  animation, entity and field even when it fails, so a broken track is a
+  row with its error; the `[[animation]]`s and `[timeline]` are checked as
+  `Tracks`, and the view's `Clip`s built over every row (a broken track's
+  animation still listed). Text that isn't TOML (mid-typing) keeps the last
+  rows.
+- **One animation at a time** (`animation`): rows of others are hidden. On
+  a scene newly shown it takes the message's `animation` if the file has
+  it; after that the view is the one that picks (a `scene` message in
+  flight with the old name would otherwise flip it back), unless its
+  animation is gone (renamed in the text, deleted): then the first, posted
+  as `time`. `pick` starts it from 0 and fits the window to its length.
+- **Snap** (`snap`, on): `snap(t, fps, frames)`; Shift inverts it while
+  dragging a key, scrubbing or double-clicking. The length field is drawn
+  with its value raised into its range (a `DragValue` clamps a 0 shown and
+  reports a change otherwise). The names column is `names_width`, dragged
+  by an edge hit-box over the ruler and rows.
+- **Asks by kind:** `time { seconds, animation }` (the editor's
+  `setTime`: sent to the helper as `time`, again when it restarts; a
+  switch redraws Properties, whose `animated` marks are per animation),
+  `track_edit { edit: { kind: set_key | delete_key | delete_track, track,
+  entity, field, … } }` (`sceneText.editTrack`), `key { animation, entity,
+  field, time, value }` (`sceneText.keyTrack`), `animation_edit { edit:
+  { kind: add | set | rename | delete, name, … } }`
+  (`sceneText.editAnimation`), `fps { fps }` (`sceneText.setFps`), `undo`
+  / `redo` (the scene editor's `history`). The panel applies them through the editor's `change(make)`
   (Properties' waiting values written first, then one whole-text edit);
   refused (null): the scene is sent again, undoing the view's own copy.
 - **Selection survives a move:** `reselect` (track, time) finds the key
   again in the next text; another file clears the selection and fits.
 - **Playing** is the view's: each frame adds `stable_dt` and posts
-  `time`; past the longest track's `length()` it wraps to 0. A hidden
+  `time`; at the animation's length it wraps (looping) or stops there
+  (played again at the end: from 0). A hidden
   view stops repainting, so playing pauses.
-- **sceneText.js's tracks:** `trackRanges` (a `[[track]]` to the next
-  table; `entityRanges` already stop there), `tracks` (`parseValue(…,
-  true)` reads inline tables), `keyTrack` (into the first track of that
-  entity and field, replacing a key within 0.1 ms, else a new track at
-  the end; a number on a track of lists is spread, and back), `editTrack`
-  (keys re-sorted, one moved onto another replaces it, the last deleted
-  takes the track; `loop`/`autoplay` written only when not the default).
+- **sceneText.js's animations:** `tableRanges(lines, header)` (a table to
+  the next; `entityRanges` already stop there) and `tableEntries`, `tracks`
+  (`parseValue(…, true)` reads inline tables; `animation` default `main`),
+  `animations` (declared, then those only tracks name), `fps`, `keyTrack(text,
+  animation, …)` (into the first track of that animation, entity and field,
+  replacing a key within 0.1 ms, else a new track at the end, `animation =`
+  written unless `main`; a number on a track of lists is spread, and back),
+  `editTrack` (keys re-sorted, one moved onto another replaces it, the last
+  deleted takes the track), `editAnimation` (`add` after the last
+  `[[animation]]` or before the first track; `set` makes the table for one
+  only tracks name, `length: null` removes it, `loop`/`autoplay` written
+  only when not the default; `rename` its tracks too, `main` written as no
+  line; `delete` its tracks too), `setFps` (`[timeline]` made before the
+  animations). `setTableLine` finds its table's end again each call: an
+  earlier one may have moved it.
   Keys are written one inline table a line. `renameEntity` renames its
   tracks' `entity`; `deleteEntity` and `removeComponent` delete their
   tracks (with the comments just above them).
-- **Keying from Properties:** `entityModel` marks fields a track animates
-  (`animated`); `entity.rs` draws a key button (a diamond, filled when
+- **Keying from Properties:** `entityModel(text, index, animation)` marks
+  fields a track of that animation animates (`animated`); `entity.rs` draws a key button (a diamond, filled when
   animated) before every number or 1–4-number value, sending
   `entity_change { kind: key }`. In the scene editor, `key` and a `set` of
-  an animated field go to `keyTrack` at the playhead (a `set` still waits
+  an animated field go to `keyTrack` at the playhead, in `editor.animation` (a `set` still waits
   `COMMIT_MS`), and a gizmo `moved` keys the animated `Transform` parts
   and writes the rest. Properties shows the base values.
 - **Screenshot:** `cargo run -p enso-webview --example screenshot --

@@ -1,6 +1,7 @@
 # Design: animation tracks and the timeline
 
-**Status:** decided (2026-12-08); the first step (§8: steps 1–4) built. Owner's decisions are
+**Status:** decided (2026-12-08); the first step (§8: steps 1–4) built, and
+animations (T8–T11). Owner's decisions are
 under *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-08)
@@ -17,7 +18,8 @@ under *Decisions*; **Proposal** marks the agent's.
 T1. **A track animates one field** of one entity's component: any field
     whose value is a number or a vector (2–4 numbers, a colour), the
     parts of a `Transform` included.
-T2. **A scene has a collection of tracks**; each track may loop.
+T2. **A scene has a collection of tracks**; each track may loop. (Since T9:
+    its animation does.)
 T3. **Time is seconds** (answer, 2026-12-08). Tracks play from when the
     scene starts; **game blocks can start, stop, seek and change the speed
     of a track by name** (a MIDI note starting one, say). Beats may come
@@ -31,18 +33,37 @@ T5. **The first step is the runtime and the editor's timeline**: the
 T6. **Interpolation per keyframe: constant, linear or bezier** (automatic
     handles, Blender's default). Handle editing in a curve view comes
     later.
-T7. **The timeline panel is in the bottom panel, beside Content.**
+T7. **The timeline panel is in the bottom panel, beside Content.** (Later:
+    in a tab of its own there.)
+T8. **A scene has any number of animations** (2026-12-08: "We should have
+    the ability to have more than one animation. The animations might have
+    different lengths"), switched between in the Timeline. Every track is in
+    one.
+T9. **Only animations loop** ("Animation only"): an animation loops, or
+    not, at its own length; tracks don't loop on their own. The examples'
+    motions are animations of their own, each autoplaying.
+T10. **The frame rate is the scene's** (`[timeline] fps`, default 24; "or
+    whatever I want to use as my animation rate"): keys stay in seconds,
+    and the Timeline **snaps** them and the playhead to its frames, on by
+    default.
+T11. The Timeline's names column is resizable.
 
 ## 1. The file (Proposal)
 
 ```toml
+[timeline]
+fps = 24                              # default 24: what the Timeline snaps to
+
+[[animation]]
+name = "spin"                         # what the game and the Timeline call it
+length = 4.0                          # optional (default: its tracks' last key)
+loop = true                           # default false: every track holds its last key's value
+autoplay = true                       # default true; false: waits for the game
+
 [[track]]
+animation = "spin"                    # default "main"
 entity = "cube 0"                     # by name, as `parent` is
 field = "Transform.rotation_degrees"  # Component.field
-name = "spin"                         # optional: what the game calls it (several may share one)
-loop = true                           # default false: the last key's value holds
-autoplay = true                       # default true; false: waits for the game
-length = 4.0                          # optional: the loop's length (default: the last key's time)
 keys = [
   { time = 0.0, value = [0, 0, 0] },
   { time = 2.0, value = [0, 180, 0], interpolation = "linear" },
@@ -50,6 +71,12 @@ keys = [
 ]
 ```
 
+- **Animations** are those the file declares, in its order, then those
+  only tracks name (`main`, by default), with the defaults. Names are
+  unique; a length is positive. Animations differ in length; a track's
+  keys past its animation's length aren't reached.
+- `[timeline]` is only for editing: the runtime reads and checks it, and
+  doesn't keep it.
 - A key's `interpolation` is how the value goes from it to the next key:
   `bezier` (the default), `linear` or `constant`.
 - Values are as the file writes the field: a number, or a list of 2–4.
@@ -61,7 +88,7 @@ keys = [
 - Bezier handles are automatic and clamped (Blender's *Auto Clamped*): a
   key's slope is its neighbours' slope, flat at a local extreme and at the
   first and last key. That is a cubic Hermite curve with those slopes.
-  A **closed loop** (looping, a key at 0 and one at the loop's end, the
+  A **closed loop** (its animation looping, a key at 0 and one at its length, the
   same value: `Track::seamless`) runs on through its end: the first and
   last keys' slopes see the keys across the loop, so a circle keyed every
   30° stays round (within 1%) and a bob has no hitch.
@@ -84,9 +111,11 @@ valid component, naming the track.
 
 A small crate depending only on serde, so the runtime (enso-ecs, enso-sim),
 the editor helper and the WebAssembly timeline share one implementation:
-`Track` and `Key` (the file's form), `Interpolation`, `Value` (1–4
-numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
-(wrapped when looping, clamped when not).
+`Animation`, `Track` and `Key` (the file's form), `Interpolation`, `Value`
+(1–4 numbers), `TimelineSettings`; `Tracks` (a file's animations, tracks and
+`[timeline]`: `check`, `fps`, `clips`); `Clip` (an animation as it plays: its
+tracks and length; `local_time` wraps when looping, else clamps;
+`value_at(track, t)`); `Track::sample(t, cycle)` and `Track::seamless`.
 
 ## 3. In the world (Proposal)
 
@@ -95,7 +124,7 @@ numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
   scene's entities: mapped to each instance's own by `map_entities`, as a
   `Parent` is), each animated component's base value (its table in the
   file), the function that makes the component from TOML (the registry's),
-  and each track's playback (time, playing, speed).
+  and each animation's playback (time, playing, speed).
 - **Writing components chosen at run time**: a new staged output,
   `DynamicStore` (values made by the registry from TOML, of any registered
   type), applied by database store with the typed stores. `Transform`s are
@@ -103,12 +132,12 @@ numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
   them the same step.
 - **The `Animate` block** (enso-sim, in the sim's Parallel): reads the step
   (`SIM_STEP`), every `Animator`, and the game's track commands; advances
-  each track's time by `dt × speed` while playing, then applies the
-  commands (a track started this step starts from where it is; one sought
-  shows the time asked for); samples each track;
+  each animation's time by `dt × speed` while playing, then applies the
+  commands (one started this step starts from where it is; one sought
+  shows the time asked for); samples each track in its animation;
   writes each animated component: the base table with the animated fields
   set, made by the registry. It is the only writer of `Animator`s.
-- **The game controls tracks** through `TrackControl`, an output any
+- **The game controls animations** (by name) through `TrackControl`, an output any
   number of game blocks declare (`#[output] tracks: Out<TrackControl>`, no
   tag): `play(name)`, `stop(name)`, `seek(name, seconds)`,
   `set_speed(name, speed)`, for every instance or one (`on(instance)`).
@@ -121,25 +150,38 @@ numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
 
 ## 4. The editor helper (Proposal)
 
-`SceneCommand::Time { seconds }`: the scene is drawn with every track
-sampled at that time (looping tracks wrapped), whatever its playback says.
-The default is 0.
+`SceneCommand::Time { seconds, animation }`: the scene is drawn with that
+animation's tracks sampled at that time (wrapped when it loops), and the
+others' fields at the file's values, whatever its playback says
+(`Animator::values_at`). The default is 0 in `main`; no animation named:
+every one at that time.
 
 ## 5. VS Code (Proposal, built)
 
 - **The Timeline view** (`enso.timeline`, a webview in a tab of its own
-  in the bottom panel, beside Content's; the WebAssembly app `timeline` in enso-webview): the
-  active scene editor's tracks, a row per track grouped by entity, keys as
-  marks (circle `bezier`, diamond `linear`, square `constant`), a time
-  ruler with the playhead (drag to scrub), play/pause (Space; the playhead
-  starts again after the longest track's end), loop toggles, delete, and
-  the selected key's time, value and interpolation. Keys are dragged in
-  time (snapped to 0.05 s; Shift: free), deleted (Delete), added at the
-  playhead (*+ Key*) or by double-clicking a row. A track that doesn't
-  check shows why on its row.
+  in the bottom panel, beside Content's; the WebAssembly app `timeline` in enso-webview): one
+  animation of the active scene editor at a time, picked in its bar, where
+  it's also added, renamed (its tracks follow), deleted (with its tracks),
+  and its length (auto: its last key), loop and autoplay set; the scene's
+  frame rate and **Snap** (on by default). Its tracks a row each grouped by
+  entity, keys as marks (circle `bezier`, diamond `linear`, square
+  `constant`), a time ruler (seconds, frame ticks when there's room, shaded
+  past the length) with the playhead (drag to scrub), play/pause (Space;
+  round again at the length when looping, else stopping there; ←/→ a
+  frame), delete, and the selected key's time, value and interpolation.
+  Keys are dragged in time (snapped to frames; Shift: the other way),
+  deleted (Delete), added at the playhead (*+ Key*) or by double-clicking
+  a row. The names column's edge drags. A track that doesn't check shows
+  why on its row. A scene newly shown opens on the editor's animation if
+  the file has it, else its first.
+- **The animation picked is the scene editor's** (beside its playhead):
+  the helper draws that animation, and keying from Properties and the
+  gizmo goes into it (a value is "animated" there if it has a track in
+  it).
 - **The view only reads** (the text with `toml`, sampled with
   enso-animation). **The extension makes the edits** it asks for by kind
-  (`track_edit`, `key`), in sceneText.js (`editTrack`, `keyTrack`), as one
+  (`track_edit`, `key`, `animation_edit`, `fps`), in sceneText.js (`editTrack`,
+  `keyTrack`, `editAnimation`, `setFps`), as one
   edit of the document (VS Code's undo and save). Each edit names its
   track's entity and field, so one made against an older text is refused.
   Every scene edit is made there, so keying from Properties and the gizmo

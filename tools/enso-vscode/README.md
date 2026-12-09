@@ -205,16 +205,25 @@ compiles it, which can take a minute).
 ## The Timeline
 
 The **Timeline**, a tab of its own in the bottom panel (beside Content), shows the open
-scene's animation tracks (`[[track]]`s in its `.scene.toml`): a row per
-animated field, grouped by entity, keys as marks (circle: smooth,
-diamond: linear, square: constant). Drag on the ruler to move the
-playhead (the scene editor draws the scene there); ▶ or Space plays.
-Click a key to edit its time, value and interpolation above; drag it in
-time (Shift: unsnapped); Delete removes it; double-click a row to add a
-key there. A row's ↻ turns looping on or off. Ctrl+scroll zooms.
+scene's animations (`[[animation]]`s in its `.scene.toml`; tracks that name
+none are in `main`) one at a time. Pick one in its bar; ＋ adds one, its
+name's field renames it, 🗑 deletes it with its tracks. Each has a length
+(*Auto*: its last key), *Loop* (round again at its length) and *Autoplay*
+(plays when the scene starts; off: when the game says). The frame rate
+(`[timeline] fps` in the file, 24 by default) is what *Snap* (on by
+default) snaps keys and the playhead to.
+
+Below, a row per animated field of that animation, grouped by entity,
+keys as marks (circle: smooth, diamond: linear, square: constant). Drag
+on the ruler to move the playhead (the scene editor draws the animation
+there); ▶ or Space plays; ←/→ step a frame. Click a key to edit its time,
+value and interpolation above; drag it in time (Shift: snapping the
+other way); Delete removes it; double-click a row to add a key there.
+Drag the names column's edge to resize it. Ctrl+scroll zooms.
 
 To animate a value, press the diamond before it in the **Properties**
-tab: it is keyed at the playhead (filled: the field has a track). Once a
+tab: it is keyed at the playhead, in the Timeline's animation (filled:
+the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
 

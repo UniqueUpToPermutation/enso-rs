@@ -40,7 +40,8 @@ const COMMIT_MS = 400;
  *   select: (index: number | null) => void,
  *   edit: (after: string) => Promise<boolean>,
  *   time: number,
- *   setTime: (seconds: number) => void,
+ *   animation: string,
+ *   setTime: (seconds: number, animation?: string) => void,
  *   change: (make: (text: string) => string | null) => Promise<boolean>,
  *   history: (command: "undo" | "redo") => Promise<void>,
  * }} SceneEditor
@@ -174,12 +175,19 @@ function attach(context, panel, document, dir, rel, file, log) {
       if (!done) log.appendLine(`scene editor: ${file}: couldn't change the file`);
       return done;
     },
-    // The playhead: the helper draws the tracks at it.
+    // The playhead, in the Timeline's animation: the helper draws that
+    // animation's tracks at it (the others at the file's values), and
+    // animated values are keyed there.
     time: 0,
-    setTime(seconds) {
-      if (!Number.isFinite(seconds) || seconds < 0 || seconds === editor.time) return;
+    animation: sceneText.MAIN,
+    setTime(seconds, animation = editor.animation) {
+      if (!Number.isFinite(seconds) || seconds < 0 || typeof animation !== "string" || animation === "") return;
+      if (seconds === editor.time && animation === editor.animation) return;
+      const switched = animation !== editor.animation;
       editor.time = seconds;
-      if (helper && ready) helper.send({ type: "time", seconds });
+      editor.animation = animation;
+      if (helper && ready) helper.send({ type: "time", seconds, animation });
+      if (switched) showEntity(); // which values are animated
     },
     // An edit made from the text as it is (Properties' changes written first); false if `make` can't.
     async change(make) {
@@ -224,7 +232,7 @@ function attach(context, panel, document, dir, rel, file, log) {
   /** The selected entity, as the text has it (changes not yet written included), to the Properties tab. */
   const showEntity = () => {
     const text = pending ?? textOf(document);
-    const model = editor.selected === null ? null : sceneText.entityModel(text, editor.selected);
+    const model = editor.selected === null ? null : sceneText.entityModel(text, editor.selected, editor.animation);
     const state = {
       type: "entity",
       source: source.key,
@@ -259,7 +267,7 @@ function attach(context, panel, document, dir, rel, file, log) {
             if (size) handle.send(size);
             if (gizmo) handle.send(gizmo);
             sendScene();
-            if (editor.time > 0) handle.send({ type: "time", seconds: editor.time });
+            if (editor.time > 0 || editor.animation !== sceneText.MAIN) handle.send({ type: "time", seconds: editor.time, animation: editor.animation });
             handle.send({ type: "select", entity: editor.selected });
             break;
           case "moved":
@@ -308,10 +316,10 @@ function attach(context, panel, document, dir, rel, file, log) {
     let text = textOf(document);
     // An animated value is keyed at the playhead instead.
     const entity = sceneText.entities(text)[index];
-    const animated = sceneText.trackFields(text, entity ? entity.name : null);
+    const animated = sceneText.trackFields(text, entity ? entity.name : null, editor.animation);
     for (const key of Object.keys(change)) {
       if (!entity || entity.name === null || !animated.has(`Transform.${key}`)) continue;
-      const keyed = sceneText.keyTrack(text, entity.name, `Transform.${key}`, editor.time, change[key]);
+      const keyed = sceneText.keyTrack(text, editor.animation, entity.name, `Transform.${key}`, editor.time, change[key]);
       if (keyed !== null) {
         text = keyed;
         delete change[key];
@@ -346,7 +354,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     let after = null;
     switch (change.kind) {
       case "set": {
-        const model = sceneText.entityModel(text, index);
+        const model = sceneText.entityModel(text, index, editor.animation);
         const component = model && model.components.find((c) => c.name === change.component);
         const field = component && component.fields.find((f) => f.key === change.key);
         const value = sceneText.formatValue(change.value, field ? field.text : "");
@@ -354,7 +362,7 @@ function attach(context, panel, document, dir, rel, file, log) {
         after =
           field && field.animated && model && model.name !== null
             ? // Animated: keyed at the playhead, the entity's own value kept.
-              sceneText.keyTrack(text, model.name, `${change.component}.${change.key}`, editor.time, change.value)
+              sceneText.keyTrack(text, editor.animation, model.name, `${change.component}.${change.key}`, editor.time, change.value)
             : sceneText.setComponentKey(text, index, change.component, change.key, value);
         if (after !== null) {
           pending = after;
@@ -382,7 +390,7 @@ function attach(context, panel, document, dir, rel, file, log) {
           break;
         }
         const field = `${change.component}.${change.key}`;
-        after = entity ? sceneText.keyTrack(text, entity.name || "", field, editor.time, change.value) : null;
+        after = entity ? sceneText.keyTrack(text, editor.animation, entity.name || "", field, editor.time, change.value) : null;
         if (after === null) vscode.window.showWarningMessage(`${field} can't be keyed: its track's keys aren't readable here.`);
         break;
       }

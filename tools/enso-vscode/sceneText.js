@@ -333,17 +333,18 @@ function stripComment(source) {
 /**
  * Entity `index` as the Properties view shows it: its name, parent and
  * components, each with its values as the file has them. Null if there is
- * no such entity.
- * @param {string} text @param {number} index
+ * no such entity. A field `animated` has a track in `animation` (any:
+ * `undefined`).
+ * @param {string} text @param {number} index @param {string} [animation]
  * @returns {{ entity: number, name: string | null, parent: string | null,
  *   components: { name: string, fields: Field[] }[] } | null}
  */
-function entityModel(text, index) {
+function entityModel(text, index, animation) {
   const lines = text.split("\n");
   const range = entityRanges(lines)[index];
   const entity = entities(text)[index];
   if (!range || !entity) return null;
-  const animated = trackFields(text, entity.name);
+  const animated = trackFields(text, entity.name, animation);
   const components = entity.components.map((name) => {
     const found = tableRange(lines, range, name);
     /** @type {Field[]} */
@@ -638,7 +639,7 @@ function renameEntity(text, index, name) {
   if (entity.name !== null) {
     for (const child of list.filter((e) => e.parent === entity.name)) setHeadKey(lines, child.index, "parent", name);
     for (const track of trackList(lines)) {
-      if (track.entity === entity.name) setTrackLine(lines, track, "entity", JSON.stringify(name));
+      if (track.entity === entity.name) setTableLine(lines, track.range, "entity", JSON.stringify(name));
     }
   }
   return lines.join("\n");
@@ -669,26 +670,58 @@ function reparentEntity(text, index, parent) {
   return lines.join("\n");
 }
 
-// ---- animation tracks -------------------------------------------------------------------
+// ---- animations ---------------------------------------------------------------------------
+//
+// A scene's `[[animation]]`s (a name, a length, looping, autoplay), its
+// `[[track]]`s (each in an animation: `animation`, default "main") and its
+// `[timeline]` (`fps`, what the Timeline snaps to): docs/design/timeline.md.
 
 /** `[[track]]`, with spaces or a comment after. */
 const TRACK = /^\s*\[\[\s*track\s*\]\]\s*(#.*)?$/;
+/** `[[animation]]`, likewise. */
+const ANIMATION = /^\s*\[\[\s*animation\s*\]\]\s*(#.*)?$/;
+/** `[timeline]`, likewise. */
+const TIMELINE = /^\s*\[\s*timeline\s*\]\s*(#.*)?$/;
+/** The animation a track without `animation` is in. */
+const MAIN = "main";
+/** The frame rate when the file says none. */
+const DEFAULT_FPS = 24;
 /** Two keys this close (seconds) are at one time. */
 const SAME_TIME = 1e-4;
 
 /**
- * The lines of each `[[track]]` of `lines`: `[start, end)`, its header to
+ * The lines of each table `header` matches: `[start, end)`, its header to
  * the next table's, the blank lines and comments before that left out.
- * @param {string[]} lines @returns {[number, number][]}
+ * @param {string[]} lines @param {RegExp} header @returns {[number, number][]}
  */
-function trackRanges(lines) {
-  const starts = lines.map((line, i) => (TRACK.test(line) ? i : -1)).filter((i) => i >= 0);
+function tableRanges(lines, header) {
+  const starts = lines.map((line, i) => (header.test(line) ? i : -1)).filter((i) => i >= 0);
   return starts.map((start) => {
     let end = start + 1;
     while (end < lines.length && !TABLE.test(lines[end])) end++;
     while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) end--;
     return [start, end];
   });
+}
+
+/**
+ * Each `key = value` of a table's lines `[start, end)` (its header at
+ * `start`): the key, its value (inline tables read), its lines.
+ * @param {string[]} lines @param {[number, number]} range
+ * @returns {{ key: string, value: any, at: [number, number] }[]}
+ */
+function tableEntries(lines, [start, end]) {
+  const out = [];
+  for (let i = start + 1; i < end; ) {
+    const key = keyOf(lines[i]);
+    const count = key === null ? 1 : valueLines(lines.slice(i, end));
+    if (key !== null) {
+      const written = lines.slice(i, i + count).join("\n");
+      out.push({ key, value: parseValue(written.slice(written.indexOf("=") + 1), true), at: /** @type {[number, number]} */ ([i, i + count]) });
+    }
+    i += count;
+  }
+  return out;
 }
 
 /**
@@ -700,8 +733,8 @@ function trackRanges(lines) {
 /**
  * One `[[track]]` as written: `keys` null when they aren't readable here
  * (the Timeline shows why), `keysAt` the lines of its `keys = [...]`.
- * @typedef {{ index: number, range: [number, number], entity: string | null, field: string | null,
- *   loop: boolean, autoplay: boolean, keys: TrackKey[] | null, keysAt: [number, number] | null }} SceneTrack
+ * @typedef {{ index: number, range: [number, number], animation: string, entity: string | null,
+ *   field: string | null, keys: TrackKey[] | null, keysAt: [number, number] | null }} SceneTrack
  */
 
 /** @param {any} v: a number, or a list of 1–4 numbers. */
@@ -724,25 +757,17 @@ const isKey = (key) =>
  * @param {string[]} lines @returns {SceneTrack[]}
  */
 function trackList(lines) {
-  return trackRanges(lines).map((range, index) => {
+  return tableRanges(lines, TRACK).map((range, index) => {
     /** @type {SceneTrack} */
-    const track = { index, range, entity: null, field: null, loop: false, autoplay: true, keys: null, keysAt: null };
-    for (let i = range[0] + 1; i < range[1]; ) {
-      const key = keyOf(lines[i]);
-      const count = key === null ? 1 : valueLines(lines.slice(i, range[1]));
-      if (key !== null) {
-        const written = lines.slice(i, i + count).join("\n");
-        const value = parseValue(written.slice(written.indexOf("=") + 1), true);
-        if (key === "entity" && typeof value === "string") track.entity = value;
-        if (key === "field" && typeof value === "string") track.field = value;
-        if (key === "loop" && typeof value === "boolean") track.loop = value;
-        if (key === "autoplay" && typeof value === "boolean") track.autoplay = value;
-        if (key === "keys") {
-          track.keysAt = [i, i + count];
-          track.keys = Array.isArray(value) && value.every(isKey) ? value : null;
-        }
+    const track = { index, range, animation: MAIN, entity: null, field: null, keys: null, keysAt: null };
+    for (const { key, value, at } of tableEntries(lines, range)) {
+      if (key === "animation" && typeof value === "string") track.animation = value;
+      if (key === "entity" && typeof value === "string") track.entity = value;
+      if (key === "field" && typeof value === "string") track.field = value;
+      if (key === "keys") {
+        track.keysAt = at;
+        track.keys = Array.isArray(value) && value.every(isKey) ? value : null;
       }
-      i += count;
     }
     return track;
   });
@@ -754,13 +779,61 @@ function tracks(text) {
 }
 
 /**
- * The fields (`Component.field`) entity `name`'s tracks animate.
- * @param {string} text @param {string | null} name @returns {Set<string>}
+ * An `[[animation]]` as written (`declared` false: only tracks name it).
+ * @typedef {{ name: string, length: number | null, loop: boolean, autoplay: boolean,
+ *   range: [number, number] | null }} SceneAnimation
  */
-function trackFields(text, name) {
+
+/**
+ * The animations: those declared, in file order, then those only tracks
+ * name (with the defaults).
+ * @param {string[]} lines @returns {SceneAnimation[]}
+ */
+function animationList(lines) {
+  /** @type {SceneAnimation[]} */
+  const list = tableRanges(lines, ANIMATION).map((range) => {
+    /** @type {SceneAnimation} */
+    const animation = { name: "", length: null, loop: false, autoplay: true, range };
+    for (const { key, value } of tableEntries(lines, range)) {
+      if (key === "name" && typeof value === "string") animation.name = value;
+      if (key === "length" && typeof value === "number") animation.length = value;
+      if (key === "loop" && typeof value === "boolean") animation.loop = value;
+      if (key === "autoplay" && typeof value === "boolean") animation.autoplay = value;
+    }
+    return animation;
+  });
+  for (const track of trackList(lines)) {
+    if (!list.some((a) => a.name === track.animation)) {
+      list.push({ name: track.animation, length: null, loop: false, autoplay: true, range: null });
+    }
+  }
+  return list;
+}
+
+/** The animations of a scene file's text. @param {string} text */
+function animations(text) {
+  return animationList(text.split("\n"));
+}
+
+/** The `[timeline]`'s frame rate (24 when it has none). @param {string} text */
+function fps(text) {
+  const lines = text.split("\n");
+  const range = tableRanges(lines, TIMELINE)[0];
+  const entry = range && tableEntries(lines, range).find((e) => e.key === "fps");
+  return entry && typeof entry.value === "number" && entry.value > 0 ? entry.value : DEFAULT_FPS;
+}
+
+/**
+ * The fields (`Component.field`) entity `name`'s tracks animate in
+ * `animation` (every animation: `undefined`).
+ * @param {string} text @param {string | null} name @param {string} [animation] @returns {Set<string>}
+ */
+function trackFields(text, name, animation) {
   const fields = new Set();
   if (name === null) return fields;
-  for (const track of tracks(text)) if (track.entity === name && track.field) fields.add(track.field);
+  for (const track of tracks(text)) {
+    if (track.entity === name && track.field && (animation === undefined || track.animation === animation)) fields.add(track.field);
+  }
   return fields;
 }
 
@@ -794,7 +867,7 @@ function keysText(keys) {
  * @param {string[]} lines @param {SceneTrack} track @param {TrackKey[]} keys @returns {string[]}
  */
 function writeKeys(lines, track, keys) {
-  if (keys.length === 0) return removeTracks(lines, [track]);
+  if (keys.length === 0) return removeTables(lines, [track.range]);
   /** @type {TrackKey[]} */
   const sorted = [];
   for (const key of keys) {
@@ -808,12 +881,12 @@ function writeKeys(lines, track, keys) {
 }
 
 /**
- * `lines` without `gone` (tracks of these lines) and the comments just
- * above each, and a blank line left where two met.
- * @param {string[]} lines @param {SceneTrack[]} gone @returns {string[]}
+ * `lines` without the tables at `ranges` and the comments just above each,
+ * and a blank line left where two met.
+ * @param {string[]} lines @param {[number, number][]} ranges @returns {string[]}
  */
-function removeTracks(lines, gone) {
-  const spans = gone.map(({ range: [start, end] }) => {
+function removeTables(lines, ranges) {
+  const spans = ranges.map(([start, end]) => {
     while (start > 0 && /^\s*#/.test(lines[start - 1])) start--;
     return [start, end];
   });
@@ -823,40 +896,72 @@ function removeTracks(lines, gone) {
 }
 
 /**
- * Set (or with `null` remove) a `key = value` line (TOML text) in a
- * track's head, after `field`.
- * @param {string[]} lines @param {SceneTrack} track @param {string} key @param {string | null} value
+ * Set (or with `null` remove) a `key = value` line (TOML text) in the
+ * table at `range`: replacing its line, else after `after`'s, else first.
+ * @param {string[]} lines @param {[number, number]} range @param {string} key @param {string | null} value
+ * @param {string} [after]
  */
-function setTrackLine(lines, track, key, value) {
-  const [start, end] = track.range;
+function setTableLine(lines, [start], key, value, after) {
+  // Its end found again: an earlier call may have moved it.
+  let end = start + 1;
+  while (end < lines.length && !TABLE.test(lines[end])) end++;
   const at = lines.slice(start + 1, end).findIndex((l) => keyOf(l) === key);
   if (at >= 0) {
     if (value === null) lines.splice(start + 1 + at, 1);
     else lines[start + 1 + at] = `${key} = ${value}`;
   } else if (value !== null) {
-    const field = lines.slice(start + 1, end).findIndex((l) => keyOf(l) === "field");
-    lines.splice(field >= 0 ? start + 2 + field : start + 1, 0, `${key} = ${value}`);
+    const prior = after === undefined ? -1 : lines.slice(start + 1, end).findIndex((l) => keyOf(l) === after);
+    lines.splice(prior >= 0 ? start + 2 + prior : start + 1, 0, `${key} = ${value}`);
   }
 }
 
 /**
- * `text` with `value` keyed at `time` (seconds) on entity `entity`'s
- * `field` (`Component.field`): into its first track (replacing a key at
- * that time, keeping its interpolation), else a new track at the end. A
- * number keyed on a track of lists is spread, and the other way. Null if
- * it can't be (no such name, a value not 1–4 numbers, keys unreadable here).
- * @param {string} text @param {string} entity @param {string} field @param {number} time
- * @param {any} value @returns {string | null}
+ * Where a new table of the animations' kind goes: after the last such
+ * table (`after`), else before the first track, else at the end.
+ * @param {string[]} lines @param {[number, number][]} after @returns {number}
  */
-function keyTrack(text, entity, field, time, value) {
-  if (!entity || !/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return null;
+function placeFor(lines, after) {
+  if (after.length) return after[after.length - 1][1];
+  const first = tableRanges(lines, TRACK)[0];
+  if (first) {
+    let at = first[0];
+    while (at > 0 && /^\s*#/.test(lines[at - 1])) at--;
+    return at;
+  }
+  return lines.length;
+}
+
+/**
+ * `lines` with `table` (its lines) put at `at`, a blank line around it.
+ * @param {string[]} lines @param {number} at @param {string[]} table @returns {string[]}
+ */
+function insertTable(lines, at, table) {
+  const before = lines.slice(0, at);
+  const after = lines.slice(at);
+  while (before.length && before[before.length - 1].trim() === "") before.pop();
+  while (after.length && after[0].trim() === "") after.shift();
+  return [...before, ...(before.length ? [""] : []), ...table, "", ...after];
+}
+
+/**
+ * `text` with `value` keyed at `time` (seconds) on entity `entity`'s
+ * `field` (`Component.field`) in animation `animation`: into its first
+ * track there (replacing a key at that time, keeping its interpolation),
+ * else a new track at the end. A number keyed on a track of lists is
+ * spread, and the other way. Null if it can't be (no such name, a value
+ * not 1–4 numbers, keys unreadable here).
+ * @param {string} text @param {string} animation @param {string} entity @param {string} field
+ * @param {number} time @param {any} value @returns {string | null}
+ */
+function keyTrack(text, animation, entity, field, time, value) {
+  if (!animation || !entity || !/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return null;
   if (!Number.isFinite(time) || time < 0 || !isValue(value)) return null;
   if (Array.isArray(value) && value.length === 1) value = value[0];
   let lines = text.split("\n");
-  const track = trackList(lines).find((t) => t.entity === entity && t.field === field);
+  const track = trackList(lines).find((t) => t.animation === animation && t.entity === entity && t.field === field);
   if (!track) {
     while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-    const head = ["[[track]]", line("entity", entity), line("field", field)];
+    const head = ["[[track]]", ...(animation === MAIN ? [] : [line("animation", animation)]), line("entity", entity), line("field", field)];
     lines = [...lines, ...(lines.length ? [""] : []), ...head, ...keysText([{ time, value }]), ""];
     return lines.join("\n");
   }
@@ -890,10 +995,9 @@ function keyTrack(text, entity, field, time, value) {
  * - `set_key { key, time?, value?, interpolation? }`: a key moved or
  *   changed (`interpolation` `bezier`: the default, so not written);
  * - `delete_key { key }` (its last: the track goes);
- * - `set_track { loop?, autoplay? }`;
  * - `delete_track`.
  * @typedef {{ kind: string, track: number, entity: string, field: string, key?: number, time?: number,
- *   value?: any, interpolation?: string, loop?: boolean, autoplay?: boolean }} TrackEdit
+ *   value?: any, interpolation?: string }} TrackEdit
  */
 
 const INTERPOLATIONS = ["bezier", "linear", "constant"];
@@ -909,12 +1013,7 @@ function editTrack(text, edit) {
   if (!track || track.entity !== edit.entity || track.field !== edit.field) return null;
   switch (edit.kind) {
     case "delete_track":
-      return removeTracks(lines, [track]).join("\n");
-    case "set_track": {
-      if (edit.loop !== undefined) setTrackLine(lines, track, "loop", edit.loop ? "true" : null);
-      if (edit.autoplay !== undefined) setTrackLine(lines, track, "autoplay", edit.autoplay ? null : "false");
-      return lines.join("\n");
-    }
+      return removeTables(lines, [track.range]).join("\n");
     case "set_key":
     case "delete_key": {
       const keys = track.keys && track.keys.slice();
@@ -949,6 +1048,90 @@ function editTrack(text, edit) {
 }
 
 /**
+ * An edit of an animation the Timeline asks for:
+ * - `add { name }`: a new `[[animation]]` (a name no animation has);
+ * - `set { name, length?, loop?, autoplay? }`: its settings (`length`
+ *   null: its last key's time; a table made for one only tracks name);
+ * - `rename { name, to }`: its table and its tracks;
+ * - `delete { name }`: its table and its tracks.
+ * @typedef {{ kind: string, name: string, to?: string, length?: number | null, loop?: boolean,
+ *   autoplay?: boolean }} AnimationEdit
+ */
+
+/** @param {any} name */
+const goodName = (name) => typeof name === "string" && name.trim() !== "" && name.trim() === name;
+
+/**
+ * `text` with `edit` made. Null if it can't be.
+ * @param {string} text @param {AnimationEdit} edit @returns {string | null}
+ */
+function editAnimation(text, edit) {
+  if (!edit || typeof edit.kind !== "string" || !goodName(edit.name)) return null;
+  let lines = text.split("\n");
+  const list = animationList(lines);
+  const found = list.find((a) => a.name === edit.name);
+  const declared = tableRanges(lines, ANIMATION);
+  switch (edit.kind) {
+    case "add":
+      if (found) return null;
+      return insertTable(lines, placeFor(lines, declared), ["[[animation]]", line("name", edit.name)]).join("\n");
+    case "set": {
+      if (!found) return null;
+      if (edit.length !== undefined && edit.length !== null && !(Number.isFinite(edit.length) && edit.length > 0)) return null;
+      if (!found.range) {
+        lines = insertTable(lines, placeFor(lines, declared), ["[[animation]]", line("name", edit.name)]);
+        found.range = tableRanges(lines, ANIMATION).find((r) => tableEntries(lines, r).some((e) => e.key === "name" && e.value === edit.name)) || null;
+        if (!found.range) return null;
+      }
+      const range = found.range;
+      // Written in this order, each after the one before.
+      if (edit.autoplay !== undefined) setTableLine(lines, range, "autoplay", edit.autoplay ? null : "false", "name");
+      if (edit.loop !== undefined) setTableLine(lines, range, "loop", edit.loop ? "true" : null, "name");
+      if (edit.length !== undefined) setTableLine(lines, range, "length", edit.length === null ? null : number(edit.length), "name");
+      return lines.join("\n");
+    }
+    case "rename": {
+      if (!found || !goodName(edit.to) || list.some((a) => a.name === edit.to)) return null;
+      const to = /** @type {string} */ (edit.to);
+      if (found.range) setTableLine(lines, found.range, "name", JSON.stringify(to));
+      // From the end, so each track's lines stay where they were found.
+      for (const track of trackList(lines).reverse()) {
+        if (track.animation !== edit.name) continue;
+        setTableLine(lines, track.range, "animation", to === MAIN ? null : JSON.stringify(to));
+      }
+      return lines.join("\n");
+    }
+    case "delete": {
+      if (!found) return null;
+      const gone = trackList(lines).filter((t) => t.animation === edit.name).map((t) => t.range);
+      if (found.range) gone.push(found.range);
+      return removeTables(lines, gone).join("\n");
+    }
+  }
+  return null;
+}
+
+/**
+ * `text` with the `[timeline]`'s frame rate `value` (the table made, before
+ * the animations, if it has none). Null if it isn't a positive number.
+ * @param {string} text @param {number} value @returns {string | null}
+ */
+function setFps(text, value) {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  let lines = text.split("\n");
+  const range = tableRanges(lines, TIMELINE)[0];
+  if (range) {
+    setTableLine(lines, range, "fps", number(value));
+    return lines.join("\n");
+  }
+  const first = Math.min(...[tableRanges(lines, ANIMATION)[0], tableRanges(lines, TRACK)[0]].filter(Boolean).map((r) => r[0]));
+  let at = Number.isFinite(first) ? first : lines.length;
+  while (at > 0 && /^\s*#/.test(lines[at - 1])) at--;
+  lines = insertTable(lines, at, ["[timeline]", `fps = ${number(value)}`]);
+  return lines.join("\n");
+}
+
+/**
  * `lines` with every track of entity `name` gone (only those animating
  * `component`, if given).
  * @param {string[]} lines @param {string} name @param {string} [component] @returns {string[]}
@@ -957,7 +1140,7 @@ function dropTracksOf(lines, name, component) {
   const gone = trackList(lines).filter(
     (t) => t.entity === name && (component === undefined || (t.field || "").startsWith(`${component}.`)),
   );
-  return gone.length ? removeTracks(lines, gone) : lines;
+  return gone.length ? removeTables(lines, gone.map((t) => t.range)) : lines;
 }
 
 module.exports = {
@@ -979,7 +1162,13 @@ module.exports = {
   renameEntity,
   reparentEntity,
   tracks,
+  animations,
+  fps,
   trackFields,
   keyTrack,
   editTrack,
+  editAnimation,
+  setFps,
+  MAIN,
+  DEFAULT_FPS,
 };

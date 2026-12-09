@@ -139,13 +139,19 @@ material = "#key.material"
 index = 11
 
 # ------------------------------------------------------------------------
-# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+# The animations (docs/design/timeline.md): each plays from the scene's
+# start and loops; their tracks below.
 
-# The camera sways side to side (40 s).
+# The camera sways side to side.
+[[animation]]
+name = "camera"
+length = 40
+loop = true
+
 [[track]]
+animation = "camera"
 entity = "camera"
 field = "Camera.eye"
-loop = true
 keys = [
   { time = 0, value = [0, 4.5, 8] },
   { time = 10, value = [2, 4.5, 8] },

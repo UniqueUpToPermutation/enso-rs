@@ -4,14 +4,17 @@
 // (crates/enso-webview/src/timeline.rs). It shows the active scene
 // editor's animation tracks (sceneEditor.js `currentEditor`) and its
 // playhead. The view only reads; what it changes comes back by kind and is
-// made here, in the scene's text (sceneText.js `editTrack`, `keyTrack`), as
-// one edit of the scene editor's document (its undo, its save).
+// made here, in the scene's text (sceneText.js `editTrack`, `keyTrack`,
+// `editAnimation`, `setFps`), as one edit of the scene editor's document
+// (its undo, its save).
 //
-//   Timeline ──time { seconds }──────────────▶ the editor's playhead (its helper draws the tracks there)
+//   Timeline ──time { seconds, animation }──▶ the editor's playhead (its helper draws that animation there)
 //            ──track_edit { edit }───────────▶ sceneText.editTrack
-//            ──key { entity, field, time, value }─▶ sceneText.keyTrack
+//            ──key { animation, entity, field, time, value }─▶ sceneText.keyTrack
+//            ──animation_edit { edit }───────▶ sceneText.editAnimation
+//            ──fps { fps }───────────────────▶ sceneText.setFps
 //            ──undo · redo───────────────────▶ the scene editor's undo
-//            ◀─scene { file, text, time } · clear── whenever the editor or its text changes
+//            ◀─scene { file, text, time, animation } · clear── whenever the editor or its text changes
 "use strict";
 
 const vscode = require("vscode");
@@ -57,7 +60,7 @@ function attach(view, log) {
       return;
     }
     const file = path.basename(editor.document.uri.fsPath);
-    post({ type: "scene", file, text: sceneEditor.textOf(editor.document), time: editor.time });
+    post({ type: "scene", file, text: sceneEditor.textOf(editor.document), time: editor.time, animation: editor.animation });
   };
   const following = sceneEditor.onDidChange(send);
   view.onDidDispose(() => following.dispose());
@@ -77,7 +80,7 @@ function attach(view, log) {
     if (!editor) return;
     switch (message.type) {
       case "time":
-        editor.setTime(Number(message.seconds));
+        editor.setTime(Number(message.seconds), typeof message.animation === "string" ? message.animation : undefined);
         return;
       case "track_edit": {
         const done = await editor.change((text) => sceneText.editTrack(text, message.edit));
@@ -85,8 +88,18 @@ function attach(view, log) {
         return;
       }
       case "key": {
-        const { entity, field, time, value } = message;
-        const done = await editor.change((text) => sceneText.keyTrack(text, String(entity), String(field), Number(time), value));
+        const { animation, entity, field, time, value } = message;
+        const done = await editor.change((text) => sceneText.keyTrack(text, String(animation), String(entity), String(field), Number(time), value));
+        if (!done) send();
+        return;
+      }
+      case "animation_edit": {
+        const done = await editor.change((text) => sceneText.editAnimation(text, message.edit));
+        if (!done) send();
+        return;
+      }
+      case "fps": {
+        const done = await editor.change((text) => sceneText.setFps(text, Number(message.fps)));
         if (!done) send();
         return;
       }

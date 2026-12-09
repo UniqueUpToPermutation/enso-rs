@@ -117,8 +117,11 @@ blocks, port marks, order edges and `MergeMode::Drain`
   (`scene.toml` → `scene`, config `scenes.toml`; `read` checks the shape:
   `[[entity]]` (and the scene's generators, `[generators]`/`[parameters]`,
   built by the generator importer, left out here), names unique, `parent`
-  by name, components are tables, no cycles; `[[track]]`s checked
-  (`enso_animation::Track::check`, naming an entity); compiled = the
+  by name, components are tables, no cycles; `[[animation]]`s,
+  `[[track]]`s and `[timeline]` checked (`enso_animation::Tracks::check`,
+  `Track::check`, naming an entity; `[timeline]` then dropped: it's the
+  editor's); the `Animator` plays per animation (`Clip`s; `animations()`,
+  `control(name, …)`, `TrackControl` by animation name); compiled = the
   entities and tracks re-serialised; loading a scene with tracks adds one
   more entity, last, with its `Animator` (each animated component made once
   with the first keys to check it; `load_known` leaves out tracks of

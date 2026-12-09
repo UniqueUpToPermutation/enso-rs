@@ -33,7 +33,7 @@ values) and every later one only the time.
   `enso_ecs::Animator`; timeline.md §3), `track control links`
   (`enso_ecs::TrackControlLinks`, late: every game block's unlinked
   `Out<TrackControl>` → `animate`'s drained input, so any number may control
-  tracks, no tag), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
+  animations (by name), no tag), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
   blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
   labels; `with_scene(Option<Resource<Scene>>)` for the default scene).
   `DefaultScene` (`#[state]` scene + done): once `In<Assets<SceneBackend>>`

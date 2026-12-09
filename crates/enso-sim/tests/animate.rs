@@ -23,8 +23,9 @@ struct Level {
 }
 impl Component for Level {}
 
-/// `ball` moves along x, 1 per second, from the start; `Level.value` waits
-/// for the game, then steps to 1 after half a second.
+/// `ball` moves along x, 1 per second, from the start (the main
+/// animation); `Level.value` (animation `glow`) waits for the game, then
+/// steps to 1 after half a second.
 const SCENE: &str = r#"
 [[entity]]
 name = "ball"
@@ -37,15 +38,18 @@ entity = "ball"
 field = "Transform.translation"
 keys = [{ time = 0, value = [0, 0, 0], interpolation = "linear" }, { time = 10, value = [10, 0, 0] }]
 
-[[track]]
-entity = "ball"
-field = "Level.value"
+[[animation]]
 name = "glow"
 autoplay = false
+
+[[track]]
+animation = "glow"
+entity = "ball"
+field = "Level.value"
 keys = [{ time = 0, value = 0, interpolation = "constant" }, { time = 0.5, value = 1 }]
 "#;
 
-/// Starts the `glow` track on its third step.
+/// Starts the `glow` animation on its third step.
 #[derive(Ports, Default)]
 struct StartGlow {
     #[input(requests = SIM_STEP)]

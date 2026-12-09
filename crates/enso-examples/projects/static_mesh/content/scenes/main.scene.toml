@@ -137,13 +137,37 @@ material = "#cube.material"
 color = [1, 0, 0.5, 1]
 
 # ------------------------------------------------------------------------
-# The animation: tracks the scene plays from its start, looping (docs/design/timeline.md).
+# The animations (docs/design/timeline.md): each plays from the scene's
+# start and loops; their tracks below.
 
-# The camera circles the scene once in 30 s.
+# The camera circles once in 30 s.
+[[animation]]
+name = "camera"
+length = 30
+loop = true
+
+# The ring turns once in 8 s.
+[[animation]]
+name = "ring"
+length = 8
+loop = true
+
+# Each cube bobs, a little after the one before it.
+[[animation]]
+name = "bob"
+length = 3
+loop = true
+
+# Each cube tumbles: twice around X and three times around Y.
+[[animation]]
+name = "tumble"
+length = 12
+loop = true
+
 [[track]]
+animation = "camera"
 entity = "camera"
 field = "Camera.eye"
-loop = true
 keys = [
   { time = 0, value = [0, 3, 7] },
   { time = 2.5, value = [3.5, 3, 6.0622] },
@@ -160,21 +184,19 @@ keys = [
   { time = 30, value = [0, 3, 7] },
 ]
 
-# The ring turns once in 8 s, carrying the cubes.
 [[track]]
+animation = "ring"
 entity = "ring"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 0, 0], interpolation = "linear" },
   { time = 8, value = [0, -360, 0] },
 ]
 
-# Cube 0 bobs (3 s), a little after the one before it.
 [[track]]
+animation = "bob"
 entity = "cube 0"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [3, 0, 0] },
   { time = 0.75, value = [3, 0.4, 0] },
@@ -183,20 +205,19 @@ keys = [
   { time = 3, value = [3, 0, 0] },
 ]
 
-# And tumbles: twice around X and three times around Y in 12 s.
 [[track]]
+animation = "tumble"
 entity = "cube 0"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 0, 0], interpolation = "linear" },
   { time = 12, value = [720, 1080, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 1"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [2.5981, 0.1918, 1.5] },
   { time = 0.5113, value = [2.5981, 0.4, 1.5] },
@@ -207,18 +228,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 1"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 14.3239, 0], interpolation = "linear" },
   { time = 12, value = [720, 1094.3239, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 2"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [1.5, 0.3366, 2.5981] },
   { time = 0.2725, value = [1.5, 0.4, 2.5981] },
@@ -229,18 +250,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 2"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 28.6479, 0], interpolation = "linear" },
   { time = 12, value = [720, 1108.6479, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 3"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [0, 0.399, 3] },
   { time = 0.0338, value = [0, 0.4, 3] },
@@ -251,18 +272,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 3"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 42.9718, 0], interpolation = "linear" },
   { time = 12, value = [720, 1122.9718, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 4"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [-1.5, 0.3637, 2.5981] },
   { time = 0.5451, value = [-1.5, 0, 2.5981] },
@@ -273,18 +294,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 4"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 57.2958, 0], interpolation = "linear" },
   { time = 12, value = [720, 1137.2958, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 5"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [-2.5981, 0.2394, 1.5] },
   { time = 0.3063, value = [-2.5981, 0, 1.5] },
@@ -295,18 +316,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 5"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 71.6197, 0], interpolation = "linear" },
   { time = 12, value = [720, 1151.6197, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 6"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [-3, 0.0564, 0] },
   { time = 0.0676, value = [-3, 0, 0] },
@@ -317,18 +338,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 6"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 85.9437, 0], interpolation = "linear" },
   { time = 12, value = [720, 1165.9437, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 7"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [-2.5981, -0.1403, -1.5] },
   { time = 0.5789, value = [-2.5981, -0.4, -1.5] },
@@ -339,18 +360,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 7"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 100.2676, 0], interpolation = "linear" },
   { time = 12, value = [720, 1180.2676, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 8"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [-1.5, -0.3027, -2.5981] },
   { time = 0.3401, value = [-1.5, -0.4, -2.5981] },
@@ -361,18 +382,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 8"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 114.5916, 0], interpolation = "linear" },
   { time = 12, value = [720, 1194.5916, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 9"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [0, -0.391, -3] },
   { time = 0.1014, value = [0, -0.4, -3] },
@@ -383,18 +404,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 9"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 128.9155, 0], interpolation = "linear" },
   { time = 12, value = [720, 1208.9155, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 10"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [1.5, -0.3836, -2.5981] },
   { time = 0.6127, value = [1.5, 0, -2.5981] },
@@ -405,18 +426,18 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 10"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 143.2394, 0], interpolation = "linear" },
   { time = 12, value = [720, 1223.2394, 0] },
 ]
 
 [[track]]
+animation = "bob"
 entity = "cube 11"
 field = "Transform.translation"
-loop = true
 keys = [
   { time = 0, value = [2.5981, -0.2822, -1.5] },
   { time = 0.3739, value = [2.5981, 0, -1.5] },
@@ -427,9 +448,9 @@ keys = [
 ]
 
 [[track]]
+animation = "tumble"
 entity = "cube 11"
 field = "Transform.rotation_degrees"
-loop = true
 keys = [
   { time = 0, value = [0, 157.5634, 0], interpolation = "linear" },
   { time = 12, value = [720, 1237.5634, 0] },

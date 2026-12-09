@@ -176,10 +176,10 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.render().unwrap();
     let x = |s: &Session| s.editor.world().get::<Transform>(s.editor.entity(1).unwrap()).unwrap().translation.x;
     assert_eq!(x(&session), 0.0);
-    session.editor.set_time(1.0);
+    session.editor.set_time(1.0, None);
     session.render().unwrap();
     assert!((x(&session) - 1.0).abs() < 1e-5, "{}", x(&session));
-    session.editor.set_time(5.0);
+    session.editor.set_time(5.0, None);
     session.render().unwrap();
     assert_eq!(x(&session), 2.0, "past the end: the last key holds");
     session.stop();

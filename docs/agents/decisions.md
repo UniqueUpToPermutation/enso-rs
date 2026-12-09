@@ -2036,3 +2036,24 @@ choices:
 - **Animated components that name assets are made in their scene's
   load context**, kept by the `Animator`: keying `MeshDraw.color` from
   Properties failed to load ("read with no LoadContext entered").
+
+**2026-12-08: several animations per scene (owner: "We should have the
+ability to have more than one animation. The animations might have
+different lengths", "You will also need a way to specify looping or not";
+answers: loops on animations only, the frame rate in the scene file).**
+Agent's choices:
+- **`[[animation]]` tables, and `animation = "…"` on each track** (default
+  `main`), rather than tracks nested in their animation: tracks stay flat
+  tables that sceneText.js edits a table at a time, and a file of tracks
+  without animations still reads (all `main`).
+- **A track's `name`, `loop`, `autoplay` and `length` are gone** (refused:
+  `deny_unknown_fields`): an animation has them, and `TrackControl` names
+  animations.
+- **`[timeline] fps` is read and checked by the runtime, then dropped**:
+  it only sets the editor's snapping and frame ticks; keys stay seconds.
+- **The Timeline's animation is the scene editor's** (beside its
+  playhead): the helper draws only that one (the rest at the file's
+  values), and Properties and the gizmo key into it. After a scene is
+  first shown, the view picks; it only follows the extension when its
+  animation is gone, so a message in flight can't flip it back.
+- **Snap is the view's** (on by default, not saved): Shift inverts it.
