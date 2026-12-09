@@ -3,7 +3,10 @@
 // `vscode` import so `npm test` covers it: how to run a project's helper
 // (its own program in editor mode, crates/enso-editor), and edits to a
 // scene file's text (`.scene.toml`: `[[entity]]` tables, components as
-// `[entity.Name]` subtables).
+// `[entity.Name]` subtables; animation `[[track]]`s, docs/design/timeline.md).
+// Every edit of the scene's text is made here, the tracks' too (the
+// Timeline view asks for them by kind): keying from Properties and the gizmo
+// works whether or not the Timeline is open.
 "use strict";
 
 const path = require("path");
@@ -219,12 +222,13 @@ function valueLines(lines) {
 
 /**
  * A TOML value from `source` (what follows `=`, comments allowed):
- * strings, numbers, booleans and arrays of them, as JSON values;
- * `undefined` for anything else (an inline table, a date, a multi-line
- * string: shown, not edited).
- * @param {string} source @returns {any}
+ * strings, numbers, booleans and arrays of them, as JSON values; with
+ * `tables`, inline tables too (as objects: a track's keys); `undefined`
+ * for anything else (an inline table without `tables`, a date, a
+ * multi-line string: shown, not edited).
+ * @param {string} source @param {boolean} [tables] @returns {any}
  */
-function parseValue(source) {
+function parseValue(source, tables = false) {
   let i = 0;
   const space = () => {
     for (;;) {
@@ -271,7 +275,28 @@ function parseValue(source) {
         else if (source[i] !== "]") return undefined;
       }
     }
-    const word = rest.match(/^[^\s,\]#]+/);
+    if (tables && source[i] === "{") {
+      i++;
+      /** @type {Record<string, any>} */
+      const table = {};
+      for (;;) {
+        space();
+        if (source[i] === "}") {
+          i++;
+          return table;
+        }
+        const key = source.slice(i).match(/^([A-Za-z0-9_-]+|"(?:[^"\\\n]|\\.)*")\s*=/);
+        if (!key) return undefined;
+        i += key[0].length;
+        const item = value();
+        if (item === undefined) return undefined;
+        table[key[1].startsWith('"') ? JSON.parse(key[1]) : key[1]] = item;
+        space();
+        if (source[i] === ",") i++;
+        else if (source[i] !== "}") return undefined;
+      }
+    }
+    const word = rest.match(/^[^\s,\]}#]+/);
     if (!word) return undefined;
     i += word[0].length;
     if (word[0] === "true") return true;
@@ -300,8 +325,9 @@ function stripComment(source) {
 
 /**
  * One of an entity's values, as the Properties view gets it: `value` a
- * JSON value (undefined: only the text editor edits it), `text` as written.
- * @typedef {{ key: string, value?: any, text: string }} Field
+ * JSON value (undefined: only the text editor edits it), `text` as written,
+ * `animated` when a track animates it (`Component.key`).
+ * @typedef {{ key: string, value?: any, text: string, animated?: boolean }} Field
  */
 
 /**
@@ -317,6 +343,7 @@ function entityModel(text, index) {
   const range = entityRanges(lines)[index];
   const entity = entities(text)[index];
   if (!range || !entity) return null;
+  const animated = trackFields(text, entity.name);
   const components = entity.components.map((name) => {
     const found = tableRange(lines, range, name);
     /** @type {Field[]} */
@@ -330,7 +357,10 @@ function entityModel(text, index) {
           const source = written.slice(written.indexOf("=") + 1);
           // As written, without comments (an array's lines each keep their own place).
           const shown = source.split("\n").map(stripComment).join("\n").trim();
-          fields.push({ key, value: parseValue(source), text: shown });
+          /** @type {Field} */
+          const field = { key, value: parseValue(source), text: shown };
+          if (animated.has(`${name}.${key}`)) field.animated = true;
+          fields.push(field);
         }
         i += count;
       }
@@ -407,7 +437,9 @@ function removeComponent(text, index, component) {
   // Its blank lines at the end stay (they part this entity from the next).
   while (to > from + 1 && lines[to - 1].trim() === "") to--;
   lines.splice(from, to - from);
-  return lines.join("\n");
+  // Its tracks go with it.
+  const name = entities(text)[index].name;
+  return (name === null ? lines : dropTracksOf(lines, name, component)).join("\n");
 }
 
 // ---- entities -------------------------------------------------------------------------
@@ -572,7 +604,7 @@ function addEntity(text, parent, base = "entity") {
 }
 
 /**
- * `text` without entity `index` and everything under it.
+ * `text` without entity `index` and everything under it, and their tracks.
  * @param {string} text @param {number} index
  */
 function deleteEntity(text, index) {
@@ -581,13 +613,18 @@ function deleteEntity(text, index) {
   const gone = subtree(list, index);
   const lines = text.split("\n");
   const ranges = entityRanges(lines);
-  const keep = lines.filter((_, i) => !ranges.some(([start, end], n) => gone.has(n) && i >= start && i < end));
+  let keep = lines.filter((_, i) => !ranges.some(([start, end], n) => gone.has(n) && i >= start && i < end));
+  for (const n of gone) {
+    const name = list[n].name;
+    if (name !== null) keep = dropTracksOf(keep, name);
+  }
   return keep.join("\n");
 }
 
 /**
- * `text` with entity `index` named `name`, and the entities under it
- * pointing at the new name. `null` if the name is empty or another's.
+ * `text` with entity `index` named `name`, and the entities under it and
+ * its tracks pointing at the new name. `null` if the name is empty or
+ * another's.
  * @param {string} text @param {number} index @param {string} name
  * @returns {string | null}
  */
@@ -600,6 +637,9 @@ function renameEntity(text, index, name) {
   setHeadKey(lines, index, "name", name);
   if (entity.name !== null) {
     for (const child of list.filter((e) => e.parent === entity.name)) setHeadKey(lines, child.index, "parent", name);
+    for (const track of trackList(lines)) {
+      if (track.entity === entity.name) setTrackLine(lines, track, "entity", JSON.stringify(name));
+    }
   }
   return lines.join("\n");
 }
@@ -629,6 +669,297 @@ function reparentEntity(text, index, parent) {
   return lines.join("\n");
 }
 
+// ---- animation tracks -------------------------------------------------------------------
+
+/** `[[track]]`, with spaces or a comment after. */
+const TRACK = /^\s*\[\[\s*track\s*\]\]\s*(#.*)?$/;
+/** Two keys this close (seconds) are at one time. */
+const SAME_TIME = 1e-4;
+
+/**
+ * The lines of each `[[track]]` of `lines`: `[start, end)`, its header to
+ * the next table's, the blank lines and comments before that left out.
+ * @param {string[]} lines @returns {[number, number][]}
+ */
+function trackRanges(lines) {
+  const starts = lines.map((line, i) => (TRACK.test(line) ? i : -1)).filter((i) => i >= 0);
+  return starts.map((start) => {
+    let end = start + 1;
+    while (end < lines.length && !TABLE.test(lines[end])) end++;
+    while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1])) end--;
+    return [start, end];
+  });
+}
+
+/**
+ * A track's key: seconds, a number or 1–4 numbers, how it goes on to the
+ * next (absent: `bezier`).
+ * @typedef {{ time: number, value: number | number[], interpolation?: string }} TrackKey
+ */
+
+/**
+ * One `[[track]]` as written: `keys` null when they aren't readable here
+ * (the Timeline shows why), `keysAt` the lines of its `keys = [...]`.
+ * @typedef {{ index: number, range: [number, number], entity: string | null, field: string | null,
+ *   loop: boolean, autoplay: boolean, keys: TrackKey[] | null, keysAt: [number, number] | null }} SceneTrack
+ */
+
+/** @param {any} v: a number, or a list of 1–4 numbers. */
+const isValue = (v) =>
+  (typeof v === "number" && Number.isFinite(v)) ||
+  (Array.isArray(v) && v.length >= 1 && v.length <= 4 && v.every((x) => typeof x === "number" && Number.isFinite(x)));
+
+/** @param {any} key @returns {key is TrackKey} */
+const isKey = (key) =>
+  key !== null &&
+  typeof key === "object" &&
+  !Array.isArray(key) &&
+  typeof key.time === "number" &&
+  Number.isFinite(key.time) &&
+  isValue(key.value) &&
+  (key.interpolation === undefined || typeof key.interpolation === "string");
+
+/**
+ * The tracks of `lines`, in file order (the Timeline's indices).
+ * @param {string[]} lines @returns {SceneTrack[]}
+ */
+function trackList(lines) {
+  return trackRanges(lines).map((range, index) => {
+    /** @type {SceneTrack} */
+    const track = { index, range, entity: null, field: null, loop: false, autoplay: true, keys: null, keysAt: null };
+    for (let i = range[0] + 1; i < range[1]; ) {
+      const key = keyOf(lines[i]);
+      const count = key === null ? 1 : valueLines(lines.slice(i, range[1]));
+      if (key !== null) {
+        const written = lines.slice(i, i + count).join("\n");
+        const value = parseValue(written.slice(written.indexOf("=") + 1), true);
+        if (key === "entity" && typeof value === "string") track.entity = value;
+        if (key === "field" && typeof value === "string") track.field = value;
+        if (key === "loop" && typeof value === "boolean") track.loop = value;
+        if (key === "autoplay" && typeof value === "boolean") track.autoplay = value;
+        if (key === "keys") {
+          track.keysAt = [i, i + count];
+          track.keys = Array.isArray(value) && value.every(isKey) ? value : null;
+        }
+      }
+      i += count;
+    }
+    return track;
+  });
+}
+
+/** The tracks of a scene file's text. @param {string} text */
+function tracks(text) {
+  return trackList(text.split("\n"));
+}
+
+/**
+ * The fields (`Component.field`) entity `name`'s tracks animate.
+ * @param {string} text @param {string | null} name @returns {Set<string>}
+ */
+function trackFields(text, name) {
+  const fields = new Set();
+  if (name === null) return fields;
+  for (const track of tracks(text)) if (track.entity === name && track.field) fields.add(track.field);
+  return fields;
+}
+
+/** @param {number | number[]} v */
+const shapeOf = (v) => (Array.isArray(v) ? v.length : 0);
+
+/**
+ * `value` in the shape of `n` numbers (0: a lone number): a number spread
+ * into a list, a list of equal numbers made one. Null if it can't be.
+ * @param {number | number[]} value @param {number} n @returns {number | number[] | null}
+ */
+function fitShape(value, n) {
+  if (shapeOf(value) === n) return value;
+  if (!Array.isArray(value)) return n >= 1 ? Array(n).fill(value) : value;
+  if (n === 0 && value.every((x) => x === value[0])) return value[0];
+  return null;
+}
+
+/** A track's `keys = [...]`: one key a line. @param {TrackKey[]} keys @returns {string[]} */
+function keysText(keys) {
+  const one = (/** @type {TrackKey} */ k) => {
+    const interpolation = k.interpolation === undefined ? "" : `, interpolation = ${JSON.stringify(k.interpolation)}`;
+    return `  { time = ${number(k.time)}, value = ${formatValue(k.value)}${interpolation} },`;
+  };
+  return ["keys = [", ...keys.map(one), "]"];
+}
+
+/**
+ * `lines` with `track`'s keys replaced by `keys` (in time order; two at one
+ * time: the later in the list wins). No keys left: the track goes.
+ * @param {string[]} lines @param {SceneTrack} track @param {TrackKey[]} keys @returns {string[]}
+ */
+function writeKeys(lines, track, keys) {
+  if (keys.length === 0) return removeTracks(lines, [track]);
+  /** @type {TrackKey[]} */
+  const sorted = [];
+  for (const key of keys) {
+    const same = sorted.findIndex((k) => Math.abs(k.time - key.time) < SAME_TIME);
+    if (same >= 0) sorted.splice(same, 1);
+    sorted.push(key);
+  }
+  sorted.sort((a, b) => a.time - b.time);
+  const at = track.keysAt || [track.range[1], track.range[1]];
+  return [...lines.slice(0, at[0]), ...keysText(sorted), ...lines.slice(at[1])];
+}
+
+/**
+ * `lines` without `gone` (tracks of these lines) and the comments just
+ * above each, and a blank line left where two met.
+ * @param {string[]} lines @param {SceneTrack[]} gone @returns {string[]}
+ */
+function removeTracks(lines, gone) {
+  const spans = gone.map(({ range: [start, end] }) => {
+    while (start > 0 && /^\s*#/.test(lines[start - 1])) start--;
+    return [start, end];
+  });
+  const drop = (/** @type {number} */ i) => spans.some(([start, end]) => i >= start && i < end);
+  const kept = lines.filter((_, i) => !drop(i));
+  return kept.filter((line, i) => !(line.trim() === "" && i > 0 && kept[i - 1].trim() === ""));
+}
+
+/**
+ * Set (or with `null` remove) a `key = value` line (TOML text) in a
+ * track's head, after `field`.
+ * @param {string[]} lines @param {SceneTrack} track @param {string} key @param {string | null} value
+ */
+function setTrackLine(lines, track, key, value) {
+  const [start, end] = track.range;
+  const at = lines.slice(start + 1, end).findIndex((l) => keyOf(l) === key);
+  if (at >= 0) {
+    if (value === null) lines.splice(start + 1 + at, 1);
+    else lines[start + 1 + at] = `${key} = ${value}`;
+  } else if (value !== null) {
+    const field = lines.slice(start + 1, end).findIndex((l) => keyOf(l) === "field");
+    lines.splice(field >= 0 ? start + 2 + field : start + 1, 0, `${key} = ${value}`);
+  }
+}
+
+/**
+ * `text` with `value` keyed at `time` (seconds) on entity `entity`'s
+ * `field` (`Component.field`): into its first track (replacing a key at
+ * that time, keeping its interpolation), else a new track at the end. A
+ * number keyed on a track of lists is spread, and the other way. Null if
+ * it can't be (no such name, a value not 1–4 numbers, keys unreadable here).
+ * @param {string} text @param {string} entity @param {string} field @param {number} time
+ * @param {any} value @returns {string | null}
+ */
+function keyTrack(text, entity, field, time, value) {
+  if (!entity || !/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(field)) return null;
+  if (!Number.isFinite(time) || time < 0 || !isValue(value)) return null;
+  if (Array.isArray(value) && value.length === 1) value = value[0];
+  let lines = text.split("\n");
+  const track = trackList(lines).find((t) => t.entity === entity && t.field === field);
+  if (!track) {
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    const head = ["[[track]]", line("entity", entity), line("field", field)];
+    lines = [...lines, ...(lines.length ? [""] : []), ...head, ...keysText([{ time, value }]), ""];
+    return lines.join("\n");
+  }
+  if (!track.keys) return null;
+  let keys = track.keys.slice();
+  const shape = keys.length ? shapeOf(keys[0].value) : shapeOf(value);
+  let fitted = fitShape(value, shape);
+  if (fitted === null) {
+    // The track takes the new value's shape, if its keys can.
+    const refit = keys.map((k) => fitShape(k.value, shapeOf(value)));
+    if (refit.includes(null)) return null;
+    keys = keys.map((k, i) => ({ ...k, value: /** @type {number | number[]} */ (refit[i]) }));
+    fitted = value;
+  }
+  const same = keys.findIndex((k) => Math.abs(k.time - time) < SAME_TIME);
+  /** @type {TrackKey} */
+  const key = { time, value: /** @type {number | number[]} */ (fitted) };
+  if (same >= 0) {
+    if (keys[same].interpolation !== undefined) key.interpolation = keys[same].interpolation;
+    key.time = keys[same].time;
+    keys[same] = key;
+  } else {
+    keys.push(key);
+  }
+  return writeKeys(lines, track, keys).join("\n");
+}
+
+/**
+ * An edit the Timeline asks for, on track `track` (its index), which must
+ * still be `entity`'s `field` (else the text changed meanwhile: null):
+ * - `set_key { key, time?, value?, interpolation? }`: a key moved or
+ *   changed (`interpolation` `bezier`: the default, so not written);
+ * - `delete_key { key }` (its last: the track goes);
+ * - `set_track { loop?, autoplay? }`;
+ * - `delete_track`.
+ * @typedef {{ kind: string, track: number, entity: string, field: string, key?: number, time?: number,
+ *   value?: any, interpolation?: string, loop?: boolean, autoplay?: boolean }} TrackEdit
+ */
+
+const INTERPOLATIONS = ["bezier", "linear", "constant"];
+
+/**
+ * `text` with `edit` made. Null if it can't be.
+ * @param {string} text @param {TrackEdit} edit @returns {string | null}
+ */
+function editTrack(text, edit) {
+  if (!edit || typeof edit.kind !== "string") return null;
+  const lines = text.split("\n");
+  const track = trackList(lines)[edit.track];
+  if (!track || track.entity !== edit.entity || track.field !== edit.field) return null;
+  switch (edit.kind) {
+    case "delete_track":
+      return removeTracks(lines, [track]).join("\n");
+    case "set_track": {
+      if (edit.loop !== undefined) setTrackLine(lines, track, "loop", edit.loop ? "true" : null);
+      if (edit.autoplay !== undefined) setTrackLine(lines, track, "autoplay", edit.autoplay ? null : "false");
+      return lines.join("\n");
+    }
+    case "set_key":
+    case "delete_key": {
+      const keys = track.keys && track.keys.slice();
+      const at = edit.key;
+      if (!keys || typeof at !== "number" || !keys[at]) return null;
+      if (edit.kind === "delete_key") {
+        keys.splice(at, 1);
+        return writeKeys(lines, track, keys).join("\n");
+      }
+      const key = { ...keys[at] };
+      if (edit.time !== undefined) {
+        if (!Number.isFinite(edit.time) || edit.time < 0) return null;
+        key.time = edit.time;
+      }
+      if (edit.value !== undefined) {
+        const value = isValue(edit.value) ? fitShape(edit.value, shapeOf(key.value)) : null;
+        if (value === null) return null;
+        key.value = value;
+      }
+      if (edit.interpolation !== undefined) {
+        if (!INTERPOLATIONS.includes(edit.interpolation)) return null;
+        if (edit.interpolation === "bezier") delete key.interpolation;
+        else key.interpolation = edit.interpolation;
+      }
+      // Moved onto another key: it takes that one's place.
+      keys.splice(at, 1);
+      keys.push(key);
+      return writeKeys(lines, track, keys).join("\n");
+    }
+  }
+  return null;
+}
+
+/**
+ * `lines` with every track of entity `name` gone (only those animating
+ * `component`, if given).
+ * @param {string[]} lines @param {string} name @param {string} [component] @returns {string[]}
+ */
+function dropTracksOf(lines, name, component) {
+  const gone = trackList(lines).filter(
+    (t) => t.entity === name && (component === undefined || (t.field || "").startsWith(`${component}.`)),
+  );
+  return gone.length ? removeTracks(lines, gone) : lines;
+}
+
 module.exports = {
   helperRun,
   setTranslation,
@@ -647,4 +978,8 @@ module.exports = {
   deleteEntity,
   renameEntity,
   reparentEntity,
+  tracks,
+  trackFields,
+  keyTrack,
+  editTrack,
 };

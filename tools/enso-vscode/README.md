@@ -202,6 +202,22 @@ The settings each importer has come from `enso-content-builder
 --describe`, run through the project's `.enso` link (the first time
 compiles it, which can take a minute).
 
+## The Timeline
+
+The **Timeline**, beside Content in the bottom panel, shows the open
+scene's animation tracks (`[[track]]`s in its `.scene.toml`): a row per
+animated field, grouped by entity, keys as marks (circle: smooth,
+diamond: linear, square: constant). Drag on the ruler to move the
+playhead (the scene editor draws the scene there); ▶ or Space plays.
+Click a key to edit its time, value and interpolation above; drag it in
+time (Shift: unsnapped); Delete removes it; double-click a row to add a
+key there. A row's ↻ turns looping on or off. Ctrl+scroll zooms.
+
+To animate a value, press the diamond before it in the **Properties**
+tab: it is keyed at the playhead (filled: the field has a track). Once a
+field is animated, changing it in Properties or with the gizmo keys it
+at the playhead. Every change is an edit of the scene file (undo, save).
+
 ## Settings
 
 | Setting | Default | |
@@ -227,7 +243,9 @@ compiles it, which can take a minute).
 - `contentPanel.js`: the content browser's panel (files, watcher,
   messages); `content.js`: its file side without `vscode` (listing,
   previews, path checks, `--describe`), tested by `npm test`.
-- `webviewHtml.js`: the page both WebAssembly webviews use.
+- `timelinePanel.js`: the Timeline view; the track edits it asks for are
+  made by `sceneText.js` (tested by `npm test`), as every scene edit is.
+- `webviewHtml.js`: the page the WebAssembly webviews use.
 - `media/main.js`: runs in the webview, loads the WebAssembly app
   (`crates/enso-webview`: graph or content browser) and relays messages.
 - Protocol: `docs/agents/enso-vscode.md`.

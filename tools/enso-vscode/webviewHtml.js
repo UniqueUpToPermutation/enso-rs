@@ -1,7 +1,7 @@
 // @ts-check
 // The HTML page of the extension's WebAssembly webviews (the compute graph,
-// the content browser, the Properties view and the material inspector): one
-// canvas, media/main.js, a strict CSP.
+// the content browser, the Properties view, the material inspector and the
+// Timeline): one canvas, media/main.js, a strict CSP.
 "use strict";
 
 const vscode = require("vscode");
@@ -13,8 +13,8 @@ const path = require("path");
  * The page of a webview running enso-webview (WebAssembly): `app` picks
  * which UI (`"graph"`: the compute graph; `"content"`: the content
  * browser; `"properties"`: the Properties view; `"material"`: the material
- * inspector; see crates/enso-webview/src/lib.rs).
- * @param {vscode.Webview} webview @param {vscode.Uri} media @param {"graph" | "content" | "properties" | "material"} app
+ * inspector; `"timeline"`: the Timeline; see crates/enso-webview/src/lib.rs).
+ * @param {vscode.Webview} webview @param {vscode.Uri} media @param {"graph" | "content" | "properties" | "material" | "timeline"} app
  */
 function webviewHtml(webview, media, app) {
   const built = fs.existsSync(path.join(media.fsPath, "webview", "enso_webview_bg.wasm"));

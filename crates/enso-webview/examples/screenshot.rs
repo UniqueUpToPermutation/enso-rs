@@ -9,6 +9,7 @@
 //! cargo run -p enso-webview --example screenshot -- material inspection.json shot.png 847,353   # click first
 //! cargo run -p enso-webview --example screenshot -- properties message.json shot.png
 //! cargo run -p enso-webview --example screenshot -- content messages.json shot.png [folder=<dir>] [inside=<file>]
+//! cargo run -p enso-webview --example screenshot -- timeline main.scene.toml shot.png [x,y clicks…]
 //! ```
 //!
 //! `material` takes what `enso-content-builder --inspect` prints; `graph`
@@ -17,17 +18,19 @@
 //! "model":{…}}`, what the extension sends it), or a list of them, in a
 //! narrower window; `content` the content browser's messages (`content`,
 //! `thumbnails`, `bytes`: what contentPanel.js sends), shown in a folder or
-//! inside a scene.
+//! inside a scene; `timeline` a scene file, shown as the Timeline shows it
+//! (playhead at 0.5 s), in a short wide window.
 
 use std::path::PathBuf;
 
-use enso_webview::{Inspector, MaterialInspector, PropertiesApp, content::ContentBrowser};
+use enso_webview::{Inspector, MaterialInspector, PropertiesApp, TimelineApp, content::ContentBrowser};
 
 enum View {
     Material(Box<MaterialInspector>),
     Graph(Box<Inspector>),
     Properties(Box<PropertiesApp>),
     Content(Box<ContentBrowser>),
+    Timeline(Box<TimelineApp>),
 }
 
 struct Shot {
@@ -65,6 +68,7 @@ impl eframe::App for Shot {
             View::Graph(app) => app.ui(ui),
             View::Properties(app) => app.ui(ui),
             View::Content(app) => app.ui(ui),
+            View::Timeline(app) => app.ui(ui),
         });
         self.frames += 1;
         // About 60 frames a second, as a real view runs: a frame count is
@@ -94,7 +98,7 @@ impl eframe::App for Shot {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [kind, input, out, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: screenshot (material|graph|properties|content) <json> <out.png> [workstream ids]");
+        eprintln!("usage: screenshot (material|graph|properties|content|timeline) <input> <out.png> [workstream ids]");
         std::process::exit(2);
     };
     let json = std::fs::read_to_string(input).expect("reads the input");
@@ -117,6 +121,12 @@ fn main() {
             }
             View::Content(Box::new(app))
         }
+        "timeline" => {
+            let mut app = TimelineApp::new();
+            let file = std::path::Path::new(input).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            app.receive(&serde_json::json!({ "type": "scene", "file": file, "text": json, "time": 0.5 }).to_string());
+            View::Timeline(Box::new(app))
+        }
         "properties" => {
             let mut app = PropertiesApp::new();
             // One message, or a list of them (e.g. `assets`, then `entity`).
@@ -135,7 +145,11 @@ fn main() {
             View::Graph(Box::new(app))
         }
     };
-    let size = if kind == "properties" { [420.0, 520.0] } else { [1400.0, 800.0] };
+    let size = match kind.as_str() {
+        "properties" => [420.0, 520.0],
+        "timeline" => [1100.0, 260.0],
+        _ => [1400.0, 800.0],
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size(size),
         ..Default::default()

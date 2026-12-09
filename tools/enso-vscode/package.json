@@ -228,6 +228,11 @@
           "type": "webview",
           "id": "enso.content",
           "name": "Content"
+        },
+        {
+          "type": "webview",
+          "id": "enso.timeline",
+          "name": "Timeline"
         }
       ]
     },

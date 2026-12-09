@@ -1,0 +1,101 @@
+// @ts-check
+// The Timeline view (docs/design/timeline.md §5): a webview in the bottom
+// panel, beside Content, running enso-webview's TimelineApp
+// (crates/enso-webview/src/timeline.rs). It shows the active scene
+// editor's animation tracks (sceneEditor.js `currentEditor`) and its
+// playhead. The view only reads; what it changes comes back by kind and is
+// made here, in the scene's text (sceneText.js `editTrack`, `keyTrack`), as
+// one edit of the scene editor's document (its undo, its save).
+//
+//   Timeline ──time { seconds }──────────────▶ the editor's playhead (its helper draws the tracks there)
+//            ──track_edit { edit }───────────▶ sceneText.editTrack
+//            ──key { entity, field, time, value }─▶ sceneText.keyTrack
+//            ──undo · redo───────────────────▶ the scene editor's undo
+//            ◀─scene { file, text, time } · clear── whenever the editor or its text changes
+"use strict";
+
+const vscode = require("vscode");
+const path = require("path");
+const { webviewHtml } = require("./webviewHtml");
+const sceneEditor = require("./sceneEditor");
+const sceneText = require("./sceneText");
+
+/**
+ * Register the Timeline view (at activation).
+ * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
+ */
+function register(context, log) {
+  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      "enso.timeline",
+      {
+        resolveWebviewView(view) {
+          view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+          attach(view, log);
+          view.webview.html = webviewHtml(view.webview, media, "timeline");
+        },
+      },
+      // Keep the WebAssembly app (its zoom, what's selected) while hidden.
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+  );
+}
+
+/** @param {vscode.WebviewView} view @param {vscode.OutputChannel} log */
+function attach(view, log) {
+  let ready = false;
+  /** @param {any} message */
+  const post = (message) => {
+    if (ready) view.webview.postMessage(message);
+  };
+  /** The scene the view shows, or `clear`. */
+  const send = () => {
+    const editor = sceneEditor.currentEditor();
+    if (!editor) {
+      post({ type: "clear" });
+      return;
+    }
+    const file = path.basename(editor.document.uri.fsPath);
+    post({ type: "scene", file, text: sceneEditor.textOf(editor.document), time: editor.time });
+  };
+  const following = sceneEditor.onDidChange(send);
+  view.onDidDispose(() => following.dispose());
+
+  view.webview.onDidReceiveMessage(async (message) => {
+    if (!message || typeof message.type !== "string") return;
+    if (message.type === "ready") {
+      ready = true;
+      send();
+      return;
+    }
+    if (message.type === "error") {
+      log.appendLine(`timeline: ${message.message}`);
+      return;
+    }
+    const editor = sceneEditor.currentEditor();
+    if (!editor) return;
+    switch (message.type) {
+      case "time":
+        editor.setTime(Number(message.seconds));
+        return;
+      case "track_edit": {
+        const done = await editor.change((text) => sceneText.editTrack(text, message.edit));
+        if (!done) send(); // the view's own copy back to the text's
+        return;
+      }
+      case "key": {
+        const { entity, field, time, value } = message;
+        const done = await editor.change((text) => sceneText.keyTrack(text, String(entity), String(field), Number(time), value));
+        if (!done) send();
+        return;
+      }
+      case "undo":
+      case "redo":
+        await editor.history(message.type);
+        return;
+    }
+  });
+}
+
+module.exports = { register };

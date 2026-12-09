@@ -217,3 +217,106 @@ test("reparented, to the top, never under itself", () => {
   assert.equal(reparentEntity(TREE, 0, 1), null, "under its own child");
   assert.equal(reparentEntity(TREE, 0, 0), null);
 });
+
+// ---- animation tracks ----------------------------------------------------------------
+
+const { tracks, trackFields, keyTrack, editTrack } = require("../sceneText");
+
+const ANIMATED = `[[entity]]
+name = "cube"
+[entity.Transform]
+translation = [0, 0, 0]
+scale = 1.0
+
+[[entity]]
+name = "lamp"
+[entity.Light]
+intensity = 2.0
+
+[[track]]
+entity = "cube"
+field = "Transform.translation"
+loop = true
+keys = [
+  { time = 0, value = [0, 0, 0] },
+  { time = 2, value = [0, 1, 0], interpolation = "linear" },
+]
+
+# The lamp's flicker.
+[[track]]
+entity = "lamp"
+field = "Light.intensity"
+keys = [{ time = 0.5, value = 1.0 }, { time = 1, value = 3 }]
+`;
+
+test("tracks are read in file order, keys and all; entities end before them", () => {
+  const list = tracks(ANIMATED);
+  assert.deepEqual(
+    list.map((t) => [t.entity, t.field, t.loop, t.autoplay, t.keys]),
+    [
+      ["cube", "Transform.translation", true, true, [{ time: 0, value: [0, 0, 0] }, { time: 2, value: [0, 1, 0], interpolation: "linear" }]],
+      ["lamp", "Light.intensity", false, true, [{ time: 0.5, value: 1 }, { time: 1, value: 3 }]],
+    ],
+  );
+  assert.deepEqual(entities(ANIMATED).map((e) => e.components), [["Transform"], ["Light"]]);
+  assert.deepEqual([...trackFields(ANIMATED, "cube")], ["Transform.translation"]);
+  const cube = entityModel(ANIMATED, 0);
+  assert.deepEqual(cube && cube.components[0].fields.map((f) => [f.key, !!f.animated]), [["translation", true], ["scale", false]]);
+  // Unreadable keys: null (the Timeline says why), the rest still read.
+  assert.equal(tracks(`[[track]]\nentity = "a"\nfield = "A.b"\nkeys = [{ time = 0, value = "x" }]\n`)[0].keys, null);
+});
+
+test("keying: a new key, a key replaced at its time, a new track at the end", () => {
+  const added = keyTrack(ANIMATED, "cube", "Transform.translation", 1, [5, 0, 0]);
+  assert.ok(added);
+  assert.deepEqual(tracks(added)[0].keys?.map((k) => k.time), [0, 1, 2]);
+  assert.ok(added.includes(`keys = [\n  { time = 0, value = [0, 0, 0] },\n  { time = 1, value = [5, 0, 0] },\n  { time = 2, value = [0, 1, 0], interpolation = "linear" },\n]`), added);
+  const replaced = keyTrack(ANIMATED, "cube", "Transform.translation", 2, [9, 9, 9]);
+  assert.deepEqual(replaced && tracks(replaced)[0].keys?.[1], { time: 2, value: [9, 9, 9], interpolation: "linear" });
+  const fresh = keyTrack(ANIMATED, "cube", "Transform.scale", 0.25, 2);
+  assert.ok(fresh && fresh.endsWith(`[[track]]\nentity = "cube"\nfield = "Transform.scale"\nkeys = [\n  { time = 0.25, value = 2 },\n]\n`), fresh || "");
+  // Shapes: a number on a track of lists is spread; a list on a track of numbers spreads its keys.
+  const spread = keyTrack(ANIMATED, "cube", "Transform.translation", 3, 1);
+  assert.deepEqual(spread && tracks(spread)[0].keys?.[2].value, [1, 1, 1]);
+  const widened = keyTrack(ANIMATED, "lamp", "Light.intensity", 2, [1, 2]);
+  assert.deepEqual(widened && tracks(widened)[1].keys?.map((k) => k.value), [[1, 1], [3, 3], [1, 2]]);
+  assert.equal(keyTrack(ANIMATED, "cube", "translation", 0, 1), null, "not Component.field");
+  assert.equal(keyTrack(ANIMATED, "cube", "Transform.translation", -1, [0, 0, 0]), null);
+  assert.equal(keyTrack(ANIMATED, "cube", "Transform.translation", 0, "x"), null);
+});
+
+test("timeline edits: move (onto another replaces it), change, delete, loop; checked against the track", () => {
+  const at = (/** @type {number} */ track) => ({ track, ...(track === 0 ? { entity: "cube", field: "Transform.translation" } : { entity: "lamp", field: "Light.intensity" }) });
+  const moved = editTrack(ANIMATED, { kind: "set_key", ...at(1), key: 0, time: 1.5 });
+  assert.deepEqual(moved && tracks(moved)[1].keys, [{ time: 1, value: 3 }, { time: 1.5, value: 1 }]);
+  const onto = editTrack(ANIMATED, { kind: "set_key", ...at(1), key: 0, time: 1 });
+  assert.deepEqual(onto && tracks(onto)[1].keys, [{ time: 1, value: 1 }]);
+  const smooth = editTrack(ANIMATED, { kind: "set_key", ...at(0), key: 1, interpolation: "bezier", value: [1, 1, 1] });
+  assert.deepEqual(smooth && tracks(smooth)[0].keys?.[1], { time: 2, value: [1, 1, 1] });
+  const stepped = editTrack(ANIMATED, { kind: "set_key", ...at(0), key: 0, interpolation: "constant" });
+  assert.deepEqual(stepped && tracks(stepped)[0].keys?.[0], { time: 0, value: [0, 0, 0], interpolation: "constant" });
+  const once = editTrack(ANIMATED, { kind: "set_track", ...at(0), loop: false, autoplay: false });
+  assert.ok(once && once.includes(`field = "Transform.translation"\nautoplay = false\nkeys`), once || "");
+  assert.deepEqual(once && [tracks(once)[0].loop, tracks(once)[0].autoplay], [false, false]);
+  const looped = editTrack(ANIMATED, { kind: "set_track", ...at(1), loop: true });
+  assert.ok(looped && looped.includes(`field = "Light.intensity"\nloop = true\n`), looped || "");
+  const fewer = editTrack(ANIMATED, { kind: "delete_key", ...at(0), key: 0 });
+  assert.equal(fewer && tracks(fewer)[0].keys?.length, 1);
+  const none = editTrack(fewer || "", { kind: "delete_key", ...at(0), key: 0 });
+  assert.deepEqual(none && tracks(none).map((t) => t.entity), ["lamp"], "its last key: the track goes");
+  const gone = editTrack(ANIMATED, { kind: "delete_track", ...at(1) });
+  assert.ok(gone && !gone.includes("lamp's flicker") && !gone.includes("Light.intensity\""), gone || "");
+  assert.ok(gone && gone.endsWith(`]\n`) && !gone.includes("\n\n\n"), gone || "");
+  // The text changed meanwhile (another track at that index): refused.
+  assert.equal(editTrack(ANIMATED, { kind: "delete_track", track: 1, entity: "cube", field: "Transform.translation" }), null);
+  assert.equal(editTrack(ANIMATED, { kind: "set_key", ...at(0), key: 7, time: 1 }), null);
+});
+
+test("renaming an entity renames its tracks; deleting it or the component deletes them", () => {
+  const renamed = renameEntity(ANIMATED, 0, "box");
+  assert.deepEqual(renamed && tracks(renamed).map((t) => t.entity), ["box", "lamp"]);
+  assert.deepEqual(tracks(deleteEntity(ANIMATED, 1)).map((t) => t.entity), ["cube"]);
+  const removed = removeComponent(ANIMATED, 0, "Transform");
+  assert.deepEqual(removed && tracks(removed).map((t) => t.entity), ["lamp"]);
+  assert.equal(removeComponent(ANIMATED, 1, "Transform"), null);
+});

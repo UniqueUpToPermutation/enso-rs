@@ -19,9 +19,12 @@ image.workspace = true
 # Without default features: just the graph view, no audio engine.
 enso-ui = { workspace = true, default-features = false }
 enso-protocol.workspace = true
+# The Timeline: a scene's tracks read (toml) and sampled.
+enso-animation.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 toml_edit.workspace = true
 
 # Only when compiling to WebAssembly. `glow` renders with WebGL2, which

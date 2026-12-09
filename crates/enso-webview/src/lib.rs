@@ -9,7 +9,7 @@
 //!                      └────────────── post(json) (e.g. request_snapshot) ◀───────┘
 //! ```
 //!
-//! Four apps, picked by the page (`EnsoView.start(canvas, post, app)`):
+//! Five apps, picked by the page (`EnsoView.start(canvas, post, app)`):
 //!
 //! - `graph`: the [`Inspector`], a running engine's compute graph (and
 //!   its message handling). It reports which block is selected
@@ -19,6 +19,8 @@
 //!   the selected block's details, or the content browser's settings.
 //! - `material`: the [`MaterialInspector`], one material's graph,
 //!   bindings, shader and errors (docs/design/materials.md §9).
+//! - `timeline`: the [`TimelineApp`], the active scene editor's animation
+//!   tracks in the bottom panel (docs/design/timeline.md §5).
 //!
 //! They're ordinary egui code, the same on every target, so they're
 //! tested natively. The `web` module (WebAssembly only) wraps one in an
@@ -34,12 +36,14 @@ pub mod live_preview;
 pub mod material;
 pub mod preview;
 pub mod properties;
+pub mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use content::ContentBrowser;
 pub use material::MaterialInspector;
 pub use properties::PropertiesApp;
+pub use timeline::TimelineApp;
 
 use enso_protocol::{EngineGraph, HostMessage};
 use enso_ui::GraphView;
@@ -111,6 +115,18 @@ impl WebApp for MaterialInspector {
     }
 }
 
+impl WebApp for TimelineApp {
+    fn receive(&mut self, json: &str) {
+        TimelineApp::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        TimelineApp::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        TimelineApp::ui(self, ui);
+    }
+}
+
 impl WebApp for PropertiesApp {
     fn receive(&mut self, json: &str) {
         PropertiesApp::receive(self, json);
@@ -138,13 +154,14 @@ pub fn host_shortcut(event: &egui::Event) -> bool {
     matches!(event, egui::Event::Key { modifiers, .. } if modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
 }
 
-/// The app called `name` (`"graph"`, `"content"`, `"properties"` or
-/// `"material"`; anything else: the graph).
+/// The app called `name` (`"graph"`, `"content"`, `"properties"`,
+/// `"material"` or `"timeline"`; anything else: the graph).
 pub fn app(name: &str) -> Box<dyn WebApp> {
     match name {
         "content" => Box::new(ContentBrowser::new()),
         "properties" => Box::new(PropertiesApp::new()),
         "material" => Box::new(MaterialInspector::new()),
+        "timeline" => Box::new(TimelineApp::new()),
         _ => Box::new(Inspector::new()),
     }
 }

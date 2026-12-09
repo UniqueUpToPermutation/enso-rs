@@ -1993,3 +1993,30 @@ an icon like the materials').** Agent's choices:
   in a folder with an `enso.toml` is built to that project's
   `target/content` (`projects.outputRel`), one rule for the build
   command, the browser, the inspector and `enso-thumbnails`.
+
+**2026-12-08: animation tracks and the Timeline (owner: tracks on any
+float/vec/Transform field, Blender-like, looping or not; seconds, the
+game controls them; in the `.scene.toml`; constant/linear/bezier; the
+Timeline in the bottom panel beside Content).** Agent's choices (design:
+design/timeline.md):
+- **Rotation keyed as `rotation_degrees`, per axis** (Blender's Euler
+  channels), not quaternions the short way: 0 → 360 is a whole turn, so
+  a spin can be keyed.
+- **`enso-animation` is serde only**, shared by the runtime, the editor
+  helper and the WebAssembly Timeline: one sampler everywhere.
+- **The game's track commands apply after the step's advance**, so a
+  track started or sought shows that time the same step.
+- **`TrackControlLinks` (a late block) instead of a tag** for the game's
+  `Out<TrackControl>`s: a tag allows one provider (`AmbiguousTag` with
+  several) and warns in every game that has none.
+- **Track edits are made by the extension (sceneText.js), not by the
+  Timeline's WebAssembly** as first proposed: keying from Properties and
+  from the gizmo must work with the Timeline closed (VS Code resolves a
+  webview view only once shown), and every other scene edit is made
+  there. The Timeline reads the text and asks for edits by kind, naming
+  the track's entity and field so a stale edit is refused.
+- **An animated field's edits are keyed at the playhead** (Properties,
+  gizmo) rather than changing the base, which the tracks would hide.
+  Properties still shows base values (open question in the design).
+- **The playhead is per scene editor**, kept by the extension; playing
+  runs in the Timeline (it wraps after the longest track's end).

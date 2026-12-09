@@ -12,6 +12,12 @@
 //! the text. The scene editor reads the model from the file's text and
 //! writes the changes back into it.
 //!
+//! A value an animation track can hold (a number, or 1–4 of them) has a
+//! key button before its name (docs/design/timeline.md §5): a diamond,
+//! filled when a track animates the field (`Field::animated`). It keys the
+//! value at the Timeline's playhead ([`EntityChange::Key`]); an animated
+//! field's edits are keyed there too, by the scene editor.
+//!
 //! ```text
 //! scene editor ──entity { model?, source }──▶ extension ──▶ Properties
 //!              ◀──entity_change { entity, change, source }── extension ◀──
@@ -76,6 +82,20 @@ pub struct Field {
     /// The words it may take (an enum's, from the helper): a drop-down.
     #[serde(default)]
     pub choices: Vec<String>,
+    /// A track animates it (its edits are keyed at the playhead).
+    #[serde(default)]
+    pub animated: bool,
+}
+
+impl Field {
+    /// Whether a track can animate it: a number, or a list of 1–4.
+    pub fn animatable(&self) -> bool {
+        match &self.value {
+            Some(Value::Number(_)) => true,
+            Some(Value::Array(items)) => (1..=4).contains(&items.len()) && items.iter().all(Value::is_number),
+            _ => false,
+        }
+    }
 }
 
 /// What the user changed.
@@ -89,6 +109,9 @@ pub enum EntityChange {
     /// or the helper says what's missing).
     AddComponent { component: String },
     RemoveComponent { component: String },
+    /// `value` keyed at the playhead on `component`'s `key` (its track, or
+    /// a new one).
+    Key { component: String, key: String, value: Value },
 }
 
 /// The entity view: a model, and what the user changed since it was last
@@ -256,7 +279,25 @@ impl EntityView {
                 }
                 egui::Grid::new(("fields", &component.name)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     for field in &component.fields {
-                        ui.label(humanize(&field.key)).on_hover_text(RichText::new(&field.key).monospace());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if field.animatable() {
+                                let tip = if field.animated {
+                                    "Animated: key this value at the playhead (edits are keyed there too)"
+                                } else {
+                                    "Key this value at the playhead (a new animation track)"
+                                };
+                                if key_button(ui, field.animated).on_hover_text(tip).clicked()
+                                    && let Some(value) = field.value.clone()
+                                {
+                                    let (component, key) = (component.name.clone(), field.key.clone());
+                                    self.change(EntityChange::Key { component, key, value });
+                                }
+                            } else {
+                                ui.add_space(KEY_BUTTON + 4.0);
+                            }
+                            ui.label(humanize(&field.key)).on_hover_text(RichText::new(&field.key).monospace());
+                        });
                         ui.push_id(&field.key, |ui| {
                             let asset = match (&field.value, assets.listing) {
                                 (Some(Value::String(path)), Some(listing)) if assets::is_asset_path(path, listing) => {
@@ -310,6 +351,27 @@ impl EntityView {
             self.change(EntityChange::AddComponent { component });
         }
     }
+}
+
+/// The key button's size.
+const KEY_BUTTON: f32 = 12.0;
+
+/// A diamond: filled when the field is animated, an outline when not.
+fn key_button(ui: &mut Ui, animated: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(KEY_BUTTON), egui::Sense::click());
+    let visuals = ui.visuals();
+    let color = if animated {
+        visuals.selection.stroke.color
+    } else if response.hovered() {
+        visuals.strong_text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let (c, r) = (rect.center(), KEY_BUTTON / 2.0 - 1.0);
+    let points = vec![c + egui::vec2(0.0, -r), c + egui::vec2(r, 0.0), c + egui::vec2(0.0, r), c + egui::vec2(-r, 0.0)];
+    let fill = if animated { color } else { egui::Color32::TRANSPARENT };
+    ui.painter().add(egui::Shape::convex_polygon(points, fill, egui::Stroke::new(1.2, color)));
+    response
 }
 
 /// A drop-down of `field`'s words; one not in the list (a typo, or a word
@@ -520,6 +582,11 @@ mod tests {
         );
         let add = EntityChange::AddComponent { component: "Orbit".into() };
         assert_eq!(serde_json::to_string(&add).unwrap(), r#"{"kind":"add_component","component":"Orbit"}"#);
+        let key = EntityChange::Key { component: "Transform".into(), key: "scale".into(), value: number(2.0) };
+        assert_eq!(serde_json::to_string(&key).unwrap(), r#"{"kind":"key","component":"Transform","key":"scale","value":2.0}"#);
+        let fields = &model().components[1].fields;
+        let animatable: Vec<bool> = fields.iter().map(Field::animatable).collect();
+        assert_eq!(animatable, [false, true, false, false], "mesh, color, shadow, extra");
         assert!(written_as_float("1.0") && !written_as_float("2") && is_color("base_colour"));
     }
 

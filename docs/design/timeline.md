@@ -1,6 +1,6 @@
 # Design: animation tracks and the timeline
 
-**Status:** decided (2026-12-08), being built (§8: steps 1–2 built). Owner's decisions are
+**Status:** decided (2026-12-08); the first step (§8: steps 1–4) built. Owner's decisions are
 under *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-08)
@@ -117,17 +117,25 @@ numbers), `Track::sample(t)`, `Track::length()` and `Track::local_time(t)`
 sampled at that time (looping tracks wrapped), whatever its playback says.
 The default is 0.
 
-## 5. VS Code (Proposal)
+## 5. VS Code (Proposal, built)
 
 - **The Timeline view** (`enso.timeline`, a webview in the bottom panel
   beside Content; the WebAssembly app `timeline` in enso-webview): the
   active scene editor's tracks, a row per track grouped by entity, keys as
-  diamonds, a time ruler with the playhead (drag to scrub), play/pause,
-  loop toggles, and the selected key's time, value and interpolation.
-  Keys are dragged in time, deleted (Delete) and added at the playhead.
-- **It owns track edits.** It reads the scene's text (`toml_edit`) and
-  answers each edit with the whole new text, which the extension writes as
-  one edit (VS Code's undo and save).
+  marks (circle `bezier`, diamond `linear`, square `constant`), a time
+  ruler with the playhead (drag to scrub), play/pause (Space; the playhead
+  starts again after the longest track's end), loop toggles, delete, and
+  the selected key's time, value and interpolation. Keys are dragged in
+  time (snapped to 0.05 s; Shift: free), deleted (Delete), added at the
+  playhead (*+ Key*) or by double-clicking a row. A track that doesn't
+  check shows why on its row.
+- **The view only reads** (the text with `toml`, sampled with
+  enso-animation). **The extension makes the edits** it asks for by kind
+  (`track_edit`, `key`), in sceneText.js (`editTrack`, `keyTrack`), as one
+  edit of the document (VS Code's undo and save). Each edit names its
+  track's entity and field, so one made against an older text is refused.
+  Every scene edit is made there, so keying from Properties and the gizmo
+  works with the Timeline closed.
 - **The playhead** is per scene editor, kept by the extension: the
   timeline sets it; the helper is sent `time`; playing moves it each frame.
 - **Keying from Properties**: every animatable field of the selected
