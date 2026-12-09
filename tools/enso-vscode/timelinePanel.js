@@ -1,6 +1,6 @@
 // @ts-check
-// The Timeline view (docs/design/timeline.md §5): a webview in the bottom
-// panel, beside Content, running enso-webview's TimelineApp
+// The Timeline view (docs/design/timeline.md §5): a webview in a tab of its
+// own in the bottom panel (beside Content's), running enso-webview's TimelineApp
 // (crates/enso-webview/src/timeline.rs). It shows the active scene
 // editor's animation tracks (sceneEditor.js `currentEditor`) and its
 // playhead. The view only reads; what it changes comes back by kind and is

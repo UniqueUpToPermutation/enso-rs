@@ -205,6 +205,11 @@
           "id": "enso-content",
           "title": "Content",
           "icon": "media/icon.svg"
+        },
+        {
+          "id": "enso-timeline",
+          "title": "Timeline",
+          "icon": "media/timeline.svg"
         }
       ]
     },
@@ -228,7 +233,9 @@
           "type": "webview",
           "id": "enso.content",
           "name": "Content"
-        },
+        }
+      ],
+      "enso-timeline": [
         {
           "type": "webview",
           "id": "enso.timeline",

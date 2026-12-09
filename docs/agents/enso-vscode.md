@@ -1257,8 +1257,10 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
 
 Design: [design/timeline.md](../design/timeline.md) §5.
 
-- **A webview view** (`enso.timeline`) in the `enso-content` panel
-  container, after Content; `webviewHtml(…, "timeline")` runs
+- **A webview view** (`enso.timeline`) in a panel container of its own,
+  `enso-timeline` (a tab of the bottom panel after Content, icon
+  `media/timeline.svg`; owner: "a separate tab", so it isn't stacked
+  under the content browser); `webviewHtml(…, "timeline")` runs
   `TimelineApp`. It follows `sceneEditor.currentEditor()` (its
   `onDidChange`: another editor, or its text changed) and posts
   `scene { file, text, time }` or `clear`.

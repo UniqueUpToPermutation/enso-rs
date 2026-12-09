@@ -119,8 +119,8 @@ The default is 0.
 
 ## 5. VS Code (Proposal, built)
 
-- **The Timeline view** (`enso.timeline`, a webview in the bottom panel
-  beside Content; the WebAssembly app `timeline` in enso-webview): the
+- **The Timeline view** (`enso.timeline`, a webview in a tab of its own
+  in the bottom panel, beside Content's; the WebAssembly app `timeline` in enso-webview): the
   active scene editor's tracks, a row per track grouped by entity, keys as
   marks (circle `bezier`, diamond `linear`, square `constant`), a time
   ruler with the playhead (drag to scrub), play/pause (Space; the playhead

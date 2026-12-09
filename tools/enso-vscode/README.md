@@ -204,7 +204,7 @@ compiles it, which can take a minute).
 
 ## The Timeline
 
-The **Timeline**, beside Content in the bottom panel, shows the open
+The **Timeline**, a tab of its own in the bottom panel (beside Content), shows the open
 scene's animation tracks (`[[track]]`s in its `.scene.toml`): a row per
 animated field, grouped by entity, keys as marks (circle: smooth,
 diamond: linear, square: constant). Drag on the ruler to move the
