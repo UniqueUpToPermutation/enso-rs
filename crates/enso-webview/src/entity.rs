@@ -85,6 +85,10 @@ pub struct Field {
     /// A track animates it (its edits are keyed at the playhead).
     #[serde(default)]
     pub animated: bool,
+    /// The file doesn't write it: `value` is the component's default
+    /// (shown dimmed; editing it writes it).
+    #[serde(default)]
+    pub default: bool,
 }
 
 impl Field {
@@ -275,7 +279,7 @@ impl EntityView {
             })
             .body(|ui| {
                 if component.fields.is_empty() {
-                    ui.weak("No values in the file (the component's defaults, if it has them).");
+                    ui.weak("No values in the file (the component's defaults, if it has them, aren't known here).");
                 }
                 egui::Grid::new(("fields", &component.name)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     for field in &component.fields {
@@ -296,7 +300,14 @@ impl EntityView {
                             } else {
                                 ui.add_space(KEY_BUTTON + 4.0);
                             }
-                            ui.label(humanize(&field.key)).on_hover_text(RichText::new(&field.key).monospace());
+                            if field.default {
+                                ui.label(RichText::new(humanize(&field.key)).weak()).on_hover_ui(|ui| {
+                                    ui.label(RichText::new(&field.key).monospace());
+                                    ui.label("Not in the file: the default. Editing it writes it there.");
+                                });
+                            } else {
+                                ui.label(humanize(&field.key)).on_hover_text(RichText::new(&field.key).monospace());
+                            }
                         });
                         ui.push_id(&field.key, |ui| {
                             let asset = match (&field.value, assets.listing) {

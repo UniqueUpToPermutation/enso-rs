@@ -1215,6 +1215,13 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   lines, arrays over several lines too; `parseValue` reads strings,
   numbers, booleans and arrays of them; anything else, an inline table
   or a date, has no `value` and is shown as written, read-only) and sent.
+  With the helper's `ready { defaults }`, the fields the file leaves out
+  are there too (`default: true`, the default's text and value; in the
+  component's order after the written fields that have none, a mesh's
+  paths; no `rotation_degrees` beside a written quaternion `rotation`),
+  their labels dimmed; editing or keying one writes it as any other
+  (owner 2026-12-09: an animated `Camera.eye` the file didn't write
+  wasn't shown).
   Selecting reveals the tab (`enso.properties.revealOnSelect`).
   - A field the helper gave words for (`ready { choices }`: an enum's,
     found by `enso_ecs::field_choices`) is a drop-down

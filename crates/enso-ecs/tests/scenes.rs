@@ -277,3 +277,30 @@ fn the_scene_bridge_keeps_loaded_scenes_until_released() {
     assert!(ecs.world().asset::<SceneBackend>(resource.key()).is_none());
     let _ = <Scene as Asset>::KIND;
 }
+
+/// Editors show what a file leaves out: a component's defaults, in its
+/// fields' order, as a file writes them (and reading them gives the
+/// type's `Default`).
+#[test]
+fn components_tell_editors_their_defaults() {
+    #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+    #[serde(default)]
+    struct Spin {
+        speed: f32,
+        axis: [f32; 3],
+    }
+    impl enso_ecs::Component for Spin {}
+
+    let mut registry = enso_ecs::ComponentRegistry::with_builtins();
+    registry.add_with_defaults::<Spin>("Spin").unwrap();
+    let fields: Vec<String> = registry.defaults("Spin").into_iter().map(|(f, _)| f).collect();
+    assert_eq!(fields, ["speed", "axis"], "in the struct's order");
+
+    let transform = registry.defaults("Transform");
+    let names: Vec<&str> = transform.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(names, ["translation", "rotation_degrees", "scale"], "the file's form, not the quaternion");
+    let table: toml::Table = transform.into_iter().collect();
+    let read: enso_asset::Transform = toml::Value::Table(table).try_into().unwrap();
+    assert_eq!(read, enso_asset::Transform::default());
+    assert!(registry.defaults("Prefab").is_empty(), "none given");
+}

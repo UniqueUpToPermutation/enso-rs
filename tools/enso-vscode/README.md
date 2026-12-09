@@ -224,6 +224,10 @@ value and interpolation above; drag it in time (Shift: snapping the
 other way); Delete removes it; double-click a row to add a key there.
 Drag the names column's edge to resize it. Ctrl+scroll zooms.
 
+The scene editor's **Properties** shows every field of a component the
+engine knows the defaults of, the ones the file leaves out dimmed (their
+default); editing one writes it into the file.
+
 To animate a value, press the diamond before it in the **Properties**
 tab: it is keyed at the playhead, in the Timeline's animation (filled:
 the field has a track there). Once a

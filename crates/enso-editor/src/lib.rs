@@ -196,6 +196,35 @@ pub fn choices() -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
         .collect()
 }
 
+/// For each component scene files can use that has them, its fields'
+/// defaults (`ComponentRegistry::defaults`) as TOML text.
+pub fn defaults() -> BTreeMap<String, Vec<enso_protocol::scene::FieldDefault>> {
+    let registry = enso_ecs::ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner());
+    registry
+        .names()
+        .into_iter()
+        .map(|name| {
+            let fields = registry.defaults(name).into_iter();
+            let fields = fields.map(|(field, value)| enso_protocol::scene::FieldDefault { field, value: toml_text(&value) });
+            (name.to_owned(), fields.collect::<Vec<_>>())
+        })
+        .filter(|(_, fields)| !fields.is_empty())
+        .collect()
+}
+
+/// `value` as a file would write it, numbers as `f32`s (the components'
+/// own: `60°` in radians is `1.0471976`, not the `f64` of that `f32`).
+fn toml_text(value: &toml::Value) -> String {
+    match value {
+        toml::Value::Float(x) => {
+            let text = (*x as f32).to_string();
+            if text.contains(['.', 'e', 'i', 'N']) { text } else { format!("{text}.0") }
+        }
+        toml::Value::Array(items) => format!("[{}]", items.iter().map(toml_text).collect::<Vec<_>>().join(", ")),
+        other => other.to_string(),
+    }
+}
+
 /// The helper's scene, renderer and [`Editor`], **stepped by hand**: the
 /// project's content on a thread of its own, the render workstream
 /// stepped by [`render`](Self::render). What tests drive (the helper

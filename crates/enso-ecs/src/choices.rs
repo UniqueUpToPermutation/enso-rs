@@ -51,6 +51,14 @@ pub fn field_choices<T: DeserializeOwned>() -> BTreeMap<String, Vec<String>> {
     choices
 }
 
+/// `T`'s field names, in its order, as a file writes them (`rename`s
+/// applied); empty if `T` isn't read as a struct.
+pub(crate) fn field_names<T: DeserializeOwned>() -> Vec<&'static str> {
+    let mut fields = None;
+    let _ = T::deserialize(Probe { field: None, fields: &mut fields, found: &mut None });
+    fields.unwrap_or_default().to_vec()
+}
+
 /// The probe's only error: it has nothing more to give.
 #[derive(Debug)]
 struct Stop;

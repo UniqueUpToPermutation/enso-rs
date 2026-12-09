@@ -24,7 +24,7 @@ pub const MAX_LIGHTS: usize = 16;
 /// In a scene file: `[entity.Light]` with `kind` (`"directional"` or
 /// `"point"`) and any of `color` (linear RGB), `intensity`, `range` (a
 /// point light's reach, in world units).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Light {
     pub kind: LightKind,
@@ -34,7 +34,7 @@ pub struct Light {
     pub range: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LightKind {
     /// From everywhere, along the entity's `-Z` (the sun).

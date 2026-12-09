@@ -217,6 +217,17 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.render().unwrap();
     assert_eq!(x(&session), 2.0, "past the end: the last key holds");
 
+    // What Properties shows for fields a file leaves out.
+    let defaults = enso_editor::defaults();
+    let text = |component: &str, field: &str| {
+        defaults[component].iter().find(|d| d.field == field).map(|d| d.value.clone()).unwrap_or_default()
+    };
+    assert_eq!(text("Camera", "eye"), "[0.0, 2.0, 6.0]");
+    assert_eq!(text("Camera", "fov_y"), "1.0471976", "as the f32 it is");
+    assert_eq!(text("Transform", "rotation_degrees"), "[0.0, 0.0, 0.0]");
+    assert_eq!(text("MeshDraw", "color"), "[1.0, 1.0, 1.0, 1.0]");
+    assert!(!defaults["MeshDraw"].iter().any(|d| d.field == "mesh"), "assets have none");
+
     // Looking through the scene's camera, as its track has it.
     let flying = format!(
         "{SCENE}\n[[track]]\nentity = \"camera\"\nfield = \"Camera.eye\"\n\

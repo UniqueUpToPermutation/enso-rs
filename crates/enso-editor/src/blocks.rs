@@ -234,7 +234,7 @@ impl Block for EditScene {
     fn process(&mut self, io: &Io) {
         let say = |event: SceneEvent| io.send(self.events, NetworkMail::event(&event));
         if !std::mem::replace(&mut self.greeted, true) {
-            say(SceneEvent::Ready { components: crate::components(), choices: crate::choices() });
+            say(SceneEvent::Ready { components: crate::components(), choices: crate::choices(), defaults: crate::defaults() });
         }
         for loaded in io.receive(self.loaded) {
             self.editor.scene_loaded(loaded);

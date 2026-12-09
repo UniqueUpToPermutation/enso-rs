@@ -142,6 +142,11 @@ pub enum SceneEvent {
         components: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         choices: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+        /// For each component that has them, its fields' values when a
+        /// file leaves them out, in its fields' order, as TOML text: what
+        /// Properties shows for a field the file doesn't write.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        defaults: BTreeMap<String, Vec<FieldDefault>>,
     },
     /// A scene text was taken: it's what's drawn now.
     Loaded { entities: usize },
@@ -169,6 +174,14 @@ pub enum SceneEvent {
     /// camera (`through`) or the orbit camera, and whether the scene has
     /// a camera at all (`available`).
     Camera { through: bool, available: bool },
+}
+
+/// A component field's default ([`SceneEvent::Ready`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldDefault {
+    pub field: String,
+    /// As a file writes it (TOML: `[0.0, 2.0, 6.0]`, `"left"`).
+    pub value: String,
 }
 
 #[cfg(test)]

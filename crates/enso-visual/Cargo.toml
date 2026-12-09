@@ -22,11 +22,12 @@ glam.workspace = true
 log.workspace = true
 pollster.workspace = true
 serde.workspace = true
+# Editors' defaults for the draw components, written as TOML (scene.rs).
+toml.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-toml.workspace = true
 # Examples only (`text_pass` builds its font atlas with enso-content). The
 # library itself depends only on enso-core's plain data.
 enso-content.workspace = true

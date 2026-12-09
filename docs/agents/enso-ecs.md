@@ -81,7 +81,15 @@ blocks, port marks, order edges and `MergeMode::Drain`
   idempotent for the same type, `NameTaken` for another;
   `global()` = `LazyLock<RwLock<_>>` with the builtins (`Transform`)),
   `ComponentError { Unknown, Invalid { name, message }, NameTaken }`;
-  `choices(name)`: the type's `field_choices`.
+  `choices(name)`: the type's `field_choices`. **Defaults, for editors**
+  (`set_defaults(name, toml::Table)`, as a file writes them;
+  `add_with_defaults::<T: Default + Serialize>` derives them;
+  `defaults(name)`: in the struct's field order, from the same probe,
+  `field_names`): never used to read a file. The builtins give
+  `Transform`'s (`rotation_degrees`, not the quaternion); enso-visual
+  derives `Camera`'s and `Light`'s and writes the draws' (not their
+  asset fields), checked against their `Deserialize`
+  (`defaults_are_what_files_get`).
 - `animation.rs` (timeline.md §3): `Animator` (a scene instance's tracks
   on an entity of their own, `Name` "animation", a child of the instance:
   `Arc<AnimatorData { tracks, groups }>` shared by instances, `targets`

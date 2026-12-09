@@ -123,11 +123,29 @@ pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), Compo
     registry.add::<TextDraw>("TextDraw")?;
     registry.add::<TextString>("TextString")?;
     registry.add::<Pose>("Pose")?;
-    registry.add::<Camera>("Camera")?;
+    registry.add_with_defaults::<Camera>("Camera")?;
     registry.add::<Sky>("Sky")?;
-    registry.add::<Light>("Light")?;
+    registry.add_with_defaults::<Light>("Light")?;
+    // What editors show for fields a file leaves out (the asset fields
+    // have none): as the types' `Deserialize` fills them in
+    // (`defaults_are_what_files_get`).
+    for (name, defaults) in DRAW_DEFAULTS {
+        let table = toml::from_str(defaults).map_err(|e| ComponentError::Invalid { name: (*name).into(), message: e.to_string() })?;
+        registry.set_defaults(name, table)?;
+    }
     Ok(())
 }
+
+/// The draw components' defaults, but for the assets they name.
+const DRAW_DEFAULTS: &[(&str, &str)] = &[
+    ("MeshDraw", "color = [1.0, 1.0, 1.0, 1.0]"),
+    ("SkinnedDraw", "color = [1.0, 1.0, 1.0, 1.0]"),
+    (
+        "SpriteDraw",
+        "size = [1.0, 1.0]\nanchor = [0.5, 0.5]\nspin = 0.0\nuv_rect = [0.0, 0.0, 1.0, 1.0]\ncolor = [1.0, 1.0, 1.0, 1.0]\nbillboard = \"fixed\"",
+    ),
+    ("TextDraw", "color = [1.0, 1.0, 1.0, 1.0]\nsize = 1.0\nalign = \"left\""),
+];
 
 impl TextString {
     pub fn new(text: impl Into<String>) -> Self {
@@ -307,3 +325,42 @@ pub type SkinnedQuery = Query<(SkinnedDraw, Option<WorldTransform>, Option<Pose>
 pub type SpriteQuery = Query<(SpriteDraw, Option<WorldTransform>, Option<InstanceValues>)>;
 /// Texts (those that have a string).
 pub type TextQuery = Query<(TextDraw, TextString, Option<WorldTransform>, Option<InstanceValues>)>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each draw's defaults, with its assets named, read as its own
+    /// `Deserialize` reads a file that leaves them out.
+    #[test]
+    fn defaults_are_what_files_get() {
+        let mut registry = ComponentRegistry::new();
+        register_components(&mut registry).unwrap();
+        let with = |name: &str, assets: &str| -> toml::Value {
+            let mut table: toml::Table = toml::from_str(assets).unwrap();
+            table.extend(registry.defaults(name));
+            toml::Value::Table(table)
+        };
+        let bare = |assets: &str| -> toml::Value { toml::from_str::<toml::Table>(assets).unwrap().into() };
+        // Asset paths read only inside a context, through a port (these
+        // load nothing).
+        let cx = enso_asset::import::LoadContext::new(enso_asset::Registry::new());
+        cx.set_port(enso_asset::ContentPort::<enso_asset::Mesh>::made_in_code(|_| {}));
+        cx.set_port(enso_asset::ContentPort::<Material>::made_in_code(|_| {}));
+        cx.set_port(enso_asset::ContentPort::<enso_asset::Font>::made_in_code(|_| {}));
+        cx.enter(|| {
+            let mesh = "mesh = \"a.mesh\"\nmaterial = \"a.material\"";
+            assert_eq!(with("MeshDraw", mesh).try_into::<MeshDraw>().unwrap(), bare(mesh).try_into::<MeshDraw>().unwrap());
+            let sprite = "material = \"a.material\"";
+            assert_eq!(with("SpriteDraw", sprite).try_into::<SpriteDraw>().unwrap(), bare(sprite).try_into::<SpriteDraw>().unwrap());
+            let text = "font = \"a.font\"\nmaterial = \"a.material\"";
+            assert_eq!(with("TextDraw", text).try_into::<TextDraw>().unwrap(), bare(text).try_into::<TextDraw>().unwrap());
+        });
+        let camera: Camera = toml::Value::Table(registry.defaults("Camera").into_iter().collect()).try_into().unwrap();
+        assert_eq!(camera, Camera::default());
+        let light: Light = toml::Value::Table(registry.defaults("Light").into_iter().collect()).try_into().unwrap();
+        assert_eq!(light, Light::default());
+        let names: Vec<String> = registry.defaults("Camera").into_iter().map(|(f, _)| f).collect();
+        assert_eq!(names, ["eye", "target", "up", "fov_y", "near", "far"]);
+    }
+}

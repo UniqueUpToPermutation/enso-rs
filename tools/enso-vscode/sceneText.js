@@ -326,20 +326,30 @@ function stripComment(source) {
 /**
  * One of an entity's values, as the Properties view gets it: `value` a
  * JSON value (undefined: only the text editor edits it), `text` as written,
- * `animated` when a track animates it (`Component.key`).
- * @typedef {{ key: string, value?: any, text: string, animated?: boolean }} Field
+ * `animated` when a track animates it (`Component.key`), `default` when
+ * the file doesn't write it (`text` the component's default then).
+ * @typedef {{ key: string, value?: any, text: string, animated?: boolean, default?: boolean }} Field
+ */
+
+/**
+ * A component field's default, from the helper's `ready` (TOML text).
+ * @typedef {{ field: string, value: string }} FieldDefault
  */
 
 /**
  * Entity `index` as the Properties view shows it: its name, parent and
  * components, each with its values as the file has them. Null if there is
  * no such entity. A field `animated` has a track in `animation` (any:
- * `undefined`).
+ * `undefined`). With `defaults` (by component), the fields the file leaves
+ * out are there too, `default`, in the component's order after the
+ * written fields it has no default for (a mesh's paths); a `Transform`
+ * that writes `rotation` (a quaternion) gets no `rotation_degrees`.
  * @param {string} text @param {number} index @param {string} [animation]
+ * @param {Record<string, FieldDefault[]>} [defaults]
  * @returns {{ entity: number, name: string | null, parent: string | null,
  *   components: { name: string, fields: Field[] }[] } | null}
  */
-function entityModel(text, index, animation) {
+function entityModel(text, index, animation, defaults = {}) {
   const lines = text.split("\n");
   const range = entityRanges(lines)[index];
   const entity = entities(text)[index];
@@ -366,7 +376,23 @@ function entityModel(text, index, animation) {
         i += count;
       }
     }
-    return { name, fields };
+    const given = Array.isArray(defaults[name]) ? defaults[name] : [];
+    if (given.length === 0) return { name, fields };
+    const written = new Map(fields.map((f) => [f.key, f]));
+    const has = new Set(given.map((d) => d.field));
+    /** @type {Field[]} */
+    const merged = fields.filter((f) => !has.has(f.key));
+    for (const d of given) {
+      const field = written.get(d.field);
+      if (field) merged.push(field);
+      else if (!(name === TRANSFORM && d.field === "rotation_degrees" && written.has("rotation"))) {
+        /** @type {Field} */
+        const shown = { key: d.field, value: parseValue(d.value), text: d.value, default: true };
+        if (animated.has(`${name}.${d.field}`)) shown.animated = true;
+        merged.push(shown);
+      }
+    }
+    return { name, fields: merged };
   });
   return { entity: index, name: entity.name, parent: entity.parent, components };
 }

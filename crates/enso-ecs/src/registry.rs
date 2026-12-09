@@ -7,7 +7,7 @@ use std::{
     sync::{LazyLock, RwLock},
 };
 
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Component, DynamicDelta, Entity, World};
 
@@ -59,6 +59,11 @@ struct Entry {
     set: SetFn,
     make: MakeFn,
     choices: fn() -> BTreeMap<String, Vec<String>>,
+    /// Its field names in its order (`field_names`).
+    fields: fn() -> Vec<&'static str>,
+    /// Its fields' defaults as a file writes them, for editors to show
+    /// what a file leaves out ([`set_defaults`](ComponentRegistry::set_defaults)).
+    defaults: Option<toml::Table>,
 }
 
 /// What went wrong reading a component by name.
@@ -111,6 +116,9 @@ impl ComponentRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.add::<enso_asset::Transform>("Transform").expect("an empty registry");
+        let transform = toml::from_str("translation = [0.0, 0.0, 0.0]\nrotation_degrees = [0.0, 0.0, 0.0]\nscale = 1.0")
+            .expect("the defaults are TOML");
+        registry.set_defaults("Transform", transform).expect("registered just now");
         registry.add::<crate::Prefab>("Prefab").expect("an empty registry");
         registry
     }
@@ -138,9 +146,48 @@ impl ComponentRegistry {
             set: set::<T>,
             make: make::<T>,
             choices: crate::field_choices::<T>,
+            fields: crate::choices::field_names::<T>,
+            defaults: None,
         };
         self.by_name.insert(name.into(), entry);
         Ok(())
+    }
+
+    /// Register `T` as `name` ([`add`](Self::add)) with its `Default`
+    /// as its defaults ([`set_defaults`](Self::set_defaults)): for a type
+    /// whose `Serialize` writes what its `Deserialize` reads.
+    pub fn add_with_defaults<T: Component + Clone + DeserializeOwned + Default + Serialize>(
+        &mut self,
+        name: &str,
+    ) -> Result<(), ComponentError> {
+        self.add::<T>(name)?;
+        let invalid = |message: String| ComponentError::Invalid { name: name.into(), message };
+        match toml::Value::try_from(T::default()).map_err(|e| invalid(e.to_string()))? {
+            toml::Value::Table(defaults) => self.set_defaults(name, defaults),
+            _ => Err(invalid("its default isn't written as a table".into())),
+        }
+    }
+
+    /// What `name`'s fields are when a file leaves them out, written as a
+    /// file writes them (`Transform`: `rotation_degrees`, not the
+    /// quaternion). Only for editors, to show them: reading a file
+    /// doesn't use it. Fields that name assets have none.
+    pub fn set_defaults(&mut self, name: &str, defaults: toml::Table) -> Result<(), ComponentError> {
+        let entry = self.by_name.get_mut(name).ok_or_else(|| ComponentError::Unknown(name.into()))?;
+        entry.defaults = Some(defaults);
+        Ok(())
+    }
+
+    /// `name`'s defaults ([`set_defaults`](Self::set_defaults)), in its
+    /// fields' order (the rest after, by name); empty if it has none.
+    pub fn defaults(&self, name: &str) -> Vec<(String, toml::Value)> {
+        let Some(entry) = self.by_name.get(name) else { return Vec::new() };
+        let Some(defaults) = &entry.defaults else { return Vec::new() };
+        let order = (entry.fields)();
+        let place = |field: &str| order.iter().position(|&f| f == field).unwrap_or(usize::MAX);
+        let mut fields: Vec<(String, toml::Value)> = defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        fields.sort_by(|(a, _), (b, _)| place(a).cmp(&place(b)).then_with(|| a.cmp(b)));
+        fields
     }
 
     pub fn contains(&self, name: &str) -> bool {

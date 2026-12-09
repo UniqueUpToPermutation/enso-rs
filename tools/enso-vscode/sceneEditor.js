@@ -128,6 +128,9 @@ function attach(context, panel, document, dir, rel, file, log) {
   let components = [];
   /** @type {Record<string, Record<string, string[]>>} */
   let choices = {};
+  /** Its components' fields' defaults (what Properties shows for fields the file leaves out). */
+  /** @type {Record<string, import("./sceneText").FieldDefault[]>} */
+  let defaults = {};
   /** @type {string | null} */
   let loadError = null;
   /**
@@ -232,7 +235,7 @@ function attach(context, panel, document, dir, rel, file, log) {
   /** The selected entity, as the text has it (changes not yet written included), to the Properties tab. */
   const showEntity = () => {
     const text = pending ?? textOf(document);
-    const model = editor.selected === null ? null : sceneText.entityModel(text, editor.selected, editor.animation);
+    const model = editor.selected === null ? null : sceneText.entityModel(text, editor.selected, editor.animation, defaults);
     const state = {
       type: "entity",
       source: source.key,
@@ -262,6 +265,7 @@ function attach(context, panel, document, dir, rel, file, log) {
             ready = true;
             components = Array.isArray(event.components) ? event.components : [];
             choices = event.choices && typeof event.choices === "object" ? event.choices : {};
+            defaults = event.defaults && typeof event.defaults === "object" ? event.defaults : {};
             loadError = null;
             showEntity();
             if (size) handle.send(size);
@@ -354,7 +358,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     let after = null;
     switch (change.kind) {
       case "set": {
-        const model = sceneText.entityModel(text, index, editor.animation);
+        const model = sceneText.entityModel(text, index, editor.animation, defaults);
         const component = model && model.components.find((c) => c.name === change.component);
         const field = component && component.fields.find((f) => f.key === change.key);
         const value = sceneText.formatValue(change.value, field ? field.text : "");

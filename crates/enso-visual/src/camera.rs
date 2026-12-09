@@ -5,7 +5,7 @@ use glam::{Mat4, Vec3, camera};
 ///
 /// In a scene file: `[entity.Camera]` with any of `eye`, `target`, `up`,
 /// `fov_y` (radians), `near`, `far`; the rest as the default.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
     pub eye: Vec3,

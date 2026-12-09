@@ -58,8 +58,10 @@ process or with stdin.
   last delta. The render workstream's first step draws a frame nobody
   asked for: dropped.
 - `EditScene` (Parallel) owns the `Editor`: says `ready { components,
-  choices }` on its first step (`choices`: per component, the words its
-  enum fields take, `enso_ecs::field_choices`), applies the commands
+  choices, defaults }` on its first step (`choices`: per component, the words its
+  enum fields take, `enso_ecs::field_choices`; `defaults`: per component
+  its fields' defaults, `ComponentRegistry::defaults`, as TOML text,
+  numbers as the `f32`s they are: `enso_editor::defaults`), applies the commands
   (events mailed to the network), takes the scenes content loaded
   (`Loaded<Scene>`/`Release<Scene>` by tag: nested prefabs), and when a
   frame is due fills a returned delta (`DRAWN`) and mails it to render

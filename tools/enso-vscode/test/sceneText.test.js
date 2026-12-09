@@ -95,6 +95,44 @@ test("an entity's components and values, as the Properties tab shows them", () =
     ],
   });
   assert.equal(entityModel(SCENE, 7), null);
+
+  // With the helper's defaults: what the file leaves out too, dimmed, in the
+  // component's order (fields with no default, a mesh's path, first).
+  const defaults = {
+    Transform: [
+      { field: "translation", value: "[0.0, 0.0, 0.0]" },
+      { field: "rotation_degrees", value: "[0.0, 0.0, 0.0]" },
+      { field: "scale", value: "1.0" },
+    ],
+    MeshDraw: [{ field: "color", value: "[1.0, 1.0, 1.0, 1.0]" }],
+  };
+  const full = entityModel(SCENE, 1, undefined, defaults);
+  assert.deepEqual(full && full.components, [
+    {
+      name: "Transform",
+      fields: [
+        { key: "translation", value: [0, 0, 0], text: "[0, 0, 0]" },
+        { key: "rotation_degrees", value: [0, 0, 0], text: "[0.0, 0.0, 0.0]", default: true },
+        { key: "scale", value: [2, 2, 2], text: "[2, 2, 2]" },
+      ],
+    },
+    {
+      name: "MeshDraw",
+      fields: [
+        { key: "mesh", value: "meshes/cube.mesh.toml", text: '"meshes/cube.mesh.toml"' },
+        { key: "color", value: [1, 1, 1, 1], text: "[1.0, 1.0, 1.0, 1.0]", default: true },
+      ],
+    },
+  ]);
+  const quaternion = entityModel("[[entity]]\n[entity.Transform]\nrotation = [0, 0, 0, 1]\n", 0, undefined, defaults);
+  assert.deepEqual(
+    quaternion && quaternion.components[0].fields.map((f) => f.key),
+    ["rotation", "translation", "scale"],
+    "a quaternion written: no Euler default beside it",
+  );
+  const flying = '[[entity]]\nname = "cam"\n[entity.Camera]\ntarget = [0, 0, 0]\n\n[[track]]\nentity = "cam"\nfield = "Camera.eye"\nkeys = [{ time = 0, value = [0, 1, 2] }]\n';
+  const camera = entityModel(flying, 0, "main", { Camera: [{ field: "eye", value: "[0.0, 2.0, 6.0]" }, { field: "target", value: "[0.0, 0.0, 0.0]" }] });
+  assert.deepEqual(camera && camera.components[0].fields[0], { key: "eye", value: [0, 2, 6], text: "[0.0, 2.0, 6.0]", default: true, animated: true });
   const multi = entityModel("[[entity]]\n[entity.A]\nv = [\n  1.5, # x\n  2,\n]\nt = { a = 1 }\ns = 'lit # not a comment'\n", 0);
   assert.deepEqual(multi && multi.components[0].fields, [
     { key: "v", value: [1.5, 2], text: "[\n  1.5,\n  2,\n]" },

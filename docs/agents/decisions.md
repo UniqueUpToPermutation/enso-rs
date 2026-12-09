@@ -2078,3 +2078,19 @@ Agent's choices:
   Timeline's Shift), increments in the scene editor's toolbar.
 - **Timeline keys are all diamonds** (owner); interpolation is shown
   between keys instead.
+
+## 2026-12-09: Properties shows the fields a file leaves out
+
+- The owner asked why an animated `Camera.eye` didn't show: Properties
+  read only the file's text. The helper now sends each component's
+  defaults (`ready { defaults }`), and fields the file doesn't write are
+  shown dimmed with them.
+- **Defaults are written in file form, registered per component**
+  (`ComponentRegistry::set_defaults`), not taken from `Serialize`
+  everywhere: `Transform`'s file form (`rotation_degrees`) differs from
+  its struct, and draws name assets that have no default. Types whose
+  `Serialize` matches their file form (`Camera`, `Light`, a game's)
+  derive them (`add_with_defaults`). Hand-written ones are tested against
+  the types' `Deserialize`.
+- A component with no defaults registered shows only what the file
+  writes, as before.
