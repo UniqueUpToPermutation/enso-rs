@@ -230,6 +230,11 @@ the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
 
+To see a camera track play, press the camera button in the scene editor
+(beside Home): the viewport looks through the scene's camera at the
+playhead while you scrub or play the Timeline. Turning, panning or zooming
+the view goes back to the editor's own camera, from that spot.
+
 In the scene editor, the magnet button beside Move / Rotate / Scale turns
 **snapping** on (it is by default): moves go in steps of 0.25, turns of
 15°, scales of 0.1; the fields beside it change the steps. Hold Ctrl (Cmd

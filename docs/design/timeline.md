@@ -209,6 +209,9 @@ every one at that time.
   works with the Timeline closed.
 - **The playhead** is per scene editor, kept by the extension: the
   timeline sets it; the helper is sent `time`; playing moves it each frame.
+  A camera track is previewed by looking through the scene's camera (the
+  scene editor's camera button, owner 2026-12-09): the viewport is the
+  scene's camera at the playhead until the view is turned.
 - **Keying from Properties**: every animatable field of the selected
   entity gets a key button (◇; ◆ when the field has a track). It keys the
   shown value at the playhead. Editing a field that has a track, or

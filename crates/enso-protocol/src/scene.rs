@@ -46,6 +46,10 @@ pub enum SceneCommand {
     /// How gizmo drags snap (on to start; Ctrl/Cmd held while dragging:
     /// the other way).
     Snap(Snap),
+    /// Look through the scene's camera (`on`; its first, as the playhead
+    /// has it), or through the editor's orbit camera, from there. Turning,
+    /// panning or zooming the view turns it off. Off to start.
+    Through { on: bool },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -161,6 +165,10 @@ pub enum SceneEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scale: Option<[f32; 3]>,
     },
+    /// What the view looks through, said when it changes: the scene's
+    /// camera (`through`) or the orbit camera, and whether the scene has
+    /// a camera at all (`available`).
+    Camera { through: bool, available: bool },
 }
 
 #[cfg(test)]
@@ -197,5 +205,9 @@ mod tests {
         assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
         let snap: SceneCommand = serde_json::from_str(r#"{"type":"snap","on":false,"rotate_degrees":5}"#).unwrap();
         assert_eq!(snap, SceneCommand::Snap(Snap { on: false, rotate_degrees: 5.0, ..Snap::default() }));
+        let through: SceneCommand = serde_json::from_str(r#"{"type":"through","on":true}"#).unwrap();
+        assert_eq!(through, SceneCommand::Through { on: true });
+        let camera = SceneEvent::Camera { through: false, available: true };
+        assert_eq!(serde_json::to_string(&camera).unwrap(), r#"{"type":"camera","through":false,"available":true}"#);
     }
 }

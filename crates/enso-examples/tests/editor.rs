@@ -216,5 +216,36 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.editor.set_time(5.0, None);
     session.render().unwrap();
     assert_eq!(x(&session), 2.0, "past the end: the last key holds");
+
+    // Looking through the scene's camera, as its track has it.
+    let flying = format!(
+        "{SCENE}\n[[track]]\nentity = \"camera\"\nfield = \"Camera.eye\"\n\
+         keys = [{{ time = 0, value = [0, 1.5, 4], interpolation = \"linear\" }}, {{ time = 2, value = [4, 1.5, 4] }}]\n"
+    );
+    assert_eq!(session.editor.scene(&flying), Ok(2));
+    session.editor.set_time(1.0, None);
+    session.render().unwrap();
+    assert!(session.editor.has_camera() && !session.editor.through(), "the orbit camera to start");
+    session.editor.set_through(true);
+    session.render().unwrap();
+    assert!(session.editor.through());
+    assert!(session.editor.view().eye.distance(enso_visual::glam::Vec3::new(2.0, 1.5, 4.0)) < 1e-4, "{:?}", session.editor.view().eye);
+    session.editor.set_time(2.0, None);
+    session.render().unwrap();
+    assert!(session.editor.view().eye.distance(enso_visual::glam::Vec3::new(4.0, 1.5, 4.0)) < 1e-4, "it follows the playhead");
+    // Turning the view leaves it, from where it was.
+    let centre = Vec2::new(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    let right = Pointer { button: PointerButton::Right, ..pointer(PointerKind::Down, centre) };
+    session.editor.pointer(right);
+    session.editor.pointer(pointer(PointerKind::Move, centre));
+    session.editor.pointer(pointer(PointerKind::Up, centre));
+    assert!(!session.editor.through(), "turning the view leaves the scene's camera");
+    assert!(session.editor.orbit().eye().distance(enso_visual::glam::Vec3::new(4.0, 1.5, 4.0)) < 1e-3, "{:?}", session.editor.orbit().eye());
+    // A scene without a camera has none to look through.
+    session.editor.set_through(true);
+    assert_eq!(session.editor.scene(&SCENE.replace("[entity.Camera]\neye = [0, 1.5, 4]\n", "")), Ok(2));
+    assert!(!session.editor.has_camera() && !session.editor.through());
+    session.editor.set_through(true);
+    assert!(!session.editor.through());
     session.stop();
 }

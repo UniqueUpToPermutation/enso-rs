@@ -105,9 +105,13 @@ pub struct Editor {
     path: Option<String>,
     root: Option<Entity>,
     entities: Vec<Entity>,
-    /// The scene's own camera (the first in the file), where Home goes.
-    scene_camera: Option<Camera>,
+    /// The scene's own camera (the first in the file) and its entity, as
+    /// the playhead has it: where Home goes, what `through` looks through.
+    scene_camera: Option<(Entity, Camera)>,
     orbit: OrbitCamera,
+    /// Looking through the scene's camera (only while it has one): the
+    /// orbit camera takes over, from there, once the view is turned.
+    through: bool,
     /// Home once the scene is placed (it was loaded, or Home asked).
     home_pending: bool,
     selected: Option<usize>,
@@ -161,6 +165,7 @@ impl Editor {
             entities: Vec::new(),
             scene_camera: None,
             orbit,
+            through: false,
             home_pending: true,
             mode: GizmoMode::Translate,
             snap: Snap::default(),
@@ -198,6 +203,34 @@ impl Editor {
 
     pub fn orbit(&self) -> OrbitCamera {
         self.orbit
+    }
+
+    /// Look through the scene's camera (`on`), as the playhead has it,
+    /// or through the orbit camera, from where it was. Without a scene
+    /// camera, stays off.
+    pub fn set_through(&mut self, on: bool) {
+        if !on && let Some((_, camera)) = self.scene_camera.filter(|_| self.through) {
+            self.orbit = OrbitCamera::looking(&camera);
+        }
+        self.through = on && self.scene_camera.is_some();
+    }
+
+    /// Whether the view is the scene's camera now.
+    pub fn through(&self) -> bool {
+        self.through
+    }
+
+    /// Whether the scene has a camera to look through.
+    pub fn has_camera(&self) -> bool {
+        self.scene_camera.is_some()
+    }
+
+    /// The camera drawn through: the scene's, or the orbit camera.
+    pub fn view(&self) -> Camera {
+        match self.scene_camera {
+            Some((_, camera)) if self.through => camera,
+            _ => self.orbit.camera(),
+        }
     }
 
     /// How many entities the file has (as last loaded).
@@ -254,7 +287,7 @@ impl Editor {
             self.world.despawn(old);
         }
         let first = self.text.is_none();
-        self.scene_camera = entities.iter().find_map(|&e| self.world.get::<Camera>(e).copied());
+        self.scene_camera = None; // the new text's, found by settle
         self.entities = entities;
         self.text = Some(text.to_owned());
         self.drag = None;
@@ -349,6 +382,7 @@ impl Editor {
                         events.push(event);
                     }
                 } else if let Some(look) = self.look {
+                    self.set_through(false);
                     match look {
                         Look::Turn => self.orbit.turn(delta),
                         Look::Pan => self.orbit.pan(delta, self.size_vec().y),
@@ -370,7 +404,10 @@ impl Editor {
                     self.hover = None;
                 }
             }
-            PointerKind::Wheel => self.orbit.zoom(pointer.delta),
+            PointerKind::Wheel => {
+                self.set_through(false);
+                self.orbit.zoom(pointer.delta);
+            }
         }
         events
     }
@@ -384,7 +421,7 @@ impl Editor {
             GizmoMode::Scale => AXES.map(|axis| (rotation * axis).normalize_or(axis)),
             GizmoMode::Translate | GizmoMode::Rotate => AXES,
         };
-        Some(Gizmo::new(self.mode, origin, axes, &self.orbit.camera(), self.size_vec()))
+        Some(Gizmo::new(self.mode, origin, axes, &self.view(), self.size_vec()))
     }
 
     fn start_drag(&mut self, gizmo: Gizmo, handle: Handle, at: Vec2) {
@@ -530,11 +567,11 @@ impl Editor {
         self.settle();
         if std::mem::take(&mut self.home_pending) {
             self.orbit = match &self.scene_camera {
-                Some(camera) => OrbitCamera::looking(camera),
+                Some((_, camera)) => OrbitCamera::looking(camera),
                 None => self.framing(),
             };
         }
-        let camera = self.orbit.camera();
+        let camera = self.view();
         if self.world.get::<Camera>(self.camera) != Some(&camera) {
             self.world.insert(self.camera, camera);
         }
@@ -549,6 +586,19 @@ impl Editor {
         if std::mem::take(&mut self.animate_due) {
             self.animate();
         }
+        // The scene's camera as the tracks left it, before it's taken out:
+        // the first in the file the first time, the same entity after
+        // that (it has one only once the tracks have put it back).
+        let entity = match self.scene_camera {
+            Some((entity, _)) => Some(entity),
+            None => self.entities.iter().copied().find(|&e| self.world.get::<Camera>(e).is_some()),
+        };
+        if let Some(entity) = entity
+            && let Some(&camera) = self.world.get::<Camera>(entity)
+        {
+            self.scene_camera = Some((entity, camera));
+        }
+        self.through &= self.scene_camera.is_some();
         let cameras: Vec<Entity> = self
             .world
             .storage::<Camera>()

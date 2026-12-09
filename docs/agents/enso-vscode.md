@@ -1150,7 +1150,10 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   `currentColor`, so no font in the page's CSP; tooltips name them; also
   W / E / R with no modifier; the mode kept in
   the webview's state and sent as `gizmo { mode }` again when a helper is
-  `ready`, and remembered by the extension for a restart); Home;
+  `ready`, and remembered by the extension for a restart); Home; **look
+  through the scene's camera** (`#through`: sends `through { on }`; lit
+  and enabled by the helper's `camera { through, available }`, so it
+  goes out when the view is turned; not kept across a restart);
   **snapping** (`#snap`: a magnet button and the translate / rotate° /
   scale increments, in the webview's state as `snap`, sent as `snap {
   on, translate, rotate_degrees, scale }` on change and on `ready`; a

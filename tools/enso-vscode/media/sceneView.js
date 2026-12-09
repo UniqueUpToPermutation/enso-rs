@@ -14,6 +14,7 @@ const status = /** @type {HTMLElement} */ (document.getElementById("status"));
 const error = /** @type {HTMLElement} */ (document.getElementById("error"));
 const restart = /** @type {HTMLButtonElement} */ (document.getElementById("restart"));
 const home = /** @type {HTMLButtonElement} */ (document.getElementById("home"));
+const through = /** @type {HTMLButtonElement} */ (document.getElementById("through"));
 
 /** @param {any} command */
 const send = (command) => vscode.postMessage({ type: "command", command });
@@ -57,7 +58,18 @@ window.addEventListener("message", (e) => {
       error.textContent = event.message;
       error.style.display = "block";
       return;
+    case "camera":
+      // The helper's view: through the scene's camera, or not; and
+      // whether the scene has one (else the button can't be pressed).
+      through.classList.toggle("on", !!event.through);
+      through.disabled = !event.available;
+      through.title = event.available
+        ? "Look through the scene's camera, at the playhead (turning the view leaves it)"
+        : "The scene has no camera to look through";
+      return;
     case "stopped":
+      through.classList.remove("on");
+      through.disabled = true;
       showStatus(event.message ? `The helper stopped:\n${event.message}` : "The helper stopped.", true);
       return;
   }
@@ -210,6 +222,7 @@ for (const [key, input] of STEPS) {
 setSnap(snap);
 
 home.addEventListener("click", () => send({ type: "home" }));
+through.addEventListener("click", () => send({ type: "through", on: !through.classList.contains("on") }));
 restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));
 
 vscode.postMessage({ type: "ready" });

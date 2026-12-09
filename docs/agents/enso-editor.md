@@ -106,7 +106,15 @@ drawn, and the handle held).
 - **Cameras:** the scene's are removed from the world (the renderer looks
   through the first `Camera` it finds), so only the editor's
   `OrbitCamera` is looked through. The first in the file is kept as
-  `scene_camera`: Home goes there, else frames every entity.
+  `scene_camera` (with its entity), taken each `settle` as the tracks
+  left it, before it's removed: Home goes there, else frames every
+  entity. **Looking through it** (`through { on }`, `set_through`;
+  `view()` is the camera drawn and the gizmo's): the scene's camera at
+  the playhead, so a camera track plays in the viewport; turning,
+  panning or zooming leaves it for the orbit camera from there
+  (`OrbitCamera::looking`). Off when the scene has no camera.
+  `EditScene` says `camera { through, available }` whenever either
+  changes (the page's button).
 - **Pointer** (frame pixels): left on a gizmo handle drags it; otherwise
   left or right turns, middle or Shift pans, the wheel zooms. A drag
   changes the entity's `Transform` in the world as it goes (`moving`

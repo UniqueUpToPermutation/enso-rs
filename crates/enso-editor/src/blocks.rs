@@ -190,6 +190,8 @@ pub struct EditScene {
     /// Deltas back from the renderer, emptied.
     pool: Vec<RenderDelta>,
     greeted: bool,
+    /// The view last said (`SceneEvent::Camera`): through, available.
+    camera_said: Option<(bool, bool)>,
     #[input(take, requests = COMMANDS)]
     pub commands: In<Vec<SceneCommand>>,
     #[input(requests = FRAME_DUE)]
@@ -215,6 +217,7 @@ impl EditScene {
             editor,
             pool: Vec::new(),
             greeted: false,
+            camera_said: None,
             commands: In::default(),
             frame_due: In::default(),
             loaded: Inbox::default(),
@@ -257,6 +260,7 @@ impl Block for EditScene {
                 SceneCommand::Home => self.editor.home(),
                 SceneCommand::Time { seconds, animation } => self.editor.set_time(seconds, animation),
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
+                SceneCommand::Through { on } => self.editor.set_through(on),
                 // AwaitEditor's.
                 SceneCommand::Frame | SceneCommand::Quit | SceneCommand::Unknown => {}
             }
@@ -266,6 +270,10 @@ impl Block for EditScene {
             let overlay = self.editor.frame(&mut delta);
             io.send(self.delta, delta);
             *io.write(self.overlay) = Some(overlay);
+        }
+        let camera = (self.editor.through(), self.editor.has_camera());
+        if self.camera_said.replace(camera) != Some(camera) {
+            say(SceneEvent::Camera { through: camera.0, available: camera.1 });
         }
     }
 }
