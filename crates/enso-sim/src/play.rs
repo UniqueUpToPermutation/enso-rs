@@ -4,9 +4,10 @@
 //!
 //! ```text
 //!  editor ──PLAY: start { scene } · step { delta } · stop──▶ play (its own thread)
-//!  play   Begin  AwaitPlay: sleeps until told; start spawns the scene into
-//!                the world (under an entity of its own: the instance), stop
-//!                despawns it; a step (or stop) is timed ── SIM_CLOCK
+//!  play   Begin  AwaitPlay: sleeps until told; start puts the scene's data
+//!                in the world and says to start it (START_SCENE, as the
+//!                game's first step does), stop despawns it; a step (or
+//!                stop) is timed as the game's are ── SIM_CLOCK
 //!         Parallel  database load, SimParallel (the game's blocks, behaviours,
 //!                animations, ...), database store: this step's RenderDelta
 //!         End    PlayPublish ──PLAYED: { delta, time, stopped }──▶ editor
@@ -19,28 +20,36 @@
 //! played one away. Like the sim, deltas circulate: the editor hands each
 //! step an emptied one (or none, at first) to be filled.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
-use enso_block::{In, Inbox, Io, Out, Outbox, Phase, Phased, Ports, SHOULD_LOOP, Tag, Waited, Workstream};
-use enso_ecs::{DynamicDelta, Ecs, EcsParallel, Entity, Parent};
-use enso_visual::RenderDelta;
+use enso_block::{In, Inbox, Io, Out, Outbox, Phased, Ports, SHOULD_LOOP, Tag, Waited, Workstream};
+use enso_ecs::{DynamicDelta, Ecs, EcsParallel, Entity, Scene, SceneBackend};
+use enso_visual::{RenderDelta, enso_asset::Resource};
 
-use crate::{EMPTY_RENDER_DELTA, SIM_CLOCK, SIM_STEP, SimParallel, SimSettings, SimStep};
+use crate::{EMPTY_RENDER_DELTA, SIM_CLOCK, SIM_STEP, START_SCENE, SimParallel, SimSettings, SimStep, StepClock};
 
 /// What the editor tells the play.
 // A step's delta is moved, not copied: its size doesn't matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum PlayMail {
-    /// Play this scene (a scene file's data, as its importer read it),
-    /// from the start: whatever played before is thrown away.
-    Start(Arc<DynamicDelta>),
+    /// Play this scene from the start: whatever played before is thrown
+    /// away.
+    Start(PlayScene),
     /// Take one step: its delta to fill (emptied, back from the renderer;
     /// `None`: make one).
     Step(Option<RenderDelta>),
     /// Throw the played scene away: one more step says so (its delta
     /// despawns it), `stopped`.
     Stop,
+}
+
+/// A scene to play: its front end (made in code, by the editor) and its
+/// entities' data, as its importer read it.
+#[derive(Clone)]
+pub struct PlayScene {
+    pub scene: Resource<Scene>,
+    pub data: Arc<DynamicDelta>,
 }
 
 /// What a step made, for the editor.
@@ -75,19 +84,19 @@ pub struct PlayStep {
 pub type PlayRoot = Phased<AwaitPlay, EcsParallel<SimParallel>, PlayPublish>;
 
 /// The play workstream on `ecs` (a world of its own): see the [module
-/// docs](self). `parallel` is the sim's, with the game's blocks and no
-/// default scene.
+/// docs](self). `parallel` is the sim's, with the game's blocks; made as
+/// the game's sim is ([`crate::blocks::build`]), with its own Begin and End.
 pub fn play_workstream(settings: &SimSettings, ecs: &Ecs, parallel: SimParallel) -> Result<Workstream, enso_block::BuildError> {
-    let root = enso_ecs::phased(ecs, AwaitPlay::new(settings, ecs.clone()), parallel, PlayPublish::default())
-        .named(Phase::Begin, "await play")
-        .named(Phase::Parallel, "simulate");
-    Workstream::build(root)
+    crate::blocks::build(ecs, AwaitPlay::new(settings, ecs.clone()), "await play", parallel, PlayPublish::default())
 }
 
-/// The play's Begin: sleeps until the editor says something. `start` puts
-/// the scene into the world (and starts the clock again), `stop` despawns
-/// it; a `step` (and the stop) runs a step, timed as the sim's are (at
-/// most `max_dt`, or `fixed_dt`).
+/// The play's Begin: sleeps until the editor says something. `start`
+/// throws away what played before, puts the scene's data into the world
+/// (as content's loads are, a [`SceneBackend`]) and says to start it
+/// ([`START_SCENE`]: the sim's [`DefaultScene`](crate::DefaultScene)
+/// instantiates it, as the game's default scene) on the next step, the
+/// clock from 0 ([`StepClock`], the game's); `stop` despawns it all; a
+/// `step` (and the stop) runs a step.
 #[derive(Ports)]
 pub struct AwaitPlay {
     ecs: Ecs,
@@ -97,20 +106,23 @@ pub struct AwaitPlay {
     pub mail: Inbox<PlayMail>,
     #[output(provides = SIM_CLOCK)]
     pub step: Out<SimStep>,
+    #[output(provides = START_SCENE)]
+    pub start: Out<Option<Resource<Scene>>>,
     #[output(provides = EMPTY_RENDER_DELTA)]
     pub empty_render_delta: Out<Option<RenderDelta>>,
     #[output(provides = PLAY_STEP)]
     pub play: Out<PlayStep>,
-    /// The played scene's instance: its entities are its children.
+    /// The scene played (its data held in the world while it plays).
     #[state]
-    root: Option<Entity>,
+    playing: Option<Resource<Scene>>,
+    /// A scene to start on the next step.
+    #[state]
+    starting: Option<Resource<Scene>>,
     /// Deltas to fill, the editor's.
     #[state]
     pool: Vec<RenderDelta>,
     #[state]
-    last: Option<Instant>,
-    #[state]
-    next: SimStep,
+    clock: StepClock,
 }
 
 impl AwaitPlay {
@@ -121,18 +133,26 @@ impl AwaitPlay {
             fixed_dt: settings.fixed_dt,
             mail: Inbox::default(),
             step: Out::default(),
+            start: Out::default(),
             empty_render_delta: Out::default(),
             play: Out::default(),
-            root: None,
+            playing: None,
+            starting: None,
             pool: Vec::new(),
-            last: None,
-            next: SimStep::default(),
+            clock: StepClock::default(),
         }
     }
 
-    fn despawn(&mut self) {
-        if let Some(root) = self.root.take() {
-            self.ecs.world_mut().despawn(root);
+    /// Everything played away: its entities (the world holds nothing
+    /// else) and its scene's data.
+    fn clear(&mut self) {
+        let mut world = self.ecs.world_mut();
+        let all: Vec<Entity> = world.entities().collect();
+        for entity in all {
+            world.despawn(entity);
+        }
+        if let Some(scene) = self.playing.take() {
+            world.remove_asset::<SceneBackend>(scene.key());
         }
     }
 }
@@ -141,6 +161,7 @@ impl enso_block::Block for AwaitPlay {
     fn process(&mut self, io: &Io) {
         *io.write(self.play) = PlayStep::default();
         *io.write(self.empty_render_delta) = None;
+        *io.write(self.start) = None;
         let (mut steps, mut stopped) = (0usize, false);
         while steps == 0 && !stopped {
             if io.wait(self.mail, None) == Waited::Interrupted {
@@ -148,44 +169,28 @@ impl enso_block::Block for AwaitPlay {
             }
             for mail in io.receive(self.mail) {
                 match mail {
-                    PlayMail::Start(scene) => {
-                        self.despawn();
-                        let mut world = self.ecs.world_mut();
-                        let root = world.spawn();
-                        for entity in scene.spawn_into(&mut world) {
-                            if world.get::<Parent>(entity).is_none() {
-                                world.insert(entity, Parent::new(root));
-                            }
-                        }
-                        drop(world);
-                        self.root = Some(root);
-                        // The clock from 0 again.
-                        self.last = None;
-                        self.next = SimStep::default();
+                    PlayMail::Start(PlayScene { scene, data }) => {
+                        self.clear();
+                        self.ecs.world_mut().set_asset(scene.key(), SceneBackend::Loaded(data));
+                        self.playing = Some(scene.clone());
+                        self.starting = Some(scene);
+                        self.clock.restart();
                     }
                     PlayMail::Step(delta) => {
                         self.pool.extend(delta);
                         steps += 1;
                     }
                     PlayMail::Stop => {
-                        self.despawn();
+                        self.clear();
+                        self.starting = None;
                         stopped = true;
                     }
                 }
             }
         }
         *io.write(self.empty_render_delta) = self.pool.pop();
-        let now = Instant::now();
-        let dt = match (self.last, self.fixed_dt) {
-            (None, _) => 0.0,
-            (Some(_), Some(fixed)) => fixed,
-            (Some(last), None) => now.duration_since(last).as_secs_f32().min(self.max_dt),
-        };
-        self.last = Some(now);
-        self.next.dt = dt;
-        self.next.time += f64::from(dt);
-        *io.write(self.step) = self.next;
-        self.next.index += 1;
+        *io.write(self.start) = self.starting.take();
+        *io.write(self.step) = self.clock.tick(self.max_dt, self.fixed_dt);
         *io.write(self.play) = PlayStep { send: true, stopped };
     }
 }

@@ -18,14 +18,19 @@ values) and every later one only the time.
 - `lib.rs`: crate docs (the pipeline diagram), `WORKSTREAM = "sim"`,
   `SimStep { index, dt, time }` (`Describe`), the tags `SIM_CLOCK`
   (Begin's step), `SIM_STEP` (the scene's step, from `SceneClock`: what game
-  blocks request), `SCENE_STARTED` (`DefaultScene` → `SceneClock`) and
-  `EMPTY_RENDER_DELTA` (Begin → End), `register`, `register_with_game`.
+  blocks request), `SCENE_STARTED` (`DefaultScene` → `SceneClock`),
+  `START_SCENE` (Begin → `DefaultScene` and `SceneClock`: a scene to start,
+  on the one step that starts it) and `EMPTY_RENDER_DELTA` (Begin → End),
+  `register`, `register_with_game`; `StepClock` re-exported.
 - `lib.rs`'s `EMPTY_RENDER_DELTA` is `Tag<Option<RenderDelta>>`: an emptied delta
   from Begin for End to hand database store.
 - `blocks.rs`: `workstream(&SimSettings)` (a new ECS) /
   `workstream_with(&settings, &ecs)` / `workstream_with_parallel(&settings,
-  &ecs, SimParallel)` = `enso_ecs::phased(ecs, SimBegin, parallel,
-  Publish)` (`SimRoot`); `SimParallel` is a container with children
+  &ecs, SimParallel)` = `build(ecs, SimBegin, …, parallel, Publish)`
+  (`SimRoot`). **`build` is the one builder of both the sim and Play**
+  (`enso_ecs::phased` and the phases' names); `StepClock` the one step
+  timer both Begins use (first step dt 0, then `fixed_dt` or real time
+  clamped to `max_dt`; `restart`); `SimParallel` is a container with children
   `scene clock` (`SceneClock`), `scene uploader` (`enso_ecs::SceneUploader`:
   `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
   section; its tags go unmatched without content, a warning), `default scene`
@@ -56,8 +61,11 @@ values) and every later one only the time.
   `Out<DebugDraw>`, linked by the late `debug drawing links`, mailed to the
   renderer each step; design/debug-draw.md), `propagate transforms` (`enso_ecs::PropagateTransforms`) and the game's
   blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
-  labels; `with_scene(Option<Resource<Scene>>)` for the default scene).
-  `DefaultScene` (`#[state]` scene + done): once `In<Assets<SceneBackend>>`
+  labels; `with_scene(Option<Resource<Scene>>)` for the default scene:
+  the builder hands it to `SimBegin`, which outputs it on `START_SCENE` on
+  its first step).
+  `DefaultScene` (`#[state]` scene + done; a scene on `START_SCENE`
+  replaces it and starts again): once `In<Assets<SceneBackend>>`
   has the scene (loaded or failed) it writes `Out<Instantiate>` once;
   it outputs `started` (`SCENE_STARTED`) every step, true from then on
   (at once without a scene). Makes the scene entity (`RenderSceneGlobals` with the
@@ -167,21 +175,26 @@ n − 1 steps ahead of the renderer.
 
 The scene editor's ▶ (design/scene-editor.md §2, *Play*). With `paused`
 and `play` the module adds a `play` workstream (`play_workstream`):
-`AwaitPlay` (Begin) → `EcsParallel<SimParallel>` (the game's blocks,
-no default scene) → `PlayPublish` (End), on a world of its own.
+`AwaitPlay` (Begin) → `EcsParallel<SimParallel>` (the game's blocks)
+→ `PlayPublish` (End), on a world of its own, made by the sim's own
+`build`, its steps timed by the same `StepClock`. Only the ends differ:
+what wakes a step and where its delta goes.
 
 - `AwaitPlay` sleeps on its inbox (`PLAY`, the editor's `PlayMail`):
-  `Start(Arc<DynamicDelta>)` despawns what played before and spawns the
-  scene's data under a root entity (its instance, as the editor and a
-  `Prefab` make one), the clock from 0; `Step(Option<RenderDelta>)` runs a
-  step (the delta, emptied, for database store to fill); `Stop` despawns
-  it and runs one more step so its delta says so. It writes the world
-  directly (`ecs.world_mut()`) before Parallel: database store's delta
-  picks the spawns up like any change.
+  `Start(PlayScene { scene, data })` (a scene asset made in code, the
+  editor's text) clears the world, sets the scene's `SceneBackend` and
+  outputs the scene on `START_SCENE` with the next step: **the game's
+  `DefaultScene` places it**, so it appears at the end of the first step
+  and its behaviours first tick on the second, exactly as in the game;
+  the clock from 0. `Step(Option<RenderDelta>)` runs a step (the delta,
+  emptied, for database store to fill); `Stop` despawns everything and
+  runs one more step so its delta says so.
 - `PlayPublish` mails `PlayFrame { delta, time, stopped }` (`PLAYED`)
   to the editor, not `FRAME_DELTA` to the renderer.
 - No globals entity is made (the editor's world has the scene's): the
   scene's time goes back with each frame instead.
 - Its `CollectDebugDraw` mails the game's debug drawing to the renderer
   as the sim's does (the editor sends none while playing).
-- Test: `tests/play.rs` (start, steps, stop, start again).
+- Tests: `tests/play.rs` (start, steps, stop, start again;
+  `play_steps_as_the_game_does`: one scene in the sim and in Play, the
+  same world step for step).

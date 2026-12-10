@@ -60,7 +60,7 @@ pub mod play;
 pub use animate::Animate;
 pub use behaviours::{MAX_WAVES, RunBehaviours};
 pub use blocks::{
-    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, workstream, workstream_with,
+    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, StepClock, workstream, workstream_with,
     workstream_with_parallel,
 };
 pub use module::{Game, GameFn, SimModule, SimSettings};
@@ -98,6 +98,12 @@ pub const SIM_CLOCK: Tag<SimStep> = Tag::named("enso_sim::clock");
 /// Whether the scene has started: the default scene is instantiated (or
 /// there is none). Provided by [`DefaultScene`].
 pub const SCENE_STARTED: Tag<bool> = Tag::named("enso_sim::scene_started");
+
+/// A scene to start this step (`None`: none new): the game's default
+/// scene on its first step, Play's when the editor starts one. Provided by
+/// the workstream's Begin ([`SimBegin`], [`play::AwaitPlay`]), taken by
+/// [`DefaultScene`] (and [`SceneClock`], whose time starts again).
+pub const START_SCENE: Tag<Option<enso_visual::enso_asset::Resource<enso_ecs::Scene>>> = Tag::named("enso_sim::start_scene");
 
 /// An emptied delta, back from the renderer, from the Begin phase to the
 /// End phase, which hands it to database store to fill next (`None`: one of the

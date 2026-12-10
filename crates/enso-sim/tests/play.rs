@@ -5,14 +5,17 @@
 use std::sync::Arc;
 
 use enso_block::{Delivery, Engine};
-use enso_ecs::{Ecs, Name, SceneImporter, SceneParams, WorldTransform};
+use enso_ecs::{Ecs, Name, SceneBackend, SceneImporter, SceneParams, WorldTransform};
 use enso_sim::{
     SimParallel, SimSettings,
-    play::{PlayFrame, PlayMail, PlayRoot, play_workstream},
+    play::{PlayFrame, PlayMail, PlayRoot, PlayScene, play_workstream},
 };
 use enso_visual::{
     Transform,
-    enso_asset::{Registry, import::{Importer, LoadContext}},
+    enso_asset::{
+        ContentPort, Registry,
+        import::{Importer, LoadContext},
+    },
 };
 
 /// An entity whose behaviour moves it with the scene's time (x = 2 × time).
@@ -28,10 +31,14 @@ tick = { op = "on_tick", then = "go" }
 go = { op = "set", component = "Transform", field = "translation", value = { op = "vec3", x = { op = "mul", a = "tick.time", b = 2 }, y = 0, z = 0 } }
 "#;
 
-fn scene() -> Arc<enso_ecs::DynamicDelta> {
+/// [`SCENE`] as a scene asset made in code, under its own path (a
+/// registry hands out a path's first asset).
+fn scene(path: &str) -> PlayScene {
     let cx = LoadContext::new(Registry::new());
     let compiled = SceneImporter::compile(SCENE.as_bytes(), &SceneParams::default()).unwrap();
-    Arc::new(SceneImporter::load(&compiled, &cx).unwrap().1)
+    let (front, data) = SceneImporter::load(&compiled, &cx).unwrap();
+    let scene = Registry::new().insert(&ContentPort::made_in_code(|_| {}), path, front, data.clone());
+    PlayScene { scene, data: Arc::new(data) }
 }
 
 fn cube_x(ecs: &Ecs) -> Option<f32> {
@@ -40,12 +47,15 @@ fn cube_x(ecs: &Ecs) -> Option<f32> {
     Some(world.get::<Transform>(cube)?.translation.x)
 }
 
+fn settings() -> SimSettings {
+    SimSettings { fixed_dt: Some(0.5), paused: true, play: true, ..SimSettings::default() }
+}
+
 #[test]
 fn plays_a_scene_a_step_at_a_time_and_stops() {
     let ecs = Ecs::new();
-    let settings = SimSettings { fixed_dt: Some(0.5), paused: true, play: true, ..SimSettings::default() };
     let mut engine = Engine::new();
-    let id = engine.add("play", play_workstream(&settings, &ecs, SimParallel::default()).unwrap());
+    let id = engine.add("play", play_workstream(&settings(), &ecs, SimParallel::default()).unwrap());
     let root = engine.root::<PlayRoot>(id).unwrap();
     let mail = engine.sender(engine.get(root.begin).unwrap().mail).unwrap();
     let played = engine.listen(engine.get(root.end).unwrap().played, Delivery::Queue(16)).unwrap();
@@ -56,7 +66,9 @@ fn plays_a_scene_a_step_at_a_time_and_stops() {
         played.try_recv().expect("a step sends what it made")
     };
 
-    mail.send(PlayMail::Start(scene()));
+    // As in the game: the first step (time 0) places the scene, the second
+    // (time 0.5) is its behaviours' first tick.
+    mail.send(PlayMail::Start(scene("gen:play/1")));
     let first = step(PlayMail::Step(None));
     assert_eq!((first.time, first.stopped), (0.0, false));
     assert!(first.delta.changes::<WorldTransform>().is_some_and(|c| !c.is_empty()), "the scene's cube, for the renderer");
@@ -70,10 +82,42 @@ fn plays_a_scene_a_step_at_a_time_and_stops() {
     assert!(stop.stopped);
     assert!(!stop.delta.despawned().is_empty());
     assert_eq!(cube_x(&ecs), None);
+    assert!(ecs.world().entities().next().is_none(), "nothing left of it");
 
     // Started again: from the start.
-    mail.send(PlayMail::Start(scene()));
+    mail.send(PlayMail::Start(scene("gen:play/2")));
     let again = step(PlayMail::Step(None));
     assert_eq!(again.time, 0.0);
     assert_eq!(cube_x(&ecs), Some(0.0));
+    let _ = step(PlayMail::Step(Some(again.delta)));
+    assert_eq!(cube_x(&ecs), Some(1.0));
+}
+
+/// The same scene in the game's sim and in Play, stepped alike, is the same
+/// world step for step: the two workstreams are one step with different ends.
+#[test]
+fn play_steps_as_the_game_does() {
+    let PlayScene { scene: game_scene, data } = scene("gen:play/game");
+    let game = Ecs::new();
+    game.world_mut().set_asset(game_scene.key(), SceneBackend::Loaded(data));
+    let game_settings = SimSettings { deltas: 1000, paused: false, play: false, ..settings() };
+    let mut sim = enso_sim::workstream_with_parallel(&game_settings, &game, SimParallel::default().with_scene(Some(game_scene))).unwrap();
+
+    let play = Ecs::new();
+    let mut engine = Engine::new();
+    let id = engine.add("play", play_workstream(&settings(), &play, SimParallel::default()).unwrap());
+    let root = engine.root::<PlayRoot>(id).unwrap();
+    let mail = engine.sender(engine.get(root.begin).unwrap().mail).unwrap();
+    let played = engine.listen(engine.get(root.end).unwrap().played, Delivery::Queue(16)).unwrap();
+    mail.send(PlayMail::Start(scene("gen:play/played")));
+
+    let mut delta = None;
+    for n in 0..6 {
+        sim.step();
+        mail.send(PlayMail::Step(delta.take()));
+        engine.step_all();
+        delta = Some(played.try_recv().expect("a step sends what it made").delta);
+        assert_eq!(cube_x(&play), cube_x(&game), "after step {n}");
+    }
+    assert_eq!(cube_x(&game), Some(2.0 * 2.5), "six steps: time 2.5");
 }

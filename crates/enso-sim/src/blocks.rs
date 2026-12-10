@@ -15,7 +15,7 @@ use enso_visual::{
 };
 use glam::Vec4;
 
-use crate::{EMPTY_RENDER_DELTA, SCENE_STARTED, SIM_CLOCK, SIM_STEP, SimSettings, SimStep};
+use crate::{EMPTY_RENDER_DELTA, SCENE_STARTED, SIM_CLOCK, SIM_STEP, START_SCENE, SimSettings, SimStep};
 
 /// The sim workstream, with an ECS of its own (see
 /// [`workstream_with`]).
@@ -44,7 +44,7 @@ pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, 
 pub fn workstream_with_parallel(
     settings: &SimSettings,
     ecs: &Ecs,
-    parallel: SimParallel,
+    mut parallel: SimParallel,
 ) -> Result<Workstream, enso_block::BuildError> {
     let [r, g, b] = settings.clear_color;
     let clear_color = Vec4::new(r, g, b, 1.0);
@@ -66,10 +66,63 @@ pub fn workstream_with_parallel(
             }
         }
     }
-    let root = enso_ecs::phased(ecs, SimBegin::new(settings), parallel, Publish::new(settings))
-        .named(Phase::Begin, "pace step")
+    let begin = SimBegin::new(settings).with_scene(parallel.scene.take());
+    build(ecs, begin, "pace step", parallel, Publish::new(settings))
+}
+
+/// A sim workstream: `begin` (when a step runs, its time, the scene to
+/// start), the sim's Parallel phase on `ecs` (database load, `parallel`,
+/// database store) and `end` (where the step's delta goes). The game's
+/// sim ([`workstream_with_parallel`]) and Play ([`crate::play`]) are both
+/// made here: they differ only in their Begin and End.
+pub(crate) fn build<B: Block, E: Block>(
+    ecs: &Ecs,
+    begin: B,
+    begin_label: &'static str,
+    parallel: SimParallel,
+    end: E,
+) -> Result<Workstream, enso_block::BuildError> {
+    let root = enso_ecs::phased(ecs, begin, parallel, end)
+        .named(Phase::Begin, begin_label)
         .named(Phase::Parallel, "simulate");
     Workstream::build(root)
+}
+
+/// How a sim's steps are timed, the game's and Play's alike: the first
+/// step is 0 long; each after it as long as it really took (from when the
+/// last began, at most `max_dt`), or `fixed_dt`; `time` their sum.
+#[derive(Debug, Clone, Default)]
+pub struct StepClock {
+    last: Option<Instant>,
+    next: SimStep,
+}
+
+impl StepClock {
+    /// The step beginning now.
+    pub fn tick(&mut self, max_dt: f32, fixed_dt: Option<f32>) -> SimStep {
+        let now = Instant::now();
+        let dt = match (self.last, fixed_dt) {
+            (None, _) => 0.0,
+            (Some(_), Some(fixed)) => fixed,
+            (Some(last), None) => now.duration_since(last).as_secs_f32().min(max_dt),
+        };
+        self.last = Some(now);
+        self.next.dt = dt;
+        self.next.time += f64::from(dt);
+        let step = self.next;
+        self.next.index += 1;
+        step
+    }
+
+    /// How many steps it has timed.
+    pub fn steps(&self) -> u64 {
+        self.next.index
+    }
+
+    /// From 0 again: the next step is the first.
+    pub fn restart(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// The sim workstream's root.
@@ -102,8 +155,9 @@ pub struct SimParallel {
     pub propagate_transforms: Child<PropagateTransforms>,
     /// Every block's debug drawing, mailed to the renderer each step.
     pub debug_draw: Child<enso_visual::debug::CollectDebugDraw>,
-    /// The default scene, until [`DefaultScene`] gets it.
-    scene: Option<Resource<Scene>>,
+    /// The default scene, until the workstream's Begin gets it (it hands
+    /// it to [`DefaultScene`]).
+    pub(crate) scene: Option<Resource<Scene>>,
     /// The game's blocks, until `register` adds them.
     game: Vec<GameBlock>,
 }
@@ -152,7 +206,7 @@ impl Block for SimParallel {
     fn register(&mut self, r: &mut Registrar) {
         self.scene_clock = r.child("scene clock", SceneClock::default());
         self.scene_uploader = r.child("scene uploader", SceneUploader::default());
-        self.default_scene = r.child("default scene", DefaultScene::new(self.scene.take()));
+        self.default_scene = r.child("default scene", DefaultScene::default());
         // Behaviours run before `animate` (their track control is its input).
         r.child("run behaviours", crate::RunBehaviours::default());
         self.animate = r.child("animate", crate::Animate::default());
@@ -171,19 +225,24 @@ impl Block for SimParallel {
     }
 }
 
-/// Starts the show: puts the project's default scene into the world.
+/// Starts the show: puts a scene into the world.
 ///
-/// Instantiates the default scene (`[modules.sim] scene = ...`) once its
-/// data is in the world ([`SceneBackend`]; a scene that failed to load
-/// gives an empty instance), and says so ([`SCENE_STARTED`]): the
-/// scene's time starts that step, the step its entities are made. With no
-/// scene, it has started from the first step.
+/// Instantiates the scene the workstream's Begin says to start
+/// ([`START_SCENE`]: the game's default scene, `[modules.sim] scene = ...`,
+/// on its first step; Play's, when the editor starts it) once its data is
+/// in the world ([`SceneBackend`]; a scene that failed to load gives an
+/// empty instance), and says so ([`SCENE_STARTED`]): the scene's time
+/// starts that step, the step its entities are made. With no scene, it has
+/// started from the first step.
 ///
 /// Content sends a scene only once the assets it names have settled, and
 /// their mail went first: its meshes and materials reach the renderer
 /// before its entities.
 #[derive(Ports, Default)]
 pub struct DefaultScene {
+    /// A scene to start (from Begin; `None`: no new one).
+    #[input(requests = START_SCENE)]
+    pub start: In<Option<Resource<Scene>>>,
     #[input]
     pub backends: In<Assets<SceneBackend>>,
     #[output]
@@ -198,14 +257,12 @@ pub struct DefaultScene {
     done: bool,
 }
 
-impl DefaultScene {
-    pub fn new(scene: Option<Resource<Scene>>) -> Self {
-        Self { scene, ..Self::default() }
-    }
-}
-
 impl Block for DefaultScene {
     fn process(&mut self, io: &Io) {
+        if let Some(scene) = io.read(self.start).clone() {
+            self.scene = Some(scene);
+            self.done = false;
+        }
         if !self.done {
             match &self.scene {
                 None => self.done = true,
@@ -253,15 +310,19 @@ pub struct SimBegin {
     pub empty_render_delta: Out<Option<RenderDelta>>,
     #[output(provides = SIM_CLOCK)]
     pub step: Out<SimStep>,
+    /// The scene to start, on the first step (the default scene).
+    #[output(provides = START_SCENE)]
+    pub start: Out<Option<Resource<Scene>>>,
     /// Deltas back from the renderer, waiting to be filled. Kept across
     /// rebuilds, like the timing: a delta lost would never come back.
     #[state]
     pool: Vec<RenderDelta>,
-    /// When the previous step began.
     #[state]
-    last: Option<Instant>,
+    clock: StepClock,
+    /// The default scene, until it's handed on (kept across rebuilds: it's
+    /// started once).
     #[state]
-    next: SimStep,
+    scene: Option<Resource<Scene>>,
 }
 
 impl SimBegin {
@@ -273,10 +334,17 @@ impl SimBegin {
             drawn: Inbox::default(),
             empty_render_delta: Out::default(),
             step: Out::default(),
+            start: Out::default(),
             pool: Vec::with_capacity(settings.deltas),
-            last: None,
-            next: SimStep::default(),
+            clock: StepClock::default(),
+            scene: None,
         }
+    }
+
+    /// Start `scene` on the first step.
+    pub fn with_scene(mut self, scene: Option<Resource<Scene>>) -> Self {
+        self.scene = scene;
+        self
     }
 
     fn collect(&mut self, io: &Io) {
@@ -287,7 +355,7 @@ impl SimBegin {
 impl Block for SimBegin {
     fn process(&mut self, io: &Io) {
         self.collect(io);
-        let delta = if self.next.index < self.deltas as u64 {
+        let delta = if self.clock.steps() < self.deltas as u64 {
             None
         } else {
             while self.pool.is_empty() {
@@ -301,18 +369,8 @@ impl Block for SimBegin {
             self.pool.pop()
         };
         *io.write(self.empty_render_delta) = delta;
-
-        let now = Instant::now();
-        let dt = match (self.last, self.fixed_dt) {
-            (None, _) => 0.0,
-            (Some(_), Some(fixed)) => fixed,
-            (Some(last), None) => now.duration_since(last).as_secs_f32().min(self.max_dt),
-        };
-        self.last = Some(now);
-        self.next.dt = dt;
-        self.next.time += f64::from(dt);
-        *io.write(self.step) = self.next;
-        self.next.index += 1;
+        *io.write(self.start) = self.scene.take();
+        *io.write(self.step) = self.clock.tick(self.max_dt, self.fixed_dt);
     }
 }
 
@@ -330,6 +388,9 @@ pub struct SceneClock {
     pub clock: In<SimStep>,
     #[input(requests = SCENE_STARTED)]
     pub started: In<bool>,
+    /// A new scene to start: its time starts again.
+    #[input(requests = START_SCENE)]
+    pub new_scene: In<Option<Resource<Scene>>>,
     #[output(provides = SIM_STEP)]
     pub step: Out<SimStep>,
     #[input]
@@ -346,6 +407,9 @@ pub struct SceneClock {
 impl Block for SceneClock {
     fn process(&mut self, io: &Io) {
         let clock = *io.read(self.clock);
+        if io.read(self.new_scene).is_some() {
+            self.start = None;
+        }
         let step = match (self.start, *io.read(self.started)) {
             (_, false) => SimStep { index: clock.index, dt: 0.0, time: 0.0 },
             (None, true) => {

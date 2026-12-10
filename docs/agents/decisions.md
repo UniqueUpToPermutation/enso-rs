@@ -2442,3 +2442,15 @@ are taken out of the played deltas so the view stays the editor's.
 Rejected: running the sim's blocks inside the editor workstream (they'd
 step the edited world), or switching the renderer between two delta
 sources (the renderer's mirror would need resetting each way).
+
+## 2026-12-10: the sim and Play are one workstream with two ends
+
+Owner: "Tie the sim and play workstreams together". Both are now made by
+one builder (`enso_sim::blocks::build`: the ECS wiring and the phases'
+names) around the same `SimParallel`, and both Begins time steps with one
+`StepClock`. Play no longer spawns its scene itself: it hands the scene to
+the game's `DefaultScene` (`START_SCENE`), which had drifted: Play's
+entities ticked first at time 0, the game's at time dt. A test runs one
+scene in both and compares the worlds each step. What stays apart is only
+what must: what wakes a step (the renderer's returned delta, or the
+editor's mail) and where its delta goes (the renderer, or the editor).

@@ -10,6 +10,7 @@
 //! workstream as a `RenderDelta` ([`Editor::frame`]), as the sim's does.
 
 use enso_block::Engine;
+use enso_sim::play::PlayScene;
 use std::sync::Arc;
 
 use enso_ecs::{
@@ -232,12 +233,18 @@ impl Editor {
         }
     }
 
-    /// Play: the text's scene, as its importer reads it (for the play to
-    /// spawn into a world of its own), taken out of this world until
+    /// Play: the text's scene, as its importer reads it, made a scene asset
+    /// of its own (for the play to place as the game places its scene, in a
+    /// world of its own), taken out of this world until
     /// [`stop`](Self::stop). Nothing selected is shown meanwhile.
-    pub fn play(&mut self) -> Result<Arc<DynamicDelta>, String> {
+    pub fn play(&mut self) -> Result<PlayScene, String> {
+        // A registry hands out a path's first asset: each play its own path.
+        static PLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let text = self.text.clone().ok_or("there's no scene to play yet")?;
-        let (_, data) = self.load_text(&text)?;
+        let (front, data) = self.load_text(&text)?;
+        let n = PLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = format!("editor:play/{n}");
+        let scene = enso_visual::enso_asset::registry().insert(&ContentPort::made_in_code(|_| {}), &path, front, data.clone());
         if let Some(root) = self.root.take() {
             self.world.despawn(root);
         }
@@ -245,7 +252,7 @@ impl Editor {
         self.drag = None;
         self.hover = None;
         self.playing = true;
-        Ok(Arc::new(data))
+        Ok(PlayScene { scene, data: Arc::new(data) })
     }
 
     /// Stop playing: the text's scene (as it is now) back in the world.
