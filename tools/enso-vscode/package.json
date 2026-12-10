@@ -603,6 +603,12 @@
         "when": "focusedView == enso.scene"
       },
       {
+        "command": "enso.sceneDelete",
+        "key": "ctrl+backspace",
+        "mac": "delete",
+        "when": "focusedView == enso.scene"
+      },
+      {
         "command": "enso.sceneCopy",
         "key": "ctrl+c",
         "mac": "cmd+c",

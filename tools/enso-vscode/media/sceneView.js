@@ -238,6 +238,9 @@ function clipboard(action, e) {
 for (const action of ["copy", "cut", "paste"]) document.addEventListener(action, (e) => clipboard(action, e));
 window.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "d") clipboard("duplicate", e);
+  // Delete, or Cmd/Ctrl+Backspace (a Mac's delete key is Backspace): what's selected goes.
+  const del = (e.key === "Delete" && !e.ctrlKey && !e.metaKey) || (e.key === "Backspace" && (e.ctrlKey || e.metaKey));
+  if (del && !e.altKey && !e.shiftKey && !e.repeat) clipboard("delete", e);
 });
 
 // ---- snapping --------------------------------------------------------------------------

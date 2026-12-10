@@ -1245,7 +1245,9 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
   taken or empty name, renames the `parent =` lines naming it), Delete
   (inline, Delete / Cmd+Backspace; asks when it has children, which go
-  with it); Copy, Cut, Paste, Duplicate (menu; Ctrl/Cmd+C, X, V, D with
+  with it; in the viewport too: Delete, or Cmd/Ctrl+Backspace, posted
+  as `clipboard { action: "delete" }`; the panel takes Delete and
+  Cmd/Ctrl+Backspace on every platform); Copy, Cut, Paste, Duplicate (menu; Ctrl/Cmd+C, X, V, D with
   the panel focused, or in the viewport: VS Code runs C/X/V there as the
   page's copy/cut/paste events, `sceneView.js` posts `clipboard`, once
   within 150 ms as one can come twice; D is its keydown; the extension

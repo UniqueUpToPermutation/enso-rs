@@ -247,6 +247,9 @@ last one picked, and Properties shows it; dragging moves, turns (around
 the gizmo) or scales them all. Delete, copy, cut and duplicate take them
 all.
 
+Delete (or Cmd/Ctrl+Backspace) deletes what's selected, in the scene
+editor or the Scene panel.
+
 Copy, cut, paste and duplicate entities with Ctrl/Cmd+C, X, V and D in
 the scene editor or the Scene panel (or its right-click menu). An entity
 goes with everything under it; a paste lands beside the selected entity,
