@@ -373,6 +373,35 @@ pub fn part_glyph(kind: PartKind) -> (char, Color32) {
     }
 }
 
+/// A scene part (an animation, state machine or behaviour) as the content
+/// browser and the pickers show one: no preview, so a flat row, its icon
+/// left of its name (its section says what kind it is). `path` (its
+/// [`crate::inside::part_path`]) shows on hover.
+pub fn part_row(ui: &mut Ui, path: &str, kind: PartKind, name: &str, selected: bool, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PART_ROW), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else if response.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.extreme_bg_color
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, fill);
+        let (glyph, color) = part_glyph(kind);
+        painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), color);
+        let text_color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
+        let label = elided(ui, name, FontId::proportional(13.0), text_color, width - 36.0);
+        painter.galley(egui::pos2(rect.left() + 28.0, rect.center().y - label.size().y / 2.0), label, text_color);
+    }
+    response.on_hover_text(path)
+}
+
+/// A [`part_row`]'s height.
+pub const PART_ROW: f32 = 28.0;
+
 /// A field naming one of the scene's parts of `kind` (`value`; `None`:
 /// unset), as an [`asset_field`] shows an asset: a small tile (its icon,
 /// name, kind; a warning when the scene has no part by that name).
@@ -433,14 +462,8 @@ pub fn part_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, kin
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     for name in names.iter().filter(|n| wanted.is_empty() || n.to_lowercase().contains(&wanted)) {
-                        let look = TileLook {
-                            side: PICKER_TILE,
-                            kind: kind.word().to_owned(),
-                            selected: value == Some(name.as_str()),
-                            label: Some(name.clone()),
-                            ..TileLook::default()
-                        };
-                        if tile(ui, &crate::inside::part_path("", kind, name), &look, None).clicked() {
+                        let path = crate::inside::part_path("this scene", kind, name);
+                        if part_row(ui, &path, kind, name, value == Some(name.as_str()), 160.0).clicked() {
                             chosen = Some(Some(name.clone()));
                         }
                     }

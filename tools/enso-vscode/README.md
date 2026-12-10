@@ -320,7 +320,10 @@ node to unwire its `then`/`else` or delete it. Click a node to edit its
 pins in Properties: a value, a name (with suggestions for animations,
 variables and entities), or ✕ to unwire one. Every change is an edit of
 the scene file (undo, save). The `signals` example has three behaviours to
-try. An entity runs one with `[entity.Behaviour] graph = "<name>"`.
+try. An entity runs behaviours from its **Behaviour** component (Add
+component → Behaviour): in Properties, add any number, each picked from
+the scene's; each shows its variables, the behaviour's values dimmed;
+editing one gives that entity its own (↺ goes back).
 
 In Properties, fields naming one of the scene's animations, state
 machines or behaviours (an entity's `Behaviour` graph, the animation a

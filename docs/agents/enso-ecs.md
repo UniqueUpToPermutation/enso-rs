@@ -112,9 +112,13 @@ blocks, port marks, order edges and `MergeMode::Drain`
   scene's behaviours and instances: graphs, entity names, each entity's
   file tables (`bases`), the `LoadContext`; `me`, `top` (the topmost scene
   ancestor: its parent is the instance), `entities` (the scene's, mapped
-  per instance by `map_entities`), `variables`). The importer's `read`
-  takes `[entity.Behaviour] graph = "<name>"` out of the components (not
-  registered: it names a graph of the file) and `read_behaviours` reads
+  per instance by `map_entities`), and its `runs`: each a graph and that
+  behaviour's variables, read and written by `run` index). The importer's
+  `read` takes `[entity.Behaviour]` out of the components (not
+  registered: it names graphs of the file; `read_runs`: `run = [{ graph,
+  <variable> = <value> }]`, the table itself as one, or empty), and
+  `run_values` checks each entity's own values are its graph's variables,
+  of their kind; `read_behaviours` reads
   `[behaviours.<name>]` (`enso_behaviour::Graph::read`) and checks the
   names, animations, machines and triggers it uses; `load_scene` checks its
   `set` components are registered (unless `load_known`) and gives each

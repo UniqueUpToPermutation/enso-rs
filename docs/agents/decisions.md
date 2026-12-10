@@ -2394,3 +2394,25 @@ Agent's choices:
   the entity model), not the content listing (the saved file's text), so
   a behaviour just made in the Behaviours tab can be chosen before saving.
 
+## 2026-12-10: several behaviours per entity, each its own starting values
+
+- **Owner's choices:** a list in `[entity.Behaviour]` (`run = [{ graph =
+  "door", speed = 2.0 }, …]`), and "parameters" as editable variables (an
+  entity's own starting values), not read-only parameters. The single form
+  (`graph = "door"`, values beside it) still reads, so existing scenes
+  load unchanged; the editor writes the list.
+- **Still one component per entity** (`Behaviour` holding its runs), so a
+  query over `Behaviour` still finds every entity that behaves, and one
+  store write covers all its variables.
+- **Each behaviour reads its own variables** through a `RunView` (the sim's
+  `World` for run `n`), and its `SetVar` effects carry the run: the
+  interpreter didn't change.
+- **An entity's own value must be its variable's kind** (checked at load);
+  when the Behaviours tab changes a variable's kind or removes it, the
+  entities' own values that no longer fit go with it, so the scene keeps
+  loading.
+- **The content browser's animations, machines and behaviours are flat rows**
+  (owner: "they don't have previews… make them rectangular and flat… the
+  icon to the left of the name"; the section says the kind), in the
+  pickers too.
+

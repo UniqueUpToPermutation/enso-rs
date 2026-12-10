@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent,
     animation::{Animator, AnimatorData, Group},
-    behaviour::{Behaviour, SceneBehaviours},
+    behaviour::{Behaviour, RunStart, SceneBehaviours},
 };
 use enso_behaviour::Graph;
 use enso_animation::{Animation, Machines, Track, Tracks};
@@ -109,8 +109,45 @@ struct FileEntity {
     name: Option<String>,
     parent: Option<usize>,
     components: Vec<(String, toml::Value)>,
-    /// The behaviour it runs (`[entity.Behaviour] graph = "<name>"`).
-    behaviour: Option<String>,
+    /// The behaviours it runs (`[entity.Behaviour]`), in order.
+    behaviours: Vec<FileRun>,
+}
+
+/// One behaviour an entity runs: its graph's name, and the variables it
+/// starts with its own values of (each checked against the graph later).
+struct FileRun {
+    graph: String,
+    values: Vec<(String, toml::Value)>,
+}
+
+/// An entity's `[entity.Behaviour]`: `run = [{ graph = "<name>", <variable>
+/// = <value>, … }, …]`, or one behaviour written as the table itself
+/// (`graph = "<name>"`, its variables' values beside it), or nothing yet.
+fn read_runs(table: &toml::Table, here: &str) -> Result<Vec<FileRun>, ContentError> {
+    let one = |item: &toml::Table, at: &str| -> Result<FileRun, ContentError> {
+        let graph = match item.get("graph") {
+            Some(toml::Value::String(graph)) => graph.clone(),
+            _ => return Err(invalid(format!("{at} has `graph`, a behaviour's name"))),
+        };
+        let values = item.iter().filter(|(k, _)| *k != "graph").map(|(k, v)| (k.clone(), v.clone())).collect();
+        Ok(FileRun { graph, values })
+    };
+    match table.get("run") {
+        Some(toml::Value::Array(items)) if table.len() == 1 => items
+            .iter()
+            .enumerate()
+            .map(|(n, item)| {
+                let at = format!("{here}: [entity.Behaviour]'s behaviour {}", n + 1);
+                let toml::Value::Table(item) = item else {
+                    return Err(invalid(format!("{at}: write it as {{ graph = \"<name>\" }}")));
+                };
+                one(item, &at)
+            })
+            .collect(),
+        Some(_) => Err(invalid(format!("{here}: [entity.Behaviour] has `run`, a list of {{ graph = \"<name>\" }}, and nothing else"))),
+        None if table.is_empty() => Ok(Vec::new()),
+        None => Ok(vec![one(table, &format!("{here}: [entity.Behaviour]"))?]),
+    }
 }
 
 fn invalid(message: impl Into<String>) -> ContentError {
@@ -181,23 +218,19 @@ fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations, F
             Some(_) => return Err(invalid(format!("{here}: `parent` is an entity's name"))),
         };
         let mut components = Vec::new();
-        let mut behaviour = None;
+        let mut behaviours = Vec::new();
         for (key, value) in entry.iter().filter(|(k, _)| *k != "name" && *k != "parent") {
             if !value.is_table() {
                 return Err(invalid(format!("{here}: `{key}` isn't a component (write it as [entity.{key}])")));
             }
             if key == "Behaviour" {
                 // Not a registered component: it names a graph of this file.
-                let table = value.as_table().expect("checked above");
-                match (table.get("graph"), table.len()) {
-                    (Some(toml::Value::String(graph)), 1) => behaviour = Some(graph.clone()),
-                    _ => return Err(invalid(format!("{here}: [entity.Behaviour] has `graph`, a behaviour's name"))),
-                }
+                behaviours = read_runs(value.as_table().expect("checked above"), &here)?;
                 continue;
             }
             components.push((key.clone(), value.clone()));
         }
-        entities.push(FileEntity { name: names[i].clone(), parent, components, behaviour });
+        entities.push(FileEntity { name: names[i].clone(), parent, components, behaviours });
     }
 
     // No cycles: from each entity, its parents run out.
@@ -262,14 +295,45 @@ fn read_behaviours(
         out.push((name.clone(), graph));
     }
     for (i, entity) in entities.iter().enumerate() {
-        if let Some(graph) = &entity.behaviour
-            && !out.iter().any(|(name, _)| name == graph)
-        {
-            let who = entity.name.as_ref().map_or(format!("entity {}", i + 1), |n| format!("entity `{n}`"));
-            return Err(invalid(format!("{who}: no behaviour is named `{graph}` ([behaviours.{graph}])")));
+        let who = entity.name.as_ref().map_or(format!("entity {}", i + 1), |n| format!("entity `{n}`"));
+        for run in &entity.behaviours {
+            let graph = &run.graph;
+            let Some((_, read)) = out.iter().find(|(name, _)| name == graph) else {
+                return Err(invalid(format!("{who}: no behaviour is named `{graph}` ([behaviours.{graph}])")));
+            };
+            run_values(read, run).map_err(|err| invalid(format!("{who}, behaviour `{graph}`: {err}")))?;
         }
     }
     Ok(out)
+}
+
+/// The variables `run` starts with its own values of, as indices into
+/// `graph`'s: each must be one of its variables, of the same kind (a number
+/// for a number…).
+fn run_values(graph: &Graph, run: &FileRun) -> Result<Vec<(usize, enso_behaviour::Value<()>)>, String> {
+    run.values
+        .iter()
+        .map(|(name, value)| {
+            let Some(i) = graph.variables().iter().position(|(n, _)| n == name) else {
+                return Err(format!("it has no variable `{name}`"));
+            };
+            let start = graph.variables()[i].1;
+            match enso_behaviour::Value::from_toml(value) {
+                Some(v) if std::mem::discriminant(&v) == std::mem::discriminant(&start) => Ok((i, v)),
+                _ => {
+                    use enso_behaviour::Value as V;
+                    let kind = match start {
+                        V::Bool(_) => "true or false",
+                        V::Number(_) => "a number",
+                        V::Vec3(_) => "3 numbers",
+                        V::Vec4(_) => "4 numbers",
+                        _ => "its variable's kind",
+                    };
+                    Err(format!("`{name}` is {kind}"))
+                }
+            }
+        })
+        .collect()
 }
 
 /// The file's `[[animation]]` tables and `[timeline]`, checked, and its
@@ -389,7 +453,7 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
             Ok::<_, ContentError>(())
         })?;
         let load = (cx.clone(), LoadContext::current_within());
-        if file.iter().any(|e| e.behaviour.is_some()) {
+        if file.iter().any(|e| !e.behaviours.is_empty()) {
             if !skip_unknown {
                 for (name, graph) in &behaviours {
                     if let Some(component) = graph.components_set().into_iter().find(|c| !registry.contains(c)) {
@@ -407,13 +471,22 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
                 load: Some(load.clone()),
             });
             for (i, entity) in file.iter().enumerate() {
-                let Some(graph) = &entity.behaviour else { continue };
-                let graph = scene.graphs.iter().position(|(name, _)| name == graph).expect("checked by read");
+                if entity.behaviours.is_empty() {
+                    continue;
+                }
+                let runs: Vec<RunStart> = entity
+                    .behaviours
+                    .iter()
+                    .map(|run| {
+                        let graph = scene.graphs.iter().position(|(name, _)| *name == run.graph).expect("checked by read");
+                        (graph, run_values(&scene.graphs[graph].1, run).expect("checked by read"))
+                    })
+                    .collect();
                 let mut top = i;
                 while let Some(parent) = file[top].parent {
                     top = parent;
                 }
-                delta.set(ids[i], Behaviour::new(scene.clone(), graph, i, top, ids.clone()));
+                delta.set(ids[i], Behaviour::new(scene.clone(), &runs, i, top, ids.clone()));
             }
         }
         if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown, load)? {

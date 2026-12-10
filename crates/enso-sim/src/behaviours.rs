@@ -82,9 +82,7 @@ struct View<'a> {
     children: &'a QueryView<'a, (Children,)>,
 }
 
-impl World for View<'_> {
-    type Entity = Entity;
-
+impl View<'_> {
     fn transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
         self.transforms.get(entity).map(|(t,)| (t.translation, t.rotation, t.scale))
     }
@@ -102,16 +100,47 @@ impl World for View<'_> {
     fn named(&self, me: Entity, name: &str) -> Option<Entity> {
         self.behaviours.get(me)?.0.named(name)
     }
+}
+
+/// The world as one of an entity's behaviours (`run`, its place in the
+/// entity's list) reads it: its own variables.
+struct RunView<'a> {
+    world: &'a View<'a>,
+    run: usize,
+}
+
+impl World for RunView<'_> {
+    type Entity = Entity;
+
+    fn transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
+        self.world.transform(entity)
+    }
+
+    fn parent(&self, entity: Entity) -> Option<Entity> {
+        self.world.parent(entity)
+    }
+
+    fn children(&self, entity: Entity, each: &mut dyn FnMut(Entity)) {
+        self.world.children(entity, each)
+    }
+
+    fn named(&self, me: Entity, name: &str) -> Option<Entity> {
+        self.world.named(me, name)
+    }
 
     fn variable(&self, me: Entity, var: usize) -> Value<Entity> {
-        self.behaviours.get(me).map(|(b,)| b.variable(var)).unwrap_or_default()
+        self.world.behaviours.get(me).map(|(b,)| b.variable(self.run, var)).unwrap_or_default()
     }
 }
 
-/// What a step's behaviours did: each effect with the entity that did it,
-/// in order.
+/// What one entity's behaviours did in a wave: each effect with which of
+/// them (its place in the entity's list) did it.
+type RunEffects = Vec<(usize, Effect<Entity>)>;
+
+/// What a step's behaviours did: each effect with the entity that did it
+/// and which of its behaviours, in order.
 struct Waves {
-    effects: Vec<(Entity, Effect<Entity>)>,
+    effects: Vec<(Entity, usize, Effect<Entity>)>,
     /// Signals still pending when [`MAX_WAVES`] ran out.
     dropped: usize,
 }
@@ -128,31 +157,36 @@ fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Wave
         // In entity order (a BTreeMap's), and `collect` keeps it: the same
         // result however rayon splits the work.
         let work: Vec<(Entity, Vec<Signal<Entity>>)> = std::mem::take(&mut pending).into_iter().collect();
-        let done: Vec<(Entity, Vec<Effect<Entity>>)> = work
+        let done: Vec<(Entity, RunEffects)> = work
             .par_iter()
             .map(|(entity, signals)| {
                 let mut out = Vec::new();
                 if let Some((behaviour,)) = world.behaviours.get(*entity) {
+                    let mut effects = Vec::new();
                     for signal in signals {
-                        enso_behaviour::run(behaviour.graph(), world, *entity, signal, &mut out);
+                        // Each of its behaviours, in order (one not handling it does nothing).
+                        for (run, graph) in behaviour.graphs().enumerate() {
+                            enso_behaviour::run(graph, &RunView { world, run }, *entity, signal, &mut effects);
+                            out.extend(effects.drain(..).map(|e| (run, e)));
+                        }
                     }
                 }
                 (*entity, out)
             })
             .collect();
         for (from, out) in done {
-            for effect in out {
+            for (run, effect) in out {
                 match effect {
                     Effect::Send { to, signal, value } => {
                         let handles = world
                             .behaviours
                             .get(to)
-                            .is_some_and(|(b,)| b.graph().handles(&Event::Signal(signal.clone())));
+                            .is_some_and(|(b,)| b.handles(&Event::Signal(signal.clone())));
                         if handles {
                             pending.entry(to).or_default().push(Signal::Named { name: signal, value, from });
                         }
                     }
-                    other => effects.push((from, other)),
+                    other => effects.push((from, run, other)),
                 }
             }
         }
@@ -175,12 +209,11 @@ impl Block for RunBehaviours {
         let mut present = HashSet::new();
         for (entity, (behaviour,)) in behaviours.iter() {
             present.insert(entity);
-            let graph = behaviour.graph();
             let mut signals = Vec::new();
-            if self.started.insert(entity) && graph.handles(&Event::Start) {
+            if self.started.insert(entity) && behaviour.handles(&Event::Start) {
                 signals.push(Signal::Start);
             }
-            if graph.handles(&Event::Tick) {
+            if behaviour.handles(&Event::Tick) {
                 signals.push(tick.clone());
             }
             if !signals.is_empty() {
@@ -206,7 +239,7 @@ impl Block for RunBehaviours {
         let mut components: Vec<ComponentSets> = Vec::new();
         let mut variables: Vec<(Entity, Behaviour)> = Vec::new();
         let mut control = io.write(self.control);
-        for (from, effect) in done.effects {
+        for (from, run, effect) in done.effects {
             match effect {
                 Effect::Set { entity, component, field, value } if &*component == "Transform" => {
                     let at = match set_transforms.iter().position(|(e, _)| *e == entity) {
@@ -248,7 +281,7 @@ impl Block for RunBehaviours {
                             None => continue,
                         },
                     };
-                    variables[at].1.set_variable(var, value);
+                    variables[at].1.set_variable(run, var, value);
                 }
                 Effect::Play { animation } => match instance(&world, from) {
                     Some(i) => drop(control.on(i).play(&animation)),

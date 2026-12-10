@@ -94,6 +94,7 @@ test("an entity's components and values, as the Properties tab shows them", () =
       { name: "MeshDraw", fields: [{ key: "mesh", value: "meshes/cube.mesh.toml", text: '"meshes/cube.mesh.toml"' }] },
     ],
     behaviours: [],
+    runs: null,
   });
   assert.equal(entityModel(SCENE, 7), null);
 
@@ -669,4 +670,55 @@ test("the scene's behaviours' names, for an entity's Behaviour.graph", () => {
     "# [behaviours.commented]",
   ].join("\n");
   assert.deepEqual(behaviourNames(text), ["door", "lamp", "big gate"]);
+});
+
+test("an entity's behaviours: read in either form, written as one list", () => {
+  const { behaviourRuns, setBehaviours, behaviourInfo, entityModel } = require("../sceneText");
+  const scene = (behaviour) =>
+    [
+      "[[entity]]",
+      'name = "door"',
+      behaviour,
+      "",
+      "[[entity]]",
+      'name = "other"',
+      "",
+      "[behaviours.door.variables]",
+      "speed = 1.0 # how fast",
+      "open = false",
+      "[behaviours.door.nodes]",
+      'go = { op = "on_tick" }',
+      "[behaviours.blink.variables]",
+      "rate = [1, 2, 3]",
+    ].join("\n");
+  const one = scene('[entity.Behaviour]\ngraph = "door"\nspeed = 2.5');
+  assert.deepEqual(behaviourRuns(one, 0), [{ graph: "door", values: { speed: 2.5 } }]);
+  assert.equal(behaviourRuns(one, 1), null, "no Behaviour table");
+  assert.deepEqual(behaviourInfo(one), [
+    { name: "door", variables: [{ key: "speed", value: 1, text: "1.0" }, { key: "open", value: false, text: "false" }] },
+    { name: "blink", variables: [{ key: "rate", value: [1, 2, 3], text: "[1, 2, 3]" }] },
+  ]);
+
+  // Written as a list: the single form's keys go, the next entity untouched.
+  const two = setBehaviours(one, 0, [{ graph: "door", values: { speed: 2.5 } }, { graph: "blink", values: {} }]);
+  assert.ok(two);
+  assert.ok(two.includes('[entity.Behaviour]\nrun = [\n  { graph = "door", speed = 2.5 },\n  { graph = "blink" },\n]\n\n[[entity]]\nname = "other"'), two);
+  assert.ok(!/^graph =/m.test(two));
+  assert.deepEqual(behaviourRuns(two, 0), [
+    { graph: "door", values: { speed: 2.5 } },
+    { graph: "blink", values: {} },
+  ]);
+  // A number like the graph's: speed is 1.0, so 3 is written 3.0.
+  const float = setBehaviours(one, 0, [{ graph: "door", values: { speed: 3 } }]);
+  assert.ok(float.includes('{ graph = "door", speed = 3.0 }'), float);
+  // Rewritten again over the list; none left: an empty list.
+  const none = setBehaviours(two, 0, []);
+  assert.deepEqual(behaviourRuns(none, 0), []);
+  assert.ok(none.includes("[entity.Behaviour]\nrun = []\n"), none);
+  // An entity with no table gets one; the model carries both.
+  const added = setBehaviours(one, 1, [{ graph: "blink" }]);
+  assert.deepEqual(behaviourRuns(added, 1), [{ graph: "blink", values: {} }]);
+  const model = entityModel(added, 1);
+  assert.deepEqual(model.runs, [{ graph: "blink", values: {} }]);
+  assert.equal(model.behaviours.length, 2);
 });

@@ -394,7 +394,134 @@ function entityModel(text, index, animation, defaults = {}) {
     }
     return { name, fields: merged };
   });
-  return { entity: index, name: entity.name, parent: entity.parent, components, behaviours: behaviourNames(text) };
+  return {
+    entity: index,
+    name: entity.name,
+    parent: entity.parent,
+    components,
+    behaviours: behaviourInfo(text),
+    runs: behaviourRuns(text, index),
+  };
+}
+
+/**
+ * The scene's behaviours (`[behaviours.<name>]`), in file order, each with
+ * its variables (`[behaviours.<name>.variables]`: key, value as JSON, text)
+ * in file order: what an entity may run, and start with its own values of.
+ * @param {string} text @returns {{ name: string, variables: { key: string, value: any, text: string }[] }[]}
+ */
+function behaviourInfo(text) {
+  /** @type {{ name: string, variables: { key: string, value: any, text: string }[] }[]} */
+  const list = behaviourNames(text).map((name) => ({ name, variables: [] }));
+  const lines = text.split("\n");
+  /** @type {{ name: string, variables: { key: string, value: any, text: string }[] } | null} */
+  let into = null;
+  for (let i = 0; i < lines.length; i++) {
+    const header = /^\s*\[\s*behaviours\s*\.\s*("([^"]*)"|'([^']*)'|[A-Za-z0-9_-]+)\s*\.\s*variables\s*\]/.exec(lines[i]);
+    if (header) {
+      const name = header[2] ?? header[3] ?? header[1];
+      into = list.find((b) => b.name === name) ?? null;
+      continue;
+    }
+    if (HEADER.test(lines[i])) {
+      into = null;
+      continue;
+    }
+    const key = into && keyOf(lines[i]);
+    if (!into || key === null) continue;
+    const count = valueLines(lines.slice(i));
+    const source = lines.slice(i, i + count).join("\n");
+    const written = stripComment(source.slice(source.indexOf("=") + 1)).trim();
+    into.variables.push({ key, value: parseValue(written), text: written });
+    i += count - 1;
+  }
+  return list;
+}
+
+/**
+ * The behaviours entity `index` runs, from its `[entity.Behaviour]`:
+ * `run = [{ graph = "<name>", <variable> = <value> }, …]`, or one written
+ * as the table itself (`graph = "<name>"`, values beside it). Each as
+ * `{ graph, values }`. Null when it has no such table, or it isn't
+ * readable here (then only its text is shown).
+ * @param {string} text @param {number} index @returns {{ graph: string, values: Record<string, any> }[] | null}
+ */
+function behaviourRuns(text, index) {
+  const lines = text.split("\n");
+  const range = entityRanges(lines)[index];
+  const found = range && tableRange(lines, range, "Behaviour");
+  if (!found) return null;
+  /** @type {Record<string, any>} */
+  const table = {};
+  for (let i = found[0] + 1; i < found[1]; ) {
+    const key = keyOf(lines[i]);
+    const count = key === null ? 1 : valueLines(lines.slice(i, found[1]));
+    if (key !== null) {
+      const source = lines.slice(i, i + count).join("\n");
+      const value = parseValue(source.slice(source.indexOf("=") + 1), true);
+      if (value === undefined) return null;
+      table[key] = value;
+    }
+    i += count;
+  }
+  /** @param {any} item */
+  const run = (item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.graph !== "string") return null;
+    const { graph, ...values } = item;
+    return { graph, values };
+  };
+  if ("run" in table) {
+    if (!Array.isArray(table.run) || Object.keys(table).length !== 1) return null;
+    const runs = table.run.map(run);
+    return runs.includes(null) ? null : /** @type {{ graph: string, values: Record<string, any> }[]} */ (runs);
+  }
+  if (Object.keys(table).length === 0) return [];
+  const one = run(table);
+  return one ? [one] : null;
+}
+
+/**
+ * `text` with entity `index` running `runs` (each `{ graph, values }`):
+ * its `[entity.Behaviour]` (added if it has none) becomes `run = [ … ]`,
+ * one behaviour a line. Null if no such entity, or a value can't be
+ * written.
+ * @param {string} text @param {number} index @param {{ graph: string, values?: Record<string, any> }[]} runs
+ * @returns {string | null}
+ */
+function setBehaviours(text, index, runs) {
+  if (!Array.isArray(runs)) return null;
+  const key = (/** @type {string} */ k) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
+  const info = behaviourInfo(text);
+  /** @type {string[]} */
+  const items = [];
+  for (const r of runs) {
+    if (!r || typeof r.graph !== "string") return null;
+    const parts = [`graph = ${JSON.stringify(r.graph)}`];
+    const variables = info.find((b) => b.name === r.graph)?.variables ?? [];
+    for (const [k, v] of Object.entries(r.values || {})) {
+      // Written like the graph's starting value (2.0 if it's 1.0).
+      const value = formatValue(v, variables.find((x) => x.key === k)?.text ?? "");
+      if (value === null) return null;
+      parts.push(`${key(k)} = ${value}`);
+    }
+    items.push(`  { ${parts.join(", ")} },`);
+  }
+  const lines = text.split("\n");
+  const range = entityRanges(lines)[index];
+  if (!range) return null;
+  // Whatever the table held besides `run` (a single behaviour's form) goes.
+  const found = tableRange(lines, range, "Behaviour");
+  /** @type {string[]} */
+  const others = [];
+  if (found) {
+    for (let i = found[0] + 1; i < found[1]; i++) {
+      const k = keyOf(lines[i]);
+      if (k !== null && k !== "run") others.push(k);
+    }
+  }
+  const value = items.length ? `[\n${items.join("\n")}\n]` : "[]";
+  const after = setKey(lines, index, "Behaviour", "run", value, others);
+  return after ? after.join("\n") : null;
 }
 
 /**
@@ -1696,6 +1823,9 @@ module.exports = {
   setTransform,
   entityModel,
   behaviourNames,
+  behaviourInfo,
+  behaviourRuns,
+  setBehaviours,
   parseValue,
   formatValue,
   setComponentKey,

@@ -40,6 +40,19 @@ B3. **Exec and data pins**, as in Blueprints: an input signal starts an
 B4. **Behaviours live in the scene file**, beside its generators; an
     entity's `Behaviour` component names one. The runtime comes first, the
     VS Code graph editor (on the existing graph canvas) after.
+B5. **An entity runs any number of behaviours** (owner, 2026-12-10: "allow
+    multiple behaviours per entity"), listed in its `Behaviour`: `run =
+    [{ graph = "door", speed = 2.0 }, { graph = "blink" }]` (the single
+    form `graph = "door"` still reads, as one). Each runs on its own, with
+    its own variables; a signal reaching the entity runs every one that
+    handles it, in the list's order.
+B6. **An entity sets its own starting values of a behaviour's variables**
+    (owner: "behaviours can also have parameters that you should be able
+    to set in the properties menu"; chosen: editable variables, not
+    separate read-only parameters, like Unreal's *instance editable*): in
+    its list item, beside `graph`, of the variable's kind; the rest start
+    at the graph's values. Properties shows each behaviour's variables,
+    the graph's values dimmed, the entity's own where it has them.
 
 ## 1. The file (Proposal)
 
@@ -52,7 +65,10 @@ one with a `Behaviour` component:
 [[entity]]
 name = "door"
 [entity.Behaviour]
-graph = "door"            # a [behaviours.door] of this scene
+run = [
+  { graph = "door", open = true },   # a [behaviours.door] of this scene, starting open
+  { graph = "blink" },               # any number, each its own variables
+]
 
 [behaviours.door]
 # Opens when something says "open", says "opened" to whoever asked.
@@ -108,8 +124,10 @@ One block in the sim's Parallel phase (`run behaviours`), the
 "dynamic block" of the brief: which entities run and what they do comes
 from the world, not from the block graph.
 
-1. **Wave 0:** every entity with a `Behaviour` gets `tick` (if it has an
-   `on_tick`) and `start` (its first step).
+1. **Wave 0:** every entity with a `Behaviour` gets `tick` (if one of its
+   behaviours has an `on_tick`) and `start` (its first step). Every signal
+   an entity gets runs each of its behaviours that handles it, in its
+   list's order, each reading and writing its own variables.
 2. **A wave** runs every entity with pending signals **in parallel**
    (rayon, the engine's pool): each runs its signals in the order they
    came, reading only the start-of-step world, and returns what it did

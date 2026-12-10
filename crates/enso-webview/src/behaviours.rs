@@ -581,11 +581,12 @@ impl BehavioursApp {
             let item = list.remove(name)?;
             list.insert(to, item);
             for entity in entities_mut(doc) {
-                if let Some(graph) = entity.get_mut("Behaviour").and_then(|b| b.get_mut("graph"))
-                    && graph.as_str() == Some(name)
-                {
-                    *graph = toml_edit::value(to);
-                }
+                each_run(entity, |run| {
+                    if run.get("graph").and_then(|g| g.as_str()) == Some(name) {
+                        run.insert("graph", toml_edit::value(to));
+                    }
+                    true
+                });
             }
             Some(())
         });
@@ -597,10 +598,7 @@ impl BehavioursApp {
         self.change(|doc| {
             doc.get_mut("behaviours")?.as_table_like_mut()?.remove(name);
             for entity in entities_mut(doc) {
-                let runs = entity.get("Behaviour").and_then(|b| b.get("graph")).and_then(|g| g.as_str()) == Some(name);
-                if runs {
-                    entity.remove("Behaviour");
-                }
+                each_run(entity, |run| run.get("graph").and_then(|g| g.as_str()) != Some(name));
             }
             Some(())
         });
@@ -644,10 +642,33 @@ impl BehavioursApp {
                     if parsed.is_str() {
                         return None;
                     }
+                    let kind = value_kind(&parsed);
                     b.get_mut("variables")?.as_table_like_mut()?.insert(name, toml_edit::Item::Value(parsed));
+                    // Entities' own values of another kind would no longer load.
+                    for entity in entities_mut(doc) {
+                        each_run(entity, |run| {
+                            if run.get("graph").and_then(|g| g.as_str()) == Some(behaviour.as_str())
+                                && run.get(name).and_then(|v| v.as_value()).is_some_and(|v| value_kind(v) != kind)
+                            {
+                                run.remove(name);
+                                run.fmt();
+                            }
+                            true
+                        });
+                    }
                 }
                 None => {
                     b.get_mut("variables")?.as_table_like_mut()?.remove(name);
+                    // Entities' own values of it go too.
+                    for entity in entities_mut(doc) {
+                        each_run(entity, |run| {
+                            if run.get("graph").and_then(|g| g.as_str()) == Some(behaviour.as_str()) {
+                                run.remove(name);
+                                run.fmt();
+                            }
+                            true
+                        });
+                    }
                 }
             }
             Some(())
@@ -1163,6 +1184,44 @@ fn entities_mut(doc: &mut toml_edit::DocumentMut) -> Vec<&mut toml_edit::Table> 
     }
 }
 
+/// Each behaviour an entity runs (an item of its `[entity.Behaviour]`'s
+/// `run` list, or the table itself for one written alone), given to `keep`
+/// to change; one it returns false for goes (the table alone: the whole
+/// `Behaviour`).
+fn each_run(entity: &mut toml_edit::Table, mut keep: impl FnMut(&mut dyn toml_edit::TableLike) -> bool) {
+    let Some(behaviour) = entity.get_mut("Behaviour").and_then(|b| b.as_table_like_mut()) else { return };
+    if let Some(list) = behaviour.get_mut("run").and_then(|r| r.as_array_mut()) {
+        let mut kept = Vec::new();
+        for item in list.iter_mut() {
+            kept.push(item.as_inline_table_mut().is_none_or(|t| keep(t)));
+        }
+        // The first item's spacing (on its own line, or right after `[`) stays the first's.
+        let first = list.get(0).and_then(|v| v.decor().prefix().cloned());
+        let mut at = 0;
+        list.retain(|_| {
+            at += 1;
+            kept[at - 1]
+        });
+        if let (Some(prefix), Some(item)) = (first, list.get_mut(0)) {
+            item.decor_mut().set_prefix(prefix);
+        }
+        return;
+    }
+    if behaviour.get("graph").is_some() && !keep(behaviour) {
+        entity.remove("Behaviour");
+    }
+}
+
+/// What kind of constant a variable's value is: an entity's own value must
+/// be of its variable's.
+fn value_kind(value: &toml_edit::Value) -> String {
+    match value {
+        toml_edit::Value::Integer(_) | toml_edit::Value::Float(_) => "number".into(),
+        toml_edit::Value::Array(items) => format!("{} numbers", items.len()),
+        other => other.type_name().into(),
+    }
+}
+
 /// Node `node`'s place, in the behaviour's `places` table (made if there's none).
 fn set_place(behaviour: &mut dyn toml_edit::TableLike, node: &str, at: Pos2) {
     if behaviour.get("places").is_none() {
@@ -1482,6 +1541,29 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
         app.add_behaviour();
         let text = written(&mut app);
         assert!(text.contains("[behaviours.behaviour.nodes]"), "{text}");
+    }
+
+    /// Entities running several behaviours (a `run` list) follow too, and
+    /// their own values of a variable go with it.
+    #[test]
+    fn run_lists_follow_renames_deletes_and_variables() {
+        let mut app = BehavioursApp::new();
+        let text = SCENE.replace(
+            "[entity.Behaviour]\ngraph = \"door\"",
+            "[entity.Behaviour]\nrun = [{ graph = \"door\", open = true }, { graph = \"lamp\" }]",
+        ) + "\n[behaviours.lamp.nodes]\n";
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        app.take_outgoing();
+        app.rename_behaviour("door", "gate");
+        let text = written(&mut app);
+        assert!(text.contains(r#"run = [{ graph = "gate", open = true }, { graph = "lamp" }]"#), "{text}");
+        // Its default becomes a number: the entity's `true` no longer fits, and goes.
+        app.set_variable("open", Some("0"));
+        let text = written(&mut app);
+        assert!(text.contains(r#"run = [{ graph = "gate" }, { graph = "lamp" }]"#), "{text}");
+        app.delete_behaviour("gate");
+        let text = written(&mut app);
+        assert!(text.contains(r#"run = [{ graph = "lamp" }]"#), "{text}");
     }
 
     #[test]

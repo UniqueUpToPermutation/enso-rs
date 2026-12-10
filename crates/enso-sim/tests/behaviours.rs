@@ -111,7 +111,11 @@ fn load(text: &str) -> Result<(enso_ecs::Scene, enso_ecs::DynamicDelta), String>
 }
 
 fn sim(ecs: &Ecs) -> Workstream {
-    let (front, data) = load(SCENE).unwrap();
+    sim_of(ecs, SCENE)
+}
+
+fn sim_of(ecs: &Ecs, text: &str) -> Workstream {
+    let (front, data) = load(text).unwrap();
     let registry = Registry::new();
     let scene = registry.insert(&ContentPort::made_in_code(|_| {}), "gen:behaviours", front, data.clone());
     ecs.world_mut().set_asset(scene.key(), SceneBackend::Loaded(Arc::new(data)));
@@ -138,16 +142,16 @@ fn signals_run_in_waves_and_land_at_the_end_of_the_step() {
         assert_eq!(world.get::<Transform>(spinner).unwrap().translation.x, 1.0, "tick: 2 × 0.5");
         assert_eq!(world.get::<Level>(lamp), Some(&Level { value: 3.0 }), "press → lamp, wave 2");
         assert_eq!(world.get::<Transform>(bulb).unwrap().scale.x, 2.0, "lit → bulb, wave 3");
-        assert_eq!(world.get::<Behaviour>(lamp).unwrap().variable(0), enso_behaviour::Value::Number(1.0));
+        assert_eq!(world.get::<Behaviour>(lamp).unwrap().variable(0, 0), enso_behaviour::Value::Number(1.0));
         // Pinged MAX_WAVES − 1 times, each reading n = 0 as the step began.
-        assert_eq!(world.get::<Behaviour>(pinger).unwrap().variable(0), enso_behaviour::Value::Number(1.0));
+        assert_eq!(world.get::<Behaviour>(pinger).unwrap().variable(0, 0), enso_behaviour::Value::Number(1.0));
         assert_eq!(world.get::<Transform>(button).unwrap().translation.y, 0.0, "bob starts from 0");
     }
     // Step 3: spinner on; nothing pressed again (start is once); bob plays.
     ws.step();
     let world = ecs.world();
     assert_eq!(world.get::<Transform>(spinner).unwrap().translation.x, 2.0);
-    assert_eq!(world.get::<Behaviour>(lamp).unwrap().variable(0), enso_behaviour::Value::Number(1.0));
+    assert_eq!(world.get::<Behaviour>(lamp).unwrap().variable(0, 0), enso_behaviour::Value::Number(1.0));
     assert_eq!(world.get::<Transform>(button).unwrap().translation.y, 0.5, "done → lamp plays bob, wave 4");
     assert_eq!(world.get::<Transform>(bulb).unwrap().scale.x, 2.0, "kept");
 }
@@ -169,6 +173,52 @@ fn mistakes_in_a_scenes_behaviours_fail_its_load() {
     assert!(e.contains("comes back"), "{e}");
     let e = load("[[entity]]\nname = \"a\"\n[entity.Behaviour]\ngraph = 3\n").unwrap_err();
     assert!(e.contains("has `graph`"), "{e}");
+    // An entity's own starting values: the graph's variables, of their kind.
+    let graph = "[behaviours.b.variables]\nn = 0\n[behaviours.b.nodes]\nt = { op = \"on_tick\" }\n";
+    let with = |entity: &str| load(&format!("[[entity]]\nname = \"a\"\n[entity.Behaviour]\n{entity}\n{graph}"));
+    assert!(with("graph = \"b\"\nn = 4").is_ok());
+    assert!(with("run = [{ graph = \"b\", n = 2 }, { graph = \"b\" }]").is_ok());
+    assert!(with("").is_ok(), "no behaviours yet");
+    let e = with("graph = \"b\"\nm = 4").unwrap_err();
+    assert!(e.contains("no variable `m`"), "{e}");
+    let e = with("run = [{ graph = \"b\", n = true }]").unwrap_err();
+    assert!(e.contains("`n` is a number"), "{e}");
+    let e = with("run = [{ graph = \"zed\" }]").unwrap_err();
+    assert!(e.contains("no behaviour is named `zed`"), "{e}");
+    let e = with("run = [\"b\"]").unwrap_err();
+    assert!(e.contains("{ graph"), "{e}");
+}
+
+/// One entity running the same graph twice, the first starting from its
+/// own value of `by`: each counts with its own variables.
+#[test]
+fn an_entity_runs_several_behaviours_each_its_own_variables() {
+    let text = r#"
+[[entity]]
+name = "counter"
+[entity.Behaviour]
+run = [{ graph = "count", by = 2 }, { graph = "count" }]
+
+[behaviours.count.variables]
+n = 0
+by = 1
+[behaviours.count.nodes]
+tick = { op = "on_tick", then = "add" }
+add = { op = "set_var", var = "n", value = { op = "add", a = "n", b = "by" } }
+"#;
+    let ecs = Ecs::new();
+    let mut ws = sim_of(&ecs, text);
+    // Step 1 makes the instance; steps 2 and 3 tick.
+    ws.step();
+    ws.step();
+    ws.step();
+    let counter = named(&ecs, "counter");
+    let world = ecs.world();
+    let b = world.get::<Behaviour>(counter).unwrap();
+    assert_eq!(b.len(), 2);
+    // Variables in name order: by, n.
+    assert_eq!((b.variable(0, 0), b.variable(0, 1)), (enso_behaviour::Value::Number(2.0), enso_behaviour::Value::Number(4.0)));
+    assert_eq!((b.variable(1, 0), b.variable(1, 1)), (enso_behaviour::Value::Number(1.0), enso_behaviour::Value::Number(2.0)));
 }
 
 /// Places two instances of [`DOOR`] on its first step: one at x = -1, one

@@ -63,10 +63,41 @@ pub struct EntityModel {
     /// The helper couldn't load the scene as it is (shown above).
     #[serde(default)]
     pub error: Option<String>,
-    /// The scene's behaviours (what `Behaviour.graph` may name), from its
-    /// text as edited.
+    /// The scene's behaviours (what an entity may run) and their
+    /// variables, from its text as edited.
     #[serde(default)]
-    pub behaviours: Vec<String>,
+    pub behaviours: Vec<BehaviourInfo>,
+    /// The behaviours it runs (its `[entity.Behaviour]`); none when it has
+    /// no such table, or it isn't readable (only its text is shown then).
+    #[serde(default)]
+    pub runs: Option<Vec<RunModel>>,
+}
+
+/// One of the scene's behaviours: its name and its variables (each one's
+/// starting value, which an entity running it may set its own of).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BehaviourInfo {
+    pub name: String,
+    #[serde(default)]
+    pub variables: Vec<VariableInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VariableInfo {
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// A behaviour an entity runs: its graph's name and the variables it
+/// starts with its own values of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunModel {
+    pub graph: String,
+    #[serde(default)]
+    pub values: serde_json::Map<String, Value>,
 }
 
 /// One component: its table's values, in the file's order.
@@ -125,6 +156,8 @@ pub enum EntityChange {
     /// `value` keyed at the playhead on `component`'s `key` (its track, or
     /// a new one).
     Key { component: String, key: String, value: Value },
+    /// The behaviours it runs are now `runs` (its `[entity.Behaviour]`).
+    Behaviours { runs: Vec<RunModel> },
 }
 
 /// The entity view: a model, and what the user changed since it was last
@@ -296,6 +329,14 @@ impl EntityView {
                 });
             })
             .body(|ui| {
+                // The behaviours it runs: a section of its own (when the table reads).
+                let runs = self.model.as_ref().and_then(|m| m.runs.clone());
+                if component.name == "Behaviour"
+                    && let Some(runs) = runs
+                {
+                    self.behaviours(ui, &runs);
+                    return;
+                }
                 if component.fields.is_empty() {
                     ui.weak("No values in the file (the component's defaults, if it has them, aren't known here).");
                 }
@@ -334,7 +375,7 @@ impl EntityView {
                                     Some(Value::String(v)) if !v.is_empty() => Some(v.as_str()),
                                     _ => None,
                                 };
-                                let names = self.model.as_ref().map_or(Vec::new(), |m| m.behaviours.clone());
+                                let names: Vec<String> = self.model.as_ref().map_or(Vec::new(), |m| m.behaviours.iter().map(|b| b.name.clone()).collect());
                                 if let Some(Some(chosen)) = assets::part_field(ui, "behaviour-graph", PartKind::Behaviour, value, &names, None) {
                                     let (component, key) = (component.name.clone(), field.key.clone());
                                     self.change(EntityChange::Set { component, key, value: Value::String(chosen) });
@@ -377,9 +418,113 @@ impl EntityView {
             });
     }
 
+    /// The behaviours the entity runs, in order, each a block: its graph
+    /// (chosen from the scene's), ✕ to stop running it, and its variables:
+    /// the graph's starting values dimmed, the entity's own where it has
+    /// them (↺ goes back to the graph's). Then a field to add another.
+    fn behaviours(&mut self, ui: &mut Ui, runs: &[RunModel]) {
+        let info = self.model.as_ref().map_or(Vec::new(), |m| m.behaviours.clone());
+        let names: Vec<String> = info.iter().map(|b| b.name.clone()).collect();
+        let mut next: Option<Vec<RunModel>> = None;
+        // Measured once: what's drawn below mustn't widen the rows after it.
+        let full = ui.available_width().max(150.0);
+        for (i, run) in runs.iter().enumerate() {
+            ui.push_id(("run", i), |ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui(egui::vec2(full - 30.0, 30.0), |ui| {
+                        ui.set_max_width(full - 30.0);
+                        if let Some(Some(graph)) = assets::part_field(ui, ("run", i), PartKind::Behaviour, Some(&run.graph), &names, None) {
+                            // Its own values the new graph has too stay.
+                            let keep = info.iter().find(|b| b.name == graph).map_or(Vec::new(), |b| b.variables.clone());
+                            let values = run.values.iter().filter(|(k, _)| keep.iter().any(|v| &v.key == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                            let mut list = runs.to_vec();
+                            list[i] = RunModel { graph, values };
+                            next = Some(list);
+                        }
+                    });
+                    if ui.small_button(icons::CLOSE.to_string()).on_hover_text("Stop running this behaviour").clicked() {
+                        let mut list = runs.to_vec();
+                        list.remove(i);
+                        next = Some(list);
+                    }
+                });
+                let Some(graph) = info.iter().find(|b| b.name == run.graph) else { return };
+                if graph.variables.is_empty() {
+                    ui.weak("No variables.");
+                }
+                egui::Grid::new("variables").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    for variable in &graph.variables {
+                        let own = run.values.get(&variable.key);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if own.is_some() {
+                                if ui.small_button("↺").on_hover_text(format!("Back to the behaviour's {}", variable.text)).clicked() {
+                                    let mut list = runs.to_vec();
+                                    list[i].values.remove(&variable.key);
+                                    next = Some(list);
+                                }
+                                ui.label(humanize(&variable.key)).on_hover_text(RichText::new(&variable.key).monospace());
+                            } else {
+                                ui.add_space(KEY_BUTTON + 6.0);
+                                ui.label(RichText::new(humanize(&variable.key)).weak()).on_hover_ui(|ui| {
+                                    ui.label(RichText::new(&variable.key).monospace());
+                                    ui.label("The behaviour's starting value. Editing it gives this entity its own.");
+                                });
+                            }
+                        });
+                        let field = Field {
+                            key: variable.key.clone(),
+                            value: own.cloned().or_else(|| variable.value.clone()),
+                            // A number is written like the graph's (2.0, not 2).
+                            text: own.filter(|v| !v.is_number()).map_or_else(|| variable.text.clone(), |v| v.to_string()),
+                            choices: Vec::new(),
+                            animated: false,
+                            default: own.is_none(),
+                        };
+                        ui.push_id(&variable.key, |ui| {
+                            if let Some(value) = editor(ui, &field) {
+                                let mut list = runs.to_vec();
+                                list[i].values.insert(variable.key.clone(), value);
+                                next = Some(list);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(6.0);
+            });
+        }
+        if runs.is_empty() {
+            ui.weak("It runs no behaviours yet.");
+        }
+        let add = ui
+            .allocate_ui(egui::vec2(full, 30.0), |ui| {
+                ui.set_max_width(full);
+                assets::part_field(ui, "run-add", PartKind::Behaviour, None, &names, Some("add a behaviour…"))
+            })
+            .inner;
+        if let Some(Some(graph)) = add {
+            let mut list = runs.to_vec();
+            list.push(RunModel { graph, values: serde_json::Map::new() });
+            next = Some(list);
+        }
+        if let Some(runs) = next {
+            // Shown at once, before the text comes back.
+            if let Some(model) = &mut self.model {
+                model.runs = Some(runs.clone());
+            }
+            self.change(EntityChange::Behaviours { runs });
+        }
+    }
+
     fn add_component(&mut self, ui: &mut Ui, model: &EntityModel) {
         let present = |name: &String| model.components.iter().any(|c| &c.name == name);
-        let missing: Vec<&String> = model.available.iter().filter(|name| !present(name)).collect();
+        // A behaviour isn't a component the program registers: offered when the scene has some.
+        let mut available = model.available.clone();
+        if !model.behaviours.is_empty() && !available.iter().any(|a| a == "Behaviour") {
+            available.push("Behaviour".to_owned());
+        }
+        let missing: Vec<&String> = available.iter().filter(|name| !present(name)).collect();
         if missing.is_empty() {
             return;
         }
@@ -654,5 +799,27 @@ mod tests {
         });
         output.textures_delta.clear();
         assert_eq!(v, 1.5, "not clamped by being shown");
+    }
+
+    /// The behaviours it runs come with the model and draw as their own
+    /// section; a change is the whole list again.
+    #[test]
+    fn behaviours_read_draw_and_change_as_a_list() {
+        let model: EntityModel = serde_json::from_value(serde_json::json!({
+            "entity": 0,
+            "components": [{ "name": "Behaviour", "fields": [] }],
+            "behaviours": [{ "name": "door", "variables": [{ "key": "speed", "value": 1.0, "text": "1.0" }] }],
+            "runs": [{ "graph": "door", "values": { "speed": 2.5 } }],
+        }))
+        .unwrap();
+        assert_eq!(model.runs.as_ref().unwrap()[0].values["speed"], serde_json::json!(2.5));
+        let mut view = EntityView::new(Some(model));
+        draw(&mut view, None);
+        assert!(view.take_changes().is_none(), "drawing changes nothing");
+        let change = EntityChange::Behaviours { runs: vec![RunModel { graph: "door".into(), values: serde_json::Map::new() }] };
+        assert_eq!(
+            serde_json::to_value(&change).unwrap(),
+            serde_json::json!({ "kind": "behaviours", "runs": [{ "graph": "door", "values": {} }] })
+        );
     }
 }

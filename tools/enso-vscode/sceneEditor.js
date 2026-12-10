@@ -498,6 +498,17 @@ function attach(context, panel, document, dir, rel, file, log) {
         }
         return;
       }
+      case "behaviours": {
+        // The behaviours it runs (Properties' Behaviour section): drawn at once, written once changes pause.
+        after = sceneText.setBehaviours(text, index, change.runs);
+        if (after !== null) {
+          pending = after;
+          if (helper && ready) helper.send({ type: "scene", text: after });
+          clearTimeout(commitTimer);
+          commitTimer = setTimeout(commit, COMMIT_MS);
+        }
+        return;
+      }
       case "rename":
         after = typeof change.name === "string" ? sceneText.renameEntity(text, index, change.name.trim()) : null;
         if (after === null) vscode.window.showWarningMessage(`"${change.name}" is empty or another entity's name.`);

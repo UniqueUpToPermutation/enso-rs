@@ -651,9 +651,18 @@ in a project. Builds go to `target/<rel>` of the enso folder
   that tab, sending the scene, `take`s the ask and posts its view
   `show { name }` (each view's `pick`). **Fields naming parts** in
   Properties are `assets::part_field`s (a tile and a picker of the scene's
-  parts of that kind, `none` when it may be unset): an entity's
-  `Behaviour.graph` (names from `entityModel`'s `behaviours`,
-  `sceneText.behaviourNames`, the text as edited), a behaviour node's
+  parts of that kind, `none` when it may be unset; in the pickers and the
+  content browser a part is a flat row, `assets::part_row`, icon and name,
+  no preview): **an entity's behaviours** (`EntityView::behaviours`: the
+  `Behaviour` component as a list, from `entityModel`'s `runs`
+  (`sceneText.behaviourRuns`, either form) and `behaviours`
+  (`sceneText.behaviourInfo`: each graph's variables, the text as
+  edited); each run's graph, ✕, its variables (own values, ↺; the graph's
+  dimmed), one to add; a change is `behaviours { runs }`, written by
+  `sceneText.setBehaviours` as one `run = [...]` (numbers like the
+  graph's); *Add component* offers `Behaviour` when the scene has some;
+  the Behaviours tab's renames, deletes and variable changes reach every
+  `run` item, `each_run`), a behaviour node's
   `animation`/`machine` pins (`BehaviourItem::animations`/`machines`), a
   state's animations (one field each, ✕, and one to add) and a
   transition's animation (`MachineForm`).

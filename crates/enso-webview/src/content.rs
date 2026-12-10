@@ -1321,17 +1321,13 @@ fn parts_section(ui: &mut Ui, s: &mut State, file: &str, kind: PartKind, names: 
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        // As wide as a tile (at least enough for a name), only a row high: they have no picture.
+        let width = s.tile.max(150.0);
         for name in names {
             let path = part_path(file, kind, name);
-            let look = assets::TileLook {
-                side: s.tile,
-                kind: kind.word().to_owned(),
-                selected: s.inside_selected.as_deref() == Some(path.as_str()),
-                label: Some(name.clone()),
-                ..assets::TileLook::default()
-            };
-            let response = assets::tile(ui, &path, &look, None);
+            let selected = s.inside_selected.as_deref() == Some(path.as_str());
+            let response = assets::part_row(ui, &path, kind, name, selected, width);
             s.part_tiles.push((response.rect, path.clone()));
             let open = ContentRequest::OpenPart { file: file.to_owned(), kind: kind.key().to_owned(), name: name.clone() };
             if response.double_clicked() {
