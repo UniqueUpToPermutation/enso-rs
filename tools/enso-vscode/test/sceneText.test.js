@@ -562,3 +562,63 @@ test("dropping assets: a scene or mesh placed as a new entity, a material onto o
   assert.ok("error" in dropAsset(text, { kind: "scene", path: file, point: [0, 0, 0], entity: null, file }), "not inside itself");
   assert.ok("error" in dropAsset(text, { kind: "texture", path: "t.png", point: [0, 0, 0], entity: null, file }));
 });
+
+test("copied entities paste renamed, under their own parent or the one given", () => {
+  const { copyEntities, pasteEntities, entities } = require("../sceneText");
+  const scene = `[[entity]]
+name = "ring"
+[entity.Transform]
+translation = [0, 1, 0]
+
+[[entity]]
+name = "lamp"
+parent = "ring"
+[entity.Light]
+intensity = 2
+
+[[entity]]
+name = "bulb"
+parent = "lamp"
+
+[[entity]]
+name = "floor"
+
+# a generator after the entities
+[generators.g]
+`;
+  const clip = /** @type {string} */ (copyEntities(scene, 1));
+  assert.strictEqual(clip, `[[entity]]\nname = "lamp"\nparent = "ring"\n[entity.Light]\nintensity = 2\n\n[[entity]]\nname = "bulb"\nparent = "lamp"\n`);
+  assert.strictEqual(copyEntities(scene, 9), null);
+
+  // Nothing selected: beside the original (its parent is here).
+  const same = pasteEntities(scene, clip, undefined);
+  assert.ok("text" in same);
+  const list = entities(same.text);
+  assert.deepStrictEqual(
+    list.map((e) => [e.name, e.parent]),
+    [["ring", null], ["lamp", "ring"], ["bulb", "lamp"], ["floor", null], ["lamp 2", "ring"], ["bulb 2", "lamp 2"]],
+  );
+  assert.strictEqual(same.index, 4, "the pasted top one");
+  assert.match(same.text, /\[generators\.g\]/, "the generator kept");
+  assert.match(same.text, /name = "lamp 2"\nparent = "ring"\n\[entity\.Light\]\nintensity = 2/, "its components too");
+
+  // Pasted again: the next free names; under the floor; at the top.
+  const again = pasteEntities(same.text, clip, undefined);
+  assert.ok("text" in again);
+  assert.deepStrictEqual(entities(again.text).slice(6).map((e) => e.name), ["lamp 3", "bulb 3"]);
+  const under = pasteEntities(scene, clip, 3);
+  assert.ok("text" in under);
+  assert.deepStrictEqual(entities(under.text)[4].parent, "floor");
+  const top = pasteEntities(scene, clip, null);
+  assert.ok("text" in top);
+  assert.deepStrictEqual(entities(top.text)[4].parent, null);
+
+  // Into a scene without the parent: at the top.
+  const elsewhere = pasteEntities(`[[entity]]\nname = "camera"\n`, clip, undefined);
+  assert.ok("text" in elsewhere);
+  assert.deepStrictEqual(entities(elsewhere.text).map((e) => [e.name, e.parent]), [["camera", null], ["lamp", null], ["bulb", "lamp"]]);
+
+  // Not entities: refused.
+  assert.ok("error" in pasteEntities(scene, "hello", undefined));
+  assert.ok("error" in pasteEntities(scene, "[generators.x]\nout = 1\n", undefined));
+});

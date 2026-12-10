@@ -2266,3 +2266,14 @@ Agent's choices:
   target, which works out its own coordinates from what the pointer
   showed it earlier (`ScreenPoints`). The price: a target the pointer
   hasn't crossed since its layout changed can't place a drop.
+
+## 2026-12-10: Copying entities copies their text
+
+- Owner: copy and paste in the scene editor. The clipboard holds the
+  entities' own `[[entity]]` tables (the selected one and everything
+  under it), not an id or a private format: it pastes into another scene
+  or a text file, and text from elsewhere pastes as long as it's only
+  entities. Taken names get the next free number; a paste goes beside the
+  selection, like a new sibling. Tracks and state machines naming the
+  copied entities stay behind: copying an entity shouldn't add tracks to
+  animations the paste target may not want.

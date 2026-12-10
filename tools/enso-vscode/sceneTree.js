@@ -211,7 +211,60 @@ function register(context, log) {
       }
       await apply(sceneText.deleteEntity(now, entity.index), null);
     }),
+    // Copy, cut, paste, duplicate: the entity and everything under it, as
+    // its text on the clipboard (sceneText.copyEntities); from the menu,
+    // the panel's keys or the viewport's (sceneEditor.js).
+    vscode.commands.registerCommand("enso.sceneCopy", async (/** @type {Element | undefined} */ given) => {
+      const copied = copy(given);
+      if (copied) await vscode.env.clipboard.writeText(copied.text);
+    }),
+    vscode.commands.registerCommand("enso.sceneCut", async (/** @type {Element | undefined} */ given) => {
+      const copied = copy(given);
+      if (!copied) return;
+      await vscode.env.clipboard.writeText(copied.text);
+      await apply(sceneText.deleteEntity(copied.scene, copied.index), null);
+    }),
+    vscode.commands.registerCommand("enso.scenePaste", async (/** @type {Element | undefined} */ given) => {
+      await paste(await vscode.env.clipboard.readText(), chosen(given));
+    }),
+    vscode.commands.registerCommand("enso.sceneDuplicate", async (/** @type {Element | undefined} */ given) => {
+      const copied = copy(given);
+      // Beside the original, the clipboard untouched.
+      if (copied) await paste(copied.text, null);
+    }),
   );
+
+  /** The entity a copy is of: the one given (a menu), else the editor's selection. */
+  function chosen(/** @type {Element | undefined} */ given) {
+    const editor = sceneEditor.currentEditor();
+    return given ? given.index : editor ? editor.selected : null;
+  }
+  /** Entity `given`'s text (and the scene's, and its index), if there's one. */
+  function copy(/** @type {Element | undefined} */ given) {
+    const scene = text();
+    const index = chosen(given);
+    if (scene === undefined || index === null) return undefined;
+    const copied = sceneText.copyEntities(scene, index);
+    return copied === null ? undefined : { text: copied, scene, index };
+  }
+  /**
+   * Paste `clip`: beside entity `beside` (under its parent), or with nothing
+   * chosen, where the copy was (its parent, if this scene has it).
+   * @param {string} clip @param {number | null} beside
+   */
+  async function paste(clip, beside) {
+    const scene = text();
+    if (scene === undefined) return;
+    const all = sceneText.entities(scene);
+    const parentName = beside === null ? undefined : all[beside]?.parent;
+    const parent = parentName === undefined ? undefined : parentName === null ? null : all.find((e) => e.name === parentName)?.index ?? null;
+    const result = sceneText.pasteEntities(scene, clip, parent);
+    if ("error" in result) {
+      vscode.window.showInformationMessage(result.error);
+      return;
+    }
+    await apply(result.text, result.index);
+  }
 }
 
 module.exports = { register };

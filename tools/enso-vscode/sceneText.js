@@ -696,6 +696,101 @@ function reparentEntity(text, index, parent) {
   return lines.join("\n");
 }
 
+// ---- copy and paste -----------------------------------------------------------------------
+//
+// What's copied is the entities' own text (`[[entity]]` tables and their
+// components), so it pastes into another scene, or a text editor, as it is.
+// Tracks and state machines naming them stay behind.
+
+/**
+ * The text of entity `index` and everything under it, in file order (the
+ * copied entity keeps its `parent`: where a paste with nothing selected
+ * puts it). `null` if there's no such entity.
+ * @param {string} text @param {number} index @returns {string | null}
+ */
+function copyEntities(text, index) {
+  const list = entities(text);
+  if (!list[index]) return null;
+  const taken = subtree(list, index);
+  const lines = text.split("\n");
+  /** @type {string[]} */
+  const blocks = [];
+  entityRanges(lines).forEach(([start, end], n) => {
+    if (!taken.has(n)) return;
+    const block = lines.slice(start, end);
+    while (block.length && block[block.length - 1].trim() === "") block.pop();
+    blocks.push(block.join("\n"));
+  });
+  return `${blocks.join("\n\n")}\n`;
+}
+
+/**
+ * `text` with the entities of `clip` (copied by `copyEntities`, or any
+ * `[[entity]]` tables) added at its end: each renamed if its name is taken
+ * (`cube` → `cube 2`, `cube 2` → `cube 3`), their parents following. The
+ * top ones go under entity `parent` (`null`: the top); `undefined` keeps
+ * the parent they name if this scene has it, else the top. The text and
+ * the first top one's index, or an error.
+ * @param {string} text @param {string} clip @param {number | null | undefined} parent
+ * @returns {{ text: string, index: number } | { error: string }}
+ */
+function pasteEntities(text, clip, parent) {
+  const pasted = clip.replace(/\r\n?/g, "\n").split("\n");
+  const ranges = entityRanges(pasted);
+  const inside = (/** @type {number} */ i) => ranges.some(([start, end]) => i >= start && i < end);
+  if (!ranges.length || pasted.some((l, i) => !inside(i) && !/^\s*(#.*)?$/.test(l))) {
+    return { error: "The clipboard doesn't hold entities: copy one in a scene editor or the Scene panel first." };
+  }
+  let list = entities(text);
+  let lines = text.split("\n");
+  /** @type {string | null | undefined} the name the top ones go under */
+  let under;
+  if (parent !== undefined && parent !== null) {
+    if (!list[parent]) return { error: "The entity to paste under is gone." };
+    under = list[parent].name;
+    if (under === null) {
+      under = uniqueName(list, "entity");
+      setHeadKey(lines, parent, "name", under);
+      list = entities(lines.join("\n"));
+    }
+  } else if (parent === null) {
+    under = null;
+  }
+  const copied = entities(pasted.join("\n"));
+  const names = new Set(copied.map((e) => e.name).filter((n) => n !== null));
+  /** @type {SceneEntity[]} names taken so far: the scene's and those given */
+  const taken = [...list];
+  /** @type {Map<string, string>} */
+  const renamed = new Map();
+  for (const entity of copied) {
+    if (entity.name === null) continue;
+    const name = uniqueName(taken, entity.name.replace(/ \d+$/, "") || entity.name);
+    renamed.set(entity.name, name);
+    taken.push({ index: -1, name, parent: null, components: [] });
+  }
+  const has = (/** @type {string} */ name) => list.some((e) => e.name === name);
+  for (const entity of copied) {
+    const top = entity.parent === null || !names.has(entity.parent);
+    const to =
+      !top ? renamed.get(/** @type {string} */ (entity.parent)) ?? null
+      : under !== undefined ? under
+      : entity.parent !== null && has(entity.parent) ? entity.parent
+      : null;
+    if (entity.name !== null) setHeadKey(pasted, entity.index, "name", /** @type {string} */ (renamed.get(entity.name)));
+    setHeadKey(pasted, entity.index, "parent", to);
+  }
+  const first = copied.find((e) => e.parent === null || !names.has(e.parent)) || copied[0];
+  // The entities alone (the renames moved lines: their ranges again).
+  const blocks = entityRanges(pasted).map(([start, end]) => {
+    const block = pasted.slice(start, end);
+    while (block.length && block[block.length - 1].trim() === "") block.pop();
+    return block.join("\n");
+  });
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+  lines = [...lines, ...(lines.length ? [""] : []), blocks.join("\n\n"), ""];
+  return { text: lines.join("\n"), index: list.length + first.index };
+}
+
 // ---- animations ---------------------------------------------------------------------------
 //
 // A scene's `[[animation]]`s (a name, a length, looping, autoplay), its
@@ -1575,6 +1670,8 @@ module.exports = {
   deleteEntity,
   renameEntity,
   reparentEntity,
+  copyEntities,
+  pasteEntities,
   tracks,
   animations,
   fps,

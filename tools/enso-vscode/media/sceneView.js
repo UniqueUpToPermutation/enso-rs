@@ -218,6 +218,28 @@ window.addEventListener("keydown", (e) => {
 });
 setMode(mode);
 
+// ---- copy, cut, paste, duplicate -----------------------------------------------------
+//
+// VS Code runs Ctrl/Cmd+C, X and V in a webview as the page's copy, cut
+// and paste events; the extension does them on the selected entity
+// (sceneTree.js), the clipboard its text. A step box being typed in keeps
+// its own. An event can come twice (the browser's and VS Code's): one.
+/** @type {Record<string, number>} */
+const lastClip = {};
+/** @param {string} action @param {Event} e */
+function clipboard(action, e) {
+  if (e.target instanceof HTMLInputElement) return;
+  e.preventDefault();
+  const now = performance.now();
+  if (now - (lastClip[action] || -1e9) < 150) return;
+  lastClip[action] = now;
+  vscode.postMessage({ type: "clipboard", action });
+}
+for (const action of ["copy", "cut", "paste"]) document.addEventListener(action, (e) => clipboard(action, e));
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "d") clipboard("duplicate", e);
+});
+
 // ---- snapping --------------------------------------------------------------------------
 
 /**

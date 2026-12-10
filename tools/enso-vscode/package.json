@@ -190,6 +190,26 @@
         "title": "Delete Entity",
         "category": "enso",
         "icon": "$(trash)"
+      },
+      {
+        "command": "enso.sceneCopy",
+        "title": "Copy Entity",
+        "category": "enso"
+      },
+      {
+        "command": "enso.sceneCut",
+        "title": "Cut Entity",
+        "category": "enso"
+      },
+      {
+        "command": "enso.scenePaste",
+        "title": "Paste Entity",
+        "category": "enso"
+      },
+      {
+        "command": "enso.sceneDuplicate",
+        "title": "Duplicate Entity",
+        "category": "enso"
       }
     ],
     "viewsContainers": {
@@ -382,6 +402,26 @@
           "command": "enso.sceneDelete",
           "when": "view == enso.scene && viewItem == sceneEntity",
           "group": "1_edit@3"
+        },
+        {
+          "command": "enso.sceneCopy",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@1"
+        },
+        {
+          "command": "enso.sceneCut",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@2"
+        },
+        {
+          "command": "enso.scenePaste",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@3"
+        },
+        {
+          "command": "enso.sceneDuplicate",
+          "when": "view == enso.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@4"
         }
       ],
       "commandPalette": [
@@ -443,6 +483,22 @@
         },
         {
           "command": "enso.sceneDelete",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneCopy",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneCut",
+          "when": "false"
+        },
+        {
+          "command": "enso.scenePaste",
+          "when": "false"
+        },
+        {
+          "command": "enso.sceneDuplicate",
           "when": "false"
         }
       ],
@@ -544,6 +600,30 @@
         "command": "enso.sceneDelete",
         "key": "delete",
         "mac": "cmd+backspace",
+        "when": "focusedView == enso.scene"
+      },
+      {
+        "command": "enso.sceneCopy",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "focusedView == enso.scene"
+      },
+      {
+        "command": "enso.sceneCut",
+        "key": "ctrl+x",
+        "mac": "cmd+x",
+        "when": "focusedView == enso.scene"
+      },
+      {
+        "command": "enso.scenePaste",
+        "key": "ctrl+v",
+        "mac": "cmd+v",
+        "when": "focusedView == enso.scene"
+      },
+      {
+        "command": "enso.sceneDuplicate",
+        "key": "ctrl+d",
+        "mac": "cmd+d",
         "when": "focusedView == enso.scene"
       }
     ],

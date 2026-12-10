@@ -558,6 +558,20 @@ function attach(context, panel, document, dir, rel, file, log) {
         stop();
         start();
         return;
+      case "clipboard": {
+        // Ctrl/Cmd+C, X, V, D in the viewport: the Scene panel's commands
+        // (sceneTree.js), on this editor (it's the current one); the
+        // keyboard stays here.
+        /** @type {Record<string, string>} */
+        const commands = { copy: "enso.sceneCopy", cut: "enso.sceneCut", paste: "enso.scenePaste", duplicate: "enso.sceneDuplicate" };
+        const command = commands[String(message.action)];
+        if (!command || current !== editor) return;
+        vscode.commands.executeCommand(command).then(
+          () => panel.reveal(undefined, false),
+          (err) => log.appendLine(`scene editor: ${message.action}: ${err}`),
+        );
+        return;
+      }
       case "asset_drop": {
         // From this content folder only: a path elsewhere means nothing here.
         if (message.root !== projects.pathKey(contentRoot)) {

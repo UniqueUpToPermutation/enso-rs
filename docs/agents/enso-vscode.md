@@ -1228,7 +1228,22 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
   taken or empty name, renames the `parent =` lines naming it), Delete
   (inline, Delete / Cmd+Backspace; asks when it has children, which go
-  with it); dragging onto an entity reparents, onto the empty space
+  with it); Copy, Cut, Paste, Duplicate (menu; Ctrl/Cmd+C, X, V, D with
+  the panel focused, or in the viewport: VS Code runs C/X/V there as the
+  page's copy/cut/paste events, `sceneView.js` posts `clipboard`, once
+  within 150 ms as one can come twice; D is its keydown; the extension
+  runs the same commands and gives the tab the keyboard back): the
+  entity and everything under it as its own text on VS Code's clipboard
+  (`sceneText.copyEntities`, the copied one keeping its `parent`), so it
+  pastes into another scene or a text file; `pasteEntities` adds them at
+  the end, a taken name made free (`lamp` → `lamp 2`, `lamp 2` →
+  `lamp 3`) with their `parent`s following, the top ones beside the
+  selected entity (its parent), or with nothing selected under the
+  parent they name if this scene has it, else at the top; the first
+  selected. Duplicate pastes beside the original, the clipboard
+  untouched. Tracks and state machines naming them aren't copied;
+  anything but `[[entity]]` tables on the clipboard is refused;
+  dragging onto an entity reparents, onto the empty space
   below: to the top (never under itself). A parent without a name is
   given one. Each is one whole-text `WorkspaceEdit` of the document
   (`editor.edit`): Ctrl+Z in the scene editor tab undoes it (the tree,

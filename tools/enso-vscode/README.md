@@ -241,6 +241,13 @@ the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
 
+Copy, cut, paste and duplicate entities with Ctrl/Cmd+C, X, V and D in
+the scene editor or the Scene panel (or its right-click menu). An entity
+goes with everything under it; a paste lands beside the selected entity,
+renamed if its name is taken (`lamp` → `lamp 2`). What's copied is the
+entities' text, so it pastes into another scene too. Animation tracks
+aren't copied with them.
+
 Click an entity in the scene editor's viewport to select it (in the
 Scene panel and Properties too); click empty space to deselect. A click
 picks what's drawn under the pointer, its transparent parts left out (a
