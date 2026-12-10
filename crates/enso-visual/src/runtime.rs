@@ -21,9 +21,9 @@
 //!                                                       GpuUploader: backends made and dropped (a delta)
 //!                                                     Parallel (RenderParallel): database load applies
 //!                                                       both deltas and refreshes the pins; then
-//!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPass
-//!                                                       (side by side, each records a bundle)
-//!                                                       ─▶ Compose: one render pass, submit, present
+//!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPrep
+//!                                                       (side by side, each lists its draws)
+//!                                                       ─▶ MainPass: one render pass, submit, present
 //!                                                     End: Repeat
 //! ```
 //!
@@ -77,7 +77,7 @@ use enso_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Compose, Frame, GpuUploader, MeshPass, RenderDelta, SkinnedPass, SkyPass, SpritePass, Target, TextPass,
+    Frame, GpuUploader, MainPass, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
     target::{SURFACE, WindowSurface},
 };
 
@@ -241,8 +241,9 @@ impl Block for RenderBegin {
     }
 }
 
-/// Which passes a [`RenderParallel`] has. A pass left out draws nothing
-/// (Compose's request for it stays unresolved: a warning, not an error).
+/// Which kinds a [`RenderParallel`] prepares (and so draws). A kind left
+/// out draws nothing (the passes' requests for its draws stay unresolved:
+/// a warning, not an error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Passes {
     pub sky: bool,
@@ -269,20 +270,20 @@ impl Default for Passes {
 /// thread pool.
 ///
 /// [`Frame`] works out what this frame needs (camera, lights), then one
-/// pass per kind of thing (sky, meshes, skinned meshes, sprites, text)
-/// records its draws, the passes side by side, and [`Compose`] submits
-/// them all to the GPU in one go. They're linked by tag, so each runs as
-/// soon as what it reads is ready.
+/// block per kind of thing (sky, meshes, skinned meshes, sprites, text)
+/// gets its draws ready, side by side, and [`MainPass`] draws them all
+/// into the target in one render pass. They're linked by tag, so each
+/// runs as soon as what it reads is ready.
 #[derive(enso_block::BlockDoc)]
 pub struct RenderParallel {
     passes: Option<Passes>,
     pub frame: Child<Frame>,
-    pub sky: Option<Child<SkyPass>>,
-    pub meshes: Option<Child<MeshPass>>,
-    pub skinned: Option<Child<SkinnedPass>>,
-    pub sprites: Option<Child<SpritePass>>,
-    pub texts: Option<Child<TextPass>>,
-    pub compose: Child<Compose>,
+    pub sky: Option<Child<SkyPrep>>,
+    pub meshes: Option<Child<MeshPrep>>,
+    pub skinned: Option<Child<SkinnedPrep>>,
+    pub sprites: Option<Child<SpritePrep>>,
+    pub texts: Option<Child<TextPrep>>,
+    pub main: Child<MainPass>,
 }
 
 impl RenderParallel {
@@ -295,7 +296,7 @@ impl RenderParallel {
             skinned: None,
             sprites: None,
             texts: None,
-            compose: Child::default(),
+            main: Child::default(),
         }
     }
 }
@@ -318,12 +319,12 @@ impl Block for RenderParallel {
     fn register(&mut self, r: &mut Registrar) {
         let Some(passes) = self.passes.take() else { return };
         self.frame = r.child("frame", Frame::default());
-        self.sky = passes.sky.then(|| r.child("sky", SkyPass::default()));
-        self.meshes = passes.meshes.then(|| r.child("meshes", MeshPass::default()));
-        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPass::default()));
-        self.sprites = passes.sprites.then(|| r.child("sprites", SpritePass::default()));
-        self.texts = passes.texts.then(|| r.child("text", TextPass::default()));
-        self.compose = r.child("compose", Compose::default());
+        self.sky = passes.sky.then(|| r.child("sky", SkyPrep::default()));
+        self.meshes = passes.meshes.then(|| r.child("meshes", MeshPrep::default()));
+        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPrep::default()));
+        self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
+        self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
+        self.main = r.child("main pass", MainPass::default());
     }
 }
 

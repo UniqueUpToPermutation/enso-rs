@@ -1,6 +1,7 @@
 # Design: kinds and passes (depth, shadows, entity IDs)
 
-**Status:** draft (2026-12-09). The owner's decisions are under
+**Status:** decided, being built (2026-12-09; step 1 built, see *Built
+so far*). The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Continues [render-blocks.md](render-blocks.md)
 (the renderer as blocks) and [materials.md](materials.md) (shaders made
@@ -24,7 +25,21 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
     what's behind), **the entity that draws** (O2: no Alt-click for the
     parent), and **no hover highlight for now** (O3: later).
 
-## 1. Today
+## Built so far
+
+- **Step 1 (2026-12-09): kinds split from passes**, with only the main
+  pass (§2). `SkyPrep`, `MeshPrep`, `SkinnedPrep`, `SpritePrep`,
+  `TextPrep` (the old `*Pass` blocks, in `<kind>/prep.rs`) upload their
+  instances and list their draws in a `DrawList` (tags `SKY_DRAWS` ..
+  `TEXT_DRAWS`, `draws.rs`): recorded commands (pipeline with its
+  material's key, bind groups from 1, buffers, draws), no group 0.
+  `MainPass` (was `Compose`) binds the frame's globals at group 0 before
+  each kind's list and replays it, in draw order, in one render pass.
+  The render bundles are gone: a bundle fixes its targets' formats, and
+  a list must be drawable into any pass's targets. **Every golden image
+  unchanged.** §1 below describes the renderer before this step.
+
+## 1. Today (before step 1)
 
 Each kind's pass block (`SkyPass`, `MeshPass`, `SkinnedPass`,
 `SpritePass`, `TextPass`) does two jobs in one `process`:

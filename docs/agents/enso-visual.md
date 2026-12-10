@@ -46,44 +46,45 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 - **Parameters are by name**: `Param::<T>::new("name")`. Checked handles:
   `Param::checked(backend.material_params(), "name")` where a
   `ShaderBackend` is at hand (render side). Unknown names are ignored.
-- **Crate root**: the blocks (`Target`, `GpuUploader`, `Frame`, `SkyPass`,
-  `MeshPass`, `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`,
+- **Crate root**: the blocks (`Target`, `GpuUploader`, `Frame`, `SkyPrep`,
+  `MeshPrep`, `SkinnedPrep`, `SpritePrep`, `TextPrep`, `MainPass`,
   `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
-  `TARGET`, `SURFACE`, `FRAME`, `*_PASS`), the backends
+  `TARGET`, `SURFACE`, `FRAME`, `*_DRAWS`), the backends
   (`TextureBackend`, ..., `Backends`, `BackendDelta`), `RenderContext`,
-  `FrameInfo`, `Pass`, `FrameTarget`, `OffscreenTarget`,
+  `FrameInfo`, `DrawList`, `FrameTarget`, `OffscreenTarget`,
   `WindowSurface`, `Camera`, the scene components, `RenderSet`,
   `RenderDelta`, the query aliases, `Param`/`ParamType`/`ParamKind`/
   `ParamInfo`, `RenderError`, `Gpu`; `BlendMode` and `Transform` from
   enso-asset; `enso_asset`, `glam`, `wgpu` re-exported.
 - Per-kind contract types live in `static_mesh::`, `skinned_mesh::`,
-  `sky::`, `sprite::`, `text::` (draw components, `PRELUDE`, the pass).
+  `sky::`, `sprite::`, `text::` (draw components, `PRELUDE`, the prep block).
 
 ## Files
 
 | File | Role |
 |---|---|
 | `src/lib.rs` | Module list + `pub use` re-exports + crate docs |
-| `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform`; `bundle_encoder` |
+| `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform` |
 | `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta` |
-| `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; `Pass`; tags `FRAME`, `SKY_PASS`..`TEXT_PASS` |
-| `src/compose.rs` | `Compose` block (Parallel, last): one render pass, bundles in draw order, depth buffer (state), submit, present |
+| `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
+| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay`; `covers_target` (the sky); tags `SKY_DRAWS`..`TEXT_DRAWS` |
+| `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each), depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
 | `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
-| `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `pass.rs`: `MeshPass`, `VERTEX_BUFFERS` |
-| `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `pass.rs`: `SkinnedPass` (joint storage buffer) |
-| `src/sky/` | `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); `pass.rs`: `SkyPass` |
-| `src/text/` | `TextDraw`, `TextAlign`, `PRELUDE`; `font.rs`: `FontLayout` (`new(glyphs, line_height)`, `layout()`) + tests; `pass.rs`: `TextPass` |
-| `src/sprite/` | `SpriteDraw`, `Billboard`, `PRELUDE`; `pass.rs`: `SpritePass` |
-| `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the passes' query pins, returns deltas emptied |
+| `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `prep.rs`: `MeshPrep`, `VERTEX_BUFFERS` |
+| `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `prep.rs`: `SkinnedPrep` (joint storage buffer) |
+| `src/sky/` | `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); `prep.rs`: `SkyPrep` |
+| `src/text/` | `TextDraw`, `TextAlign`, `PRELUDE`; `font.rs`: `FontLayout` (`new(glyphs, line_height)`, `layout()`) + tests; `prep.rs`: `TextPrep` |
+| `src/sprite/` | `SpriteDraw`, `Billboard`, `PRELUDE`; `prep.rs`: `SpritePrep` |
+| `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the prep blocks' query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
 | `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes (and the default vertex stages), validated by naga (no GPU); the generated `VsOut` starts as the default's |
-| `src/*/vertex.wgsl` | Each pass's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
+| `src/*/vertex.wgsl` | Each kind's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
 | `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
 | `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials.gen.toml#lights.material`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
@@ -139,11 +140,12 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
   - **Parallel, database load** (on the pool): applies both deltas
     (`BackendDelta`, `RenderDelta`) and refreshes every query and asset
     pin: this frame includes them.
-  - **Parallel, `RenderParallel`:** `Frame` → the passes (side by side,
-    each records a `wgpu::RenderBundle`) → `Compose` (one render pass,
-    submit, present). Linked by tags only. A `Passes` set leaves passes
-    out (examples testing one): Compose's request for a missing pass is
-    an unresolved tag (a warning) and reads an empty `Pass`.
+  - **Parallel, `RenderParallel`:** `Frame` → the kinds' prep blocks
+    (side by side, each uploads its instances and lists its draws in a
+    `DrawList`) → `MainPass` (one render pass, submit, present). Linked
+    by tags only. A `Passes` set leaves kinds out (examples testing one):
+    MainPass's request for a missing kind is an unresolved tag (a
+    warning) and reads an empty `DrawList`.
 - `Target`'s window output drops the surface before the window.
 - Tested headless (`tests/render_module.rs`); the window path by running
   an example or a project.
@@ -189,7 +191,7 @@ loop, quit (Esc), and material hot reload.
    &mut Sim)`: change what moves; the rest stays), and call `common::run::<MyExample>()` from `main`. Write
    material graphs in `examples/materials/` and use them with
    `setup.graph_material(name, file, |m| m...)` to get hot reload; make
-   the rest with `setup.texture/mesh/skeleton/font`. Testing one pass? Set
+   the rest with `setup.texture/mesh/skeleton/font`. Testing one kind? Set
    `const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };`.
    Helpers: `checkerboard`, `hue`.
 2. At the end of the file:
@@ -321,7 +323,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    material's `tint` → its shader's `s0`; `MaterialBackend::field`), as
    do defaults and `InstanceValues` (`pack_instance`: the material's
    per-instance defaults, then the draw's values).
-4. **The passes** (side by side), each iterating its query (order = the
+4. **The prep blocks** (side by side), each iterating its query (order = the
    draw component's storage order) and skipping draws without backends
    or with a material of another kind:
    - **sky**: the scene's sky material, if of kind sky: 3 vertices;
@@ -338,14 +340,18 @@ globals + parts length. Mapping them back to the user file is a known TODO.
      on its pose into one frame-wide `Vec<Mat4>`, its start as the
      instance's `joint_offset`; uploaded to the joint storage buffer
      (grows to the next power of two; bind group rebuilt).
-   - Each records a render bundle: globals at 0, then per batch the
-     params segment (on a shader change), pipeline + material bind group
-     (on a material change), mesh buffers / font bind group (on a change),
-     one instanced draw.
-5. **`Compose`:** colour load op `DontCare` if the sky pass covers the
+   - Each lists its draws in its `DrawList` (no group 0: that's the
+     pass's camera, design/render-passes.md): per batch the params
+     segment (on a shader change), pipeline (with its material's key, for
+     shader variants later) + material bind group (on a material change),
+     mesh buffers / font bind group (on a change), one instanced draw.
+     wgpu's buffers, bind groups and pipelines are reference-counted
+     handles, so a list holds clones, not borrows.
+5. **`MainPass`:** colour load op `DontCare` if the sky's list covers the
    target (unsafe token; sound because the sky REPLACE-writes every pixel
    first), else `Clear(clear_color)`; depth cleared to 1.0. One render
-   pass executing the bundles in draw order: **sky first** (depth
+   pass replaying the lists in draw order, its globals bound at 0
+   before each: **sky first** (depth
    `Always`, no depth write), meshes, skinned meshes, sprites, **text**
    (blended, so last). Submit; present a window's texture.
 
@@ -471,20 +477,21 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 - A future glTF loader (enso-io) supplies explicit inverse bind matrices.
   `Skeleton` may need an optional override field for them then.
 
-## Adding a kind (a pass)
+## Adding a kind
 
 1. Add the kind to `enso_asset::ShaderKind` (and its TOML name), its
    pipeline layout in `RenderContext::new`, `shader::instance_group`,
    and its `VERTEX_BUFFERS` in `shader::pipeline`.
 2. Create `src/<kind>/` with the draw component and `PRELUDE` in
-   `mod.rs`, `prelude.wgsl`, and `pass.rs`: a block reading `FRAME`,
-   its query and the backends it needs (`In<Assets<..>>`), recording a
-   bundle into a `Pass` output that provides a new tag in `frame.rs`.
+   `mod.rs`, `prelude.wgsl`, and `prep.rs`: a block reading `FRAME`,
+   its query and the backends it needs (`In<Assets<..>>`), listing its
+   draws into a `DrawList` output that provides a new tag in `draws.rs`.
    Mesh-like? Reuse `InstanceBatches`.
 3. Add the draw component (`impl Component`, `scene.rs`) to `RenderSet`
    (at most 12 types; the order is the apply order) and a query alias.
-4. Add the pass to `RenderParallel`, `Passes`, and `Compose` (an input
-   requesting its tag, in draw order).
+4. Add the prep block to `RenderParallel` and `Passes`, and to each
+   pass that draws it (`MainPass`: an input requesting its tag, in draw
+   order).
 5. New asset kinds: a backend in `backend.rs` (and `Backends`), inboxes
    in `GpuUploader`.
 6. Add an example (with golden test) that exercises it.

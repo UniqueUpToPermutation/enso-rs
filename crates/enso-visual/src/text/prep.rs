@@ -1,4 +1,4 @@
-//! [`TextPass`]: the text pass block.
+//! [`TextPrep`]: the texts' draws, for every pass.
 
 use enso_asset::{AssetKey, ShaderKind};
 use glam::Mat4;
@@ -8,7 +8,8 @@ use enso_ecs::Assets;
 use super::font::PlacedGlyph;
 use crate::{
     FontBackend, MaterialBackend, TextQuery,
-    frame::{FRAME, FrameInfo, Pass, TEXT_PASS},
+    draws::{DrawList, TEXT_DRAWS},
+    frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -57,15 +58,16 @@ struct Buffers {
     glyphs: Vec<PlacedGlyph>,
 }
 
-/// Draws the scene's text, crisp at any size (MSDF fonts).
+/// Gets the scene's text (crisp at any size: MSDF fonts) ready to draw,
+/// once a frame, for every pass that draws it.
 ///
-/// Draws the scene's texts ([`TextDraw`](super::TextDraw) plus
+/// The scene's texts ([`TextDraw`](super::TextDraw) plus
 /// [`TextString`](crate::TextString)): laid out fresh each frame, one
-/// instanced quad per glyph, batched by material and font. Output `pass`
-/// (tag [`TEXT_PASS`]). Texts whose font or material has no backend yet,
+/// instanced quad per glyph, batched by material and font. Output `list`
+/// (tag [`TEXT_DRAWS`]). Texts whose font or material has no backend yet,
 /// or whose material isn't of kind `text`, are skipped.
 #[derive(Ports, Default)]
-pub struct TextPass {
+pub struct TextPrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input]
@@ -74,19 +76,18 @@ pub struct TextPass {
     pub fonts: In<Assets<FontBackend>>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
-    #[output(provides = TEXT_PASS)]
-    pub pass: Out<Pass>,
+    #[output(provides = TEXT_DRAWS)]
+    pub list: Out<DrawList>,
     #[state]
     buffers: Option<Buffers>,
 }
 
-impl Block for TextPass {
+impl Block for TextPrep {
     fn process(&mut self, io: &Io) {
+        let mut list = io.write(self.list);
+        list.clear();
         let frame = io.read(self.frame);
-        let Some(frame) = &*frame else {
-            *io.write(self.pass) = Pass::default();
-            return;
-        };
+        let Some(frame) = &*frame else { return };
         let context = &frame.context;
         let b = self.buffers.get_or_insert_with(|| Buffers {
             instances: InstanceBatches::new(&context.gpu().device, "glyph instances", context.instance_params_layout.clone()),
@@ -122,32 +123,27 @@ impl Block for TextPass {
         }
         b.instances.upload(context.gpu());
         if b.instances.batches().is_empty() {
-            *io.write(self.pass) = Pass::default();
             return;
         }
 
-        let mut bundle = context.bundle_encoder("text");
-        bundle.set_bind_group(0, &frame.globals, &[]);
-        bundle.set_vertex_buffer(0, b.instances.instance_buffer().slice(..));
+        list.vertex_buffer(0, b.instances.instance_buffer());
         let mut current: Option<BatchKey<AssetKey, AssetKey>> = None;
         for batch in b.instances.batches() {
             let key = batch.key;
             // Lookups can't fail: the loop above skipped what's missing.
             let (material, font) = (materials.get(key.material).unwrap(), fonts.get(key.mesh).unwrap());
             if current.is_none_or(|c| c.shader != key.shader) {
-                bundle.set_bind_group(INSTANCE_PARAMS_GROUP, b.instances.segment(batch.segment), &[]);
+                list.bind_group(INSTANCE_PARAMS_GROUP, b.instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                bundle.set_pipeline(&material.pipeline);
-                bundle.set_bind_group(1, &material.bind_group, &[]);
+                list.pipeline(key.material, &material.pipeline);
+                list.bind_group(1, &material.bind_group);
             }
             if current.is_none_or(|c| c.mesh != key.mesh) {
-                bundle.set_bind_group(FONT_GROUP, &font.bind_group, &[]);
+                list.bind_group(FONT_GROUP, &font.bind_group);
             }
             current = Some(key);
-            bundle.draw(0..6, batch.instances.clone()); // one quad per glyph
+            list.draw(0..6, batch.instances.clone()); // one quad per glyph
         }
-        let bundle = bundle.finish(&wgpu::RenderBundleDescriptor { label: Some("text") });
-        *io.write(self.pass) = Pass { bundle: Some(bundle), covers_target: false };
     }
 }

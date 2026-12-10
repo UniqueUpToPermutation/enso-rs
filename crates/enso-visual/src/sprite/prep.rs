@@ -1,4 +1,4 @@
-//! [`SpritePass`]: the sprite pass block.
+//! [`SpritePrep`]: the sprites' draws, for every pass.
 
 use enso_asset::{AssetKey, ShaderKind};
 use glam::Mat4;
@@ -8,7 +8,8 @@ use enso_ecs::Assets;
 use super::SpriteDraw;
 use crate::{
     MaterialBackend, SpriteQuery,
-    frame::{FRAME, FrameInfo, Pass, SPRITE_PASS},
+    draws::{DrawList, SPRITE_DRAWS},
+    frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -67,34 +68,34 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 1] 
         attributes: &SPRITE_ATTRIBUTES,
     })];
 
-/// Draws the scene's flat images placed in the world (sprites and
-/// billboards that always face the camera).
+/// Gets the scene's flat images placed in the world (sprites, and
+/// billboards that face the camera) ready to draw, once a frame, for every
+/// pass that draws them.
 ///
-/// Draws the scene's [`SpriteDraw`]s: one instanced quad each, batched by
-/// material (opaque first). Output `pass` (tag [`SPRITE_PASS`]). Sprites
+/// The scene's [`SpriteDraw`]s: one instanced quad each, batched by
+/// material (opaque first). Output `list` (tag [`SPRITE_DRAWS`]). Sprites
 /// whose material has no backend yet, or isn't of kind `sprite`, are
 /// skipped.
 #[derive(Ports, Default)]
-pub struct SpritePass {
+pub struct SpritePrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input]
     pub draws: In<SpriteQuery>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
-    #[output(provides = SPRITE_PASS)]
-    pub pass: Out<Pass>,
+    #[output(provides = SPRITE_DRAWS)]
+    pub list: Out<DrawList>,
     #[state]
     instances: Option<InstanceBatches<AssetKey, (), SpriteRaw>>,
 }
 
-impl Block for SpritePass {
+impl Block for SpritePrep {
     fn process(&mut self, io: &Io) {
+        let mut list = io.write(self.list);
+        list.clear();
         let frame = io.read(self.frame);
-        let Some(frame) = &*frame else {
-            *io.write(self.pass) = Pass::default();
-            return;
-        };
+        let Some(frame) = &*frame else { return };
         let context = &frame.context;
         let instances = self.instances.get_or_insert_with(|| {
             InstanceBatches::new(&context.gpu().device, "sprite instances", context.instance_params_layout.clone())
@@ -114,28 +115,23 @@ impl Block for SpritePass {
         }
         instances.upload(context.gpu());
         if instances.batches().is_empty() {
-            *io.write(self.pass) = Pass::default();
             return;
         }
 
-        let mut bundle = context.bundle_encoder("sprites");
-        bundle.set_bind_group(0, &frame.globals, &[]);
-        bundle.set_vertex_buffer(0, instances.instance_buffer().slice(..));
+        list.vertex_buffer(0, instances.instance_buffer());
         let mut current: Option<BatchKey<AssetKey, ()>> = None;
         for batch in instances.batches() {
             let key = batch.key;
             let material = materials.get(key.material).unwrap(); // the loop above skipped what's missing
             if current.is_none_or(|c| c.shader != key.shader) {
-                bundle.set_bind_group(INSTANCE_PARAMS_GROUP, instances.segment(batch.segment), &[]);
+                list.bind_group(INSTANCE_PARAMS_GROUP, instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                bundle.set_pipeline(&material.pipeline);
-                bundle.set_bind_group(1, &material.bind_group, &[]);
+                list.pipeline(key.material, &material.pipeline);
+                list.bind_group(1, &material.bind_group);
             }
             current = Some(key);
-            bundle.draw(0..6, batch.instances.clone()); // one quad per sprite
+            list.draw(0..6, batch.instances.clone()); // one quad per sprite
         }
-        let bundle = bundle.finish(&wgpu::RenderBundleDescriptor { label: Some("sprites") });
-        *io.write(self.pass) = Pass { bundle: Some(bundle), covers_target: false };
     }
 }

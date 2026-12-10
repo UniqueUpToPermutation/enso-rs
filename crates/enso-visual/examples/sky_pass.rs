@@ -1,9 +1,9 @@
-//! The sky pass on its own (`SkyPass`): a render workstream with no other
-//! pass. A gradient sky with a sun that sets slowly.
+//! The sky on its own (`SkyPrep`, drawn by `MainPass`): a render workstream with no other
+//! kind. A gradient sky with a sun that sets slowly.
 //!
 //! Run with:   cargo run -p enso-visual --example sky_pass
 //!
-//! The sky covers the target, so the frame isn't cleared first (`Compose`
+//! The sky covers the target, so the frame isn't cleared first (`MainPass`
 //! uses a don't-care load op): any pixel it missed would show garbage.
 //! `examples/materials.gen.toml`\'s `sky` reloads when saved.
 

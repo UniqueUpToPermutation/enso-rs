@@ -1,44 +1,45 @@
-//! [`Compose`]: the frame's one render pass.
+//! [`MainPass`]: the picture, into the target.
 
 use enso_block::{Block, In, Io, Ports};
 
 use crate::{
-    frame::{FRAME, FrameInfo, MESH_PASS, Pass, SKINNED_PASS, SKY_PASS, SPRITE_PASS, TEXT_PASS},
+    draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS},
+    frame::{FRAME, FrameInfo},
     target::{FrameTarget, TARGET},
 };
 
-/// Puts the frame together and shows it: the last block of every frame.
+/// Draws the picture and shows it: the last block of every frame.
 ///
-/// Draws the frame, last in Parallel: one render pass into the target that
-/// plays back each pass's recorded draws in draw order (sky, meshes,
-/// skinned meshes, sprites, text: blended ones land on top), then submits
-/// and, for a window, presents. Passes not linked (an example testing one)
-/// draw nothing.
+/// Last in Parallel: one render pass into the target, through the
+/// scene's camera (the frame's globals at group 0), drawing each kind's
+/// prepared draws in draw order (sky, meshes, skinned meshes, sprites,
+/// text: blended ones land on top), then submits and, for a window,
+/// presents. Kinds not linked (an example testing one) draw nothing.
 ///
 /// When the sky covers the target, its pixels replace whatever was there,
 /// so the target isn't cleared first (the fastest load op on every GPU).
 #[derive(Ports, Default)]
-pub struct Compose {
+pub struct MainPass {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input(requests = TARGET)]
     pub target: In<Option<FrameTarget>>,
-    #[input(requests = SKY_PASS)]
-    pub sky: In<Pass>,
-    #[input(requests = MESH_PASS)]
-    pub meshes: In<Pass>,
-    #[input(requests = SKINNED_PASS)]
-    pub skinned: In<Pass>,
-    #[input(requests = SPRITE_PASS)]
-    pub sprites: In<Pass>,
-    #[input(requests = TEXT_PASS)]
-    pub texts: In<Pass>,
+    #[input(requests = SKY_DRAWS)]
+    pub sky: In<DrawList>,
+    #[input(requests = MESH_DRAWS)]
+    pub meshes: In<DrawList>,
+    #[input(requests = SKINNED_DRAWS)]
+    pub skinned: In<DrawList>,
+    #[input(requests = SPRITE_DRAWS)]
+    pub sprites: In<DrawList>,
+    #[input(requests = TEXT_DRAWS)]
+    pub texts: In<DrawList>,
     /// The shared depth buffer, remade when the target's size changes.
     #[state]
     depth: Option<((u32, u32), wgpu::TextureView)>,
 }
 
-impl Block for Compose {
+impl Block for MainPass {
     fn process(&mut self, io: &Io) {
         let (frame, target) = (io.read(self.frame), io.read(self.target));
         let (Some(frame), Some(target)) = (&*frame, &*target) else { return };
@@ -60,8 +61,8 @@ impl Block for Compose {
         }
         let depth = &self.depth.as_ref().expect("made above").1;
 
-        let passes = [self.sky, self.meshes, self.skinned, self.sprites, self.texts].map(|pass| io.read(pass));
-        let color_load = if passes[0].covers_target {
+        let lists = [self.sky, self.meshes, self.skinned, self.sprites, self.texts].map(|list| io.read(list));
+        let color_load = if lists[0].covers_target {
             // SAFETY: the sky draws first, as a fullscreen triangle with
             // REPLACE blending, from a shader without `discard`, so every
             // pixel is written before anything reads, blends with or stores it.
@@ -91,7 +92,10 @@ impl Block for Compose {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.execute_bundles(passes.iter().filter_map(|p| p.bundle.as_ref()));
+            for list in lists.iter().filter(|list| !list.is_empty()) {
+                pass.set_bind_group(0, &frame.globals, &[]);
+                list.replay(&mut pass);
+            }
         }
         gpu.queue.submit([encoder.finish()]);
 

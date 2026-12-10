@@ -10,8 +10,8 @@
 //!    changed)                ▼                                     ▼
 //!   render  Begin:    AwaitDeltas ─▶ Target ─▶ GpuUploader (backends, by asset key)
 //!           Parallel: database load (the scene and the backends, into the render ECS)
-//!                     Frame ─▶ SkyPass, MeshPass, SkinnedPass, SpritePass, TextPass
-//!                           ─▶ Compose (one render pass, present)
+//!                     Frame ─▶ SkyPrep, MeshPrep, SkinnedPrep, SpritePrep, TextPrep
+//!                           ─▶ MainPass (one render pass, present)
 //! ```
 //!
 //! * **The scene is ECS components** ([`WorldTransform`](enso_ecs::WorldTransform),
@@ -28,10 +28,13 @@
 //!   asset section by key; a `Release<T>` drops it. A failed texture is a
 //!   magenta/black checker; a draw whose assets have no backend yet isn't
 //!   drawn.
-//! * **Each pass is a block** ([`SkyPass`], [`MeshPass`], ...): it reads
-//!   its draws and the backends through pins and records a render bundle;
-//!   [`Compose`] plays them back in draw order. A workstream may have only
-//!   some ([`runtime::Passes`]).
+//! * **Each kind is prepared once a frame, for every pass** ([`SkyPrep`],
+//!   [`MeshPrep`], ...): a block reads its draws and the backends through
+//!   pins, uploads its instances and lists its draws ([`DrawList`]); a
+//!   **pass** draws those lists through its own camera into its own
+//!   target: [`MainPass`], the picture, in draw order
+//!   (design/render-passes.md). A workstream may have only some kinds
+//!   ([`runtime::Passes`]).
 //! * **Shaders** are written against their kind's contract, a WGSL
 //!   prelude prepended to your code (see [`static_mesh::PRELUDE`],
 //!   [`skinned_mesh::PRELUDE`], [`sky::PRELUDE`], [`sprite::PRELUDE`],
@@ -46,13 +49,14 @@
 mod backend;
 mod uploader;
 mod camera;
-mod compose;
 mod context;
+mod draws;
 mod error;
 mod frame;
 mod gpu;
 mod instancing;
 mod light;
+mod main_pass;
 mod params;
 pub mod runtime;
 mod scene;
@@ -71,13 +75,14 @@ pub use backend::{
 };
 pub use uploader::GpuUploader;
 pub use camera::Camera;
-pub use compose::Compose;
 pub use context::{DEPTH_FORMAT, MAX_TEXTURES, RenderContext};
 pub use enso_asset::{BlendMode, Transform};
 pub use error::RenderError;
-pub use frame::{FRAME, Frame, FrameInfo, MESH_PASS, Pass, SKINNED_PASS, SKY_PASS, SPRITE_PASS, TEXT_PASS};
+pub use draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS};
+pub use frame::{FRAME, Frame, FrameInfo};
 pub use gpu::{Gpu, GpuError};
 pub use light::{Light, LightKind, MAX_LIGHTS};
+pub use main_pass::MainPass;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
@@ -85,12 +90,12 @@ pub use scene::{
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::{GLOBALS_WGSL, compose_shader};
-pub use skinned_mesh::SkinnedPass;
-pub use sky::SkyPass;
-pub use sprite::SpritePass;
-pub use static_mesh::MeshPass;
+pub use skinned_mesh::SkinnedPrep;
+pub use sky::SkyPrep;
+pub use sprite::SpritePrep;
+pub use static_mesh::MeshPrep;
 pub use target::{CONTEXT, FrameTarget, OffscreenTarget, SURFACE, TARGET, Target, WindowSurface};
-pub use text::TextPass;
+pub use text::TextPrep;
 
 /// Make the `render` module available to `config/engine.toml` (see
 /// [`runtime`]).

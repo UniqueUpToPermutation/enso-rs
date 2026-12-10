@@ -2,17 +2,17 @@
 //! transforms and user-written shaders (kind `mesh`).
 //!
 //! The scene component is [`MeshDraw`] (a [`Mesh`] asset, a material whose
-//! shader is of kind `mesh`, a colour); [`MeshPass`] draws them. The shader
+//! shader is of kind `mesh`, a colour); [`MeshPrep`] draws them. The shader
 //! side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
-mod pass;
+mod prep;
 
 use enso_asset::{Material, Mesh, Resource};
 use glam::Vec4;
 
 pub use enso_asset::mesh::{MeshData, Vertex};
-pub use pass::MeshPass;
-pub(crate) use pass::VERTEX_BUFFERS;
+pub use prep::MeshPrep;
+pub(crate) use prep::VERTEX_BUFFERS;
 
 /// The WGSL contract prepended to every `mesh` shader (after the globals
 /// and material declarations).

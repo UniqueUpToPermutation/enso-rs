@@ -1,4 +1,4 @@
-//! [`SkinnedPass`]: the skinned mesh pass block.
+//! [`SkinnedPrep`]: the skinned meshes' draws, for every pass.
 
 use enso_asset::{AssetKey, ShaderKind};
 use enso_block::{Block, In, Io, Out, Ports};
@@ -8,7 +8,8 @@ use glam::Mat4;
 use super::SkinnedVertex;
 use crate::{
     Gpu, MaterialBackend, MeshBackend, SkeletonBackend, SkinnedQuery,
-    frame::{FRAME, FrameInfo, Pass, SKINNED_PASS},
+    draws::{DrawList, SKINNED_DRAWS},
+    frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -107,7 +108,7 @@ impl JointBuffer {
     }
 }
 
-/// What the pass keeps from frame to frame: buffers and scratch space.
+/// What the block keeps from frame to frame: buffers and scratch space.
 struct Buffers {
     instances: InstanceBatches<AssetKey, AssetKey, InstanceRaw>,
     joints: JointBuffer,
@@ -115,17 +116,18 @@ struct Buffers {
     model_space: Vec<Mat4>,
 }
 
-/// Draws the scene's bending 3D objects: meshes with a skeleton, posed
-/// by the game (tentacles, characters).
+/// Gets the scene's bending 3D objects (meshes with a skeleton, posed by
+/// the game: tentacles, characters) ready to draw, once a frame, for every
+/// pass that draws them.
 ///
-/// Draws the scene's [`SkinnedDraw`](super::SkinnedDraw)s in their
+/// The scene's [`SkinnedDraw`](super::SkinnedDraw)s in their
 /// [`Pose`](crate::Pose)s: each draw's skinning matrices computed here
 /// (one per joint) and uploaded together, then instanced and batched like
-/// [`MeshPass`](crate::MeshPass). Output `pass` (tag [`SKINNED_PASS`]).
+/// [`MeshPrep`](crate::MeshPrep). Output `list` (tag [`SKINNED_DRAWS`]).
 /// Draws missing a backend, or whose material isn't of kind `skinned`, are
 /// skipped.
 #[derive(Ports, Default)]
-pub struct SkinnedPass {
+pub struct SkinnedPrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input]
@@ -136,19 +138,18 @@ pub struct SkinnedPass {
     pub skeletons: In<Assets<SkeletonBackend>>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
-    #[output(provides = SKINNED_PASS)]
-    pub pass: Out<Pass>,
+    #[output(provides = SKINNED_DRAWS)]
+    pub list: Out<DrawList>,
     #[state]
     buffers: Option<Buffers>,
 }
 
-impl Block for SkinnedPass {
+impl Block for SkinnedPrep {
     fn process(&mut self, io: &Io) {
+        let mut list = io.write(self.list);
+        list.clear();
         let frame = io.read(self.frame);
-        let Some(frame) = &*frame else {
-            *io.write(self.pass) = Pass::default();
-            return;
-        };
+        let Some(frame) = &*frame else { return };
         let context = &frame.context;
         let b = self.buffers.get_or_insert_with(|| {
             let device = &context.gpu().device;
@@ -192,34 +193,29 @@ impl Block for SkinnedPass {
         b.instances.upload(context.gpu());
         b.joints.upload(context.gpu(), &b.joint_matrices);
         if b.instances.batches().is_empty() {
-            *io.write(self.pass) = Pass::default();
             return;
         }
 
-        let mut bundle = context.bundle_encoder("skinned meshes");
-        bundle.set_bind_group(0, &frame.globals, &[]);
-        bundle.set_bind_group(JOINTS_GROUP, &b.joints.bind_group, &[]);
-        bundle.set_vertex_buffer(1, b.instances.instance_buffer().slice(..));
+        list.bind_group(JOINTS_GROUP, &b.joints.bind_group);
+        list.vertex_buffer(1, b.instances.instance_buffer());
         let mut current: Option<BatchKey<AssetKey, AssetKey>> = None;
         for batch in b.instances.batches() {
             let key = batch.key;
             // Lookups can't fail: the loop above skipped what's missing.
             let (material, mesh) = (materials.get(key.material).unwrap(), meshes.get(key.mesh).unwrap());
             if current.is_none_or(|c| c.shader != key.shader) {
-                bundle.set_bind_group(INSTANCE_PARAMS_GROUP, b.instances.segment(batch.segment), &[]);
+                list.bind_group(INSTANCE_PARAMS_GROUP, b.instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                bundle.set_pipeline(&material.pipeline);
-                bundle.set_bind_group(1, &material.bind_group, &[]);
+                list.pipeline(key.material, &material.pipeline);
+                list.bind_group(1, &material.bind_group);
             }
             if current.is_none_or(|c| c.mesh != key.mesh) {
-                bundle.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                bundle.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                list.vertex_buffer(0, &mesh.vertex_buffer);
+                list.index_buffer(&mesh.index_buffer);
             }
             current = Some(key);
-            bundle.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
+            list.draw_indexed(0..mesh.index_count, batch.instances.clone());
         }
-        let bundle = bundle.finish(&wgpu::RenderBundleDescriptor { label: Some("skinned meshes") });
-        *io.write(self.pass) = Pass { bundle: Some(bundle), covers_target: false };
     }
 }

@@ -14,7 +14,7 @@ use crate::{Gpu, RenderContext, RenderError};
 pub const CONTEXT: Tag<Option<RenderContext>> = Tag::named("enso_visual::render::context");
 
 /// The tag of [`Target`]'s `target` output (this frame's), requested by
-/// [`Frame`](crate::Frame) and [`Compose`](crate::Compose).
+/// [`Frame`](crate::Frame) and [`MainPass`](crate::MainPass).
 pub const TARGET: Tag<Option<FrameTarget>> = Tag::named("enso_visual::render::target");
 
 /// The tag of the render workstream's inbox for [`WindowSurface`]s.
@@ -59,12 +59,12 @@ impl WindowSurface {
 }
 
 /// This frame's target: a view to draw into and its size. A window's
-/// surface texture rides along, for [`Compose`](crate::Compose) to present.
+/// surface texture rides along, for [`MainPass`](crate::MainPass) to present.
 pub struct FrameTarget {
     pub view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
-    /// Taken (and presented) by Compose.
+    /// Taken (and presented) by MainPass.
     pub(crate) present: Mutex<Option<wgpu::SurfaceTexture>>,
 }
 

@@ -2107,3 +2107,19 @@ Agent's choices:
   can't be cut out of the ID alone, and only the editor gains. The owner
   chose a separate ID pass, run only on a click; it is the coverage
   variant (needed for depth and shadows anyway) plus one output.
+
+## 2026-12-09: A kind's draws are a list of commands, not a render bundle
+
+- Step 1 of render-passes.md split each kind's block into a prep block
+  and the passes that draw it. The prep block's output can't be a
+  `wgpu::RenderBundle`: a bundle is recorded for fixed target formats
+  (colour + depth), and the ID pass draws into `R32Uint`, a depth
+  pre-pass into depth alone. So it's a `DrawList`: the commands (pipeline,
+  bind groups, buffers, draws) as data, replayed by each pass into its
+  own render pass. wgpu 30's handles are reference-counted, so the list
+  holds clones and needs no lifetimes.
+- A list never sets group 0: each pass binds its own globals (camera)
+  before replaying it. Pipelines carry their material's key so a pass can
+  swap in another variant of the material's shader (step 2).
+- Kept the example names (`mesh_pass` ...) and golden images: they show
+  one kind each, drawn by `MainPass`.

@@ -7,20 +7,20 @@
 //!   rest pose.
 //! * An object's [`SkinnedDraw`] is posed by the *local* transform of every
 //!   joint ([`Pose`](crate::Pose), a component, sent when it changes).
-//!   [`SkinnedPass`] walks the hierarchy and uploads one skinning matrix
+//!   [`SkinnedPrep`] walks the hierarchy and uploads one skinning matrix
 //!   per joint.
 //!
 //! The shader side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
-mod pass;
+mod prep;
 mod skeleton;
 
 use enso_asset::{Material, Mesh, Resource, Skeleton as SkeletonAsset};
 use glam::Vec4;
 
 pub use enso_asset::mesh::{SkinnedMeshData, SkinnedVertex};
-pub(crate) use pass::VERTEX_BUFFERS;
-pub use pass::SkinnedPass;
+pub(crate) use prep::VERTEX_BUFFERS;
+pub use prep::SkinnedPrep;
 pub(crate) use skeleton::Skeleton;
 
 /// The WGSL contract prepended to every `skinned` shader (after the

@@ -12,7 +12,7 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one pass per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each records a render bundle) and `Compose`. Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per pass block (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
+| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one prep block per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each uploads its instances and lists its draws, a `DrawList` with no camera) and `MainPass` (binds its camera, draws the lists; [render-passes](docs/design/render-passes.md) step 1). Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per kind (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
 | `crates/enso-examples` | The six example scenes as engine projects (`projects/<name>`: scene file, graph materials and functions, meshes, textures) with game blocks in the sim; `cargo run -p enso-examples --example <name>`; golden-tested headless (content, sim and an offscreen render workstream stepped by hand at a fixed step) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output; `MidiDevices`, the inputs as a `midi` workstream's block (each input's callback sends through its outbox, linked to audio by the `MIDI_IN` tag). Asset loading planned |
@@ -71,9 +71,11 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   engine, the `render` module gets the window from the startup
   workstream, by the `enso_engine::window::WINDOW` tag.
 - **The renderer is blocks** (render-blocks.md): one block per job
-  (`Target`, `GpuUploader`, `Frame`, a pass per kind, `Compose`), linked by
-  tags, reading the scene and the backends through ECS pins. A new kind
-  is a new pass block (docs/agents/enso-visual.md, "Adding a kind").
+  (`Target`, `GpuUploader`, `Frame`, a prep block per kind, a block per
+  pass: `MainPass`), linked by tags, reading the scene and the backends
+  through ECS pins. A new kind is a new prep block every pass draws
+  (docs/agents/enso-visual.md, "Adding a kind"); a kind's `DrawList`
+  never binds group 0 (the pass's camera).
   Assets reach it only as mailed `Loaded<T>` / `Release<T>`; GPU handles
   stay in backends, never in the scene.
 - **`AudioEngine` is a trait** (`enso-audio/src/lib.rs`) implemented by
@@ -149,10 +151,10 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   only what changed; the render workstream keeps the scene in its ECS and its blocks query it
   (first slice built; resources in deltas and a retained GPU side still to come)
 - [design/render-blocks.md](docs/design/render-blocks.md): **the renderer as blocks** (built):
-  pass blocks recording render bundles, `Compose`, `GpuUploader`, every kind an asset, examples per block,
+  pass blocks recording render bundles (now prep blocks and `MainPass`, render-passes.md), `GpuUploader`, every kind an asset, examples per block,
   engine examples in `enso-examples`
-- [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (draft,
-  2026-12-09): each kind prepared once per frame (a draw list), drawn by several passes (main,
+- [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (decided,
+  2026-12-09; step 1 built: prep blocks, `DrawList`, `MainPass`): each kind prepared once per frame (a draw list), drawn by several passes (main,
   entity ID, later depth pre-pass and shadows), each its own camera, targets and shader variant
   (main, coverage, id) from the same material graph; picking as an ID pass run on a click
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in

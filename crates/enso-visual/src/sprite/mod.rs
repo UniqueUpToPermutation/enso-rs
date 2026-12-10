@@ -10,13 +10,13 @@
 //! The texture is the material's `texture0`; sprite shaders are written
 //! against [`PRELUDE`], whose `sprite_corner()` does the billboard maths.
 
-mod pass;
+mod prep;
 
 use enso_asset::{Material, Resource};
 use glam::{Vec2, Vec4};
 
-pub(crate) use pass::VERTEX_BUFFERS;
-pub use pass::SpritePass;
+pub(crate) use prep::VERTEX_BUFFERS;
+pub use prep::SpritePrep;
 
 /// The WGSL contract prepended to every sprite shader (after the globals
 /// and material declarations).

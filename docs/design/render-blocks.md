@@ -92,6 +92,11 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   `GpuUploader` rename); AGENTS.md's rules already describe the blocks
   (the `Renderer`-trait and private-subrenderer rules went in step 3);
   this document and assets.md marked built; decisions.
+- **Since (2026-12-09): kinds split from passes**
+  ([render-passes.md](render-passes.md), its step 1): each `*Pass` block
+  below became a `*Prep` block listing its draws (`DrawList`, no
+  camera, tags `*_DRAWS`), and `Compose` became `MainPass`, which binds
+  its camera and replays them. §1's diagram is as first built.
 
 ## 1. The render workstream (Proposal)
 

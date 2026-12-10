@@ -1,4 +1,4 @@
-//! [`MeshPass`]: the static mesh pass block.
+//! [`MeshPrep`]: the static meshes' draws, for every pass.
 
 use enso_asset::{AssetKey, ShaderKind};
 use glam::Mat4;
@@ -8,7 +8,8 @@ use enso_ecs::Assets;
 use super::Vertex;
 use crate::{
     MaterialBackend, MeshBackend, MeshQuery,
-    frame::{FRAME, FrameInfo, MESH_PASS, Pass},
+    draws::{DrawList, MESH_DRAWS},
+    frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -57,15 +58,16 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 2] 
     }),
 ];
 
-/// Draws the scene's solid 3D objects (meshes that don't bend).
+/// Gets the scene's solid 3D objects (meshes that don't bend) ready to
+/// draw, once a frame, for every pass that draws them.
 ///
-/// Draws the scene's [`MeshDraw`](super::MeshDraw)s: instanced, batched by
-/// material and mesh (opaque first), recorded into a render bundle for
-/// [`Compose`](crate::Compose) (output `pass`, tag [`MESH_PASS`]). Draws
-/// whose mesh or material has no backend yet, or whose material isn't of
-/// kind `mesh`, are skipped.
+/// The scene's [`MeshDraw`](super::MeshDraw)s: instanced, batched by
+/// material and mesh (opaque first), uploaded, and listed as draws for
+/// the passes ([`MainPass`](crate::MainPass); output `list`, tag
+/// [`MESH_DRAWS`]). Draws whose mesh or material has no backend yet, or
+/// whose material isn't of kind `mesh`, are skipped.
 #[derive(Ports, Default)]
-pub struct MeshPass {
+pub struct MeshPrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input]
@@ -74,20 +76,19 @@ pub struct MeshPass {
     pub meshes: In<Assets<MeshBackend>>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
-    #[output(provides = MESH_PASS)]
-    pub pass: Out<Pass>,
+    #[output(provides = MESH_DRAWS)]
+    pub list: Out<DrawList>,
     /// This frame's instances (buffers reused from frame to frame).
     #[state]
     instances: Option<InstanceBatches<AssetKey, AssetKey, InstanceRaw>>,
 }
 
-impl Block for MeshPass {
+impl Block for MeshPrep {
     fn process(&mut self, io: &Io) {
+        let mut list = io.write(self.list);
+        list.clear();
         let frame = io.read(self.frame);
-        let Some(frame) = &*frame else {
-            *io.write(self.pass) = Pass::default();
-            return;
-        };
+        let Some(frame) = &*frame else { return };
         let context = &frame.context;
         let instances = self.instances.get_or_insert_with(|| {
             InstanceBatches::new(&context.gpu().device, "static mesh instances", context.instance_params_layout.clone())
@@ -113,13 +114,10 @@ impl Block for MeshPass {
         }
         instances.upload(context.gpu());
         if instances.batches().is_empty() {
-            *io.write(self.pass) = Pass::default();
             return;
         }
 
-        let mut bundle = context.bundle_encoder("static meshes");
-        bundle.set_bind_group(0, &frame.globals, &[]);
-        bundle.set_vertex_buffer(1, instances.instance_buffer().slice(..));
+        list.vertex_buffer(1, instances.instance_buffer());
         let mut current: Option<BatchKey<AssetKey, AssetKey>> = None;
         for batch in instances.batches() {
             let key = batch.key;
@@ -127,20 +125,18 @@ impl Block for MeshPass {
             // and the world doesn't change during the step.
             let (material, mesh) = (&materials.get(key.material).unwrap(), meshes.get(key.mesh).unwrap());
             if current.is_none_or(|c| c.shader != key.shader) {
-                bundle.set_bind_group(INSTANCE_PARAMS_GROUP, instances.segment(batch.segment), &[]);
+                list.bind_group(INSTANCE_PARAMS_GROUP, instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                bundle.set_pipeline(&material.pipeline);
-                bundle.set_bind_group(1, &material.bind_group, &[]);
+                list.pipeline(key.material, &material.pipeline);
+                list.bind_group(1, &material.bind_group);
             }
             if current.is_none_or(|c| c.mesh != key.mesh) {
-                bundle.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                bundle.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                list.vertex_buffer(0, &mesh.vertex_buffer);
+                list.index_buffer(&mesh.index_buffer);
             }
             current = Some(key);
-            bundle.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
+            list.draw_indexed(0..mesh.index_count, batch.instances.clone());
         }
-        let bundle = bundle.finish(&wgpu::RenderBundleDescriptor { label: Some("static meshes") });
-        *io.write(self.pass) = Pass { bundle: Some(bundle), covers_target: false };
     }
 }

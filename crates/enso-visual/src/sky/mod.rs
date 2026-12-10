@@ -9,9 +9,9 @@
 //! Some(material)`. Your shader must define `fs_main(in: SkyIn) ->
 //! @location(0) vec4<f32>`, and may declare `struct Material { .. }`.
 
-mod pass;
+mod prep;
 
-pub use pass::SkyPass;
+pub use prep::SkyPrep;
 
 /// The WGSL contract prepended to every sky shader (after the globals and
 /// material declarations). It provides the vertex shader; you write `fs_main`.

@@ -225,21 +225,6 @@ impl RenderContext {
         let index = ShaderKind::ALL.iter().position(|k| *k == kind).expect("ALL lists every kind");
         &self.0.pipeline_layouts[index]
     }
-
-    /// A render bundle encoder for this target: what every pass records into.
-    pub(crate) fn bundle_encoder(&self, label: &str) -> wgpu::RenderBundleEncoder<'_> {
-        self.gpu.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-            label: Some(label),
-            color_formats: &[Some(self.color_format)],
-            depth_stencil: Some(wgpu::RenderBundleDepthStencil {
-                format: self.depth_format,
-                depth_read_only: false,
-                stencil_read_only: true,
-            }),
-            sample_count: 1,
-            multiview: None,
-        })
-    }
 }
 
 /// A small sRGB texture, `size`×`size`, from a function of its texel.

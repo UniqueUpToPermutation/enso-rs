@@ -1,5 +1,4 @@
-//! [`Frame`]: what every pass of a frame shares, and [`Pass`]: what a pass
-//! hands [`Compose`](crate::Compose).
+//! [`Frame`]: what every block of a frame shares.
 
 use std::collections::HashMap;
 
@@ -17,22 +16,16 @@ use crate::{
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
-/// The tag of [`Frame`]'s output: every pass and Compose request it.
+/// The tag of [`Frame`]'s output: every prep block and pass requests it.
 pub const FRAME: Tag<Option<FrameInfo>> = Tag::named("enso_visual::render::frame");
 
-/// The tags of the passes' outputs, in draw order: Compose requests each.
-pub const SKY_PASS: Tag<Pass> = Tag::named("enso_visual::render::pass::sky");
-pub const MESH_PASS: Tag<Pass> = Tag::named("enso_visual::render::pass::mesh");
-pub const SKINNED_PASS: Tag<Pass> = Tag::named("enso_visual::render::pass::skinned");
-pub const SPRITE_PASS: Tag<Pass> = Tag::named("enso_visual::render::pass::sprite");
-pub const TEXT_PASS: Tag<Pass> = Tag::named("enso_visual::render::pass::text");
-
-/// This frame, as the passes need it. `None` on [`Frame`]'s output while
+/// This frame, as the prep blocks and passes need it. `None` on [`Frame`]'s output while
 /// there's nothing to draw into.
 #[derive(Clone, Debug)]
 pub struct FrameInfo {
     pub(crate) context: RenderContext,
-    /// Bind at `@group(0)`.
+    /// The scene camera's globals, and the lights: the main pass binds
+    /// them at `@group(0)`.
     pub(crate) globals: wgpu::BindGroup,
     pub width: u32,
     pub height: u32,
@@ -42,27 +35,11 @@ pub struct FrameInfo {
     pub clear_color: Vec4,
 }
 
-/// One pass's draws this frame, recorded (on the pool, beside the other
-/// passes) for Compose to play back in draw order. Empty: nothing to draw.
-#[derive(Clone, Debug, Default)]
-pub struct Pass {
-    pub(crate) bundle: Option<wgpu::RenderBundle>,
-    /// It writes every pixel (an opaque sky that never `discard`s): the
-    /// target needn't be cleared.
-    pub(crate) covers_target: bool,
-}
-
-impl Pass {
-    pub fn is_empty(&self) -> bool {
-        self.bundle.is_none()
-    }
-}
-
-/// Prepares what every pass of this frame shares: where the camera is, the
+/// Prepares what every block of this frame shares: where the camera is, the
 /// time, the lights and each material's current values, uploaded to the
-/// GPU once so the passes can all read them.
+/// GPU once so every pass can read them.
 ///
-/// The frame's shared part, in Parallel before the passes: the globals
+/// The frame's shared part, in Parallel before the prep blocks: the globals
 /// (time, camera, target size) and the lights ([`Light`](crate::Light))
 /// uploaded, and every material's `struct
 /// Material` packed (its defaults, then the scene's

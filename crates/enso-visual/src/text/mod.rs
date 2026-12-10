@@ -19,15 +19,15 @@
 //! kerning or complex-script shaping (yet).
 
 mod font;
-mod pass;
+mod prep;
 
 use enso_asset::{Font, Material, Resource};
 use glam::Vec4;
 
 pub use enso_core::{FontAtlas, Glyph};
 pub(crate) use font::FontLayout;
-pub(crate) use pass::VERTEX_BUFFERS;
-pub use pass::TextPass;
+pub(crate) use prep::VERTEX_BUFFERS;
+pub use prep::TextPrep;
 
 /// The WGSL contract prepended to every text shader (after the globals and
 /// material declarations).
