@@ -559,6 +559,11 @@ in a project. Builds go to `target/<rel>` of the enso folder
   `import { target, files: [{path, data | dir}] }`. Taken top-level names
   get ` (2)` (`uniqueName`, before the extension). The extension answers
   `imported { paths }`, which the view records as `Created`.
+- **Keys inside a scene or library:** Delete, Cmd/Ctrl+Backspace and F2
+  do nothing there (`shortcuts`): the tiles are its outputs and the
+  assets it names, not files, while the selected file is still the scene
+  itself, so Delete sent the whole scene to the trash. Undo and redo
+  still work.
 - **Dragging a tile out** (to the scene editor's viewport or an asset
   field in the Properties view; `media/main.js` `offerDrags`, the
   extension's `assetDrag.js`, `media/screenPoints.js`): **not a native

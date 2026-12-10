@@ -957,7 +957,10 @@ impl State {
     }
 
     /// Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete, F2: not while
-    /// typing (text boxes have their own undo).
+    /// typing (text boxes have their own undo). Inside a scene or library
+    /// Delete and F2 do nothing: what's shown there are its outputs and
+    /// the assets it names, not files, and the file still selected is the
+    /// scene itself (it went to the trash once).
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -975,7 +978,9 @@ impl State {
             self.undo();
         } else if redo {
             self.redo();
-        } else if let Some(selected) = self.selected.clone() {
+        } else if let Some(selected) = self.selected.clone()
+            && self.inside.is_none()
+        {
             if delete {
                 self.delete(&selected);
             } else if rename {
@@ -2042,6 +2047,34 @@ mod tests {
         b.state.go_inside("scenes/main.scene.toml");
         b.receive(&serde_json::json!({ "type": "content", "project": "p", "dirs": ["scenes"], "files": [] }).to_string());
         assert_eq!(b.state.inside, None);
+    }
+
+    /// Delete, Cmd/Ctrl+Backspace and F2 inside a scene don't touch the
+    /// scene (still the selected file); outside, Delete trashes it.
+    #[test]
+    fn delete_inside_a_scene_leaves_the_scene() {
+        let ctx = egui::Context::default();
+        let mut b = with_scene();
+        let frame = |b: &mut ContentBrowser, key: egui::Key, modifiers: egui::Modifiers| {
+            let press = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![press], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| b.ui(ui));
+            out.textures_delta.clear();
+        };
+        b.state.go_inside("scenes/main.scene.toml");
+        b.take_outgoing();
+        frame(&mut b, egui::Key::Delete, egui::Modifiers::NONE);
+        frame(&mut b, egui::Key::Backspace, egui::Modifiers::COMMAND);
+        frame(&mut b, egui::Key::F2, egui::Modifiers::NONE);
+        let sent = b.take_outgoing();
+        assert!(!sent.iter().any(|m| m.contains(r#""type":"trash""#)), "{sent:?}");
+        assert!(b.state.files.contains_key("scenes/main.scene.toml"));
+        assert_eq!(b.state.renaming, None);
+        // Come out (the scene still selected): Delete trashes it.
+        b.open_folder("scenes");
+        b.select(Some("scenes/main.scene.toml"));
+        frame(&mut b, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(b.take_outgoing().iter().any(|m| m.contains(r#""type":"trash""#)));
     }
 
     /// A scene's tile: its corner arrow goes inside; double-clicking the
