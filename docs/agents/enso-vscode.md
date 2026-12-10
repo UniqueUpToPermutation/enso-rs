@@ -440,7 +440,14 @@ TOML, `main.gen.toml`, `lambert.function.toml`, are listed; icons from the
 file icon theme via `resourceUri`), all carrying `{ project, content,
 folder, file? }` (`folder` `""` for the content folder, a file's own
 folder for a file). Click → `showContent(…, folder, file)`, which sends
-the browser `navigate { folder, select? }` (on `ready` for a new panel).
+the browser `navigate { folder, select?, inside? }` (on `ready` for a new panel).
+A scene editor calls it too (owner, 2026-12-10: a scene selected in the
+Explorer opens in the content browser): `inside` its scene when it opens
+(shown, then focus handed back to the editor: the view's first show
+focuses it) and when its tab comes forward again (`show: false`: pointed
+there only, so the bottom panel stays on the Timeline or State
+Machines). `inside` doesn't select by click, so Properties keeps
+following the scene editor (only `picked` follows the browser).
 Context menu: New Folder… (folders; also inline on the content folder),
 Rename… and Delete (folders and files; a file's `.toml` goes along); names checked by `content.nameProblem` (the
 browser's rules, in JS). With the browser open these go to it

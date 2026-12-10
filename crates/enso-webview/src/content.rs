@@ -128,11 +128,14 @@ pub enum ContentMessage {
     /// The Properties view changed a setting.
     InspectChange { change: InspectChange },
     /// Show this folder, and select this file in it (clicked in the
-    /// Projects view).
+    /// Projects view); or go inside this scene or library (`inside`: its
+    /// scene editor opened or brought forward).
     Navigate {
         folder: String,
         #[serde(default)]
         select: Option<String>,
+        #[serde(default)]
+        inside: Option<String>,
     },
     /// From the Projects view's folder menu, done here so it can be undone:
     /// make folder `name` in `parent`, rename `path` to `name`, or delete `path`.
@@ -487,14 +490,19 @@ impl ContentBrowser {
                 s.post(&Flushed::Flushed);
             }
             Ok(ContentMessage::OpError { message }) => s.error = Some(message),
-            Ok(ContentMessage::Navigate { folder, select }) => {
+            Ok(ContentMessage::Navigate { folder, select, inside }) => {
                 // A folder made outside the browser may be newer than the
                 // last listing; the next one confirms it.
                 if !folder.is_empty() {
                     s.dirs.insert(folder.clone());
                 }
-                s.open_folder(&folder);
-                s.selected = select;
+                match inside {
+                    Some(file) => s.go_inside(&file),
+                    None => {
+                        s.open_folder(&folder);
+                        s.selected = select;
+                    }
+                }
             }
             Ok(ContentMessage::TreeNewFolder { parent, name }) => {
                 s.start_new_folder(&parent);
@@ -1759,6 +1767,11 @@ mod tests {
         assert_eq!((b.folder(), b.state.selected.as_deref()), ("ui", Some("ui/logo.png")));
         b.receive(r#"{"type":"navigate","folder":"ui/icons"}"#);
         assert_eq!((b.folder(), b.state.selected.as_deref()), ("ui/icons", None));
+        // A scene editor brought forward: inside its scene.
+        b.receive(r#"{"type":"navigate","folder":"scenes","inside":"scenes/main.scene.toml"}"#);
+        assert_eq!((b.folder(), b.state.inside.as_deref()), ("scenes", Some("scenes/main.scene.toml")));
+        b.receive(r#"{"type":"navigate","folder":"ui/icons"}"#);
+        assert_eq!((b.folder(), b.state.inside.as_deref()), ("ui/icons", None), "out again");
         // A file from the tree: renamed and deleted with its settings file.
         b.receive(r#"{"type":"tree_rename","path":"ui/icons/play.png","name":"go.png"}"#);
         assert_eq!(

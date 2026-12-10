@@ -224,6 +224,19 @@ function attach(context, panel, document, dir, rel, file, log) {
   editors.add(editor);
   current = editor;
   changed.fire(undefined);
+  // The content browser goes inside the scene: shown now it's opened (from
+  // the Explorer, say); only pointed there when its tab comes forward
+  // again, so the bottom panel stays on the Timeline or State Machines.
+  /** @param {boolean} show */
+  const browse = (show) => {
+    // Required here: contentPanel and this file reach each other.
+    require("./contentPanel")
+      .showContent(context, dir, log, rel, path.posix.dirname(file) === "." ? "" : path.posix.dirname(file), undefined, { inside: file, show })
+      // Showing it the first time focuses it: the keys back to the editor (W/E/R).
+      .then(() => show && vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup"))
+      .catch((/** @type {any} */ err) => log.appendLine(`content browser: ${err}`));
+  };
+  browse(true);
   // The content folder, for asset fields and their pickers: listed now and
   // again a little after it changes (the key matches the content
   // browser's, which its drags carry).
@@ -266,6 +279,7 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (panel.active && current !== editor) {
       current = editor;
       changed.fire(undefined);
+      browse(false);
     }
   });
 

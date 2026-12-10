@@ -161,7 +161,9 @@ friends): click a content folder, or a folder or file in one, under a
 project in the **Projects** view (that's where the folder tree is) to
 show it there. Its top line is the folder's path and icon buttons
 (hover one for its name). The selection's settings are in the
-**Properties** tab.
+**Properties** tab. Opening a scene (from the Explorer, say) also takes
+the browser inside it; switching back to a scene's tab points it there
+again without bringing it in front of the Timeline.
 
 - **Assets:** tiles with previews. Click a tile to edit its settings,
   click the background to edit the folder's; double-click opens a file

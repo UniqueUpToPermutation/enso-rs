@@ -30,7 +30,7 @@ let extLog;
 /**
  * What the view shows: a content folder (`rel` in project `dir`), and the
  * folder/file to show in it once loaded.
- * @typedef {{ dir: string, rel: string, folder: string, select?: string }} Target
+ * @typedef {{ dir: string, rel: string, folder: string, select?: string, inside?: string }} Target
  */
 /** Shown, or to be shown once the view exists. @type {Target | null} */
 let target = null;
@@ -95,14 +95,19 @@ function placeholder() {
  * @param {vscode.OutputChannel} _log @param {string} [rel]
  * @param {string} [folder] the folder in it to show
  * @param {string} [select] a file in it to select (its settings in Properties)
+ * @param {{ inside?: string, show?: boolean }} [options] `inside`: a scene
+ *   or library to go inside instead; `show` (default true): bring the view
+ *   forward (false: only point it there, so the bottom panel stays on
+ *   whatever tab it shows, the Timeline say).
  */
-async function showContent(_context, dir, _log, rel = projects.CONTENT_DIR, folder = "", select = undefined) {
-  const next = { dir, rel, folder, select };
+async function showContent(_context, dir, _log, rel = projects.CONTENT_DIR, folder = "", select = undefined, options = {}) {
+  const { inside, show = true } = options;
+  const next = { dir, rel, folder, select, inside };
   const key = projects.pathKey(path.join(dir, ...rel.split("/")));
   if (hostView && attached && attached.key === key) {
     // Already shown: just go there.
     const post = posters.get(key);
-    if (post) post({ type: "navigate", folder, select });
+    if (post) post({ type: "navigate", folder, select, inside });
   } else {
     target = next;
     if (hostView) {
@@ -111,6 +116,7 @@ async function showContent(_context, dir, _log, rel = projects.CONTENT_DIR, fold
       attach(hostView, next);
     }
   }
+  if (!show) return;
   // Show the view (VS Code makes it on first show, which then attaches).
   if (hostView) hostView.show(true);
   else await vscode.commands.executeCommand("enso.content.focus");
@@ -124,7 +130,7 @@ async function showContent(_context, dir, _log, rel = projects.CONTENT_DIR, fold
  */
 function attach(view, t) {
   if (attached) attached.dispose();
-  const { dir, rel, folder, select } = t;
+  const { dir, rel, folder, select, inside } = t;
   const log = extLog;
   const root = path.join(dir, ...rel.split("/"));
   // Where it's built: the thumbnails are there.
@@ -340,7 +346,7 @@ function attach(view, t) {
         sendListing();
         sendThumbnails();
         drawIfStale();
-        if (folder || select) post({ type: "navigate", folder, select });
+        if (folder || select || inside) post({ type: "navigate", folder, select, inside });
         sendSchema();
         return;
       case "flushed":
