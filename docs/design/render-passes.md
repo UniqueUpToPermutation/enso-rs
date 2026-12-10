@@ -1,6 +1,6 @@
 # Design: kinds and passes (depth, shadows, entity IDs)
 
-**Status:** decided, being built (2026-12-09; steps 1–2 built, see
+**Status:** decided, being built (2026-12-09; steps 1–3 built, see
 *Built so far*). The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Continues [render-blocks.md](render-blocks.md)
@@ -62,6 +62,26 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
   - Tests: `material_wgsl` validates the variants of every domain and
     checks what they keep; a GPU test (`shader.rs`) builds every
     variant's pipeline, opaque and blended. Golden images unchanged.
+- **Step 3 (2026-12-09): `IdPass` and its readback** (§4). As built:
+  - Beside `MainPass` in Parallel, always there (nothing to do without
+    a request). Inbox `requests: Inbox<PickRequest>` (tag `PICK`),
+    outbox `picked: Outbox<Picked>` (tag `PICKED`); requests wait while
+    there's no frame.
+  - **Answered in the same step**, not a frame later: the copies are
+    mapped and waited for in the step (a few milliseconds, only when
+    asked), so the answer goes out with the frame that drew it.
+  - `Picked` carries the square it read (`IdRegion`, clipped to the
+    target), besides the nearest entity: the example draws the whole ID
+    image through it.
+  - The render workstream steps only when a delta arrives: an asker
+    mails an (empty) delta with its request. Step 4's editor will.
+  - A material's own opacity decides what's there: the example's glass
+    is opaque only edge-on, so its edges pick it and its faint middle
+    picks what's behind.
+  - Example `id_pass` (enso-visual): its picture and its ID image
+    (`id_pass.ids.png`, entities coloured by first appearance) as golden
+    images; picks of each kind, a cut-out gap, a glow's faint edge, the
+    glass, nothing.
 
 ## 1. Today (before step 1)
 

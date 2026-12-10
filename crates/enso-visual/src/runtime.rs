@@ -77,7 +77,7 @@ use enso_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Frame, GpuUploader, MainPass, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
+    Frame, GpuUploader, IdPass, MainPass, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
     target::{SURFACE, WindowSurface},
 };
 
@@ -284,6 +284,8 @@ pub struct RenderParallel {
     pub sprites: Option<Child<SpritePrep>>,
     pub texts: Option<Child<TextPrep>>,
     pub main: Child<MainPass>,
+    /// Draws entity IDs when a `PickRequest` arrives (tag `PICK`).
+    pub ids: Child<IdPass>,
 }
 
 impl RenderParallel {
@@ -297,6 +299,7 @@ impl RenderParallel {
             sprites: None,
             texts: None,
             main: Child::default(),
+            ids: Child::default(),
         }
     }
 }
@@ -325,6 +328,7 @@ impl Block for RenderParallel {
         self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
         self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
         self.main = r.child("main pass", MainPass::default());
+        self.ids = r.child("id pass", IdPass::default());
     }
 }
 

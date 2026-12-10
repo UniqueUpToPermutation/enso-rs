@@ -12,7 +12,7 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one prep block per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each uploads its instances and lists its draws, a `DrawList` with no camera) and `MainPass` (binds its camera, draws the lists; [render-passes](docs/design/render-passes.md) step 1). Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per kind (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
+| `crates/enso-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one prep block per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each uploads its instances and lists its draws, a `DrawList` with no camera) and `MainPass` (binds its camera, draws the lists; [render-passes](docs/design/render-passes.md)); materials' coverage and ID variants; `IdPass` (which entity is drawn where, only on a `PickRequest`: a `Picked` back). Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per kind (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
 | `crates/enso-examples` | The six example scenes as engine projects (`projects/<name>`: scene file, graph materials and functions, meshes, textures) with game blocks in the sim; `cargo run -p enso-examples --example <name>`; golden-tested headless (content, sim and an offscreen render workstream stepped by hand at a fixed step) |
 | `crates/enso-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/enso-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output; `MidiDevices`, the inputs as a `midi` workstream's block (each input's callback sends through its outbox, linked to audio by the `MIDI_IN` tag). Asset loading planned |
@@ -40,7 +40,7 @@ cargo clippy --all-targets                          # keep it warning-free
 cargo test --workspace                              # unit tests + headless golden-image test per example
 cargo xtask golden                                  # review golden-image failures, accept new images
 cargo run -p enso-examples --example static_mesh   # an engine project in a window (also: sky, tentacles, text, sprites, notes, lights)
-cargo run -p enso-visual --example mesh_pass        # one pass block in a window; Esc quits
+cargo run -p enso-visual --example mesh_pass        # one kind in a window (also: sky_pass, skinned_pass, sprite_pass, text_pass, lights, id_pass); Esc quits
 cargo run -p enso-io --example midi_monitor         # print incoming MIDI
 cargo run -p enso-audio --example play              # play the test synth from MIDI
 cargo run -p enso-ui --example input_monitor     # a window; prints its keyboard/mouse events
@@ -154,7 +154,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   pass blocks recording render bundles (now prep blocks and `MainPass`, render-passes.md), `GpuUploader`, every kind an asset, examples per block,
   engine examples in `enso-examples`
 - [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (decided,
-  2026-12-09; steps 1–2 built: prep blocks, `DrawList`, `MainPass`; shader variants): each kind prepared once per frame (a draw list), drawn by several passes (main,
+  2026-12-09; steps 1–3 built: prep blocks, `DrawList`, `MainPass`; shader variants; `IdPass`): each kind prepared once per frame (a draw list), drawn by several passes (main,
   entity ID, later depth pre-pass and shadows), each its own camera, targets and shader variant
   (main, coverage, id) from the same material graph; picking as an ID pass run on a click
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in

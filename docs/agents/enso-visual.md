@@ -70,6 +70,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
 | `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(pass, variant)` (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS` |
+| `src/id_pass.rs` | `IdPass` block (Parallel): only in a step with `PickRequest`s in its inbox (tag `PICK`): every kind but the sky with `Variant::Id`, through the frame's globals, into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
 | `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each), depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
@@ -86,10 +87,11 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes (and the default vertex stages), validated by naga (no GPU); the generated `VsOut` starts as the default's |
 | `src/*/vertex.wgsl` | Each kind's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
 | `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
+| `examples/id_pass.rs` | The ID pass: a cube, a sphere behind a soft glow, a cut-out tree, a glass cube, text; its tests pick (`Headless::pick`) and compare the false-coloured ID image with `golden/id_pass.ids.png` |
 | `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials.gen.toml#lights.material`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
-| `examples/common/golden.rs` | Headless golden-image test (`common::assert_golden`, test builds only) |
+| `examples/common/golden.rs` | Headless golden-image test (test builds only): `Headless<E>` (the example drawn offscreen at `GOLDEN_TIME`: `image`, `pick` (a request and an empty delta, one step), `ids_image` (the whole ID image, entities coloured by first appearance: their IDs vary with what else the test binary spawned), `example`), `assert_golden`, `assert_golden_image(name, image)` |
 | `examples/materials.gen.toml` | The examples' materials, a generator each (`common::graph_material(name, generator, ..)` loads `materials.gen.toml#<generator>.material`; no WGSL: each computes what its hand-written shader did; the golden images didn't change) |
 | `examples/golden/*.png` | Committed golden images, one per example |
 | `examples/*_pass.rs` | The examples (the scenes moved to enso-examples, as engine projects): one per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
@@ -142,8 +144,11 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
     pin: this frame includes them.
   - **Parallel, `RenderParallel`:** `Frame` → the kinds' prep blocks
     (side by side, each uploads its instances and lists its draws in a
-    `DrawList`) → `MainPass` (one render pass, submit, present). Linked
-    by tags only. A `Passes` set leaves kinds out (examples testing one):
+    `DrawList`) → `MainPass` (one render pass, submit, present), and
+    `IdPass` beside it (draws only when a `PickRequest` waits). Linked
+    by tags only. **The workstream steps only when a delta arrives**
+    (`AwaitDeltas`): whoever sends a `PickRequest` mails a delta too (an
+    empty one will do), or it waits for the next frame. A `Passes` set leaves kinds out (examples testing one):
     MainPass's request for a missing kind is an unresolved tag (a
     warning) and reads an empty `DrawList`.
 - `Target`'s window output drops the surface before the window.
@@ -358,8 +363,8 @@ globals + parts length. Mapping them back to the user file is a known TODO.
      (grows to the next power of two; bind group rebuilt).
    - Each lists its draws in its `DrawList` (no group 0: that's the
      pass's camera, design/render-passes.md): per batch the params
-     segment (on a shader change), pipeline (with its material's key, for
-     shader variants later) + material bind group (on a material change),
+     segment (on a shader change), pipeline (the material's `Pipelines`,
+     every variant) + material bind group (on a material change),
      mesh buffers / font bind group (on a change), one instanced draw.
      wgpu's buffers, bind groups and pipelines are reference-counted
      handles, so a list holds clones, not borrows.

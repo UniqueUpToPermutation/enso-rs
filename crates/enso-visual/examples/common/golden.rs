@@ -7,7 +7,8 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use enso_visual::{Gpu, OffscreenTarget, Target, wgpu};
+use enso_block::{Delivery, MailReceiver, MailSender};
+use enso_visual::{Gpu, IdRegion, OffscreenTarget, PICK, PICKED, PickRequest, Picked, Target, wgpu};
 use image::{Rgba, RgbaImage};
 
 use super::{Example, GOLDEN_FPS, Simulation};
@@ -24,7 +25,103 @@ const MAX_DIFFERENT_FRACTION: f64 = 0.001;
 /// Render `E` headless and compare it with its golden image.
 pub fn assert_golden<E: Example>() {
     // The example binary's crate name, e.g. "mesh_pass".
-    let name = env!("CARGO_CRATE_NAME");
+    assert_golden_image(env!("CARGO_CRATE_NAME"), &Headless::<E>::new().image());
+}
+
+/// `E` drawn offscreen at `E::GOLDEN_TIME`, as the window would show it,
+/// to look at or pick in.
+pub struct Headless<E: Example> {
+    gpu: Gpu,
+    offscreen: Arc<OffscreenTarget>,
+    sim: Simulation<E>,
+    pick: MailSender<PickRequest>,
+    picked: MailReceiver<Picked>,
+}
+
+impl<E: Example> Headless<E> {
+    pub fn new() -> Self {
+        let gpu = Gpu::new_blocking(Gpu::create_instance(), None)
+            .expect("golden-image tests need a GPU adapter, and none was found");
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let offscreen = Arc::new(OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format));
+        let mut sim = Simulation::<E>::new(Target::offscreen(gpu.clone(), offscreen.clone()));
+        let pick = sim.engine.sender_tag(PICK).expect("the render workstream has an id pass");
+        let picked = sim.engine.listen_tag(PICKED, Delivery::Queue(16)).expect("the id pass answers");
+
+        // Frames at a steady rate, as a window would see them, up to
+        // GOLDEN_TIME, each frame's delta mailed in turn; then one frame
+        // drawn, with all of them applied. Multiplying (rather than summing
+        // frame lengths) keeps time exact.
+        let frames = (E::GOLDEN_TIME * GOLDEN_FPS).round() as u64;
+        for frame in 0..=frames {
+            sim.step(frame as f64 / GOLDEN_FPS);
+        }
+        sim.draw();
+        Self { gpu, offscreen, sim, pick, picked }
+    }
+
+    /// The example, to know its entities.
+    pub fn example(&self) -> &E {
+        &self.sim.example
+    }
+
+    /// The picture.
+    pub fn image(&self) -> RgbaImage {
+        let pixels = self.offscreen.read_pixels(&self.gpu).expect("failed to read back the rendered image");
+        RgbaImage::from_raw(WIDTH, HEIGHT, pixels).expect("pixel buffer has the wrong size")
+    }
+
+    /// Ask the id pass about a pixel: one more frame drawn (the scene
+    /// unchanged: an empty delta, since the render workstream steps only
+    /// when one arrives), answered in it.
+    pub fn pick(&mut self, x: u32, y: u32, radius: u32) -> Picked {
+        self.pick.send(PickRequest { x, y, radius });
+        self.sim.frames.send(enso_visual::RenderDelta::default());
+        self.sim.draw();
+        self.picked.try_recv().expect("the id pass answers in the step that drew it")
+    }
+
+    /// The whole ID image, each entity in a colour of its own (black:
+    /// nothing). Entities are numbered by where they first appear, reading
+    /// the image from the top left: their IDs come from a process-wide
+    /// allocator, so they depend on what else the test binary spawned.
+    pub fn ids_image(&mut self) -> RgbaImage {
+        let picked = self.pick(WIDTH / 2, HEIGHT / 2, WIDTH.max(HEIGHT));
+        let region: &IdRegion = &picked.region;
+        assert_eq!((region.width, region.height), (WIDTH, HEIGHT), "the whole frame");
+        let mut order = std::collections::HashMap::new();
+        RgbaImage::from_fn(WIDTH, HEIGHT, |x, y| match region.at(x, y) {
+            0 => id_colour(0),
+            id => {
+                let next = order.len() as u32 + 1;
+                id_colour(*order.entry(id).or_insert(next))
+            }
+        })
+    }
+}
+
+/// A colour of its own for each ID, far from its neighbours' (0: black).
+fn id_colour(id: u32) -> Rgba<u8> {
+    if id == 0 {
+        return Rgba([0, 0, 0, 255]);
+    }
+    // The golden ratio around the hue circle: consecutive IDs far apart.
+    let hue = (id as f32 * 0.618_034).fract() * 6.0;
+    let x = 1.0 - (hue % 2.0 - 1.0).abs();
+    let (r, g, b) = match hue as u32 {
+        0 => (1.0, x, 0.0),
+        1 => (x, 1.0, 0.0),
+        2 => (0.0, 1.0, x),
+        3 => (0.0, x, 1.0),
+        4 => (x, 0.0, 1.0),
+        _ => (1.0, 0.0, x),
+    };
+    let channel = |c: f32| (55.0 + 200.0 * c) as u8;
+    Rgba([channel(r), channel(g), channel(b), 255])
+}
+
+/// Compare `actual` with `examples/golden/<name>.png`.
+pub fn assert_golden_image(name: &str, actual: &RgbaImage) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/golden");
     let golden_path = dir.join(format!("{name}.png"));
     let actual_path = dir.join(format!("{name}.actual.png"));
@@ -34,7 +131,6 @@ pub fn assert_golden<E: Example>() {
     let _ = std::fs::remove_file(&actual_path);
     let _ = std::fs::remove_file(&diff_path);
 
-    let actual = render_headless::<E>();
     let review = "Review and accept with:  cargo xtask golden";
 
     if !golden_path.exists() {
@@ -60,7 +156,7 @@ pub fn assert_golden<E: Example>() {
         );
     }
 
-    let comparison = compare(&golden, &actual);
+    let comparison = compare(&golden, actual);
     let total = u64::from(WIDTH) * u64::from(HEIGHT);
     let fraction = comparison.different_pixels as f64 / total as f64;
     if fraction > MAX_DIFFERENT_FRACTION {
@@ -78,28 +174,6 @@ pub fn assert_golden<E: Example>() {
             diff_path.display()
         );
     }
-}
-
-/// Render `E` exactly as the window would, at `E::GOLDEN_TIME`.
-fn render_headless<E: Example>() -> RgbaImage {
-    let gpu = Gpu::new_blocking(Gpu::create_instance(), None)
-        .expect("golden-image tests need a GPU adapter, and none was found");
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let offscreen = Arc::new(OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format));
-    let mut sim = Simulation::<E>::new(Target::offscreen(gpu.clone(), offscreen.clone()));
-
-    // Frames at a steady rate, as a window would see them, up to
-    // GOLDEN_TIME, each frame's delta mailed in turn; then one frame drawn,
-    // with all of them applied. Multiplying (rather than summing frame
-    // lengths) keeps time exact.
-    let frames = (E::GOLDEN_TIME * GOLDEN_FPS).round() as u64;
-    for frame in 0..=frames {
-        sim.step(frame as f64 / GOLDEN_FPS);
-    }
-    sim.draw();
-
-    let pixels = offscreen.read_pixels(&gpu).expect("failed to read back the rendered image");
-    RgbaImage::from_raw(WIDTH, HEIGHT, pixels).expect("pixel buffer has the wrong size")
 }
 
 struct Comparison {

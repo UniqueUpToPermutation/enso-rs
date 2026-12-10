@@ -32,7 +32,8 @@
 //!   [`MeshPrep`], ...): a block reads its draws and the backends through
 //!   pins, uploads its instances and lists its draws ([`DrawList`]); a
 //!   **pass** draws those lists through its own camera into its own
-//!   target: [`MainPass`], the picture, in draw order
+//!   target: [`MainPass`], the picture, in draw order; [`IdPass`], which
+//!   entity is drawn where, only when asked ([`PickRequest`])
 //!   (design/render-passes.md). A workstream may have only some kinds
 //!   ([`runtime::Passes`]).
 //! * **Shaders** are written against their kind's contract, a WGSL
@@ -53,6 +54,7 @@ mod context;
 mod draws;
 mod error;
 mod frame;
+mod id_pass;
 mod gpu;
 mod instancing;
 mod light;
@@ -82,6 +84,7 @@ pub use draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TE
 pub use frame::{FRAME, Frame, FrameInfo};
 pub use gpu::{Gpu, GpuError};
 pub use light::{Light, LightKind, MAX_LIGHTS};
+pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked};
 pub use main_pass::MainPass;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};

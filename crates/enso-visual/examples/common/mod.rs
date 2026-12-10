@@ -45,7 +45,8 @@ use enso_visual::{
 };
 
 #[cfg(test)]
-pub use golden::assert_golden;
+#[allow(unused_imports)] // id_pass's tests use these; the others only assert_golden
+pub use golden::{Headless, assert_golden, assert_golden_image};
 pub use window::run;
 
 // ---- what an example implements ---------------------------------------------

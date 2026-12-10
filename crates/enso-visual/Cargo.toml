@@ -66,3 +66,7 @@ test = true
 [[example]]
 name = "lights"
 test = true
+
+[[example]]
+name = "id_pass"
+test = true

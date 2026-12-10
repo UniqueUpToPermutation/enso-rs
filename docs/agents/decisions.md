@@ -2137,3 +2137,17 @@ Agent's choices:
   into a per-frame table: the prep blocks run in parallel (one table
   would need sharing), and the render world uses the sim's entity ids,
   so the index resolves there. Generations stay out of shaders.
+
+## 2026-12-09: The ID pass answers in the step that drew it
+
+- Step 3 of render-passes.md. `IdPass` copies back only the squares asked
+  about and waits for them in its step (mapping + `poll`), instead of
+  answering a frame later: a click is rare, the wait is milliseconds, and
+  the answer then belongs to the frame the asker saw. Tests and the editor
+  get it from one step.
+- The render workstream steps only on a delta (`AwaitDeltas`), so an
+  asker mails an empty delta with its request rather than the ID pass
+  waking the workstream itself: Begin's waiting stays one inbox.
+- `Picked` carries the read square (`IdRegion`), so a test can draw the
+  whole ID image as a golden image (entities coloured by first
+  appearance, since entity IDs come from a process-wide allocator).
