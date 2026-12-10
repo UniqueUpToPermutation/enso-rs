@@ -1511,7 +1511,9 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   list's order is drawn over the targets. Places are `[behaviours.<name>
   .places]` (`name = [x, y]`); a node without one is laid out (`lay_out`:
   columns by exec depth from the events, each column wide enough for its
-  nodes' inline ones, which stack left of their owner).
+  nodes' inline ones, which stack left of their owner). A drag writes the
+  dragged node's place **and every laid-out node's**, so laying out again
+  can't shift the ones not moved.
 - **It edits the text itself** (`toml_edit::DocumentMut`, then
   `change()`): `text { base, text }`, which `behavioursPanel.js` writes
   through `editor.change` only if the document still equals `base`

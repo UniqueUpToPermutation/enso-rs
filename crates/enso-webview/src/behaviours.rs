@@ -700,21 +700,29 @@ impl BehavioursApp {
     }
 
     fn report_moves(&mut self, ui: &Ui) {
-        if ui.input(|i| i.pointer.any_down()) {
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.save_moves();
+        }
+    }
+
+    /// Writes the places of what was dragged since the last time, and of
+    /// every node the file has no place for yet: those are laid out, and
+    /// laying out again without the moved one would shift them.
+    fn save_moves(&mut self) {
+        let moved = |i: usize| self.settled.get(i).is_none_or(|was| was.distance(self.places[i]) > 0.5);
+        if !(0..self.places.len().min(self.shown.nodes.len())).any(moved) {
             return;
         }
-        let moved: Vec<(String, Pos2)> = self
+        let places: Vec<(String, Pos2)> = self
             .shown
             .nodes
             .iter()
             .enumerate()
-            .filter(|&(i, _)| self.settled.get(i).is_none_or(|was| was.distance(self.places[i]) > 0.5))
+            .filter(|&(i, n)| moved(i) || !self.shown.places.contains_key(&n.path))
             .map(|(i, n)| (n.path.clone(), self.places[i]))
             .collect();
-        if moved.is_empty() {
-            return;
-        }
         self.settled = self.places.clone();
+        let moved = places;
         let Some(behaviour) = self.shown_name.clone() else { return };
         self.change(|doc| {
             let b = doc.get_mut("behaviours")?.get_mut(&behaviour)?.as_table_like_mut()?;
@@ -1362,6 +1370,25 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
         let x = |p: &str| app.places[node_index(&app, p)].x;
         assert!(x("asked") < x("check") && x("check") < x("mark") && x("mark") == x("reply"));
         assert!(x("check.if") < x("check"));
+    }
+
+    #[test]
+    fn moving_one_node_leaves_the_others_where_they_were() {
+        let mut app = app();
+        let before = app.places.clone();
+        // mark sits above reply in their column; dragged away, reply mustn't move up.
+        let mark = node_index(&app, "mark");
+        app.places[mark] += vec2(40.0, 300.0);
+        app.save_moves();
+        let text = written(&mut app);
+        assert!(text.contains("[behaviours.door.places]"), "{text}");
+        for (i, n) in app.shown.nodes.iter().enumerate() {
+            let want = if i == mark { before[i] + vec2(40.0, 300.0) } else { before[i] };
+            assert!(app.places[i].distance(want) < 1.0, "{} at {:?}, was {:?}", n.path, app.places[i], want);
+        }
+        // Nothing moved since: nothing written.
+        app.save_moves();
+        assert!(app.take_outgoing().is_empty());
     }
 
     #[test]
