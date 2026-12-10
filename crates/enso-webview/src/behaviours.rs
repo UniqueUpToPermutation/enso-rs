@@ -365,13 +365,19 @@ impl BehavioursApp {
     fn build(&self, name: &str) -> Shown {
         let Some((_, table)) = self.behaviours.iter().find(|(n, _)| n == name) else { return Shown::default() };
         let mut shown = Shown { error: Graph::read(table).err(), ..Shown::default() };
+        if let Some(toml::Value::Table(variables)) = table.get("variables") {
+            shown.variables = variables.iter().map(|(n, v)| (n.clone(), show(v))).collect();
+        }
+        let variables: Vec<&str> = shown.variables.iter().map(|(n, _)| n.as_str()).collect();
+        let mut nodes_out = Vec::new();
         if let Some(toml::Value::Table(nodes)) = table.get("nodes") {
             for (node, value) in nodes {
                 if let toml::Value::Table(t) = value {
-                    add_node(&mut shown.nodes, node.clone(), t);
+                    add_node(&mut nodes_out, node.clone(), t, &variables);
                 }
             }
         }
+        shown.nodes = nodes_out;
         if let Some(toml::Value::Table(places)) = table.get("places") {
             for (node, value) in places {
                 let at: Option<Vec<f32>> = value.as_array().map(|a| {
@@ -381,9 +387,6 @@ impl BehavioursApp {
                     shown.places.insert(node.clone(), [x, y]);
                 }
             }
-        }
-        if let Some(toml::Value::Table(variables)) = table.get("variables") {
-            shown.variables = variables.iter().map(|(n, v)| (n.clone(), show(v))).collect();
         }
         shown
     }
@@ -464,6 +467,10 @@ impl BehavioursApp {
                 let wired = match value {
                     Some(toml::Value::Table(_)) => Some(format!("{}.{}", node.path, pin.name)),
                     Some(toml::Value::String(s)) if pin.kind == PinKind::Data && self.is_source(s) => Some(s.clone()),
+                    // A variable read by name: from its get node.
+                    Some(toml::Value::String(s)) if pin.kind == PinKind::Data && self.is_variable(s) => {
+                        Some(format!("{}.{}", node.path, pin.name))
+                    }
                     _ => None,
                 };
                 ItemPin {
@@ -491,6 +498,10 @@ impl BehavioursApp {
 
     /// Whether `s` names another node's output (a wire), not a variable or
     /// `self`.
+    fn is_variable(&self, s: &str) -> bool {
+        self.shown.variables.iter().any(|(n, _)| n == s)
+    }
+
     fn is_source(&self, s: &str) -> bool {
         let node = s.split_once('.').map_or(s, |(n, _)| n);
         self.shown.nodes.iter().any(|n| !n.inline() && n.path == node)
@@ -605,9 +616,25 @@ impl BehavioursApp {
     }
 
     fn add_node(&mut self, op: &'static OpInfo, at: Pos2) {
+        self.add_node_with(op, at, None);
+    }
+
+    /// A `get_var` (`set: false`) or `set_var` node of variable `var`,
+    /// named after it.
+    fn add_variable_node(&mut self, var: &str, set: bool, at: Pos2) {
+        let op = catalogue::op(if set { "set_var" } else { "get_var" });
+        if let Some(op) = op {
+            self.add_node_with(op, at, Some(var));
+        }
+    }
+
+    fn add_node_with(&mut self, op: &'static OpInfo, at: Pos2, var: Option<&str>) {
         let Some(behaviour) = self.shown_name.clone() else { return };
-        let taken: Vec<String> = self.shown.nodes.iter().map(|n| n.path.clone()).collect();
-        let name = unique(&taken, op.op);
+        let taken: Vec<String> = self.shown.nodes.iter().map(|n| n.path.clone()).chain(self.shown.variables.iter().map(|(n, _)| n.clone())).collect();
+        let name = match var {
+            Some(var) => unique(&taken, &format!("{}_{var}", if op.op == "set_var" { "set" } else { "get" })),
+            None => unique(&taken, op.op),
+        };
         self.selected = Some(name.clone());
         self.change(|doc| {
             let b = doc.get_mut("behaviours")?.get_mut(&behaviour)?.as_table_like_mut()?;
@@ -621,6 +648,9 @@ impl BehavioursApp {
                 if let Some(value) = new.get(pin.name) {
                     table.insert(pin.name, to_edit(value));
                 }
+            }
+            if let Some(var) = var {
+                table.insert("var", var.into());
             }
             b.get_mut("nodes")?.as_table_like_mut()?.insert(&name, toml_edit::Item::Value(table.into()));
             set_place(b, &name, at);
@@ -725,7 +755,11 @@ impl BehavioursApp {
             if hoist {
                 let (owner, pin) = source.path.rsplit_once('.')?;
                 let owner = node_mut(doc, &behaviour, owner)?;
-                let value = owner.get(pin)?.as_value()?.clone();
+                let value = match owner.get(pin)?.as_value()?.clone() {
+                    // A variable read by name: its get node, written out.
+                    toml_edit::Value::String(var) => get_var(var.value()),
+                    value => value,
+                };
                 owner.insert(pin, toml_edit::Item::Value(name.as_str().into()));
                 let b = doc.get_mut("behaviours")?.get_mut(&behaviour)?.as_table_like_mut()?;
                 b.get_mut("nodes")?.as_table_like_mut()?.insert(&name, toml_edit::Item::Value(value));
@@ -861,6 +895,7 @@ impl BehavioursApp {
             ui.set_min_width(220.0);
             let mut set = None;
             let mut remove = None;
+            let mut add = None;
             for (name, value) in self.shown.variables.clone() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&name).monospace());
@@ -877,6 +912,14 @@ impl BehavioursApp {
                             d.remove::<String>(id);
                         }
                     });
+                    if ui.button("Get").on_hover_text("Add a node reading it").clicked() {
+                        add = Some((name.clone(), false));
+                        ui.close();
+                    }
+                    if ui.button("Set").on_hover_text("Add an action setting it").clicked() {
+                        add = Some((name.clone(), true));
+                        ui.close();
+                    }
                     if ui.button(icons::TRASH.to_string()).on_hover_text("Remove it").clicked() {
                         remove = Some(name.clone());
                     }
@@ -892,6 +935,11 @@ impl BehavioursApp {
             }
             if let Some(name) = remove {
                 self.set_variable(&name, None);
+            }
+            if let Some((name, set)) = add {
+                // In the middle of the view.
+                let at = self.canvas.view_rect().center() - vec2(70.0, 30.0);
+                self.add_variable_node(&name, set, at);
             }
         });
     }
@@ -942,8 +990,11 @@ impl BehavioursApp {
             }
             let first_data_row = usize::from(node.exec_in());
             for (k, pin) in node.data_inputs().iter().enumerate() {
+                let inline = || index.get(format!("{}.{pin}", node.path).as_str()).map(|&s| (s, 0));
                 let source = match node.table.get(*pin) {
-                    Some(toml::Value::Table(_)) => index.get(format!("{}.{pin}", node.path).as_str()).map(|&s| (s, 0)),
+                    Some(toml::Value::Table(_)) => inline(),
+                    // A variable read by name: its get node (made for it).
+                    Some(toml::Value::String(s)) if self.shown.variables.iter().any(|(n, _)| n == s) => inline(),
                     Some(toml::Value::String(s)) if self.is_source(s) => {
                         let (name, out) = s.split_once('.').map_or((s.as_str(), None), |(n, o)| (n, Some(o)));
                         index.get(name).and_then(|&s| {
@@ -962,7 +1013,8 @@ impl BehavioursApp {
                 }
             }
         }
-        let mut viewer = Viewer { nodes, numbers: &numbers, actions: Vec::new() };
+        let variables: Vec<String> = self.shown.variables.iter().map(|(n, _)| n.clone()).collect();
+        let mut viewer = Viewer { nodes, variables: &variables, numbers: &numbers, actions: Vec::new() };
         let response = self.canvas.show(ui, &mut canvas_nodes, &wires, &mut viewer);
         let actions = std::mem::take(&mut viewer.actions);
         for (place, node) in self.places.iter_mut().zip(&canvas_nodes) {
@@ -979,6 +1031,7 @@ impl BehavioursApp {
         for action in actions {
             match action {
                 Action::Add(op, at) => self.add_node(op, at),
+                Action::Variable(var, set, at) => self.add_variable_node(&var, set, at),
                 Action::Delete(node) => {
                     if let Some(behaviour) = self.shown_name.clone() {
                         self.apply(BehaviourEdit::DeleteNode { behaviour, node });
@@ -994,12 +1047,16 @@ impl BehavioursApp {
 /// What the graph asked for.
 enum Action {
     Add(&'static OpInfo, Pos2),
+    /// A variable's get (`false`) or set (`true`) node.
+    Variable(String, bool, Pos2),
     Delete(String),
     Unwire(String, &'static str),
 }
 
 struct Viewer<'a> {
     nodes: &'a [Node],
+    /// The behaviour's variables' names.
+    variables: &'a [String],
     /// (node, its place in a `then`, the node whose `then` it is).
     numbers: &'a [(usize, usize, usize)],
     actions: Vec<Action>,
@@ -1025,13 +1082,17 @@ impl CanvasViewer for Viewer<'_> {
 
     fn header(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
         let n = &self.nodes[node];
-        let title = match n.info {
-            Some(_) if n.inline() => n.op.clone(),
-            Some(_) => n.path.clone(),
-            None => format!("{} ?", n.path),
+        let var = || n.table.get("var").and_then(|v| v.as_str()).unwrap_or("?").to_owned();
+        let (title, subtitle) = match n.info {
+            // A variable's: its name; what it does (and where, inline).
+            Some(_) if n.op == "get_var" => (var(), if n.inline() { format!("get · in {}", n.path) } else { format!("get · {}", n.path) }),
+            Some(_) if n.op == "set_var" => (format!("set {}", var()), n.path.clone()),
+            Some(_) if n.inline() => (n.op.clone(), format!("in {}", n.path)),
+            Some(_) => (n.path.clone(), n.op.clone()),
+            None => (format!("{} ?", n.path), n.op.clone()),
         };
-        let subtitle = if n.inline() { format!("in {}", n.path) } else { n.op.clone() };
         let icon = match n.kind() {
+            _ if n.op == "get_var" || n.op == "set_var" => icons::SYMBOL_VARIABLE,
             NodeKind::Event => icons::PULSE,
             NodeKind::Action => icons::SYMBOL_METHOD,
             NodeKind::Pure => icons::SYMBOL_CONSTANT,
@@ -1073,7 +1134,9 @@ impl CanvasViewer for Viewer<'_> {
 
     fn body(&mut self, node: usize, ui: &mut Ui, _words: &CanvasText) {
         let n = &self.nodes[node];
-        for pin in n.text_pins() {
+        // A variable node's variable is its title.
+        let named = n.op == "get_var" || n.op == "set_var";
+        for pin in n.text_pins().into_iter().filter(|p| !(named && *p == "var")) {
             let value = n.table.get(pin).map(show).unwrap_or_default();
             ui.label(RichText::new(format!("{pin}: {value}")).size(12.0).weak());
         }
@@ -1107,8 +1170,30 @@ impl CanvasViewer for Viewer<'_> {
             }
         }
         for group in groups {
+            if group == "Variables" {
+                // Each variable's get and set nodes.
+                ui.menu_button(group, |ui| {
+                    if self.variables.is_empty() {
+                        ui.weak("No variables yet: add one in the bar");
+                    }
+                    for var in self.variables {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(var).monospace());
+                            if ui.button("Get").on_hover_text(format!("A node reading {var}")).clicked() {
+                                self.actions.push(Action::Variable(var.clone(), false, at));
+                                ui.close();
+                            }
+                            if ui.button("Set").on_hover_text(format!("An action setting {var}")).clicked() {
+                                self.actions.push(Action::Variable(var.clone(), true, at));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                continue;
+            }
             ui.menu_button(group, |ui| {
-                for op in catalogue::OPS.iter().filter(|o| o.group == group) {
+                for op in catalogue::OPS.iter().filter(|o| o.group == group && o.op != "set_var") {
                     if ui.button(op.op).on_hover_text(op.doc).clicked() {
                         self.actions.push(Action::Add(op, at));
                         ui.close();
@@ -1140,14 +1225,23 @@ impl CanvasViewer for Viewer<'_> {
 // ---- the text ----------------------------------------------------------------------
 
 /// `path`'s node with its inline ones after it, into `out`.
-fn add_node(out: &mut Vec<Node>, path: String, table: &toml::Table) {
+/// A variable read by name (`b = "place"`) is shown as a get node there,
+/// as if written `b = { op = "get_var", var = "place" }`.
+fn add_node(out: &mut Vec<Node>, path: String, table: &toml::Table, variables: &[&str]) {
     let op = table.get("op").and_then(|o| o.as_str()).unwrap_or("?").to_owned();
     let info = catalogue::op(&op);
     out.push(Node { path: path.clone(), op, info, table: table.clone() });
     if let Some(info) = info {
         for pin in info.inputs.iter().filter(|p| p.kind == PinKind::Data) {
-            if let Some(toml::Value::Table(inner)) = table.get(pin.name) {
-                add_node(out, format!("{path}.{}", pin.name), inner);
+            match table.get(pin.name) {
+                Some(toml::Value::Table(inner)) => add_node(out, format!("{path}.{}", pin.name), inner, variables),
+                Some(toml::Value::String(s)) if variables.contains(&s.as_str()) => {
+                    let mut get = toml::Table::new();
+                    get.insert("op".into(), "get_var".into());
+                    get.insert("var".into(), s.clone().into());
+                    add_node(out, format!("{path}.{}", pin.name), &get, variables);
+                }
+                _ => {}
             }
         }
     }
@@ -1171,9 +1265,23 @@ fn node_mut<'a>(doc: &'a mut toml_edit::DocumentMut, behaviour: &str, path: &str
     let first = parts.next()?;
     let mut table = doc.get_mut("behaviours")?.get_mut(behaviour)?.get_mut("nodes")?.get_mut(first)?.as_table_like_mut()?;
     for pin in parts {
+        // A variable read by name is shown as a get node: written out as
+        // one to be edited.
+        if let Some(toml_edit::Value::String(var)) = table.get(pin).and_then(|i| i.as_value()) {
+            let var = var.value().clone();
+            table.insert(pin, toml_edit::Item::Value(get_var(&var)));
+        }
         table = table.get_mut(pin)?.as_table_like_mut()?;
     }
     Some(table)
+}
+
+/// `{ op = "get_var", var = "<var>" }`.
+fn get_var(var: &str) -> toml_edit::Value {
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("op", "get_var".into());
+    table.insert("var", var.into());
+    table.into()
 }
 
 /// The scene's `[[entity]]` tables.
@@ -1441,12 +1549,14 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
     fn reads_nodes_inline_ones_and_lays_them_out() {
         let app = app();
         let paths: Vec<&str> = app.shown.nodes.iter().map(|n| n.path.as_str()).collect();
-        assert_eq!(paths, ["asked", "check", "check.if", "mark", "reply"]);
+        // `x = "open"` reads a variable: a get node of its own.
+        assert_eq!(paths, ["asked", "check", "check.if", "check.if.x", "mark", "reply"]);
         assert!(app.shown.error.is_none(), "{:?}", app.shown.error);
         // Events left, each action a column right of what runs it; inline left of its owner.
         let x = |p: &str| app.places[node_index(&app, p)].x;
         assert!(x("asked") < x("check") && x("check") < x("mark") && x("mark") == x("reply"));
         assert!(x("check.if") < x("check"));
+        assert!(x("check.if.x") < x("check.if"));
     }
 
     #[test]
@@ -1488,6 +1598,46 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
         assert!(text.contains(r#"value = "check_if""#), "{text}");
         assert!(text.contains("[behaviours.door.places]"), "{text}");
         // It reads.
+        let table: toml::Table = text.parse().unwrap();
+        Graph::read(table["behaviours"]["door"].as_table().unwrap()).unwrap();
+    }
+
+    /// A variable read by name is a get node, wired in; written out as one
+    /// when it's wired elsewhere or edited; get and set nodes are added
+    /// for a variable.
+    #[test]
+    fn variables_are_nodes() {
+        let mut app = app();
+        let get = node_index(&app, "check.if.x");
+        assert_eq!(app.shown.nodes[get].op, "get_var");
+        let item = |app: &mut BehavioursApp, node: &str| {
+            app.selected = Some(node.into());
+            app.item().unwrap()
+        };
+        let not = item(&mut app, "check.if");
+        assert_eq!(not.pins[0].wired.as_deref(), Some("check.if.x"), "the `not`'s x is wired from it");
+
+        // Its var edited in Properties: the read written as a get node.
+        app.apply(BehaviourEdit::SetPin { behaviour: "door".into(), node: "check.if.x".into(), pin: "var".into(), value: "open".into() });
+        let text = written(&mut app);
+        assert!(text.contains(r#"x = { op = "get_var", var = "open" }"#), "{text}");
+        assert_eq!(app.shown.nodes[node_index(&app, "check.if.x")].op, "get_var");
+
+        // Wired to reply's value: named, as a get node.
+        let pin = |node, pin, output| PinRef { node, pin, output };
+        let (get, reply) = (node_index(&app, "check.if.x"), node_index(&app, "reply"));
+        app.wire(pin(get, 0, true), pin(reply, 2, false));
+        let text = written(&mut app);
+        assert!(text.contains(r#"check_if_x = { op = "get_var", var = "open" }"#), "{text}");
+        assert!(text.contains(r#"value = "check_if_x""#), "{text}");
+
+        // Get and set nodes added for it, named after it.
+        app.add_variable_node("open", false, pos2(0.0, 0.0));
+        let text = written(&mut app);
+        assert!(text.contains(r#"get_open = { op = "get_var", var = "open" }"#), "{text}");
+        app.add_variable_node("open", true, pos2(0.0, 0.0));
+        let text = written(&mut app);
+        assert!(text.contains(r#"set_open = { op = "set_var", var = "open", value = 0 }"#), "{text}");
         let table: toml::Table = text.parse().unwrap();
         Graph::read(table["behaviours"]["door"].as_table().unwrap()).unwrap();
     }

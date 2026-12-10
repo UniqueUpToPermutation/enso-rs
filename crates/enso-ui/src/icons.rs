@@ -130,6 +130,8 @@ pub const SYMBOL_ARRAY: char = '\u{EA8A}';
 pub const SYMBOL_METHOD: char = '\u{EA8C}';
 /// A constant (`symbol-constant`).
 pub const SYMBOL_CONSTANT: char = '\u{EB5D}';
+/// A variable (`symbol-variable`).
+pub const SYMBOL_VARIABLE: char = '\u{EA88}';
 /// A parameter or an input (`symbol-parameter`).
 pub const SYMBOL_PARAMETER: char = '\u{EA92}';
 /// Open somewhere else (`link-external`).

@@ -2416,3 +2416,14 @@ Agent's choices:
   icon to the left of the name"; the section says the kind), in the
   pickers too.
 
+
+## 2026-12-10: behaviour variables are nodes
+
+Owner: "variables should be blocks in the behaviours panel"; chosen: get
+nodes in the file. A `get_var { var }` pure node reads a variable (the
+reader's `Pure::Var`), the counterpart of the `set_var` action. A bare
+name in a pin (`b = "place"`) still reads, and the Behaviours tab shows it
+as an inline get node, written out as one only when it's edited or wired
+elsewhere: files stay as written until touched. The bar's Variables and
+the background menu add `get_<var>`/`set_<var>` nodes named after the
+variable.

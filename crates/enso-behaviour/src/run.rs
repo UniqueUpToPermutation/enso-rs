@@ -225,6 +225,7 @@ impl<W: World> Run<'_, W> {
                 Some(parent) => Value::Entity(parent),
                 None => Value::None,
             },
+            Pure::Var(var) => self.world.variable(self.me, *var),
             Pure::Named(name) => match self.world.named(self.me, name) {
                 Some(entity) => Value::Entity(entity),
                 None => Value::None,
@@ -323,9 +324,22 @@ mod tests {
         );
         // Open already: the `else` way, to each child.
         let opened = Fake { vars: vec![Value::Bool(true)], ..world() };
-        let out = effects(&g, &opened, 0, ask);
+        let out = effects(&g, &opened, 0, ask.clone());
         let to: Vec<usize> = out.iter().map(|e| if let Effect::Send { to, .. } = e { *to } else { 99 }).collect();
         assert_eq!(to, [1, 2]);
+        // A `get_var` node reads the variable as its bare name does.
+        let g = graph(
+            r#"[variables]
+            open = false
+            [nodes]
+            asked = { op = "on", signal = "open", then = "check" }
+            open_now = { op = "get_var", var = "open" }
+            check = { op = "branch", if = "open_now", then = "mark" }
+            mark = { op = "set_var", var = "open", value = false }
+            "#,
+        );
+        assert!(effects(&g, &world(), 0, ask.clone()).is_empty());
+        assert_eq!(effects(&g, &opened, 0, ask), [Effect::SetVar { var: 0, value: Value::Bool(false) }]);
     }
 
     #[test]

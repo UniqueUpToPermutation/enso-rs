@@ -117,6 +117,7 @@ pub const OPS: &[OpInfo] = &[
     pure("get", &[maybe("of"), text("component"), text("field")], "Entities", "A Transform's translation, rotation_degrees or scale."),
     pure("parent", &[maybe("of")], "Entities", "An entity's parent."),
     pure("entity", &[text("name")], "Entities", "The entity of this scene with that name."),
+    pure("get_var", &[text("var")], "Variables", "One of the behaviour's variables (set_var sets one)."),
 ];
 
 /// The node `op` does, if any.

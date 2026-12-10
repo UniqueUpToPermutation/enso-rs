@@ -1532,7 +1532,10 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   { file, text }` or `clear`.
 - **The graph is `GraphCanvas` with wiring**, its viewer `Viewer`: a node
   per named node and per inline pure node (path `owner.pin`, nested ones
-  `owner.pin.pin`), an action's first input its exec input, the
+  `owner.pin.pin`; a variable read by name in a pin, `x = "open"`, is
+  an inline `get_var` node there: `add_node` makes it, `node_mut` writes
+  it out as `{ op = "get_var", var = "open" }` before editing it, and
+  hoisting writes it so), an action's first input its exec input, the
   catalogue's data pins after it, text pins (component, field, signal,
   animation, …) in the body; exec outputs then data outputs on the right.
   Each kind has its icon and a strip of colour across the top. A `then`
@@ -1549,7 +1552,9 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   rename (entities' `Behaviour.graph` follow) and delete a behaviour; add
   a node (`OpInfo::new_table`, placed where the menu opened); wire (exec:
   appended to `then`; data: `"name.pin"` or `"name"`, an inline source
-  first hoisted to a named node); unwire; moves; variables; and the
+  first hoisted to a named node); unwire; moves; variables (and their
+  `get_<var>`/`set_<var>` nodes, from the bar or the background menu's
+  Variables, `add_variable_node`); and the
   Properties form's `BehaviourEdit`s (`set_pin`, `rename_node`,
   `delete_node`, which rewrite every reference).
 - **Properties:** `select { item }` (a `BehaviourItem`: the node, its op's

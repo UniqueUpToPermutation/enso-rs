@@ -311,10 +311,12 @@ order) and the data wires (blue). Values written inside a node's pin (an
 inline `{ op = ... }`) show as their own nodes left of it. Pick a
 behaviour in the bar; ＋ adds one, the field renames it (entities using it
 follow), the bin deletes it; **Variables** adds, sets and removes its
-variables.
+variables, and adds a *Get* node (reading one) or a *Set* action (writing
+one) to the graph. Variables are nodes: one read in a pin by its name
+shows as its get node, wired in.
 
 Right-click the background to add a node (by group: events, actions,
-values, maths). Drag from a pin to a pin to wire it: an exec output to an
+values, maths; *Variables* lists each variable's Get and Set). Drag from a pin to a pin to wire it: an exec output to an
 action, or a value to an input. Drag nodes to arrange them. Right-click a
 node to unwire its `then`/`else` or delete it. Click a node to edit its
 pins in Properties: a value, a name (with suggestions for animations,

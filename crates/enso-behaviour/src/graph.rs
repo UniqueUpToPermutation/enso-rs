@@ -92,6 +92,8 @@ pub(crate) enum Pure {
     Get { of: Expr, field: TransformField },
     Parent(Expr),
     Named(Arc<str>),
+    /// One of the behaviour's variables (a `get_var` node).
+    Var(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +299,7 @@ impl Node {
                 Pure::Select(c, a, b) => exprs.extend([c, a, b]),
                 Pure::Vec3(xs) => exprs.extend(xs),
                 Pure::Vec4(xs) => exprs.extend(xs),
-                Pure::Named(_) => {}
+                Pure::Named(_) | Pure::Var(_) => {}
             },
         }
         exprs.into_iter().filter_map(|e| if let Expr::Pure(i) = e { Some(*i) } else { None }).collect()
@@ -374,6 +376,11 @@ impl Reader {
                 }
                 "parent" => Kind::Pure(Pure::Parent(self.of(&mut pins)?)),
                 "entity" => Kind::Pure(Pure::Named(pins.text("name")?.into())),
+                "get_var" => {
+                    let var = pins.text("var")?;
+                    let var = self.variable(&var).ok_or_else(|| format!("{}: no variable is named `{var}`", at("var")))?;
+                    Kind::Pure(Pure::Var(var))
+                }
                 _ if inline => return Err(format!("node `{here}`: `{op}` isn't a pure node (only those can be written inside a pin)")),
                 "on_tick" => Kind::Event(Event::Tick),
                 "on_start" => Kind::Event(Event::Start),
@@ -464,7 +471,7 @@ impl Reader {
             return Class::Pure;
         }
         match op {
-            "select" | "vec3" | "vec4" | "x" | "y" | "z" | "w" | "get" | "parent" | "entity" => Class::Pure,
+            "select" | "vec3" | "vec4" | "x" | "y" | "z" | "w" | "get" | "parent" | "entity" | "get_var" => Class::Pure,
             "on_tick" | "on_start" | "on" => Class::Event,
             _ => Class::Action,
         }
@@ -596,6 +603,7 @@ mod tests {
     fn mistakes_say_where() {
         let err = |text: &str| read(text).unwrap_err();
         assert!(err("[nodes]\na = { op = \"spin\" }").contains("no node does `spin`"));
+        assert!(err("[nodes]\na = { op = \"get_var\", var = \"x\" }").contains("no variable is named `x`"));
         assert!(err("[nodes]\na = { op = \"on_tick\", then = \"b\" }").contains("no node is named `b`"));
         assert!(err("[nodes]\na = { op = \"add\", a = 1, b = 2, c = 3 }").contains("no pin `c`"));
         assert!(err("[nodes]\na = { op = \"add\", a = 1 }").contains("`b`: not given"));
