@@ -1,7 +1,8 @@
 # Behaviours (docs/design/behaviours.md): a conductor beats along a row of
 # five cubes. Every tick it works out which cube the beat is on (two a
 # second) and says `beat` to its children; each cube lights up and grows
-# when the beat is its own, from where it stands. The ball starts spinning
+# when the beat is its own: its `place` in the row, a variable every cube
+# sets for itself (and the last its own `lit` colour). The ball starts spinning
 # on beat 0 and stops on beat 3 (its `spin` animation). No game code.
 
 [[entity]]
@@ -26,7 +27,7 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.2, 0.3, 0.6, 1]
 [entity.Behaviour]
-graph = "cube"
+run = [{ graph = "cube", place = 0.0 }]
 
 [[entity]]
 name = "cube 1"
@@ -38,7 +39,7 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.2, 0.3, 0.6, 1]
 [entity.Behaviour]
-graph = "cube"
+run = [{ graph = "cube", place = 1.0 }]
 
 [[entity]]
 name = "cube 2"
@@ -50,7 +51,7 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.2, 0.3, 0.6, 1]
 [entity.Behaviour]
-graph = "cube"
+run = [{ graph = "cube", place = 2.0 }]
 
 [[entity]]
 name = "cube 3"
@@ -62,7 +63,7 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.2, 0.3, 0.6, 1]
 [entity.Behaviour]
-graph = "cube"
+run = [{ graph = "cube", place = 3.0 }]
 
 [[entity]]
 name = "cube 4"
@@ -74,7 +75,7 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 color = [0.2, 0.3, 0.6, 1]
 [entity.Behaviour]
-graph = "cube"
+run = [{ graph = "cube", place = 4.0, lit = [0.9, 0.25, 0.5, 1.0] }]
 
 [[entity]]
 name = "ball"
@@ -121,14 +122,17 @@ which = { op = "floor", x = { op = "mod", a = { op = "mul", a = "tick.time", b =
 tell  = { op = "send", signal = "beat", to = "children", value = "which" }
 
 [behaviours.cube]
-# Lit and grown while the beat is on it: its place in the row, from where
-# it stands (x = -3, -1.5, 0, 1.5, 3 is 0..4).
+# Lit and grown while the beat is on it. Each cube running it sets its own
+# `place` (0..4 along the row) and may set its own `lit` colour.
+
+[behaviours.cube.variables]
+place = 0.0
+lit = [1.0, 0.75, 0.2, 1.0]
 
 [behaviours.cube.nodes]
 beat  = { op = "on", signal = "beat", then = ["color", "size"] }
-place = { op = "floor", x = { op = "add", a = { op = "div", a = { op = "add", a = { op = "x", of = { op = "get", component = "Transform", field = "translation" } }, b = 3 }, b = 1.5 }, b = 0.5 } }
 mine  = { op = "eq", a = "beat.value", b = "place" }
-color = { op = "set", component = "MeshDraw", field = "color", value = { op = "select", if = "mine", a = [1.0, 0.75, 0.2, 1.0], b = [0.2, 0.3, 0.6, 1.0] } }
+color = { op = "set", component = "MeshDraw", field = "color", value = { op = "select", if = "mine", a = "lit", b = [0.2, 0.3, 0.6, 1.0] } }
 size  = { op = "set", component = "Transform", field = "scale", value = { op = "select", if = "mine", a = 1.3, b = 1.0 } }
 
 [behaviours.ball]
