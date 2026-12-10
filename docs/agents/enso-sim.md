@@ -67,7 +67,8 @@ values) and every later one only the time.
   configs; `max_dt`, `fixed_dt: Option<f32>`, `clear_color`, `scene:
   Option<String>`, `paused` (configure runs the game's setup, so its
   components are registered, and adds no workstream: the scene editor's
-  helper); `check()`: `deltas` ≥ 2, positive `max_dt`/`fixed_dt`,
+  helper), `play` (with `paused`: adds the `play` workstream instead,
+  below); `check()`: `deltas` ≥ 2, positive `max_dt`/`fixed_dt`,
   `scene` a content path), `SimModule` (`with_game(GameFn)`; configure
   loads the scene through `ContentPort::<Scene>::from_engine`, so
   **content must come before the sim**, an error otherwise; calls the
@@ -161,3 +162,26 @@ n − 1 steps ahead of the renderer.
   frame has its meshes and materials.
 - enso-engine can't host this module (enso-visual depends on it, and the
   sim needs `RenderSet`), hence the crate.
+
+## Play (`play.rs`)
+
+The scene editor's ▶ (design/scene-editor.md §2, *Play*). With `paused`
+and `play` the module adds a `play` workstream (`play_workstream`):
+`AwaitPlay` (Begin) → `EcsParallel<SimParallel>` (the game's blocks,
+no default scene) → `PlayPublish` (End), on a world of its own.
+
+- `AwaitPlay` sleeps on its inbox (`PLAY`, the editor's `PlayMail`):
+  `Start(Arc<DynamicDelta>)` despawns what played before and spawns the
+  scene's data under a root entity (its instance, as the editor and a
+  `Prefab` make one), the clock from 0; `Step(Option<RenderDelta>)` runs a
+  step (the delta, emptied, for database store to fill); `Stop` despawns
+  it and runs one more step so its delta says so. It writes the world
+  directly (`ecs.world_mut()`) before Parallel: database store's delta
+  picks the spawns up like any change.
+- `PlayPublish` mails `PlayFrame { delta, time, stopped }` (`PLAYED`)
+  to the editor, not `FRAME_DELTA` to the renderer.
+- No globals entity is made (the editor's world has the scene's): the
+  scene's time goes back with each frame instead.
+- Its `CollectDebugDraw` mails the game's debug drawing to the renderer
+  as the sim's does (the editor sends none while playing).
+- Test: `tests/play.rs` (start, steps, stop, start again).

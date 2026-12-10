@@ -29,7 +29,9 @@ E5. **Edits change the scene file** (2026-12-05): the `.scene.toml` is
     the truth; the helper shows it as edited, unsaved until Ctrl+S, Ctrl+Z
     undoes (as in the material inspector).
 E6. **The game is paused while editing** (2026-12-05): the scene as
-    authored, the game's blocks not running; *Play* comes later.
+    authored, the game's blocks not running. **Play** (built 2026-12-10):
+    the toolbar's ▶ runs the scene as the game would, in a world of its
+    own, edits locked until ■ (§2, *Play*).
 E7. **The first slice** (2026-12-05): the tree, properties and viewport;
     adding, removing and reparenting entities; a move gizmo.
 
@@ -110,6 +112,20 @@ enso-preview's, made generic over the commands (owner, 2026-12-05:
 - **Paused:** the sim module is configured (the game's setup runs, so
   its components are registered) and its workstream dropped unstepped;
   time stands still at 0. (No `game = false` setting was needed.)
+- **Play** (owner, 2026-12-10: "add a play button to the scene preview";
+  chosen: everything the game runs, edits locked until Stop): with
+  `play` the paused sim adds a **`play` workstream** instead (enso-sim's
+  `play`): the sim's own Parallel phase (the game's blocks, behaviours,
+  animations, state machines, debug drawing) on a world of its own,
+  stepped only when the editor mails it (`PLAY`: `start { scene }` with
+  the text's data as its importer reads it, `step { delta }`, `stop`),
+  each step's `RenderDelta` mailed back (`PLAYED`) instead of to the
+  renderer. `EditScene` takes the text's scene out of its world while
+  playing, asks a step per frame (60 a second) and appends every step's
+  delta to its frame's (the scene's cameras taken out: the view stays the
+  editor's; the first is what `through` looks through), and on stop puts
+  the text back as it is by then. The extension refuses every edit
+  meanwhile (Properties shows the entity disabled).
 - **The camera** is the editor's, not the scene's: an orbit camera
   (drag with the middle or right button orbits, scroll zooms, shift pans),
   framing the scene at first (Home: the scene's first camera, else every
@@ -162,7 +178,6 @@ The types are enso-protocol's (`scene` module), shared by both sides.
 
 ## 5. Open
 
-- **Play:** run the game from the edited scene, and back.
 - **Picking** entities by clicking them in the viewport.
 - **Snapping;** a local-axes option for moving and turning; a plane
   handle (move in two axes).

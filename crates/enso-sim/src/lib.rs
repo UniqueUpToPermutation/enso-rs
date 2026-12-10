@@ -55,6 +55,7 @@ mod animate;
 mod behaviours;
 mod blocks;
 mod module;
+pub mod play;
 
 pub use animate::Animate;
 pub use behaviours::{MAX_WAVES, RunBehaviours};

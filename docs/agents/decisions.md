@@ -2427,3 +2427,18 @@ as an inline get node, written out as one only when it's edited or wired
 elsewhere: files stay as written until touched. The bar's Variables and
 the background menu add `get_<var>`/`set_<var>` nodes named after the
 variable.
+
+## 2026-12-10: Play in the scene editor
+
+Owner: "add a play button to the scene preview"; chosen: everything the
+game runs (its blocks too), edits locked until Stop. The paused sim gets a
+`play` setting that adds a `play` workstream: the sim's own Parallel phase
+(so Play runs exactly what the game runs, shown under Workstreams) on a
+world of its own, stepped by the editor's mail rather than paced by the
+renderer, its deltas mailed back to the editor, which appends them to its
+frames. Kept apart from the editor's world, so stopping throws the played
+state away and the file's scene comes back untouched; the scene's cameras
+are taken out of the played deltas so the view stays the editor's.
+Rejected: running the sim's blocks inside the editor workstream (they'd
+step the edited world), or switching the renderer between two delta
+sources (the renderer's mirror would need resetting each way).

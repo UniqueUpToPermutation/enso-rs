@@ -36,10 +36,11 @@ use std::{
 
 use enso_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Registrar, Tag, Waited};
 use enso_ecs::Scene;
+use enso_sim::play::{PLAY, PLAYED, PlayFrame, PlayMail};
 use enso_preview::network::NetworkMail;
 use enso_protocol::scene::{SceneCommand, SceneEvent};
 use enso_visual::{
-    DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta,
+    Camera, DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta,
     enso_asset::{Asset, Loaded, Release},
     runtime::{DRAWN, FRAME_DELTA},
 };
@@ -100,6 +101,8 @@ pub struct AwaitEditor {
     /// When the frame being drawn was asked for, if one is.
     rendering: Option<Instant>,
     quitting: bool,
+    /// Playing: frames keep coming (the scene moves on its own).
+    playing: bool,
 }
 
 impl AwaitEditor {
@@ -119,6 +122,7 @@ impl AwaitEditor {
             in_flight: 0,
             rendering: None,
             quitting: false,
+            playing: false,
         }
     }
 }
@@ -147,6 +151,9 @@ impl Block for AwaitEditor {
                     }
                     SceneCommand::Unknown => {}
                     command => {
+                        if let SceneCommand::Play { on } = command {
+                            self.playing = on;
+                        }
                         self.busy_until = now + SETTLE;
                         received.push(command);
                     }
@@ -169,7 +176,7 @@ impl Block for AwaitEditor {
         let due = self.rendering.is_none() && self.in_flight < IN_FLIGHT && !self.quitting && now >= self.next_frame;
         if due {
             self.rendering = Some(now);
-            let period = if now < self.busy_until { Duration::from_secs_f64(1.0 / FPS) } else { IDLE };
+            let period = if now < self.busy_until || self.playing { Duration::from_secs_f64(1.0 / FPS) } else { IDLE };
             // A frame behind: from now, not a burst.
             self.next_frame = (self.next_frame + period).max(now);
         }
@@ -195,6 +202,14 @@ pub struct EditScene {
     greeted: bool,
     /// The view last said (`SceneEvent::Camera`): through, available.
     camera_said: Option<(bool, bool)>,
+    /// Play's state: off, playing, or stopping (since when: the stop's
+    /// step not back yet).
+    play_state: PlayState,
+    /// A step asked of the play, not back yet.
+    stepping: bool,
+    /// The play's steps since the last frame: all go to the renderer with
+    /// the next (none is skipped).
+    played_frames: Vec<PlayFrame>,
     #[input(take, requests = COMMANDS)]
     pub commands: In<Vec<SceneCommand>>,
     #[input(requests = FRAME_DUE)]
@@ -220,7 +235,28 @@ pub struct EditScene {
     /// The gizmo, drawn by the renderer over everything.
     #[outbox(requests = DEBUG_DRAW)]
     pub debug: Outbox<DebugDraw>,
+    /// To the play workstream (the sim's, paused until Play): start, a
+    /// step, stop.
+    #[outbox(requests = PLAY)]
+    pub play: Outbox<PlayMail>,
+    /// Its steps' deltas.
+    #[inbox(provides = PLAYED)]
+    pub played: Inbox<PlayFrame>,
 }
+
+/// Whether the scene is playing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlayState {
+    Off,
+    On,
+    /// Asked to stop at this time: its last step (despawning what it
+    /// played) not back yet.
+    Stopping(Instant),
+}
+
+/// A stop that hasn't come back by then won't (nothing plays): the
+/// editor's scene comes back anyway.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl EditScene {
     pub fn new(editor: Editor) -> Self {
@@ -229,6 +265,9 @@ impl EditScene {
             pool: Vec::new(),
             greeted: false,
             camera_said: None,
+            play_state: PlayState::Off,
+            stepping: false,
+            played_frames: Vec::new(),
             commands: In::default(),
             frame_due: In::default(),
             loaded: Inbox::default(),
@@ -239,6 +278,8 @@ impl EditScene {
             pick: Outbox::default(),
             picked: Inbox::default(),
             debug: Outbox::default(),
+            play: Outbox::default(),
+            played: Inbox::default(),
         }
     }
 }
@@ -256,7 +297,14 @@ impl Block for EditScene {
             self.editor.scene_released(release);
         }
         self.pool.extend(io.receive(self.returned));
+        for frame in io.receive(self.played) {
+            self.stepping = false;
+            self.played_frames.push(frame);
+        }
         for picked in io.receive(self.picked) {
+            if self.play_state != PlayState::Off {
+                continue; // the play's entities: nothing of the file's (locked)
+            }
             // A drop's pick, or a click's.
             match self.editor.placed(picked.entity) {
                 Some((point, entity)) => say(SceneEvent::Placed { point: point.to_array(), entity }),
@@ -286,15 +334,70 @@ impl Block for EditScene {
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
                 SceneCommand::Through { on } => self.editor.set_through(on),
                 SceneCommand::Place { x, y } => self.editor.place(x, y),
+                SceneCommand::Play { on: true } if self.play_state == PlayState::Off => match self.editor.play() {
+                    Ok(scene) => {
+                        io.send(self.play, PlayMail::Start(scene));
+                        self.play_state = PlayState::On;
+                        self.stepping = false;
+                        say(SceneEvent::Playing { on: true });
+                    }
+                    Err(message) => {
+                        say(SceneEvent::Error { message: format!("can't play: {message}") });
+                        say(SceneEvent::Playing { on: false });
+                    }
+                },
+                SceneCommand::Play { on: false } if self.play_state == PlayState::On => {
+                    io.send(self.play, PlayMail::Stop);
+                    self.play_state = PlayState::Stopping(Instant::now());
+                }
+                SceneCommand::Play { .. } => {}
                 // AwaitEditor's.
                 SceneCommand::Frame | SceneCommand::Quit | SceneCommand::Unknown => {}
             }
         }
         if *io.read(self.frame_due) {
             let mut delta = self.pool.pop().unwrap_or_default();
+            // The play's steps first: its time and camera reach the editor.
+            let mut stopped = matches!(self.play_state, PlayState::Stopping(at) if at.elapsed() > STOP_TIMEOUT);
+            let mut played = Vec::new();
+            for mut frame in self.played_frames.drain(..) {
+                if let Some(changes) = frame.delta.changes_mut::<Camera>() {
+                    // The view is the editor's: the scene's camera is only looked through.
+                    if let Some((entity, Some(&camera))) = changes.iter().find(|(_, c)| c.is_some()) {
+                        self.editor.play_camera(entity, camera);
+                    }
+                    changes.clear();
+                }
+                self.editor.set_play_time(frame.time);
+                stopped |= frame.stopped;
+                played.push(frame.delta);
+            }
             let mut draw = DebugDraw::default();
             self.editor.frame(&mut delta, &mut draw);
-            io.send(self.debug, draw);
+            for mut step in played {
+                delta.append(&mut step);
+                self.pool.push(step);
+            }
+            match self.play_state {
+                // The play's debug drawing is drawn (it's mailed by its own).
+                PlayState::On => {
+                    if !self.stepping {
+                        io.send(self.play, PlayMail::Step(self.pool.pop()));
+                        self.stepping = true;
+                    }
+                }
+                PlayState::Stopping(_) if stopped => {
+                    self.play_state = PlayState::Off;
+                    self.stepping = false;
+                    self.editor.stop();
+                    say(SceneEvent::Playing { on: false });
+                }
+                PlayState::Stopping(_) => {}
+                PlayState::Off => io.send(self.debug, draw),
+            }
+            if self.play_state != PlayState::Off {
+                self.editor.take_pick(); // locked while playing
+            }
             // Before the delta: the renderer's step this delta wakes takes it
             // if it came before that step began, else the next one does (a
             // waiting Begin raises only its own inbox's budget): a frame

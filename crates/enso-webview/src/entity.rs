@@ -71,6 +71,10 @@ pub struct EntityModel {
     /// no such table, or it isn't readable (only its text is shown then).
     #[serde(default)]
     pub runs: Option<Vec<RunModel>>,
+    /// The scene is playing (the scene editor's ▶): nothing is edited
+    /// until it stops.
+    #[serde(default)]
+    pub playing: bool,
 }
 
 /// One of the scene's behaviours: its name and its variables (each one's
@@ -283,6 +287,17 @@ impl EntityView {
             ui.colored_label(ui.visuals().error_fg_color, format!("{} {error}", icons::WARNING));
             ui.add_space(4.0);
         }
+        if model.playing {
+            ui.weak(format!("{} Playing: stop it (■ in the scene editor) to edit.", icons::INFO));
+            ui.add_space(4.0);
+            ui.add_enabled_ui(false, |ui| self.fields(ui, &model, assets));
+            return;
+        }
+        self.fields(ui, &model, assets);
+    }
+
+    fn fields(&mut self, ui: &mut Ui, model: &EntityModel, assets: &mut AssetsAt<'_>) {
+        let model = model.clone();
         self.name_box(ui, &model);
         ui.separator();
         if model.components.is_empty() {

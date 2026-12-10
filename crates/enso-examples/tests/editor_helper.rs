@@ -13,7 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A camera and a cube (with the game's component).
+/// A camera and a cube (with the game's component), which a behaviour
+/// slides along x while playing.
 const SCENE: &str = r##"
 [[entity]]
 name = "camera"
@@ -29,6 +30,12 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 [entity.Orbit]
 index = 0
+[entity.Behaviour]
+graph = "slide"
+
+[behaviours.slide.nodes]
+tick = { op = "on_tick", then = "go" }
+go = { op = "set", component = "Transform", field = "translation", value = { op = "vec3", x = { op = "sin", x = { op = "mul", a = "tick.time", b = 3 } }, y = 0, z = 0 } }
 "##;
 
 /// What the helper wrote, shared with the test.
@@ -129,16 +136,32 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     let snapshot = output.wait_for(shown, "a snapshot", |l| is(l, "snapshot"));
     let names: Vec<&str> =
         snapshot["engine"]["workstreams"].as_array().expect("workstreams").iter().filter_map(|w| w["label"].as_str()).collect();
-    for name in ["content", "network", "encode", "render", "editor"] {
+    for name in ["content", "network", "encode", "render", "editor", "play"] {
         assert!(names.contains(&name), "no {name} in {names:?}");
     }
-    assert!(!names.contains(&"sim"), "the sim is paused: {names:?}");
+    assert!(!names.contains(&"sim"), "the sim is paused (its blocks wait in `play`): {names:?}");
     let outside: Vec<_> =
         snapshot["engine"]["mail_links"].as_array().unwrap().iter().filter(|l| l["to"].is_null()).collect();
     assert!(outside.is_empty(), "mail to outside the engine: {outside:?}");
 
     output.wait_for(shown, "the scene loaded", |l| is(l, "loaded") && l["entities"] == 2);
     output.wait_for(shown, "a frame the new size", |l| is(l, "frame") && l["width"] == 160 && l["height"] == 120);
+    let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+
+    // Play: the scene runs on its own (frames keep coming), then stops.
+    shown.say(serde_json::json!({"type": "play", "on": true}));
+    output.wait_for(shown, "playing", |l| is(l, "playing") && l["on"] == true);
+    let frames = || output.lines().into_iter().filter(|l| is(l, "frame")).collect::<Vec<_>>();
+    let before = frames().len();
+    output.wait_for(shown, "frames while playing", |_| frames().len() >= before + 20);
+    // The behaviour moved the cube: the frames differ.
+    let mut images: Vec<String> = frames()[before..].iter().map(|f| f["jpeg"].as_str().unwrap_or("").to_owned()).collect();
+    images.sort();
+    images.dedup();
+    assert!(images.len() > 2, "the played scene moves ({} different frames)", images.len());
+    shown.say(serde_json::json!({"type": "play", "on": false}));
+    output.wait_for(shown, "stopped", |l| is(l, "playing") && l["on"] == false);
     let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
     assert!(errors.is_empty(), "{errors:#?}");
 

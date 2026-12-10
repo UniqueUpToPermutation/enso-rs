@@ -10,7 +10,12 @@
 //! workstream as a `RenderDelta` ([`Editor::frame`]), as the sim's does.
 
 use enso_block::Engine;
-use enso_ecs::{Animator, Children, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
+use std::sync::Arc;
+
+use enso_ecs::{
+    Animator, Children, DynamicDelta, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform,
+    propagate_transforms,
+};
 use enso_animation::Layer;
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, ShownLayer, Snap};
 use enso_visual::{
@@ -160,6 +165,14 @@ pub struct Editor {
     /// The tracks are to be applied again (a new text, playhead or loaded
     /// scene): not every frame, so a drag on an animated entity holds.
     animate_due: bool,
+    /// The scene's globals (time, clear colour).
+    globals: Entity,
+    /// Playing ([`play`](Self::play)): the text's scene is out of the
+    /// world (the play's is drawn instead); texts are only kept.
+    playing: bool,
+    /// The text is to be put into the world again, though it's the same
+    /// (it was out while playing).
+    respawn: bool,
 }
 
 impl Editor {
@@ -213,7 +226,71 @@ impl Editor {
             animation: None,
             shown: None,
             animate_due: false,
+            globals,
+            playing: false,
+            respawn: false,
         }
+    }
+
+    /// Play: the text's scene, as its importer reads it (for the play to
+    /// spawn into a world of its own), taken out of this world until
+    /// [`stop`](Self::stop). Nothing selected is shown meanwhile.
+    pub fn play(&mut self) -> Result<Arc<DynamicDelta>, String> {
+        let text = self.text.clone().ok_or("there's no scene to play yet")?;
+        let (_, data) = self.load_text(&text)?;
+        if let Some(root) = self.root.take() {
+            self.world.despawn(root);
+        }
+        self.entities.clear();
+        self.drag = None;
+        self.hover = None;
+        self.playing = true;
+        Ok(Arc::new(data))
+    }
+
+    /// Stop playing: the text's scene (as it is now) back in the world.
+    pub fn stop(&mut self) {
+        if !std::mem::take(&mut self.playing) {
+            return;
+        }
+        self.set_play_time(0.0);
+        self.respawn = true;
+        if let Some(text) = self.text.clone() {
+            let _ = self.scene(&text);
+        }
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    /// The played scene's camera (its `entity` in the play's world) as the
+    /// play left it: what Home and `through` use while playing.
+    pub fn play_camera(&mut self, entity: Entity, camera: Camera) {
+        if self.playing {
+            self.scene_camera = Some((entity, camera));
+        }
+    }
+
+    /// The scene's time (what materials read), as the play has it.
+    pub fn set_play_time(&mut self, seconds: f64) {
+        if let Some(globals) = self.world.get::<RenderSceneGlobals>(self.globals)
+            && globals.time != seconds
+        {
+            let globals = RenderSceneGlobals { time: seconds, ..globals.clone() };
+            self.world.insert(self.globals, globals);
+        }
+    }
+
+    /// `text` read as the content importer reads a scene file: its front
+    /// end and its entities' data.
+    fn load_text(&self, text: &str) -> Result<(Scene, DynamicDelta), String> {
+        let load = || SceneImporter::load(text.as_bytes(), &self.load);
+        let loaded = match &self.path {
+            Some(path) => self.load.within(path, load),
+            None => load(),
+        };
+        loaded.map_err(|err| err.to_string())
     }
 
     /// The frames' size now (a resize asked for counts from the next).
@@ -299,15 +376,16 @@ impl Editor {
     /// last good one stays): why, as an error. The same text again changes
     /// nothing.
     pub fn scene(&mut self, text: &str) -> Result<usize, String> {
-        if self.text.as_deref() == Some(text) {
+        if self.text.as_deref() == Some(text) && !self.respawn {
             return Ok(self.entities.len());
         }
-        let load = || SceneImporter::load(text.as_bytes(), &self.load);
-        let loaded = match &self.path {
-            Some(path) => self.load.within(path, load),
-            None => load(),
-        };
-        let (_, data) = loaded.map_err(|err| err.to_string())?;
+        let (front, data) = self.load_text(text)?;
+        if self.playing {
+            // Kept for when the play stops: the play's scene is drawn.
+            self.text = Some(text.to_owned());
+            return Ok(front.entities.len());
+        }
+        self.respawn = false;
         // The new one first, then the old one away: what both use stays
         // loaded (no release and load again).
         let root = self.world.spawn();
@@ -803,6 +881,9 @@ impl Editor {
             self.world.insert(self.camera, camera);
         }
         self.world.collect(delta);
+        if self.playing {
+            return; // the play draws (its own debug drawing)
+        }
         self.outline(&mut draw.on_top);
         if let Some(gizmo) = self.gizmo() {
             gizmo.debug(&mut draw.on_top, self.active_handle());

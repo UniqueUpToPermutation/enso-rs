@@ -169,6 +169,8 @@ fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3]
         } else {
             table.remove("scene");
             table.insert("paused".into(), true.into());
+            // Waiting for the scene editor's Play.
+            table.insert("play".into(), true.into());
             if let Ok(settings) = Settings::new(table.clone()).parse::<enso_sim::SimSettings>() {
                 clear_color = settings.clear_color;
             }

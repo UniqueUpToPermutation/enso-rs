@@ -18,9 +18,10 @@ blocks?"):
 - `editor_project`: the project's config with only its `content` and
   `sim` modules (`without_vscode()`: the helper speaks through its
   pipes); content always builds (into `out` if given), the sim's `scene`
-  removed (the scene is the editor's) and **`paused = true`**: the sim's
-  `configure` runs the game's setup (its components registered) and adds
-  no workstream (the game is paused, E6). Its `clear_color` is kept for
+  removed (the scene is the editor's) and **`paused = true`, `play =
+  true`**: the sim's `configure` runs the game's setup (its components
+  registered) and adds only its `play` workstream, which sleeps until the
+  scene editor's ▶ (E6; enso-sim.md, *Play*). Its `clear_color` is kept for
   the editor.
 - The `editor` module (`EditorModule`, `module::KIND`) is registered and
   appended to the config. Its `configure` adds the workstreams below and
@@ -70,6 +71,18 @@ process or with stdin.
   `AwaitDebugDraw`; design/debug-draw.md), so the frame drawing the
   delta draws the gizmo with it.
 - `SendFrame` (Parallel) mails the frame that came back to the encoder.
+- **Play** (`play { on }`): `EditScene` mails the `play` workstream
+  `start` with the text's data (`Editor::play`, which takes the text's
+  scene out of its world), then a `step` each frame (one at a time, with a
+  delta from its pool), and appends each `PlayFrame`'s delta to the
+  frame's, its `Camera` changes cleared (the first kept for `through`:
+  `play_camera`) and its time set as the scene's (`set_play_time`); no
+  gizmo, boxes or picks meanwhile. `AwaitEditor` keeps frames at 60 a
+  second while playing. `play { on: false }` mails `stop`; once its frame
+  is back (or 2 s passed), `Editor::stop` puts the text back (the latest:
+  texts that came while playing were only kept) and `playing { on }` is
+  said each way. Tested end to end in enso-examples'
+  `tests/editor_helper.rs` (a behaviour moves the cube: the frames differ).
 
 **`Session`** is the same pieces **stepped by hand**, for tests:
 `Session::start` runs the editor project's modules (`Runtime::start`,

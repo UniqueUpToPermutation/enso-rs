@@ -272,6 +272,14 @@ checker until you give it a material), and a material dropped on an
 object gives it that material. New entities land on the ground under the
 pointer, or in front of the camera when it points at the sky.
 
+**Play** (▶, first in the scene editor's toolbar) runs the scene as the
+game would: its behaviours, autoplaying animations and state machines,
+and the game's own blocks, from the text as it is (unsaved changes
+too), in a world of its own; you keep the editor's camera (or the scene's,
+with the camera button). While it plays, edits wait: the gizmo, drops,
+the Scene panel, Properties (shown greyed) and the other tabs' changes are
+refused until ■ stops it and the scene shows as the file has it again.
+
 To see a camera track play, press the camera button in the scene editor
 (beside Home): the viewport looks through the scene's camera at the
 playhead while you scrub or play the Timeline. Turning, panning or zooming

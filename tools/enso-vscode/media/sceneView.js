@@ -16,6 +16,18 @@ const error = /** @type {HTMLElement} */ (document.getElementById("error"));
 const restart = /** @type {HTMLButtonElement} */ (document.getElementById("restart"));
 const home = /** @type {HTMLButtonElement} */ (document.getElementById("home"));
 const through = /** @type {HTMLButtonElement} */ (document.getElementById("through"));
+const play = /** @type {HTMLButtonElement} */ (document.getElementById("play"));
+const modes = /** @type {HTMLElement} */ (document.getElementById("modes"));
+const snapBar = /** @type {HTMLElement} */ (document.getElementById("snap"));
+
+/** Show the Play button as playing (a stop square) or not (a triangle); editing tools off while it plays. */
+function showPlaying(/** @type {boolean} */ on) {
+  play.classList.toggle("on", on);
+  play.innerHTML = decodeURIComponent((on ? play.dataset.stop : play.dataset.play) || "");
+  play.title = on ? "Stop: the scene as the file has it again, to edit" : "Play the scene as the game would (its behaviours, animations and the game's blocks); edits wait until it stops";
+  play.setAttribute("aria-label", on ? "Stop" : "Play");
+  for (const bar of [modes, snapBar]) bar.classList.toggle("locked", on);
+}
 
 /** @param {any} command */
 const send = (command) => vscode.postMessage({ type: "command", command });
@@ -59,6 +71,9 @@ window.addEventListener("message", (e) => {
       error.textContent = event.message;
       error.style.display = "block";
       return;
+    case "playing":
+      showPlaying(!!event.on);
+      return;
     case "camera":
       // The helper's view: through the scene's camera, or not; and
       // whether the scene has one (else the button can't be pressed).
@@ -69,6 +84,7 @@ window.addEventListener("message", (e) => {
         : "The scene has no camera to look through";
       return;
     case "stopped":
+      showPlaying(false);
       through.classList.remove("on");
       through.disabled = true;
       showStatus(event.message ? `The helper stopped:\n${event.message}` : "The helper stopped.", true);
@@ -283,6 +299,7 @@ for (const [key, input] of STEPS) {
 setSnap(snap);
 
 home.addEventListener("click", () => send({ type: "home" }));
+play.addEventListener("click", () => send({ type: "play", on: !play.classList.contains("on") }));
 through.addEventListener("click", () => send({ type: "through", on: !through.classList.contains("on") }));
 restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));
 

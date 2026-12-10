@@ -68,6 +68,11 @@ pub enum SceneCommand {
     /// has it), or through the editor's orbit camera, from there. Turning,
     /// panning or zooming the view turns it off. Off to start.
     Through { on: bool },
+    /// Play the scene as the game would (`on`: from the text as it is
+    /// now, in a world of its own: behaviours, animations, the game's
+    /// blocks), or stop and show the text's scene again. Answered by
+    /// [`SceneEvent::Playing`].
+    Play { on: bool },
     /// Something is dropped at viewport pixel (`x`, `y`): where does it go?
     /// Answered by [`SceneEvent::Placed`] once the renderer has picked
     /// there (a frame or so).
@@ -200,6 +205,9 @@ pub enum SceneEvent {
     /// camera (`through`) or the orbit camera, and whether the scene has
     /// a camera at all (`available`).
     Camera { through: bool, available: bool },
+    /// Whether the scene is playing, said when it changes (or why it
+    /// couldn't: `error` then too).
+    Playing { on: bool },
     /// A click in the viewport picked the file's `entity` (the one drawn
     /// there, or the file's entity it's part of: an instance of a nested
     /// scene), or nothing (`None`): the helper selected it already; the
@@ -271,6 +279,9 @@ mod tests {
         assert_eq!(snap, SceneCommand::Snap(Snap { on: false, rotate_degrees: 5.0, ..Snap::default() }));
         let through: SceneCommand = serde_json::from_str(r#"{"type":"through","on":true}"#).unwrap();
         assert_eq!(through, SceneCommand::Through { on: true });
+        let play: SceneCommand = serde_json::from_str(r#"{"type":"play","on":true}"#).unwrap();
+        assert_eq!(play, SceneCommand::Play { on: true });
+        assert_eq!(serde_json::to_string(&SceneEvent::Playing { on: false }).unwrap(), r#"{"type":"playing","on":false}"#);
         let camera = SceneEvent::Camera { through: false, available: true };
         assert_eq!(serde_json::to_string(&camera).unwrap(), r#"{"type":"camera","through":false,"available":true}"#);
     }

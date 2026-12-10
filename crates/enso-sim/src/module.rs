@@ -41,11 +41,15 @@ pub struct SimSettings {
     /// added. The scene editor's helper (enso-editor) runs the project so:
     /// the game is paused while its scenes are edited.
     pub paused: bool,
+    /// Paused, waiting for Play: a `play` workstream runs the game's blocks
+    /// on a scene the scene editor gives it, when it says so
+    /// ([`play`](crate::play)). The editor's helper sets it with `paused`.
+    pub play: bool,
 }
 
 impl Default for SimSettings {
     fn default() -> Self {
-        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None, paused: false }
+        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None, paused: false, play: false }
     }
 }
 
@@ -132,7 +136,14 @@ impl Module for SimModule {
             make(&mut game)?;
         }
         if self.settings.paused {
-            return Ok(()); // the game's blocks are never stepped
+            if self.settings.play {
+                // The game waits for the editor's Play.
+                let parallel = SimParallel::default().with_game(game.blocks);
+                let workstream = crate::play::play_workstream(&self.settings, &enso_ecs::Ecs::new(), parallel)?;
+                let id = cx.add_workstream(crate::play::WORKSTREAM, workstream, Schedule::Thread)?;
+                cx.engine().set_icon(id, "play")?;
+            }
+            return Ok(()); // the game's blocks are never stepped (but by Play)
         }
         let parallel = SimParallel::default().with_scene(scene).with_game(game.blocks);
         let workstream = crate::workstream_with_parallel(&self.settings, &enso_ecs::Ecs::new(), parallel)?;

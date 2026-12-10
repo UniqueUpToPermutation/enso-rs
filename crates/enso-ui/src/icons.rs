@@ -130,6 +130,8 @@ pub const SYMBOL_ARRAY: char = '\u{EA8A}';
 pub const SYMBOL_METHOD: char = '\u{EA8C}';
 /// A constant (`symbol-constant`).
 pub const SYMBOL_CONSTANT: char = '\u{EB5D}';
+/// Something to know (`info`).
+pub const INFO: char = '\u{EA74}';
 /// A variable (`symbol-variable`).
 pub const SYMBOL_VARIABLE: char = '\u{EA88}';
 /// A parameter or an input (`symbol-parameter`).

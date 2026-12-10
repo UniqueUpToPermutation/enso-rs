@@ -27,6 +27,9 @@ const assetDrag = require("./assetDrag");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "enso.sceneEditor";
+/** Said when an edit is refused because the scene is playing. */
+const PLAYING = "The scene is playing: stop it (■ in the scene editor's toolbar) to edit it.";
+
 /** Typing in the text editor beside it: send the text once it pauses this long. */
 const SEND_MS = 40;
 /** A value changed in the Properties tab: drawn at once, written to the file once changes pause this long (one undo step per drag). */
@@ -48,6 +51,7 @@ const COMMIT_MS = 400;
  *   showLayers: (layers: { animation: string, time: number, weight: number }[]) => void,
  *   change: (make: (text: string) => string | null) => Promise<boolean>,
  *   history: (command: "undo" | "redo") => Promise<void>,
+ *   playing: boolean,
  * }} SceneEditor
  */
 
@@ -197,9 +201,14 @@ function attach(context, panel, document, dir, rel, file, log) {
         properties.reveal();
       }
     },
-    // The whole text replaced, as one edit (one Ctrl+Z), unsaved.
+    // The whole text replaced, as one edit (one Ctrl+Z), unsaved. Not
+    // while the scene plays (locked until it stops).
     async edit(after) {
       if (textOf(document) === after) return true;
+      if (editor.playing) {
+        vscode.window.showInformationMessage(PLAYING);
+        return false;
+      }
       const edit = new vscode.WorkspaceEdit();
       edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)), after);
       const done = await vscode.workspace.applyEdit(edit);
@@ -236,6 +245,8 @@ function attach(context, panel, document, dir, rel, file, log) {
       return after !== null && editor.edit(after);
     },
     history: (command) => history(command),
+    // Playing (the toolbar's ▶; the helper said so): edits wait for Stop.
+    playing: false,
   };
   editors.add(editor);
   current = editor;
@@ -307,7 +318,14 @@ function attach(context, panel, document, dir, rel, file, log) {
     const state = {
       type: "entity",
       source: source.key,
-      model: model && { ...withChoices(model, choices), file: path.basename(file), scene: file, available: components, error: loadError },
+      model: model && {
+        ...withChoices(model, choices),
+        file: path.basename(file),
+        scene: file,
+        available: components,
+        error: loadError,
+        playing: editor.playing,
+      },
     };
     properties.update(source, state);
   };
@@ -331,6 +349,11 @@ function attach(context, panel, document, dir, rel, file, log) {
         switch (event.type) {
           case "ready":
             ready = true;
+            if (editor.playing) {
+              // A new helper isn't playing.
+              editor.playing = false;
+              showEntity();
+            }
             layered = false; // a new helper shows the playhead
             drops.length = 0; // and won't answer the last one's drops
             dropsAnswered = dropsAsked;
@@ -401,9 +424,17 @@ function attach(context, panel, document, dir, rel, file, log) {
               showEntity();
             }
             break;
+          case "playing":
+            editor.playing = !!event.on;
+            showEntity();
+            break;
           case "stopped":
             helper = undefined;
             ready = false;
+            if (editor.playing) {
+              editor.playing = false;
+              showEntity();
+            }
             break;
         }
         post({ type: "event", event });
@@ -475,6 +506,11 @@ function attach(context, panel, document, dir, rel, file, log) {
    */
   const change = async (index, change) => {
     if (!Number.isInteger(index) || !change || typeof change.kind !== "string") return;
+    if (editor.playing) {
+      vscode.window.showInformationMessage(PLAYING);
+      showEntity(); // the form's own copy back
+      return;
+    }
     const text = pending ?? textOf(document);
     /** @type {string | null} */
     let after = null;
@@ -623,6 +659,10 @@ function attach(context, panel, document, dir, rel, file, log) {
           return;
         }
         if (typeof message.path !== "string") return;
+        if (editor.playing) {
+          vscode.window.showInformationMessage(PLAYING);
+          return;
+        }
         if (!helper || !ready) {
           vscode.window.showInformationMessage("The scene editor's helper isn't running yet: drop it again once the scene shows.");
           return;
@@ -677,6 +717,9 @@ const ICONS = [
 const MAGNET_ICON = `<svg viewBox="0 0 16 16"><path d="M3 2.5v6a5 5 0 0 0 10 0v-6h-3v6a2 2 0 0 1-4 0v-6zM3 5.5h3M10 5.5h3"/></svg>`;
 /** The look-through button's icon: a film camera. */
 const CAMERA_ICON = `<svg viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="9" height="7" rx="1"/><path d="M10.5 8l4-2.5v6l-4-2.5"/><circle cx="4" cy="3.5" r="1.5"/><circle cx="8" cy="3.5" r="1.5"/></svg>`;
+/** The Play button's icons: a triangle, and (playing) a square to stop. */
+const PLAY_ICON = `<svg viewBox="0 0 16 16"><path d="M4.5 2.5v11l9-5.5z"/></svg>`;
+const STOP_ICON = `<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9"/></svg>`;
 /** The Home button's icon: a house. */
 const HOME_ICON = `<svg viewBox="0 0 16 16"><path d="M1.5 7.5L8 1.8l6.5 5.7M3.5 6v8.5h3.5v-4h2v4h3.5V6"/></svg>`;
 
@@ -742,6 +785,10 @@ function pageHtml(webview, media) {
                 background: var(--vscode-input-background); color: var(--vscode-input-foreground);
                 border: 1px solid var(--vscode-input-border, transparent); }
   #snap:not(.on) input { opacity: 0.55; }
+  /* Playing: the editing tools wait for Stop. */
+  .locked { opacity: 0.4; pointer-events: none; }
+  #play.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  #play svg { fill: currentColor; }
   #status { position: absolute; left: 0; right: 0; top: 40%; text-align: center; white-space: pre-wrap; padding: 0 2em;
             color: var(--vscode-descriptionForeground); }
   #status-box { position: absolute; inset: 0; pointer-events: none; }
@@ -753,7 +800,7 @@ function pageHtml(webview, media) {
 </head>
 <body>
 <div id="viewport"><img id="view" alt=""></div>
-<div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="through" title="Look through the scene's camera, at the playhead (turning the view leaves it)" aria-label="Look through the scene's camera" disabled>${CAMERA_ICON}</button><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
+<div id="toolbar"><button id="play" title="Play the scene as the game would (its behaviours, animations and the game's blocks); edits wait until it stops" aria-label="Play" data-play="${encodeURIComponent(PLAY_ICON)}" data-stop="${encodeURIComponent(STOP_ICON)}">${PLAY_ICON}</button><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="through" title="Look through the scene's camera, at the playhead (turning the view leaves it)" aria-label="Look through the scene's camera" disabled>${CAMERA_ICON}</button><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
 <script type="module" nonce="${nonce}" src="${script}"></script>
