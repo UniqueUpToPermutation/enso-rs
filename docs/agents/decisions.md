@@ -2094,3 +2094,16 @@ Agent's choices:
   the types' `Deserialize`.
 - A component with no defaults registered shows only what the file
   writes, as before.
+
+## 2026-12-09: Several passes per kind; picking is an ID pass on demand
+
+- The owner wants subrenderers to draw more passes later (depth
+  pre-pass, shadows) and asked whether entity IDs are such a pass: yes.
+  Passes may look through other cameras (the owner: a shadow pass looks
+  from its light), so the camera belongs to the pass and the prepared
+  instances to the kind (design/render-passes.md).
+- ID and colour as two targets of one pass was weighed: one draw, no
+  extra frame, but every material needs a main+id pipeline, transparency
+  can't be cut out of the ID alone, and only the editor gains. The owner
+  chose a separate ID pass, run only on a click; it is the coverage
+  variant (needed for depth and shadows anyway) plus one output.

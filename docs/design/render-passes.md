@@ -1,0 +1,192 @@
+# Design: kinds and passes (depth, shadows, entity IDs)
+
+**Status:** draft (2026-12-09). The owner's decisions are under
+*Decisions*; sections marked **Proposal** are the agent's; **Open** marks
+questions for the owner. Continues [render-blocks.md](render-blocks.md)
+(the renderer as blocks) and [materials.md](materials.md) (shaders made
+from material graphs).
+
+**Owner's brief (2026-12-09):** "Eventually, we want to be able to have
+the subrenderers be able to do different passes (for example, depth
+pre-pass, shadow, etc.)", and the scene editor should pick entities by
+clicking them, through an **entity ID pass**: "if we had ID as a separate
+pass, we wouldn't have to do it every frame. Just when the user clicks."
+
+## Decisions (owner)
+
+P1. **A kind is drawn by several passes** (depth pre-pass, shadows,
+    entity IDs, later more), not only into the window.
+P2. **Passes may look through different cameras** ("not all passes might
+    not have the same camera"): a shadow pass looks from its light.
+P3. **Picking is an entity ID pass, run only when asked** (a click), not
+    a second target of the main pass drawn every frame.
+
+## 1. Today
+
+Each kind's pass block (`SkyPass`, `MeshPass`, `SkinnedPass`,
+`SpritePass`, `TextPass`) does two jobs in one `process`:
+
+1. **What to draw** (the kind): query the scene for its entities, skip
+   those whose assets have no backend yet, build each instance (model
+   matrix, colour, the material's instance values; joint matrices for a
+   skinned mesh; glyphs for text), batch them by shader, material and
+   mesh, and upload the instance buffers (`InstanceBatches`).
+2. **How and where to draw it** (the pass): pick each batch's pipeline
+   (the material's one shader), bind the frame's globals (the camera) at
+   group 0 and record a `RenderBundle` for the main target's formats.
+
+`Compose` plays the five bundles in draw order into the window or an
+offscreen texture.
+
+A second pass of any kind needs step 1 exactly as it is and a different
+step 2. Doing both again per pass would repeat the gathering and the
+uploads once per pass and kind.
+
+## 2. Kinds and passes (Proposal)
+
+Split the two jobs into two kinds of block:
+
+```
+render  (phased, with an ECS)
+├─ begin     RenderBegin            (as now: deltas, target, uploader)
+├─ parallel  RenderParallel
+│   ├─ database load
+│   ├─ frame          Frame         globals of the main camera, target size  ──▶ FrameInfo
+│   ├─ mesh prep      MeshPrep      ┐ each: its queries, its backends
+│   ├─ skinned prep   SkinnedPrep   │ ──▶ Out<DrawList<Kind>>: batches and
+│   ├─ sprite prep    SpritePrep    │     instance buffers, on the GPU,
+│   ├─ text prep      TextPrep      ┘     true for every camera
+│   ├─ main pass      MainPass      the draw lists + the sky → bundles → the target
+│   ├─ id pass        IdPass        (only when asked) the draw lists → R32Uint → Picked
+│   ├─ (later) depth  DepthPrePass  the draw lists → the depth buffer, before MainPass
+│   ├─ (later) shadow ShadowPass    the draw lists, per light → shadow maps ──▶ MainPass
+│   └─ database store
+└─ end       Repeat
+```
+
+- **A kind block** (`MeshPrep`, …) does step 1 once per frame and
+  outputs a `DrawList`: the batches (shader, material, mesh, instance
+  range) and the buffers they draw from. Nothing in it depends on a
+  camera: model matrices are object → world.
+- **A pass block** does step 2 for every kind it draws: its **camera**
+  (its own globals at group 0; P2), its **targets** (formats, clears),
+  each material's **variant** for this pass (§3), and what follows from
+  its camera: **culling** (instances outside its view skipped) and, if it
+  draws blended things, **sorting** back to front. It records one bundle
+  per kind (on the pool, as now) and plays them in its render pass.
+- **Passes are linked by what they make and use**, as blocks are: the
+  shadow pass's maps are an input of the main pass, the depth pre-pass's
+  depth buffer too, the ID pass's image goes to its readback. Those links
+  are the frame graph, shown in VS Code's workstream view like everything
+  else. A pass with nothing to do (no click; no shadow-casting light)
+  records nothing.
+- **The sky** stays the main pass's own (it has no instances, and isn't
+  pickable, shadowed or pre-passed).
+- **Adding a pass** is one block that draws every kind; **adding a kind**
+  is one prep block that every pass draws.
+- `Compose` becomes `MainPass` (the bundles of the kinds and the sky, in
+  draw order, into the target, as now). `Passes` (which kinds a render
+  workstream has) stays, and gains which passes.
+
+**Camera-dependent details** belong to the pass: a camera-facing sprite
+turns towards the camera of the pass drawing it. For shadows that's the
+light; a shadow of what the player sees needs a "facing camera" apart
+from the projection camera. Settled when shadows come (§6).
+
+## 3. Shader variants (Proposal)
+
+Every pass must put every vertex where the main pass puts it (a vertex
+graph's `offset`, skinning, billboarding), or its image won't line up
+with the picture. So the variants come from the **same material graph**,
+compiled per variant, sharing the vertex stage:
+
+| Variant | Vertex stage | Fragment stage | Used by |
+|---|---|---|---|
+| **main** | as now | as now: `color`, `opacity`, `discard`, `normal`, lighting | `MainPass` |
+| **coverage** | the same | only what decides whether the fragment is there: `discard`, and for a blended material `opacity` below a cut-off (0.5) discards; none at all when the material can't discard and is opaque | depth pre-pass, shadows |
+| **id** | the same | coverage, then `@location(0) u32`: the instance's `entity` | `IdPass` |
+
+- The compiler is one block per node already (material-blocks.md): a
+  variant compiles only what reaches the outputs it keeps, so the
+  coverage and ID fragments are small.
+- `build_shader(kind, variant)` composes it (the kind's prelude, the
+  variant's outputs); the uploader's pipeline cache is keyed by (shader,
+  blend, double-sided, **variant**); variants are made when first asked
+  for (the ID variant only once someone picks).
+- Every kind's instance data gains **`entity: u32`**: an index into the
+  frame's table of drawn entities (the prep block's `Vec<Entity>`), so
+  entity generations never reach a shader. 0 means nothing.
+
+## 4. The ID pass and picking (Proposal)
+
+- **Asking:** the editor workstream mails a `PickRequest { x, y,
+  radius }` (frame pixels) to the render workstream (a tag, `PICK`). The
+  editor draws only when something changed, so a request makes the next
+  step draw.
+- **Drawing:** `IdPass` runs only in a step with a request pending (P3):
+  every kind's draw list with the **id** variant, through the main
+  camera (the same globals as `MainPass`, so it lines up), into an
+  `R32Uint` image the size of the target, with its own depth buffer, no
+  blending (the cut-off makes transparent parts of sprites and text not
+  there).
+- **Reading back:** only the pixels around the click (a square of
+  `radius`: thin things are hard to hit exactly), copied into a small
+  buffer and mapped; the nearest non-zero ID to the click wins. It
+  answers `Picked { entity: Option<Entity> }` by mail to the asker: one
+  frame later, a few milliseconds offscreen.
+- **In the editor:** a left click that moves less than 4 px before it's
+  released picks (a drag still turns the view; a click on the gizmo still
+  drags it, on the CPU as now). The picked entity is mapped to the file's
+  entity (a nested scene's entity → its instance in this file) and said
+  as `picked { entity }` (`enso_protocol::scene`); the extension selects
+  it in the Scene panel and Properties, as a click there does. A click on
+  nothing deselects.
+- **Games** can use the same pass for "what's under the mouse".
+
+## 5. Tests (Proposal)
+
+- **Step 1 changes nothing on screen:** every golden image (enso-visual's
+  per-block examples, enso-examples' scenes) is unchanged.
+- **A per-block example for `IdPass`** (render-blocks.md V2): a scene of
+  overlapping meshes, sprites and text, its ID image drawn as colours (a
+  hash per entity) as a golden image.
+- **The editor's test** clicks the cube and gets it; clicks a sprite's
+  transparent corner and gets what's behind; clicks nothing and gets
+  none.
+
+## 6. Later passes (Proposal, for when they're built)
+
+- **Depth pre-pass:** the coverage variant of every opaque batch into
+  the depth buffer before `MainPass`, which then tests `Equal` (or
+  `LessEqual`) without writing depth: expensive fragment shaders run once
+  per pixel.
+- **Shadows:** a shadow-casting `Light` gets a camera (directional: an
+  orthographic box fitted to the view, maybe cascades; point: six faces
+  or a cube map) and a slice of a shadow atlas; `ShadowPass` draws the
+  coverage variant of every caster into it; `MainPass` binds the atlas
+  and the lights' matrices (group 0, beside the lights), and
+  `enso_light(i)` gains a shadow lookup. Its own design when it comes.
+
+## 7. Build order (Proposal)
+
+1. **Split kinds from passes**, with only `MainPass`: the prep blocks,
+   `DrawList`, `MainPass` from `Compose`. Golden images unchanged.
+2. **Variants:** `build_shader(kind, variant)`, the compiler's coverage
+   and ID outputs, the pipeline cache's variant key, `entity` in every
+   kind's instances.
+3. **`IdPass` and its readback**, with its example and golden image.
+4. **Picking in the scene editor:** click vs. drag, `PickRequest`, the
+   `picked` event, the extension selecting it.
+5. Later: depth pre-pass; shadows (their own design).
+
+## Open
+
+O1. **Several things under the click:** the ID pass sees only the
+    nearest. Should clicking the same spot again pick the next one
+    behind (needs a pass per click that skips what was picked)? Proposal:
+    not now.
+O2. **Alt-click picks the parent** (a prefab's instance, a ring of
+    lamps)? Proposal: yes, cheap once picking works.
+O3. **Hover highlight** (the entity under the pointer outlined): an ID
+    pass per pointer move, throttled, or the ID as a second target of
+    the main pass in the editor. Proposal: later, if wanted.

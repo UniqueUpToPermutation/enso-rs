@@ -151,6 +151,10 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
 - [design/render-blocks.md](docs/design/render-blocks.md): **the renderer as blocks** (built):
   pass blocks recording render bundles, `Compose`, `GpuUploader`, every kind an asset, examples per block,
   engine examples in `enso-examples`
+- [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (draft,
+  2026-12-09): each kind prepared once per frame (a draw list), drawn by several passes (main,
+  entity ID, later depth pre-pass and shadows), each its own camera, targets and shader variant
+  (main, coverage, id) from the same material graph; picking as an ID pass run on a click
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in
   counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuUploader`
 - [design/materials.md](docs/design/materials.md): **materials as shader graphs** (draft): one graph
