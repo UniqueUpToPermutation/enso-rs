@@ -1377,6 +1377,49 @@ Design: [design/timeline.md](../design/timeline.md) §5.
 - **Screenshot:** `cargo run -p enso-webview --example screenshot --
   timeline <file.scene.toml> <out.png> [x,y …]` (playhead at 0.5 s).
 
+## The State Machines view (`enso-webview/src/machines.rs`, `machinesPanel.js`)
+
+Design: [design/state-machines.md](../design/state-machines.md) §6.
+
+- **A webview view** (`enso.machines`) in a panel container of its own,
+  `enso-machines` (a bottom-panel tab after the Timeline, icon
+  `media/machines.svg`); `webviewHtml(…, "machines")` runs `MachinesApp`.
+  It follows `sceneEditor.currentEditor()` like the Timeline: `scene
+  { file, text, time, animation }` or `clear`.
+- **The graph is `GraphCanvas`**, its viewer `Viewer`: a node per state
+  (★ initial, its animations the subtitle), one input pin (entered), an
+  output row per transition leaving it (a selectable label: ⚡ trigger or
+  *on finish*, the blend, ▸ its animation), wired to the target's input; an
+  *any state* node for `from = "*"`, when there are any. Places are the
+  file's `place` (a state without one is laid out); a drag is reported as
+  one `places` edit.
+- **Reads only.** `read` parses the text (`toml::Table`) into enso-animation
+  `Machines` and builds them over the Timeline's clips (`timeline::read`,
+  shared); an error is shown above the graph, the last good machines kept.
+- **Asks by kind:** `machine_edit { edit }` (`MachineEdit`, made by
+  `sceneText.editMachine`; a transition is named by its index among its
+  machine's, file order), `layers { layers }` (the editor's `showLayers`),
+  `time { seconds, animation }` (when a preview stops: the playhead
+  again; `setTime` resends it after layers even if unchanged), `select
+  { item? }`, `undo` / `redo`.
+- **Preview** is the view's: a `MachinePlayer` advanced by `stable_dt` each
+  frame, its `layers()` posted; trigger buttons live when `fire` on a copy
+  would take one. The status text has a fixed width (its widest), so the
+  buttons don't move as it counts.
+- **Properties:** `select` makes the panel's Properties source (`{ type:
+  "machine", item }`) and follows it; Properties draws `MachineForm`
+  (machine_form.rs: a state's name, initial, animations, delete; a
+  transition's from, to, trigger or on finish, blend, animation, delete),
+  whose `machine_edit`s come back to the panel. Undo/redo there go to the
+  scene editor.
+- **sceneText.js's machines:** `machineTables` (each table's keys and
+  lines), `editMachine` (every `MachineEdit`; a state renamed is renamed in
+  its transitions and `initial`; deleted, its transitions go; a machine
+  renamed or deleted takes its tables along), and `editAnimation`'s rename
+  and delete reach states' `animations` and transitions' `animation`
+  (`renameInMachines`). An edit that changes a line count re-reads the
+  tables before removing more (ranges move).
+
 ## The WebAssembly build
 
 `cargo xtask webview`:

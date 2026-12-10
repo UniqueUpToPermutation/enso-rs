@@ -2196,3 +2196,30 @@ Agent's choices:
 - **Screen-space sizes, linear interpolation:** lines and points are
   pixel-sized quads; the distance across is `@interpolate(linear)`, since
   perspective correction thinned a line running towards the camera.
+
+## 2026-12-10: State machines for scenes (design/state-machines.md)
+
+- Owner: a scene has top-level state machines whose states and
+  transitions play its animations; scripting later decides when they
+  change; for now a tool to edit them and preview transitions. Owner's
+  choices: states play animations, transitions blend over a duration,
+  named triggers (or on finish), a bottom-panel tab on the graph canvas
+  ("reuse the graph viewer functionality you built for other tools").
+- **Flat tables in the scene file** (`[[machine]]`, `[[state]]`,
+  `[[transition]]`, each naming its machine), like `[[track]]`s naming
+  their animation: the text edits stay table-at-a-time, and a machine is
+  diffable.
+- **One player for runtime, helper and tab:** `MachinePlayer` in
+  enso-animation (serde only, builds for WebAssembly). The tab runs the
+  preview itself and sends the helper `layers` each frame, as the Timeline
+  sends its playhead, so the helper has no machine state to keep in step.
+- **Every animator blends:** values come from weighted layers (a plain
+  animation at weight 1), so two animations on one field average instead
+  of the last winning. One path rather than a machine-only one; no
+  example relied on the old order.
+- **A machine owns the animations it plays:** their autoplay and the
+  game's play/stop don't apply, so the two can't fight.
+- **A trigger during a transition finishes it**, then is looked for from
+  its target: no half-blended pile-ups, and the result is predictable.
+- **Backward wires loop below** in `GraphCanvas` (all views): A→B and
+  B→A otherwise lay on one line.

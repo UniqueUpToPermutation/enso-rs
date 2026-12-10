@@ -24,6 +24,8 @@
 //!                                                     `source` names that editor)
 //!                    assets { listing }              (its content folder: root, dirs, files;
 //!                                                     for asset fields and their pickers)
+//!                    machine { item? }               (the State Machines view's selected state
+//!                                                     or transition)
 //! page → view        asset_drop { zone, path, root } (a file from a content browser dropped
 //!                                                     on an asset field: media/main.js)
 //!                    clear                           (nothing to show)
@@ -31,6 +33,7 @@
 //!                    error { message }               (e.g. the browser was closed)
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
 //!                    entity_change { entity, change, source }  (for the scene editor `source`)
+//!                    machine_edit { edit }           (for the State Machines view followed)
 //!                    undo  ·  redo
 //!                    preview { command }  ·  preview_start   (for the preview process: a
 //!                                                     frame shown, the camera, what to show;
@@ -54,6 +57,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     assets::Listing,
     live_preview::{LivePreview, PreviewCommand, PreviewEvent, Showing},
+    machine_form::MachineForm,
+    machines::{MachineEdit, MachineItem},
     material::NodePreview,
     entity::{AssetsAt, EntityChange, EntityModel, EntityView},
     history::{self, HistoryRequest},
@@ -91,6 +96,11 @@ pub enum PropertiesMessage {
         #[serde(default)]
         source: String,
     },
+    /// What's selected in the State Machines view (`None`: nothing).
+    Machine {
+        #[serde(default)]
+        item: Option<MachineItem>,
+    },
     /// The content folder of the scene editor followed.
     Assets {
         listing: Listing,
@@ -127,6 +137,8 @@ pub enum PropertiesRequest {
     InspectChange { change: InspectChange, source: String },
     /// For the scene editor `source`: a change to its entity `entity`.
     EntityChange { entity: usize, change: EntityChange, source: String },
+    /// For the State Machines view followed: a change to the scene's machines.
+    MachineEdit { edit: MachineEdit },
     Read { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
@@ -154,6 +166,8 @@ enum Shown {
     Block(Box<GraphView>),
     /// A scene editor's selected entity, and that editor's name.
     Entity(Box<EntityView>, String),
+    /// The State Machines view's selected state or transition.
+    Machine(Box<MachineForm>),
 }
 
 /// The Properties view's app: see the [module docs](self).
@@ -247,6 +261,14 @@ impl PropertiesApp {
                 self.error = result.err();
             }
             Ok(PropertiesMessage::Preview { event }) => self.preview.receive(event),
+            Ok(PropertiesMessage::Machine { item }) => {
+                self.live = false;
+                match (item, &mut self.shown) {
+                    (Some(item), Shown::Machine(form)) => form.set_item(item),
+                    (Some(item), _) => self.shown = Shown::Machine(Box::new(MachineForm::new(item))),
+                    (None, _) => self.shown = Shown::Nothing,
+                }
+            }
             Ok(PropertiesMessage::Clear) => {
                 self.shown = Shown::Nothing;
                 self.live = false;
@@ -323,6 +345,7 @@ impl PropertiesApp {
                     open_type = view.take_open_type();
                 }
                 Shown::Content(..) => self.content(ui),
+                Shown::Machine(form) => form.ui(ui),
                 Shown::Entity(view, _) => {
                     let mut assets =
                         AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new() };
@@ -339,6 +362,11 @@ impl PropertiesApp {
                 let source = source.clone();
                 for change in changes {
                     self.post(&PropertiesRequest::EntityChange { entity, change, source: source.clone() });
+                }
+            }
+            if let Shown::Machine(form) = &mut self.shown {
+                for edit in form.take_edits() {
+                    self.post(&PropertiesRequest::MachineEdit { edit });
                 }
             }
             if let Some(block) = jump {

@@ -21,6 +21,8 @@
 //!   bindings, shader and errors (docs/design/materials.md §9).
 //! - `timeline`: the [`TimelineApp`], the active scene editor's animation
 //!   tracks in the bottom panel (docs/design/timeline.md §5).
+//! - `machines`: the [`MachinesApp`], its state machines, beside the
+//!   Timeline (docs/design/state-machines.md §6).
 //!
 //! They're ordinary egui code, the same on every target, so they're
 //! tested natively. The `web` module (WebAssembly only) wraps one in an
@@ -33,6 +35,8 @@ pub mod history;
 pub mod inside;
 pub mod inspect;
 pub mod live_preview;
+pub mod machine_form;
+pub mod machines;
 pub mod material;
 pub mod preview;
 pub mod properties;
@@ -43,6 +47,7 @@ mod web;
 pub use content::ContentBrowser;
 pub use material::MaterialInspector;
 pub use properties::PropertiesApp;
+pub use machines::MachinesApp;
 pub use timeline::TimelineApp;
 
 use enso_protocol::{EngineGraph, HostMessage};
@@ -127,6 +132,18 @@ impl WebApp for TimelineApp {
     }
 }
 
+impl WebApp for MachinesApp {
+    fn receive(&mut self, json: &str) {
+        MachinesApp::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        MachinesApp::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        MachinesApp::ui(self, ui);
+    }
+}
+
 impl WebApp for PropertiesApp {
     fn receive(&mut self, json: &str) {
         PropertiesApp::receive(self, json);
@@ -162,6 +179,7 @@ pub fn app(name: &str) -> Box<dyn WebApp> {
         "properties" => Box::new(PropertiesApp::new()),
         "material" => Box::new(MaterialInspector::new()),
         "timeline" => Box::new(TimelineApp::new()),
+        "machines" => Box::new(MachinesApp::new()),
         _ => Box::new(Inspector::new()),
     }
 }

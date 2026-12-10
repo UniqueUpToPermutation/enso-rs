@@ -1,0 +1,134 @@
+// @ts-check
+// The State Machines view (docs/design/state-machines.md §6): a webview in
+// a tab of its own in the bottom panel (beside the Timeline), running
+// enso-webview's MachinesApp (crates/enso-webview/src/machines.rs) on the
+// graph canvas. It shows the active scene editor's machines
+// (sceneEditor.js `currentEditor`) and previews them: it runs the machine
+// itself and sends what to show each frame, which the scene editor's
+// helper draws. What it changes comes back by kind and is made here, in
+// the scene's text (sceneText.js `editMachine`), as one edit of the scene
+// editor's document (its undo, its save). The selected state or
+// transition is shown in the Properties view, whose changes come back here.
+//
+//   State Machines ──machine_edit { edit }──▶ sceneText.editMachine
+//                  ──layers { layers }──────▶ the editor's helper: these animations, blended (a preview's frame)
+//                  ──time { seconds, animation }─▶ the playhead again (the preview stopped)
+//                  ──select { item? }───────▶ the Properties view (a form for it; its machine_edit back here)
+//                  ──undo · redo────────────▶ the scene editor's undo
+//                  ◀─scene { file, text, time, animation } · clear── whenever the editor or its text changes
+"use strict";
+
+const vscode = require("vscode");
+const path = require("path");
+const { webviewHtml } = require("./webviewHtml");
+const sceneEditor = require("./sceneEditor");
+const sceneText = require("./sceneText");
+const properties = require("./propertiesView");
+
+/**
+ * Register the State Machines view (at activation).
+ * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
+ */
+function register(context, log) {
+  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      "enso.machines",
+      {
+        resolveWebviewView(view) {
+          view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+          attach(view, log);
+          view.webview.html = webviewHtml(view.webview, media, "machines");
+        },
+      },
+      // Keep the WebAssembly app (its pan, what's selected, a preview) while hidden.
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+  );
+}
+
+/** @param {vscode.WebviewView} view @param {vscode.OutputChannel} log */
+function attach(view, log) {
+  let ready = false;
+  /** @param {any} message */
+  const post = (message) => {
+    if (ready) view.webview.postMessage(message);
+  };
+  /** The scene the view shows, or `clear`. */
+  const send = () => {
+    const editor = sceneEditor.currentEditor();
+    if (!editor) {
+      post({ type: "clear" });
+      return;
+    }
+    const file = path.basename(editor.document.uri.fsPath);
+    post({ type: "scene", file, text: sceneEditor.textOf(editor.document), time: editor.time, animation: editor.animation });
+  };
+  const following = sceneEditor.onDidChange(send);
+
+  /** A change to the machines, from this view or the Properties form. @param {any} edit */
+  const edit = async (edit) => {
+    const editor = sceneEditor.currentEditor();
+    if (!editor) return;
+    const done = await editor.change((text) => sceneText.editMachine(text, edit));
+    if (!done) send(); // the view's own copy back to the text's
+  };
+
+  // The selected state or transition, in the Properties view.
+  /** @type {import("./propertiesView").Source} */
+  const source = {
+    state: null,
+    handle(message) {
+      if (message && message.type === "machine_edit") edit(message.edit);
+    },
+    undo: () => sceneEditor.currentEditor()?.history("undo"),
+    redo: () => sceneEditor.currentEditor()?.history("redo"),
+  };
+  view.onDidDispose(() => {
+    following.dispose();
+    properties.forget(source);
+  });
+
+  view.webview.onDidReceiveMessage(async (message) => {
+    if (!message || typeof message.type !== "string") return;
+    if (message.type === "ready") {
+      ready = true;
+      send();
+      return;
+    }
+    if (message.type === "error") {
+      log.appendLine(`state machines: ${message.message}`);
+      return;
+    }
+    if (message.type === "select") {
+      const item = message.item ?? null;
+      properties.update(source, { type: "machine", item });
+      // Something picked here: Properties shows it (nothing: it stays).
+      if (item) {
+        properties.follow(source);
+        properties.reveal();
+      }
+      return;
+    }
+    if (message.type === "machine_edit") {
+      await edit(message.edit);
+      return;
+    }
+    const editor = sceneEditor.currentEditor();
+    if (!editor) return;
+    switch (message.type) {
+      case "layers":
+        if (Array.isArray(message.layers)) editor.showLayers(message.layers);
+        return;
+      case "time":
+        editor.setTime(Number(message.seconds), typeof message.animation === "string" ? message.animation : undefined);
+        return;
+      case "undo":
+      case "redo":
+        await editor.history(message.type);
+        return;
+    }
+  });
+}
+
+module.exports = { register };

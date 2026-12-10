@@ -303,13 +303,17 @@ impl GeneratorFile {
         crate::import::has_extension(path, &[Self::SUFFIX])
     }
 
+    /// The top-level keys of a scene's own (its entities, animations and
+    /// state machines), not its generators': skipped here.
+    pub const SCENE_KEYS: [&str; 7] = ["entity", "animation", "track", "timeline", "machine", "state", "transition"];
+
     /// What of a scene's (or library's) text is its generators: the file
-    /// without its `[[entity]]`, `[[animation]]`, `[[track]]` and `[timeline]` tables, as TOML (`None`: no generators or
+    /// without its own tables ([`Self::SCENE_KEYS`]), as TOML (`None`: no generators or
     /// parameters in it, or it doesn't parse). What a build checks to know
     /// whether a scene's generators changed.
     pub fn section(text: &str) -> Option<String> {
         let mut table = text.parse::<toml::Table>().ok()?;
-        for key in ["entity", "animation", "track", "timeline"] {
+        for key in Self::SCENE_KEYS {
             table.remove(key);
         }
         if !table.contains_key("generators") && !table.contains_key("parameters") {
@@ -319,14 +323,13 @@ impl GeneratorFile {
     }
 
     /// Read a scene's or library's generators. Every problem found is
-    /// returned. A scene's `[[entity]]`, `[[animation]]`, `[[track]]` and `[timeline]` tables are its own, not read here.
+    /// returned. A scene's own tables ([`Self::SCENE_KEYS`]) aren't read here.
     pub fn parse(text: &str) -> Result<GeneratorFile, Vec<GeneratorError>> {
         let table = text.parse::<toml::Table>().map_err(|err| vec![GeneratorError::file(err.message())])?;
         let mut errors = Vec::new();
-        let scene = ["entity", "animation", "track", "timeline"];
-        for key in table.keys().filter(|k| !matches!(k.as_str(), "parameters" | "generators") && !scene.contains(&k.as_str())) {
+        for key in table.keys().filter(|k| !matches!(k.as_str(), "parameters" | "generators") && !Self::SCENE_KEYS.contains(&k.as_str())) {
             errors.push(GeneratorError::file(format!(
-                "unknown key `{key}` (generators are in [parameters] and [generators]; a scene's entities in [[entity]], its animations in [[animation]], [[track]] and [timeline])"
+                "unknown key `{key}` (generators are in [parameters] and [generators]; a scene's entities in [[entity]], its animations in [[animation]], [[track]] and [timeline], its state machines in [[machine]], [[state]] and [[transition]])"
             )));
         }
         let mut file = GeneratorFile::default();

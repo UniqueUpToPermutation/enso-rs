@@ -49,8 +49,11 @@ cargo xtask golden                             # review failures (examples/golde
   linear, keyed every 90° since slerp turns the short way: `ring`, `lamps`,
   `orbs`, `notes`, `decal turn`), bob things (`translation` keyed at a
   sine's extremes and zeros, a closed loop) and spin or pulse them
-  (`rotation_degrees`, `scale`). `lights` and `sprites` have no game
-  blocks. What tracks can't key stays in code: material parameters
+  (`rotation_degrees`, `scale`). `lights` has a state machine, `show`
+  (design/state-machines.md): its initial state *moving* plays `circle`,
+  `spin` and `bob` (so the picture is what autoplay gave), `stop` blends to
+  *still*, `go` back; nothing fires them: it's for previewing in the State
+  Machines view. `lights` and `sprites` have no game blocks. What tracks can't key stays in code: material parameters
   (`static_mesh`'s `Glow`, `sky`'s `Sun`, `text`'s `Ring`: note energy),
   `tentacles`' joint poses, `notes`' melody and sparks.
 - `src/<scene>.rs`: `game` (registers components, loads what it holds,

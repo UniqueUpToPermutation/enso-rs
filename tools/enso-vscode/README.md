@@ -254,6 +254,25 @@ In the scene editor, the magnet button beside Move / Rotate / Scale turns
 15°, scales of 0.1; the fields beside it change the steps. Hold Ctrl (Cmd
 on a Mac) while dragging to do the opposite.
 
+## State Machines
+
+The **State Machines** tab (in the bottom panel, beside the Timeline) shows
+the open scene's state machines as a graph: a box per state (★ the one it
+starts in, the animations it plays under its name), a row per transition
+leaving it (its trigger, or *on finish*, and how long it blends), wired to
+the state it goes to. Pick a machine in the bar; ＋ adds one, the field
+renames it, the bin deletes it. Right-click the background to add a state,
+a state to make it the initial one, add a transition from it or delete it;
+drag states to arrange them. Click a state or a transition to edit it in
+Properties.
+
+**▶ Preview** plays the machine in the scene editor's viewport from its
+initial state; a button per trigger fires it (dimmed when the current
+state has no transition for it), ⟲ starts again, ■ stops (the Timeline's
+playhead again). Double-click a state to jump to it. Every change is an
+edit of the scene file (undo, save). The `lights` example has a machine,
+`show`, to try.
+
 ## Settings
 
 | Setting | Default | |
@@ -281,6 +300,8 @@ on a Mac) while dragging to do the opposite.
   previews, path checks, `--describe`), tested by `npm test`.
 - `timelinePanel.js`: the Timeline view; the track edits it asks for are
   made by `sceneText.js` (tested by `npm test`), as every scene edit is.
+- `machinesPanel.js`: the State Machines view; its edits (and the
+  Properties form's) are `sceneText.editMachine`.
 - `webviewHtml.js`: the page the WebAssembly webviews use.
 - `media/main.js`: runs in the webview, loads the WebAssembly app
   (`crates/enso-webview`: graph or content browser) and relays messages.

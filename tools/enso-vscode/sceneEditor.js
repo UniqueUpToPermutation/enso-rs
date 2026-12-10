@@ -42,6 +42,7 @@ const COMMIT_MS = 400;
  *   time: number,
  *   animation: string,
  *   setTime: (seconds: number, animation?: string) => void,
+ *   showLayers: (layers: { animation: string, time: number, weight: number }[]) => void,
  *   change: (make: (text: string) => string | null) => Promise<boolean>,
  *   history: (command: "undo" | "redo") => Promise<void>,
  * }} SceneEditor
@@ -122,6 +123,8 @@ function attach(context, panel, document, dir, rel, file, log) {
   let helper;
   /** The helper said `ready`: it takes the scene. */
   let ready = false;
+  /** The helper shows a preview's layers, not the playhead (`showLayers`). */
+  let layered = false;
   /** The viewport's last size, for a helper (re)started after it was said. */
   /** @type {any} */
   let size;
@@ -194,12 +197,21 @@ function attach(context, panel, document, dir, rel, file, log) {
     animation: sceneText.MAIN,
     setTime(seconds, animation = editor.animation) {
       if (!Number.isFinite(seconds) || seconds < 0 || typeof animation !== "string" || animation === "") return;
-      if (seconds === editor.time && animation === editor.animation) return;
+      // After a preview's layers, the playhead again even if it hasn't moved.
+      if (seconds === editor.time && animation === editor.animation && !layered) return;
+      layered = false;
       const switched = animation !== editor.animation;
       editor.time = seconds;
       editor.animation = animation;
       if (helper && ready) helper.send({ type: "time", seconds, animation });
       if (switched) showEntity(); // which values are animated
+    },
+    // A state machine preview's frame: these animations at their times,
+    // blended (the State Machines view runs the machine); the next
+    // `setTime` shows the playhead again.
+    showLayers(layers) {
+      layered = true;
+      if (helper && ready) helper.send({ type: "layers", layers });
     },
     // An edit made from the text as it is (Properties' changes written first); false if `make` can't.
     async change(make) {
@@ -288,6 +300,7 @@ function attach(context, panel, document, dir, rel, file, log) {
         switch (event.type) {
           case "ready":
             ready = true;
+            layered = false; // a new helper shows the playhead
             components = Array.isArray(event.components) ? event.components : [];
             choices = event.choices && typeof event.choices === "object" ? event.choices : {};
             defaults = event.defaults && typeof event.defaults === "object" ? event.defaults : {};

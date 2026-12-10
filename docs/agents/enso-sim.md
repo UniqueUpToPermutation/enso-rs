@@ -30,7 +30,9 @@ values) and every later one only the time.
   `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
   section; its tags go unmatched without content, a warning), `default scene`
   (`DefaultScene`), `animate` (`Animate`, `animate.rs`: plays every
-  `enso_ecs::Animator`; timeline.md §3), `track control links`
+  `enso_ecs::Animator`, its state machines too: the game's triggers
+  applied after its other commands, the blended values written;
+  timeline.md §3, state-machines.md §4), `track control links`
   (`enso_ecs::TrackControlLinks`, late: every game block's unlinked
   `Out<TrackControl>` → `animate`'s drained input, so any number may control
   animations (by name), no tag), `collect debug drawing`

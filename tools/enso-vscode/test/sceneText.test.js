@@ -458,3 +458,73 @@ test("renaming an entity renames its tracks; deleting it or the component delete
   assert.deepEqual(removed && tracks(removed).map((t) => t.entity), ["cube"]);
   assert.equal(removeComponent(ANIMATED, 1, "Transform"), null);
 });
+
+test("state machine edits: machines, states, transitions, and animations renamed into them", () => {
+  const { editMachine, editAnimation } = require("../sceneText");
+  /** @param {string | null} t */
+  const ok = (t) => {
+    assert.ok(t !== null);
+    return /** @type {string} */ (t);
+  };
+  let text = `[[animation]]\nname = "open"\nlength = 1.0\n\n[[animation]]\nname = "idle"\nlength = 2.0\nloop = true\n`;
+  text = ok(editMachine(text, { kind: "add_machine", name: "door" }));
+  assert.equal(editMachine(text, { kind: "add_machine", name: "door" }), null, "taken");
+  text = ok(editMachine(text, { kind: "add_state", machine: "door", name: "closed", place: [0, 0] }));
+  text = ok(editMachine(text, { kind: "add_state", machine: "door", name: "open", place: [200, 40] }));
+  assert.equal(editMachine(text, { kind: "add_state", machine: "door", name: "*", place: [0, 0] }), null);
+  text = ok(editMachine(text, { kind: "set_initial", machine: "door", state: "closed" }));
+  text = ok(editMachine(text, { kind: "set_animations", machine: "door", name: "open", animations: ["open"] }));
+  text = ok(editMachine(text, { kind: "set_animations", machine: "door", name: "closed", animations: ["idle"] }));
+  text = ok(editMachine(text, { kind: "add_transition", machine: "door", from: "closed", to: "open", trigger: "push" }));
+  text = ok(editMachine(text, { kind: "add_transition", machine: "door", from: "*", to: "closed", trigger: "reset" }));
+  assert.equal(editMachine(text, { kind: "add_transition", machine: "door", from: "ajar", to: "open", trigger: "x" }), null);
+  text = ok(editMachine(text, { kind: "set_transition", machine: "door", index: 0, duration: 0.5, animation: "open" }));
+  // From any state: only a trigger.
+  assert.equal(editMachine(text, { kind: "set_transition", machine: "door", index: 1, on_finish: true }), null);
+  text = ok(editMachine(text, { kind: "places", machine: "door", places: [["closed", [10, 20]]] }));
+  assert.match(text, /\[\[machine\]\]\nname = "door"\ninitial = "closed"\n/);
+  assert.match(text, /\[\[state\]\]\nmachine = "door"\nname = "closed"\nanimations = \["idle"\]\nplace = \[10, 20\]\n/);
+  assert.match(text, /\[\[transition\]\]\nmachine = "door"\nfrom = "closed"\nto = "open"\ntrigger = "push"\nduration = 0.5\nanimation = "open"\n/);
+
+  // A trigger or finishing: one or the other.
+  let finished = ok(editMachine(text, { kind: "set_transition", machine: "door", index: 0, on_finish: true }));
+  assert.match(finished, /to = "open"\non_finish = true\nduration/);
+  assert.doesNotMatch(finished, /trigger = "push"/);
+  finished = ok(editMachine(finished, { kind: "set_transition", machine: "door", index: 0, trigger: "shove" }));
+  assert.match(finished, /to = "open"\ntrigger = "shove"\nduration/);
+  assert.doesNotMatch(finished, /on_finish/);
+
+  // Renaming a state renames it in transitions and the initial state.
+  const renamed = ok(editMachine(text, { kind: "rename_state", machine: "door", name: "closed", to: "shut" }));
+  assert.match(renamed, /initial = "shut"/);
+  assert.match(renamed, /from = "shut"/);
+  assert.match(renamed, /to = "shut"/);
+  assert.doesNotMatch(renamed, /"closed"/);
+
+  // Renaming or deleting an animation reaches the states and transitions playing it.
+  const anim = ok(editAnimation(text, { kind: "rename", name: "open", to: "swing" }));
+  assert.match(anim, /animations = \["swing"\]/);
+  assert.match(anim, /animation = "swing"/);
+  const gone = ok(editAnimation(text, { kind: "delete", name: "open" }));
+  assert.doesNotMatch(gone, /"open"\]|animation = "open"/);
+  assert.match(gone, /name = "open"\nplace/, "the state named open stays");
+  // Machines written before the animations: still the right table goes.
+  const first = text.slice(text.indexOf("[[machine]]")) + "\n" + text.slice(0, text.indexOf("[[machine]]"));
+  const goneFirst = ok(editAnimation(first, { kind: "delete", name: "open" }));
+  assert.match(goneFirst, /\[\[animation\]\]\nname = "idle"\nlength = 2.0\nloop = true/);
+  assert.doesNotMatch(goneFirst, /length = 1.0/);
+
+  // Deleting a state deletes its transitions and clears the initial state.
+  const noClosed = ok(editMachine(text, { kind: "delete_state", machine: "door", name: "closed" }));
+  assert.doesNotMatch(noClosed, /closed|initial|\[\[transition\]\]/);
+  // Deleting a transition by its index in its machine.
+  const one = ok(editMachine(text, { kind: "delete_transition", machine: "door", index: 0 }));
+  assert.doesNotMatch(one, /push/);
+  assert.match(one, /trigger = "reset"/);
+  // Renaming a machine renames its tables; deleting it deletes them.
+  const renamedMachine = ok(editMachine(text, { kind: "rename_machine", name: "door", to: "gate" }));
+  assert.equal((renamedMachine.match(/machine = "gate"/g) || []).length, 4);
+  const noMachine = ok(editMachine(text, { kind: "delete_machine", name: "door" }));
+  assert.doesNotMatch(noMachine, /machine|state|transition/);
+  assert.match(noMachine, /name = "idle"/);
+});

@@ -116,6 +116,38 @@ name = "bob"
 length = 6
 loop = true
 
+# The show (docs/design/state-machines.md): moving (the three animations
+# above) until "stop" brings everything to rest over 1.5 s; "go" starts it
+# again. Nothing fires them yet: preview them in the State Machines view.
+[[machine]]
+name = "show"
+initial = "moving"
+
+[[state]]
+machine = "show"
+name = "moving"
+animations = ["circle", "spin", "bob"]
+place = [0, 0]
+
+[[state]]
+machine = "show"
+name = "still"
+place = [300, 0]
+
+[[transition]]
+machine = "show"
+from = "moving"
+to = "still"
+trigger = "stop"
+duration = 1.5
+
+[[transition]]
+machine = "show"
+from = "still"
+to = "moving"
+trigger = "go"
+duration = 0.75
+
 [[track]]
 animation = "circle"
 entity = "lamps"

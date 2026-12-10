@@ -35,8 +35,11 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   extension's webview (`enso-webview`); usable in the app too. See
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
 - `canvas.rs`: **the one graph renderer**, `GraphCanvas` (design:
-  [material-blocks.md](../design/material-blocks.md) §2). Both graph
-  views are configurations of it; neither draws nodes or wires itself.
+  [material-blocks.md](../design/material-blocks.md) §2). Every graph
+  view (workstreams, materials, enso-webview's state machines) is a
+  configuration of it; none draws nodes or wires itself. A wire going
+  backwards (its input left of its output) loops below both ends
+  (`curve`), so one running back doesn't lie along one running forward.
   - **The model:** `show(ui, &mut [CanvasNode], &[CanvasWire], &mut dyn
     CanvasViewer) -> CanvasResponse`. A `CanvasNode` is an id (keeps its
     measured size across frames and rebuilds), a top-left `pos` (dragging

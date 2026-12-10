@@ -147,18 +147,18 @@ struct Row {
     track: Result<Track, String>,
 }
 
-/// What the view reads of a scene's text.
-struct Read {
+/// What the view reads of a scene's text (the State Machines view too).
+pub(crate) struct Read {
     rows: Vec<Row>,
     /// Every animation with its rows (indices) and length.
-    clips: Vec<Clip>,
+    pub(crate) clips: Vec<Clip>,
     fps: f32,
 }
 
 /// The tracks and animations of `text`, rows in file order. Err: the text
 /// isn't TOML (being typed), or its animations don't check: the last rows
 /// stay.
-fn read(text: &str) -> Result<Read, String> {
+pub(crate) fn read(text: &str) -> Result<Read, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_owned())?;
     let rows = match table.get("track") {
         None => Vec::new(),

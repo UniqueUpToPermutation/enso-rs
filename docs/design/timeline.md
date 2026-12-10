@@ -166,6 +166,9 @@ tracks and length; `local_time` wraps when looping, else clamps;
   provider (`AmbiguousTag`), and warn in every game that has none.
 - An animated component belongs to its tracks: a game block writing the
   same component is overwritten (no order between them).
+- Two animations playing at once that animate the same field **average**
+  (weight 1 each; state-machines.md §3), since state machines blend
+  through the same path.
 
 ## 4. The editor helper (Proposal)
 

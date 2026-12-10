@@ -710,6 +710,12 @@ const ANIMATION = /^\s*\[\[\s*animation\s*\]\]\s*(#.*)?$/;
 const TIMELINE = /^\s*\[\s*timeline\s*\]\s*(#.*)?$/;
 /** The animation a track without `animation` is in. */
 const MAIN = "main";
+/** A `[[machine]]`, `[[state]]` or `[[transition]]` table's header (docs/design/state-machines.md). */
+const MACHINE = /^\s*\[\[\s*machine\s*\]\]\s*(#.*)?$/;
+const STATE = /^\s*\[\[\s*state\s*\]\]\s*(#.*)?$/;
+const TRANSITION = /^\s*\[\[\s*transition\s*\]\]\s*(#.*)?$/;
+/** A transition's `from` for any state. */
+const ANY = "*";
 /** The frame rate when the file says none. */
 const DEFAULT_FPS = 24;
 /** Two keys this close (seconds) are at one time. */
@@ -1224,13 +1230,248 @@ function editAnimation(text, edit) {
         if (track.animation !== edit.name) continue;
         setTableLine(lines, track.range, "animation", to === MAIN ? null : JSON.stringify(to));
       }
+      // The states and transitions playing it play it by its new name.
+      renameInMachines(lines, edit.name, to);
       return lines.join("\n");
     }
     case "delete": {
       if (!found) return null;
+      renameInMachines(lines, edit.name, null);
+      // Read again: the machines' lines taken out moved the tables after them.
+      const table = animationList(lines).find((a) => a.name === edit.name);
       const gone = trackList(lines).filter((t) => t.animation === edit.name).map((t) => t.range);
-      if (found.range) gone.push(found.range);
+      if (table && table.range) gone.push(table.range);
       return removeTables(lines, gone).join("\n");
+    }
+  }
+  return null;
+}
+
+// ---- state machines (docs/design/state-machines.md) -------------------------------------
+
+/**
+ * A scene's machines as written: each table's keys and its lines.
+ * @typedef {{ name: string, initial: string | null, range: [number, number] }} SceneMachine
+ * @typedef {{ machine: string, name: string, animations: string[], range: [number, number] }} SceneState
+ * @typedef {{ machine: string, from: string, to: string, trigger: string | null, on_finish: boolean,
+ *   animation: string | null, index: number, range: [number, number] }} SceneTransition
+ */
+
+/** @param {string[]} lines */
+function machineTables(lines) {
+  /** @param {[number, number]} range */
+  const entries = (range) => Object.fromEntries(tableEntries(lines, range).map((e) => [e.key, e.value]));
+  const str = (/** @type {any} */ v) => (typeof v === "string" ? v : null);
+  /** @type {SceneMachine[]} */
+  const machines = tableRanges(lines, MACHINE).map((range) => {
+    const e = entries(range);
+    return { name: str(e.name) || "", initial: str(e.initial), range };
+  });
+  /** @type {SceneState[]} */
+  const states = tableRanges(lines, STATE).map((range) => {
+    const e = entries(range);
+    const animations = Array.isArray(e.animations) ? e.animations.filter((a) => typeof a === "string") : [];
+    return { machine: str(e.machine) || "", name: str(e.name) || "", animations, range };
+  });
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  /** @type {SceneTransition[]} */
+  const transitions = tableRanges(lines, TRANSITION).map((range) => {
+    const e = entries(range);
+    const machine = str(e.machine) || "";
+    const index = counts.get(machine) || 0;
+    counts.set(machine, index + 1);
+    return {
+      machine,
+      from: str(e.from) || "",
+      to: str(e.to) || "",
+      trigger: str(e.trigger),
+      on_finish: e.on_finish === true,
+      animation: str(e.animation),
+      index,
+      range,
+    };
+  });
+  return { machines, states, transitions };
+}
+
+/**
+ * Where a new table goes: after the last of `same` (its kind and machine),
+ * else of `kind`, else of `before`'s kinds (in order), else at the end.
+ * @param {string[]} lines @param {[number, number][]} same @param {[number, number][][]} fallbacks
+ */
+function machinePlace(lines, same, ...fallbacks) {
+  for (const ranges of [same, ...fallbacks]) {
+    if (ranges.length) return ranges[ranges.length - 1][1];
+  }
+  return lines.length;
+}
+
+/** A list of names as TOML. @param {string[]} names */
+const nameList = (names) => `[${names.map((n) => JSON.stringify(n)).join(", ")}]`;
+
+/**
+ * Animation `name` renamed `to` (`null`: deleted) in the states playing
+ * it and the transitions playing it on the way.
+ * @param {string[]} lines @param {string} name @param {string | null} to
+ */
+function renameInMachines(lines, name, to) {
+  const { states, transitions } = machineTables(lines);
+  /** @type {{ range: [number, number], key: string, value: string | null }[]} */
+  const changes = [];
+  for (const s of states) {
+    if (!s.animations.includes(name)) continue;
+    const list = to === null ? s.animations.filter((a) => a !== name) : s.animations.map((a) => (a === name ? to : a));
+    changes.push({ range: s.range, key: "animations", value: list.length ? nameList(list) : null });
+  }
+  for (const t of transitions) {
+    if (t.animation === name) changes.push({ range: t.range, key: "animation", value: to === null ? null : JSON.stringify(to) });
+  }
+  // From the end: each table's lines stay where they were found.
+  for (const c of changes.sort((a, b) => b.range[0] - a.range[0])) setTableLine(lines, c.range, c.key, c.value);
+}
+
+/**
+ * A change to the scene's state machines, as the State Machines view
+ * sends it (crates/enso-webview/src/machines.rs `MachineEdit`).
+ * @typedef {{ kind: string, [key: string]: any }} MachineEdit
+ */
+
+/**
+ * `text` with `edit` made. Null if it can't be (a name taken or missing,
+ * a state or transition that isn't there).
+ * @param {string} text @param {MachineEdit} edit @returns {string | null}
+ */
+function editMachine(text, edit) {
+  if (!edit || typeof edit.kind !== "string") return null;
+  let lines = text.split("\n");
+  const { machines, states, transitions } = machineTables(lines);
+  const machine = machines.find((m) => m.name === (edit.machine ?? edit.name));
+  const own = (/** @type {{ machine: string }} */ t) => machine !== undefined && t.machine === machine.name;
+  const stateOf = (/** @type {string} */ name) => states.find((s) => own(s) && s.name === name);
+  /** Set keys in tables, from the end so each stays where it was found. */
+  const setAll = (/** @type {{ range: [number, number], key: string, value: string | null, after?: string }[]} */ changes) => {
+    for (const c of changes.sort((a, b) => b.range[0] - a.range[0])) setTableLine(lines, c.range, c.key, c.value, c.after);
+  };
+  switch (edit.kind) {
+    case "add_machine": {
+      if (!goodName(edit.name) || machines.some((m) => m.name === edit.name)) return null;
+      const at = machinePlace(lines, tableRanges(lines, MACHINE), tableRanges(lines, TRANSITION), tableRanges(lines, STATE));
+      return insertTable(lines, at, ["[[machine]]", line("name", edit.name)]).join("\n");
+    }
+    case "rename_machine": {
+      if (!machine || !goodName(edit.to) || machines.some((m) => m.name === edit.to)) return null;
+      const to = JSON.stringify(edit.to);
+      setAll([
+        { range: machine.range, key: "name", value: to },
+        ...[...states, ...transitions].filter(own).map((t) => ({ range: t.range, key: "machine", value: to })),
+      ]);
+      return lines.join("\n");
+    }
+    case "delete_machine": {
+      if (!machine) return null;
+      return removeTables(lines, [machine.range, ...[...states, ...transitions].filter(own).map((t) => t.range)]).join("\n");
+    }
+    case "set_initial": {
+      if (!machine || !stateOf(edit.state)) return null;
+      setTableLine(lines, machine.range, "initial", JSON.stringify(edit.state), "name");
+      return lines.join("\n");
+    }
+    case "add_state": {
+      if (!machine || !goodName(edit.name) || edit.name === ANY || stateOf(edit.name)) return null;
+      const place = Array.isArray(edit.place) && edit.place.length === 2 && edit.place.every(Number.isFinite) ? edit.place : [0, 0];
+      const at = machinePlace(lines, states.filter(own).map((s) => s.range), tableRanges(lines, STATE), tableRanges(lines, MACHINE));
+      const table = ["[[state]]", line("machine", machine.name), line("name", edit.name), `place = [${number(place[0])}, ${number(place[1])}]`];
+      return insertTable(lines, at, table).join("\n");
+    }
+    case "rename_state": {
+      const state = stateOf(edit.name);
+      if (!machine || !state || !goodName(edit.to) || edit.to === ANY || stateOf(edit.to)) return null;
+      const to = JSON.stringify(edit.to);
+      const changes = [{ range: state.range, key: "name", value: to }];
+      for (const t of transitions.filter(own)) {
+        if (t.from === edit.name) changes.push({ range: t.range, key: "from", value: to });
+        if (t.to === edit.name) changes.push({ range: t.range, key: "to", value: to });
+      }
+      if (machine.initial === edit.name) changes.push({ range: machine.range, key: "initial", value: to });
+      setAll(changes);
+      return lines.join("\n");
+    }
+    case "delete_state": {
+      const state = stateOf(edit.name);
+      if (!machine || !state) return null;
+      if (machine.initial === edit.name) setTableLine(lines, machine.range, "initial", null);
+      // Read again: that line moved the tables after it.
+      const again = machineTables(lines);
+      const mine = (/** @type {{ machine: string }} */ t) => t.machine === machine.name;
+      const gone = [
+        ...again.states.filter((s) => mine(s) && s.name === edit.name),
+        ...again.transitions.filter((t) => mine(t) && (t.from === edit.name || t.to === edit.name)),
+      ].map((t) => t.range);
+      return removeTables(lines, gone).join("\n");
+    }
+    case "set_animations": {
+      const state = stateOf(edit.name);
+      if (!state || !Array.isArray(edit.animations) || !edit.animations.every((a) => typeof a === "string")) return null;
+      setTableLine(lines, state.range, "animations", edit.animations.length ? nameList(edit.animations) : null, "name");
+      return lines.join("\n");
+    }
+    case "places": {
+      if (!machine || !Array.isArray(edit.places)) return null;
+      const changes = [];
+      for (const [name, place] of edit.places) {
+        const state = stateOf(name);
+        if (!state || !Array.isArray(place) || place.length !== 2 || !place.every(Number.isFinite)) continue;
+        changes.push({ range: state.range, key: "place", value: `[${number(place[0])}, ${number(place[1])}]`, after: "animations" });
+      }
+      if (!changes.length) return null;
+      setAll(changes);
+      return lines.join("\n");
+    }
+    case "add_transition": {
+      if (!machine || !(edit.from === ANY || stateOf(edit.from)) || !stateOf(edit.to) || !goodName(edit.trigger)) return null;
+      const mine = transitions.filter(own).map((t) => t.range);
+      const at = machinePlace(lines, mine, tableRanges(lines, TRANSITION), states.filter(own).map((s) => s.range), tableRanges(lines, MACHINE));
+      const table = ["[[transition]]", line("machine", machine.name), line("from", edit.from), line("to", edit.to), line("trigger", edit.trigger)];
+      return insertTable(lines, at, table).join("\n");
+    }
+    case "set_transition": {
+      const t = transitions.find((x) => own(x) && x.index === edit.index);
+      if (!machine || !t) return null;
+      const from = edit.from ?? t.from;
+      const to = edit.to ?? t.to;
+      if (!(from === ANY || stateOf(from)) || !stateOf(to)) return null;
+      // Written in this order, each after the one before.
+      if (edit.from !== undefined) setTableLine(lines, t.range, "from", JSON.stringify(from), "machine");
+      if (edit.to !== undefined) setTableLine(lines, t.range, "to", JSON.stringify(to), "from");
+      if (edit.trigger !== undefined) {
+        if (!goodName(edit.trigger)) return null;
+        setTableLine(lines, t.range, "on_finish", null);
+        setTableLine(lines, t.range, "trigger", JSON.stringify(edit.trigger), "to");
+      }
+      if (edit.on_finish === true) {
+        if (from === ANY) return null; // from any state, only a trigger
+        setTableLine(lines, t.range, "trigger", null);
+        setTableLine(lines, t.range, "on_finish", "true", "to");
+      } else if (edit.on_finish === false) {
+        setTableLine(lines, t.range, "on_finish", null);
+        if (t.trigger === null && edit.trigger === undefined) setTableLine(lines, t.range, "trigger", JSON.stringify(`to ${to}`), "to");
+      }
+      if (from === ANY && t.on_finish && edit.on_finish === undefined && edit.trigger === undefined) return null;
+      if (edit.duration !== undefined) {
+        if (!Number.isFinite(edit.duration) || edit.duration < 0) return null;
+        setTableLine(lines, t.range, "duration", edit.duration === 0 ? null : number(edit.duration), "trigger");
+      }
+      if (edit.animation !== undefined) {
+        if (edit.animation !== null && typeof edit.animation !== "string") return null;
+        setTableLine(lines, t.range, "animation", edit.animation === null ? null : JSON.stringify(edit.animation), "duration");
+      }
+      return lines.join("\n");
+    }
+    case "delete_transition": {
+      const t = transitions.find((x) => own(x) && x.index === edit.index);
+      if (!machine || !t) return null;
+      return removeTables(lines, [t.range]).join("\n");
     }
   }
   return null;
@@ -1293,6 +1534,7 @@ module.exports = {
   keyTrack,
   editTrack,
   editAnimation,
+  editMachine,
   setFps,
   MAIN,
   DEFAULT_FPS,

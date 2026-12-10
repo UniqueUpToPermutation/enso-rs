@@ -1,6 +1,7 @@
 # Design: state machines for scenes
 
-**Status:** decided (2026-12-10), being built. Owner's decisions are under
+**Status:** built (2026-12-10): every step of §8. Where the build
+differs from a proposal, the section says so (*Built:*). Owner's decisions are under
 *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-10)
@@ -111,7 +112,12 @@ back to the file's value as it fades out.
 - `Animate` advances each machine by the step's `dt`, applies the game's
   triggers, and writes the blended values.
 - **Game blocks fire triggers** through the `TrackControl` they already
-  use: `trigger(machine, name)` (every instance, or one with `on`).
+  use: `fire(machine, trigger)` (every instance, or one with `on`).
+- *Built:* the blend goes through every animator now, machine or not
+  (`Animator::values_of`, weight 1 for a plain animation), so two plain
+  animations animating one field at once **average** where the last one
+  used to win. No example did that (their golden images are unchanged).
+  Tested in a real sim: enso-sim `tests/machine.rs`.
 
 ## 5. The editor helper (Proposal)
 
@@ -140,7 +146,11 @@ sends what to show each frame, as the Timeline sends its playhead:
   (saved as `place`); the background's menu adds a state; a node's menu
   sets it initial, adds a transition to another state, or deletes it.
   While previewing, the current state is lit and a running transition's
-  wire shows its progress; double-clicking a state enters it.
+  row and wire are lit (its progress is in the bar, so the node doesn't
+  widen as it counts); double-clicking a state enters it.
+- *Built:* a wire going backwards (to a state left of where it leaves)
+  loops below both nodes, in the shared canvas, so A→B and B→A don't run
+  along each other; every graph view draws backward wires that way now.
 - **Properties** shows the selected state (name, animations) or transition
   (from, to, trigger or on finish, duration, animation), edited into the
   file.
@@ -161,4 +171,6 @@ sends what to show each frame, as the Timeline sends its playhead:
 3. The helper's `layers` command.
 4. The tab (`MachinesApp` on `GraphCanvas`), the extension's view and text
    edits, Properties.
-5. An example scene with a machine; docs.
+5. An example scene with a machine (`lights`: `show`, *moving* ⇄
+   *still*, nothing firing it, for previewing; its golden image unchanged
+   as the machine now plays what autoplayed); docs.

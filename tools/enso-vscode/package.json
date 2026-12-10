@@ -210,6 +210,11 @@
           "id": "enso-timeline",
           "title": "Timeline",
           "icon": "media/timeline.svg"
+        },
+        {
+          "id": "enso-machines",
+          "title": "State Machines",
+          "icon": "media/machines.svg"
         }
       ]
     },
@@ -240,6 +245,13 @@
           "type": "webview",
           "id": "enso.timeline",
           "name": "Timeline"
+        }
+      ],
+      "enso-machines": [
+        {
+          "type": "webview",
+          "id": "enso.machines",
+          "name": "State Machines"
         }
       ]
     },

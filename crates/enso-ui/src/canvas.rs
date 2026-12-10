@@ -173,13 +173,18 @@ pub fn draw_curve(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke,
 /// A wire's shapes: from an output (`from`, leaving rightwards) to an
 /// input (`to`).
 fn curve(from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) -> Vec<Shape> {
-    let dx = ((to.x - from.x).abs() * 0.5).max(40.0);
-    let curve = CubicBezierShape::from_points_stroke(
-        [from, from + vec2(dx, 0.0), to - vec2(dx, 0.0), to],
-        false,
-        Color32::TRANSPARENT,
-        stroke,
-    );
+    let control = if to.x < from.x {
+        // Backwards (a state machine's transition back, say): a loop below
+        // both ends, else it would run along the wires going forwards.
+        let back = from.x - to.x;
+        let out = (back * 0.2).clamp(30.0, 80.0);
+        let sag = (back * 0.15).clamp(50.0, 90.0) + (to.y - from.y).abs() * 0.5;
+        [from + vec2(out, sag), to + vec2(-out, sag)]
+    } else {
+        let dx = ((to.x - from.x) * 0.5).max(40.0);
+        [from + vec2(dx, 0.0), to - vec2(dx, 0.0)]
+    };
+    let curve = CubicBezierShape::from_points_stroke([from, control[0], control[1], to], false, Color32::TRANSPARENT, stroke);
     if dashed { Shape::dashed_line(&curve.flatten(Some(0.5)), stroke, 6.0, 4.0) } else { vec![curve.into()] }
 }
 

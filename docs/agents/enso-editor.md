@@ -107,6 +107,11 @@ drawn, and the handle held).
   time, a scene loaded): not every frame, so a gizmo drag on an animated
   entity holds until the text comes back. The animator's entity is left
   out of `entities` (and the count `scene` returns): it isn't the file's.
+- **A state machine preview** (state-machines.md §5): the `layers`
+  command (`ShownLayer { animation, time, weight }`s, sent every frame by
+  the State Machines view, which runs the machine) is drawn instead of the
+  playhead (`show_layers`; `Animator::values_of`); the next `time` shows
+  the playhead again. The helper runs no machine itself.
 - **Cameras:** the scene's are removed from the world (the renderer looks
   through the first `Camera` it finds), so only the editor's
   `OrbitCamera` is looked through. The first in the file is kept as

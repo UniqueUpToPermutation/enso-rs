@@ -127,15 +127,15 @@ type FileAnimations = (Vec<Animation>, Vec<FileTrack>, Machines);
 fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations), ContentError> {
     let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
     let mut table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
-    let known = ["entity", "animation", "track", "timeline", "machine", "state", "transition", "generators", "parameters"];
-    if let Some(key) = table.keys().find(|k| !known.contains(&k.as_str())) {
+    // A scene's own tables (shared with the generator file's reader, which skips them).
+    let own = enso_asset::graph::GeneratorFile::SCENE_KEYS;
+    if let Some(key) = table.keys().find(|k| !own.contains(&k.as_str()) && !matches!(k.as_str(), "generators" | "parameters")) {
         return Err(invalid(format!(
             "`{key}`: a scene file has [[entity]], [[animation]], [[track]], [[machine]], [[state]] and [[transition]] tables, a [timeline], and its generators' [generators] and [parameters]"
         )));
     }
     // The timeline's frame rate is the editor's (checked, not kept).
-    let kept = ["entity", "animation", "track", "timeline", "machine", "state", "transition"];
-    table.retain(|k, _| kept.contains(&k));
+    table.retain(|k, _| own.contains(&k));
     let list = match table.get("entity") {
         None => &Vec::new(),
         Some(toml::Value::Array(list)) => list,

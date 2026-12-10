@@ -107,6 +107,18 @@ blocks, port marks, order edges and `MergeMode::Drain`
   unlinked `Out<TrackControl>` to every `In<TrackControl>` in Parallel). The
   format and sampling are `enso-animation`'s (`Track`, `Key`, `Value`,
   `Interpolation`).
+  **State machines** (design/state-machines.md): `AnimatorData` also holds
+  the scene's built `machines` (enso-animation `Machine`s, from
+  `[[machine]]`/`[[state]]`/`[[transition]]`, checked in `read_tracks` with
+  the tracks) and `owned` (the animations a machine plays: their autoplay
+  and `TrackControl` play/stop don't apply); `Animator::players` one
+  `MachinePlayer` each. `fire(machine, trigger)`, `moving()` (anything
+  playing or a machine), `layers()` (every playing animation at weight 1,
+  plus each machine's `MachinePlayer::layers`), `values_of(layers)`: per
+  field `blend_values`/`blend_rotations` over the layers that animate it,
+  with the file's value as the base (a `Transform`'s parts default to
+  identity), so two layers on one field **average**. `TrackControl::fire`
+  queues a `TriggerCommand`.
 - `registry.rs` also: `DynamicValue` (a boxed component of a type chosen
   at run time: `insert_into(world, entity)`, `as_any`, `into_any`),
   `MakeFn` (`maker(name)`: TOML → `Box<dyn DynamicValue>`), `type_of(name)`;
