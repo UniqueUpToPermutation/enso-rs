@@ -2350,3 +2350,28 @@ Agent's choices:
   `instances_of_a_scene_play_their_own_animations`). Only entities spawned
   some other way, with no parent above their topmost one, would reach
   every instance, as a game's `TrackControl` without `on` does.
+
+## 2026-12-10: the Behaviours tab (behaviours step 2)
+
+- **The graphs' text is edited in the view, in Rust** (`toml_edit`, so
+  comments and layout survive), and the extension only writes the result:
+  `text { base, text }`, applied only while the document still equals
+  `base` (`sceneText.textIfStill`), else the view is sent the scene again.
+  The state machines' edits are made by the extension (`sceneText.js`);
+  behaviours' are not, because the view already holds the graph and its
+  references (renaming or deleting a node rewrites every `"node.pin"` to
+  it), and one implementation in Rust is easier to keep right than two.
+- **The ops' pins are listed once**, `enso_behaviour::catalogue::OPS`, and
+  a test checks the reader agrees with it, so the menu, the nodes' pins,
+  new nodes' defaults and Properties can't drift from what loads.
+- **Inline pure nodes are shown as nodes**, laid out left of their owner,
+  so the graph reads like the file; wiring one somewhere else hoists it to
+  a named node (`owner_pin`), as a value can only be named once it is.
+- **Wiring is the canvas's** (`with_wiring`, `CanvasResponse::wired`, the
+  output end first), so every graph view can use it later; dropping a
+  wire on nothing does nothing yet (a menu of nodes to add is a later
+  step).
+- **No live signals yet**: the editor's helper doesn't run behaviours (the
+  sim is paused there), so showing signals as they pass needs the helper
+  to run them first.
+

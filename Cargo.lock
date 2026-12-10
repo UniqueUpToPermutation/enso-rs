@@ -1530,6 +1530,7 @@ dependencies = [
  "eframe",
  "egui",
  "enso-animation",
+ "enso-behaviour",
  "enso-protocol",
  "enso-ui",
  "image",

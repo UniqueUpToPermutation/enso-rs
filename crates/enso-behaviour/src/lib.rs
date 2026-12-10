@@ -11,6 +11,7 @@
 //! [`World`]. A run only returns what it did ([`Effect`]s), so any number
 //! can run at once.
 
+pub mod catalogue;
 mod graph;
 mod run;
 mod value;

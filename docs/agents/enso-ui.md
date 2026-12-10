@@ -36,7 +36,8 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
   [enso-vscode.md](enso-vscode.md#the-graph-view-enso-uisrcgraph_viewrs).
 - `canvas.rs`: **the one graph renderer**, `GraphCanvas` (design:
   [material-blocks.md](../design/material-blocks.md) §2). Every graph
-  view (workstreams, materials, enso-webview's state machines) is a
+  view (workstreams, materials, enso-webview's state machines and
+  behaviours) is a
   configuration of it; none draws nodes or wires itself. A wire going
   backwards (its input left of its output) loops below both ends
   (`curve`), so one running back doesn't lie along one running forward.
@@ -70,7 +71,13 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
     every selected one with it if it's selected; `with_drag_select` makes
     a background drag a selection rectangle (`CanvasResponse::selected`,
     `SelectMode`: shift adds, command takes away), the right or middle
-    button panning instead. `fit()` / `set_view_rect`. Wires are painted
+    button panning instead. `with_wiring` makes pins draggable: a drag
+    from a pin draws a dashed wire to the pointer, and releasing it near a
+    pin of the other side (within `2 * PIN_RADIUS + 6`) reports it as
+    `CanvasResponse::wired` (`PinRef`s, the output end first; the viewer
+    decides whether it's allowed). A pin's drag area is registered after
+    its node's, so pressing a pin never drags the node.
+    `fit()` / `set_view_rect`. Wires are painted
     into a slot reserved under the nodes, once the pins are placed.
   - **The shared look:** sizes (`TITLE_SIZE`, `SUBTITLE_SIZE`,
     `PIN_LABEL_SIZE`, `PIN_RADIUS`, `NODE_ROUNDING`, `PAD`; `NODE_INSET`,

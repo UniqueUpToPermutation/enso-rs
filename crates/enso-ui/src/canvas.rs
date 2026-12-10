@@ -442,6 +442,18 @@ pub struct CanvasResponse {
     /// A selection rectangle was let go ([`GraphCanvas::with_drag_select`]):
     /// the nodes it touches, by index, and how to apply them.
     pub selected: Option<(Vec<usize>, SelectMode)>,
+    /// A wire was dragged from a pin and let go on a pin of the other side
+    /// ([`GraphCanvas::with_wiring`]): the output, then the input, whichever
+    /// end it started from. The view decides whether it can be.
+    pub wired: Option<(PinRef, PinRef)>,
+}
+
+/// A pin, by node and index among that node's inputs or outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinRef {
+    pub node: usize,
+    pub pin: usize,
+    pub output: bool,
 }
 
 /// How a selection rectangle changes the selection.
@@ -478,6 +490,10 @@ pub struct GraphCanvas {
     drag_select: bool,
     /// Where the selection rectangle being drawn started (graph space).
     selecting: Option<Pos2>,
+    /// Pins can be dragged to each other ([`Self::with_wiring`]).
+    wiring: bool,
+    /// The pin a wire is being dragged from.
+    dragging_wire: Option<PinRef>,
 }
 
 impl GraphCanvas {
@@ -493,7 +509,17 @@ impl GraphCanvas {
             menu_at: Pos2::ZERO,
             drag_select: false,
             selecting: None,
+            wiring: false,
+            dragging_wire: None,
         }
+    }
+
+    /// Dragging from a pin draws a wire; let go on a pin of the other side
+    /// (an output to an input, or back), it's reported as
+    /// [`CanvasResponse::wired`].
+    pub fn with_wiring(mut self) -> Self {
+        self.wiring = true;
+        self
     }
 
     /// Dragging the background (left button) draws a selection rectangle,
@@ -570,6 +596,8 @@ impl GraphCanvas {
         let mut menu_at = self.menu_at;
         let mut selecting = self.selecting;
         let drag_select = self.drag_select;
+        let wiring = self.wiring;
+        let mut dragging_wire = self.dragging_wire;
         let mut scene = egui::Scene::new().zoom_range(self.zoom);
         if drag_select {
             scene = scene.drag_pan_buttons(egui::containers::DragPanButtons::SECONDARY | egui::containers::DragPanButtons::MIDDLE);
@@ -670,9 +698,19 @@ impl GraphCanvas {
                         egui::StrokeKind::Inside,
                     ),
                 );
-                for (at, look) in inputs.iter().zip(&looks).chain(outputs.iter().zip(&out_looks)) {
+                let sides = inputs.iter().zip(&looks).enumerate().map(|(k, p)| (false, k, p));
+                for (output, k, (at, look)) in sides.chain(outputs.iter().zip(&out_looks).enumerate().map(|(k, p)| (true, k, p))) {
                     look.paint(&painter, *at);
-                    if !look.tip.is_empty() {
+                    if wiring {
+                        // Registered after the node's box: a press here drags a wire, not the node.
+                        let pin = ui.interact(square(*at, 2.0 * PIN_RADIUS + 6.0), id.with(("pin", output, k)), Sense::drag());
+                        if pin.drag_started_by(egui::PointerButton::Primary) {
+                            dragging_wire = Some(PinRef { node: i, pin: k, output });
+                        }
+                        if !look.tip.is_empty() {
+                            pin.on_hover_text(&look.tip);
+                        }
+                    } else if !look.tip.is_empty() {
                         ui.interact(square(*at, 2.0 * PIN_RADIUS + 4.0), id.with(at.y as i32).with(at.x as i32), Sense::hover())
                             .on_hover_text(&look.tip);
                     }
@@ -722,6 +760,39 @@ impl GraphCanvas {
                     .unwrap_or_else(|| Stroke::new(WIRE_WIDTH, color.unwrap_or(visuals.weak_text_color())));
                 shapes.extend(curve(from, to, stroke, wire.dashed));
             }
+            // The wire being dragged, from its pin to the pointer; let go on a
+            // pin of the other side, it's reported.
+            if let Some(from) = dragging_wire {
+                let from_global = out.to_global.inverse();
+                let pointer = ui.input(|i| i.pointer.interact_pos()).map(|p| from_global * p);
+                let start = end(End::Pin { node: from.node, pin: from.pin }, !from.output);
+                if let (Some((start, color)), Some(pointer)) = (start, pointer) {
+                    let stroke = Stroke::new(WIRE_WIDTH, color.unwrap_or(visuals.weak_text_color()));
+                    let (a, b) = if from.output { (start, pointer) } else { (pointer, start) };
+                    shapes.extend(curve(a, b, stroke, true));
+                }
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    let near = |pointer: Pos2| {
+                        let mut best: Option<(f32, PinRef)> = None;
+                        for (node, (at, _)) in pins.iter().enumerate() {
+                            let outputs = nodes[node].outputs;
+                            for (k, p) in at.iter().enumerate() {
+                                let output = k < outputs;
+                                let pin = if output { k } else { k - outputs };
+                                let d = p.distance(pointer);
+                                if output != from.output && d <= 2.0 * PIN_RADIUS + 6.0 && best.is_none_or(|(b, _)| d < b) {
+                                    best = Some((d, PinRef { node, pin, output }));
+                                }
+                            }
+                        }
+                        best.map(|(_, pin)| pin)
+                    };
+                    if let Some(to) = pointer.and_then(near) {
+                        out.wired = Some(if from.output { (from, to) } else { (to, from) });
+                    }
+                    dragging_wire = None;
+                }
+            }
             painter.set(wire_slot, Shape::Vec(shapes));
             viewer.foreground(ui, &words);
 
@@ -766,6 +837,7 @@ impl GraphCanvas {
         });
         self.menu_at = menu_at;
         self.selecting = selecting;
+        self.dragging_wire = dragging_wire;
         out.background_clicked = shown.response.clicked() && out.clicked.is_none();
         for (node, delta) in moves {
             nodes[node].pos += delta;
@@ -851,5 +923,45 @@ mod tests {
         run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(grab + vec2(0.0, 50.0), false)]);
         assert_eq!(nodes[0].pos, pos2(10.0, 10.0));
         assert!(nodes[1].pos.y > 30.0, "{:?}", nodes[1].pos);
+    }
+
+    #[test]
+    fn a_wire_dragged_from_a_pin_to_another_is_reported() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::new("wiring").with_wiring();
+        canvas.set_view_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut nodes = vec![
+            CanvasNode::new(egui::Id::unique("a"), pos2(10.0, 10.0), 2, 2),
+            CanvasNode { movable: true, ..CanvasNode::new(egui::Id::unique("b"), pos2(300.0, 10.0), 2, 2) },
+        ];
+        let mut viewer = Labels { label: 40.0 };
+        let mut rects = Vec::new();
+        for _ in 0..3 {
+            rects = run(&ctx, &mut canvas, &mut nodes, &mut viewer, Vec::new()).rects;
+        }
+        let row = |rect: Rect, k: f32| rect.min.y + TITLE_TOP + ROW_HEIGHT * (k + 0.5);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // From b's second input back to a's first output: reported output first.
+        let from = pos2(rects[1].min.x, row(rects[1], 1.0));
+        let to = pos2(rects[0].max.x, row(rects[0], 0.0));
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(from)]);
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(from, true)]);
+        let mut wired = None;
+        for k in 1..=5 {
+            let at = from + (to - from) * (k as f32 / 5.0);
+            wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(at)]).wired);
+        }
+        wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(to, false)]).wired);
+        wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, Vec::new()).wired);
+        assert_eq!(
+            wired,
+            Some((PinRef { node: 0, pin: 0, output: true }, PinRef { node: 1, pin: 1, output: false })),
+        );
+        assert_eq!(nodes[1].pos, pos2(300.0, 10.0), "pressing a pin doesn't drag its node");
     }
 }

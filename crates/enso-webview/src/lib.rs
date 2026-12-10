@@ -23,12 +23,16 @@
 //!   tracks in the bottom panel (docs/design/timeline.md §5).
 //! - `machines`: the [`MachinesApp`], its state machines, beside the
 //!   Timeline (docs/design/state-machines.md §6).
+//! - `behaviours`: the [`BehavioursApp`], its behaviours' graphs, beside
+//!   them (docs/design/behaviours.md).
 //!
 //! They're ordinary egui code, the same on every target, so they're
 //! tested natively. The `web` module (WebAssembly only) wraps one in an
 //! eframe web app and exposes it to JavaScript as `EnsoView`.
 
 pub mod assets;
+pub mod behaviour_form;
+pub mod behaviours;
 pub mod content;
 pub mod entity;
 pub mod history;
@@ -44,6 +48,7 @@ pub mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+pub use behaviours::BehavioursApp;
 pub use content::ContentBrowser;
 pub use material::MaterialInspector;
 pub use properties::PropertiesApp;
@@ -145,6 +150,18 @@ impl WebApp for MachinesApp {
     }
 }
 
+impl WebApp for BehavioursApp {
+    fn receive(&mut self, json: &str) {
+        BehavioursApp::receive(self, json);
+    }
+    fn take_outgoing(&mut self) -> Vec<String> {
+        BehavioursApp::take_outgoing(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        BehavioursApp::ui(self, ui);
+    }
+}
+
 impl WebApp for PropertiesApp {
     fn receive(&mut self, json: &str) {
         PropertiesApp::receive(self, json);
@@ -181,6 +198,7 @@ pub fn app(name: &str) -> Box<dyn WebApp> {
         "material" => Box::new(MaterialInspector::new()),
         "timeline" => Box::new(TimelineApp::new()),
         "machines" => Box::new(MachinesApp::new()),
+        "behaviours" => Box::new(BehavioursApp::new()),
         _ => Box::new(Inspector::new()),
     }
 }

@@ -1493,6 +1493,43 @@ Design: [design/state-machines.md](../design/state-machines.md) §6.
   (`renameInMachines`). An edit that changes a line count re-reads the
   tables before removing more (ranges move).
 
+## The Behaviours view (`enso-webview/src/behaviours.rs`, `behavioursPanel.js`)
+
+Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
+
+- **A webview view** (`enso.behaviours`) in a panel container of its own,
+  `enso-behaviours` (a bottom-panel tab after State Machines, icon
+  `media/behaviours.svg`); `webviewHtml(…, "behaviours")` runs
+  `BehavioursApp`. It follows `sceneEditor.currentEditor()`: `scene
+  { file, text }` or `clear`.
+- **The graph is `GraphCanvas` with wiring**, its viewer `Viewer`: a node
+  per named node and per inline pure node (path `owner.pin`, nested ones
+  `owner.pin.pin`), an action's first input its exec input, the
+  catalogue's data pins after it, text pins (component, field, signal,
+  animation, …) in the body; exec outputs then data outputs on the right.
+  Each kind has its icon and a strip of colour across the top. A `then`
+  list's order is drawn over the targets. Places are `[behaviours.<name>
+  .places]` (`name = [x, y]`); a node without one is laid out (`lay_out`:
+  columns by exec depth from the events, each column wide enough for its
+  nodes' inline ones, which stack left of their owner).
+- **It edits the text itself** (`toml_edit::DocumentMut`, then
+  `change()`): `text { base, text }`, which `behavioursPanel.js` writes
+  through `editor.change` only if the document still equals `base`
+  (`sceneText.textIfStill`), else it sends the scene again. Edits: add,
+  rename (entities' `Behaviour.graph` follow) and delete a behaviour; add
+  a node (`OpInfo::new_table`, placed where the menu opened); wire (exec:
+  appended to `then`; data: `"name.pin"` or `"name"`, an inline source
+  first hoisted to a named node); unwire; moves; variables; and the
+  Properties form's `BehaviourEdit`s (`set_pin`, `rename_node`,
+  `delete_node`, which rewrite every reference).
+- **Properties:** `select { item }` (a `BehaviourItem`: the node, its op's
+  doc, each pin's value or wire, and the names to suggest) goes to
+  Properties as `behaviour`; its `BehaviourForm` asks `behaviour_edit
+  { edit }`, forwarded to the view as `apply { edit }`. `undo`/`redo` from
+  the view run VS Code's on the scene document.
+- **Seeing it:** `cargo run -p enso-webview --example screenshot --
+  behaviours <a .scene.toml> <out.png>`.
+
 ## The WebAssembly build
 
 `cargo xtask webview`:

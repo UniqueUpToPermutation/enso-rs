@@ -235,6 +235,11 @@
           "id": "enso-machines",
           "title": "State Machines",
           "icon": "media/machines.svg"
+        },
+        {
+          "id": "enso-behaviours",
+          "title": "Behaviours",
+          "icon": "media/behaviours.svg"
         }
       ]
     },
@@ -272,6 +277,13 @@
           "type": "webview",
           "id": "enso.machines",
           "name": "State Machines"
+        }
+      ],
+      "enso-behaviours": [
+        {
+          "type": "webview",
+          "id": "enso.behaviours",
+          "name": "Behaviours"
         }
       ]
     },

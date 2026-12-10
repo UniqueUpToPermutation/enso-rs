@@ -2,7 +2,9 @@
 
 **Status:** step 1 built (2026-12-10): the file, `enso-behaviour`, the
 `Behaviour` component, the `RunBehaviours` block, the nodes of §3, the
-`signals` example. The graph editor in VS Code is step 2.
+`signals` example. Step 2 in part (2026-12-10): the Behaviours tab in VS
+Code edits the graphs; signals shown live from the helper are still to
+come.
 Owner's decisions are under *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-10)
@@ -158,5 +160,17 @@ signals it gets in one step counts one.
    the nodes above, an example with a golden image.
 2. The editor: a Behaviours tab on the graph canvas (nodes, exec and data
    wires), the selection in Properties, signals shown live from the
-   helper.
+   helper. **Built, but for the live signals:** the tab (`BehavioursApp`
+   in enso-webview, `behavioursPanel.js`) shows one behaviour at a time on
+   `GraphCanvas`: a node per named node and per inline pure node (to the
+   left of its owner), exec wires and data wires; nodes added from a
+   right-click menu (`enso_behaviour::catalogue`: every op's pins,
+   grouped), wired by dragging from pin to pin (`GraphCanvas::with_wiring`;
+   wiring from an inline node first makes it a named one), moved (saved
+   as `[behaviours.<name>.places]`), unwired and deleted; behaviours
+   added, renamed (entities' `graph` follow) and deleted; variables in
+   the bar. The selected node's pins are edited in Properties
+   (`BehaviourForm`). Every change is an edit of the scene file through
+   `toml_edit` (undo, save), written only if the file hasn't changed under
+   it.
 3. More nodes and events (timers, input, reading any component).

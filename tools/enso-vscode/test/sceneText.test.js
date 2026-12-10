@@ -648,3 +648,9 @@ name = "wall"
   assert.deepStrictEqual(entities(deleteEntity(scene, [0, 3])).map((e) => e.name), ["floor"]);
   assert.strictEqual(copyEntities(scene, []), null);
 });
+
+test("a view's whole new text is written only over the text it was made from", () => {
+  assert.strictEqual(require("../sceneText").textIfStill("a", { base: "a", text: "b" }), "b");
+  assert.strictEqual(require("../sceneText").textIfStill("a2", { base: "a", text: "b" }), null);
+  assert.strictEqual(require("../sceneText").textIfStill("a", { text: "b" }), null);
+});

@@ -26,6 +26,7 @@
 //!                                                     for asset fields and their pickers)
 //!                    machine { item? }               (the State Machines view's selected state
 //!                                                     or transition)
+//!                    behaviour { item? }             (the Behaviours view's selected node)
 //! page → view        asset_drop { zone, path, root } (a file from a content browser dropped
 //!                                                     on an asset field: media/main.js)
 //!                    clear                           (nothing to show)
@@ -34,6 +35,7 @@
 //! view → extension   inspect_change { change, source }  ·  read { path }  ·  describe
 //!                    entity_change { entity, change, source }  (for the scene editor `source`)
 //!                    machine_edit { edit }           (for the State Machines view followed)
+//!                    behaviour_edit { edit }         (for the Behaviours view followed)
 //!                    undo  ·  redo
 //!                    preview { command }  ·  preview_start   (for the preview process: a
 //!                                                     frame shown, the camera, what to show;
@@ -57,6 +59,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     assets::Listing,
     live_preview::{LivePreview, PreviewCommand, PreviewEvent, Showing},
+    behaviour_form::BehaviourForm,
+    behaviours::{BehaviourEdit, BehaviourItem},
     machine_form::MachineForm,
     machines::{MachineEdit, MachineItem},
     material::NodePreview,
@@ -101,6 +105,11 @@ pub enum PropertiesMessage {
         #[serde(default)]
         item: Option<MachineItem>,
     },
+    /// What's selected in the Behaviours view (`None`: nothing).
+    Behaviour {
+        #[serde(default)]
+        item: Option<BehaviourItem>,
+    },
     /// The content folder of the scene editor followed.
     Assets {
         listing: Listing,
@@ -139,6 +148,8 @@ pub enum PropertiesRequest {
     EntityChange { entity: usize, change: EntityChange, source: String },
     /// For the State Machines view followed: a change to the scene's machines.
     MachineEdit { edit: MachineEdit },
+    /// For the Behaviours view followed: a change to a behaviour's node.
+    BehaviourEdit { edit: BehaviourEdit },
     Read { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
@@ -168,6 +179,8 @@ enum Shown {
     Entity(Box<EntityView>, String),
     /// The State Machines view's selected state or transition.
     Machine(Box<MachineForm>),
+    /// The Behaviours view's selected node.
+    Behaviour(Box<BehaviourForm>),
 }
 
 /// The Properties view's app: see the [module docs](self).
@@ -261,6 +274,14 @@ impl PropertiesApp {
                 self.error = result.err();
             }
             Ok(PropertiesMessage::Preview { event }) => self.preview.receive(event),
+            Ok(PropertiesMessage::Behaviour { item }) => {
+                self.live = false;
+                match (item, &mut self.shown) {
+                    (Some(item), Shown::Behaviour(form)) => form.set_item(item),
+                    (Some(item), _) => self.shown = Shown::Behaviour(Box::new(BehaviourForm::new(item))),
+                    (None, _) => self.shown = Shown::Nothing,
+                }
+            }
             Ok(PropertiesMessage::Machine { item }) => {
                 self.live = false;
                 match (item, &mut self.shown) {
@@ -346,6 +367,7 @@ impl PropertiesApp {
                 }
                 Shown::Content(..) => self.content(ui),
                 Shown::Machine(form) => form.ui(ui),
+                Shown::Behaviour(form) => form.ui(ui),
                 Shown::Entity(view, _) => {
                     let mut assets =
                         AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new() };
@@ -367,6 +389,11 @@ impl PropertiesApp {
             if let Shown::Machine(form) = &mut self.shown {
                 for edit in form.take_edits() {
                     self.post(&PropertiesRequest::MachineEdit { edit });
+                }
+            }
+            if let Shown::Behaviour(form) = &mut self.shown {
+                for edit in form.take_edits() {
+                    self.post(&PropertiesRequest::BehaviourEdit { edit });
                 }
             }
             if let Some(block) = jump {

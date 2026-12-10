@@ -1660,7 +1660,19 @@ function dropTracksOf(lines, name, component) {
   return gone.length ? removeTables(lines, gone.map((t) => t.range)) : lines;
 }
 
+/**
+ * A whole new text a view made (the Behaviours view's `text { base, text }`):
+ * `text` if the document still has `base`, the text it was made from; else
+ * nothing (it was made from an older text).
+ * @param {string} current @param {any} message @returns {string | null}
+ */
+function textIfStill(current, message) {
+  if (!message || typeof message.base !== "string" || typeof message.text !== "string") return null;
+  return current === message.base ? message.text : null;
+}
+
 module.exports = {
+  textIfStill,
   helperRun,
   setTranslation,
   setTransform,

@@ -299,6 +299,27 @@ transition now (dimmed when the preview isn't in the state it leaves).
 edit of the scene file (undo, save). The `lights` example has a machine,
 `show`, to try.
 
+## Behaviours
+
+The **Behaviours** tab (in the bottom panel, after State Machines) shows
+the open scene's behaviours (its `[behaviours.<name>]` graphs) one at a
+time: a node per node of the graph (events red, actions blue, values
+green), the exec wires (grey, numbered when one `then` runs several in
+order) and the data wires (blue). Values written inside a node's pin (an
+inline `{ op = ... }`) show as their own nodes left of it. Pick a
+behaviour in the bar; ＋ adds one, the field renames it (entities using it
+follow), the bin deletes it; **Variables** adds, sets and removes its
+variables.
+
+Right-click the background to add a node (by group: events, actions,
+values, maths). Drag from a pin to a pin to wire it: an exec output to an
+action, or a value to an input. Drag nodes to arrange them. Right-click a
+node to unwire its `then`/`else` or delete it. Click a node to edit its
+pins in Properties: a value, a name (with suggestions for animations,
+variables and entities), or ✕ to unwire one. Every change is an edit of
+the scene file (undo, save). The `signals` example has three behaviours to
+try. An entity runs one with `[entity.Behaviour] graph = "<name>"`.
+
 ## Settings
 
 | Setting | Default | |
@@ -328,6 +349,9 @@ edit of the scene file (undo, save). The `lights` example has a machine,
   made by `sceneText.js` (tested by `npm test`), as every scene edit is.
 - `machinesPanel.js`: the State Machines view; its edits (and the
   Properties form's) are `sceneText.editMachine`.
+- `behavioursPanel.js`: the Behaviours view; it edits the scene's text
+  itself (in Rust, `crates/enso-webview/src/behaviours.rs`), the panel
+  writing it if the file hasn't changed meanwhile.
 - `webviewHtml.js`: the page the WebAssembly webviews use.
 - `media/main.js`: runs in the webview, loads the WebAssembly app
   (`crates/enso-webview`: graph or content browser) and relays messages.

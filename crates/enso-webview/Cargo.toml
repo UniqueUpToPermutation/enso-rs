@@ -21,6 +21,8 @@ enso-ui = { workspace = true, default-features = false }
 enso-protocol.workspace = true
 # The Timeline: a scene's tracks read (toml) and sampled.
 enso-animation.workspace = true
+# The Behaviours view: a behaviour's nodes and pins (the catalogue), checked as the sim reads them.
+enso-behaviour.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

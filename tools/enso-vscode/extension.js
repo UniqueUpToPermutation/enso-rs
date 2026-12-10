@@ -46,6 +46,7 @@ async function activate(context) {
   require("./sceneTree").register(context, log);
   require("./timelinePanel").register(context, log);
   require("./machinesPanel").register(context, log);
+  require("./behavioursPanel").register(context, log);
   context.subscriptions.push(
     log,
     status,
