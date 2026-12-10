@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# A state machine preview's layers (enso_animation::Layer), blended by the Animator.
+enso-animation.workspace = true
 # The project's engine (its content and sim modules: the game's components).
 enso-engine.workspace = true
 enso-block.workspace = true

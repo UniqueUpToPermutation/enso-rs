@@ -276,6 +276,7 @@ impl Block for EditScene {
                 SceneCommand::Resize { width, height } => self.editor.resize(width, height),
                 SceneCommand::Home => self.editor.home(),
                 SceneCommand::Time { seconds, animation } => self.editor.set_time(seconds, animation),
+                SceneCommand::Layers { layers } => self.editor.show_layers(layers),
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
                 SceneCommand::Through { on } => self.editor.set_through(on),
                 // AwaitEditor's.

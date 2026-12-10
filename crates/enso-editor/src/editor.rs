@@ -11,7 +11,8 @@
 
 use enso_block::Engine;
 use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
-use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, Snap};
+use enso_animation::Layer;
+use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, ShownLayer, Snap};
 use enso_visual::{
     Camera, DebugDraw, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{
@@ -119,6 +120,9 @@ pub struct Editor {
     /// at it (wrapped if it loops; `None`: every animation's).
     time: f32,
     animation: Option<String>,
+    /// A state machine's preview: these animations blended, instead of the
+    /// playhead (until it's set again).
+    shown: Option<Vec<ShownLayer>>,
     /// The tracks are to be applied again (a new text, playhead or loaded
     /// scene): not every frame, so a drag on an animated entity holds.
     animate_due: bool,
@@ -170,6 +174,7 @@ impl Editor {
             pointer: Vec2::ZERO,
             time: 0.0,
             animation: None,
+            shown: None,
             animate_due: false,
         }
     }
@@ -298,9 +303,19 @@ impl Editor {
     /// as the file has them (`None`: every animation at that time).
     pub fn set_time(&mut self, seconds: f32, animation: Option<String>) {
         let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-        if self.time != seconds || self.animation != animation {
+        if self.time != seconds || self.animation != animation || self.shown.is_some() {
             self.time = seconds;
             self.animation = animation;
+            self.shown = None;
+            self.animate_due = true;
+        }
+    }
+
+    /// Show these animations blended (a state machine's preview) until the
+    /// playhead is set again. Layers naming no animation are left out.
+    pub fn show_layers(&mut self, layers: Vec<ShownLayer>) {
+        if self.shown.as_ref() != Some(&layers) {
+            self.shown = Some(layers);
             self.animate_due = true;
         }
     }
@@ -647,13 +662,26 @@ impl Editor {
         propagate_transforms(&mut self.world);
     }
 
-    /// Every animated component as its tracks make it at the playhead
-    /// (nested scenes' too). A value a component refuses is skipped.
+    /// Every animated component as its tracks make it at the playhead, or
+    /// as a machine's preview shows them (nested scenes' too: their
+    /// animations by the same names). A value a component refuses is
+    /// skipped.
     fn animate(&mut self) {
         let animators: Vec<Animator> =
             self.world.storage::<Animator>().map(|s| s.iter().map(|(_, a)| a.clone()).collect()).unwrap_or_default();
         for animator in &animators {
-            for (target, value) in animator.values_at(self.time, self.animation.as_deref()) {
+            let values: Vec<_> = match &self.shown {
+                Some(shown) => {
+                    let layers = shown
+                        .iter()
+                        .filter(|l| l.time.is_finite() && l.weight.is_finite())
+                        .filter_map(|l| Some(Layer { clip: animator.animation_index(&l.animation)?, time: l.time, weight: l.weight.clamp(0.0, 1.0) }))
+                        .collect();
+                    animator.values_of(layers).collect()
+                }
+                None => animator.values_at(self.time, self.animation.as_deref()).collect(),
+            };
+            for (target, value) in values {
                 if let Ok(value) = value {
                     value.insert_into(&mut self.world, target);
                 }

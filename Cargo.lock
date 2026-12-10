@@ -1349,6 +1349,7 @@ dependencies = [
 name = "enso-editor"
 version = "0.1.0"
 dependencies = [
+ "enso-animation",
  "enso-block",
  "enso-content",
  "enso-ecs",

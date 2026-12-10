@@ -11,6 +11,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// An animation shown blended ([`SceneCommand::Layers`]): seconds since it
+/// started, and how much of it (0 to 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShownLayer {
+    pub animation: String,
+    pub time: f32,
+    pub weight: f32,
+}
+
 /// The scene editor → the helper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -43,6 +52,11 @@ pub enum SceneCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         animation: Option<String>,
     },
+    /// Show the scene with these animations blended (a state machine's
+    /// preview, docs/design/state-machines.md §5): each at its time, by its
+    /// weight; every other animated field as the file has it. The next
+    /// `time` shows the playhead again.
+    Layers { layers: Vec<ShownLayer> },
     /// How gizmo drags snap (on to start; Ctrl/Cmd held while dragging:
     /// the other way).
     Snap(Snap),
@@ -219,6 +233,9 @@ mod tests {
         assert_eq!(time, SceneCommand::Time { seconds: 1.5, animation: None });
         let shown: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":2,"animation":"intro"}"#).unwrap();
         assert_eq!(shown, SceneCommand::Time { seconds: 2.0, animation: Some("intro".into()) });
+        let layers: SceneCommand =
+            serde_json::from_str(r#"{"type":"layers","layers":[{"animation":"ajar","time":0.5,"weight":0.25}]}"#).unwrap();
+        assert_eq!(layers, SceneCommand::Layers { layers: vec![ShownLayer { animation: "ajar".into(), time: 0.5, weight: 0.25 }] });
         let mode: SceneCommand = serde_json::from_str(r#"{"type":"gizmo","mode":"rotate"}"#).unwrap();
         assert_eq!(mode, SceneCommand::Gizmo { mode: GizmoMode::Rotate });
         let snap: SceneCommand = serde_json::from_str(r#"{"type":"snap","on":false,"rotate_degrees":5}"#).unwrap();

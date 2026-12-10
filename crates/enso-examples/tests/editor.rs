@@ -217,6 +217,15 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.editor.set_time(5.0, None);
     session.render().unwrap();
     assert_eq!(x(&session), 2.0, "past the end: the last key holds");
+    // A machine's preview: the animation at its time, by its weight (with
+    // the file's value, x = 0, for the rest); the playhead takes over again.
+    let shown = |time, weight| enso_protocol::scene::ShownLayer { animation: "main".into(), time, weight };
+    session.editor.show_layers(vec![shown(2.0, 0.25)]);
+    session.render().unwrap();
+    assert!((x(&session) - 0.5).abs() < 1e-5, "a quarter of the way to x = 2: {}", x(&session));
+    session.editor.set_time(1.0, None);
+    session.render().unwrap();
+    assert!((x(&session) - 1.0).abs() < 1e-5, "the playhead again");
 
     // What Properties shows for fields a file leaves out.
     let defaults = enso_editor::defaults();
