@@ -246,6 +246,13 @@ Scene panel and Properties too); click empty space to deselect. A click
 picks what's drawn under the pointer, its transparent parts left out (a
 sprite's soft edge picks what's behind). Dragging still turns the view.
 
+Drag an asset from the Content tab into the scene editor's viewport
+(hold Shift if VS Code won't let it drop): a scene is placed as a new
+entity, a mesh becomes a new entity drawing it (in a purple and orange
+checker until you give it a material), and a material dropped on an
+object gives it that material. New entities land on the ground under the
+pointer, or in front of the camera when it points at the sky.
+
 To see a camera track play, press the camera button in the scene editor
 (beside Home): the viewport looks through the scene's camera at the
 playhead while you scrub or play the Timeline. Turning, panning or zooming

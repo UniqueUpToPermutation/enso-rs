@@ -1,0 +1,19 @@
+# The engine's default material (`engine:materials/default.gen.toml#default.material`):
+# what a mesh with no material of its own is drawn in. A purple and orange
+# checker, so it's plain it hasn't got one yet, lit like everything else.
+
+[generators.default]
+
+[generators.default.nodes]
+squares = { op = "engine:functions/checker", cells = [8.0, 8.0] }
+base    = { op = "mix", a = [0.42, 0.20, 0.62], b = [0.96, 0.50, 0.14], t = "squares.value" }
+lit     = { op = "engine:functions/lambert", base_color = "base" }
+
+[generators.default.comments]
+what = { text = "The engine's default material: a purple and orange checker, for a mesh with no material of its own." }
+ambient = { text = "Never quite dark: a fifth of its colour on top.", node = "output.material.color" }
+
+[generators.default.outputs.material]
+kind = "material"
+domain = "mesh"
+color = { op = "add", a = "lit.color", b = { op = "mul", a = "base", b = 0.2 } }

@@ -69,8 +69,9 @@ pub trait WebApp {
     /// A drag from outside is at this point (`None`: it left or dropped).
     fn set_drag_hover(&mut self, _pos: Option<egui::Pos2>) {}
     /// Where a drag out of the view can start (rect in points → the file
-    /// dragged), from the last frame: the content browser's file tiles.
-    fn drag_sources(&self) -> Vec<(egui::Rect, String)> {
+    /// dragged and its kind), from the last frame: the content browser's
+    /// file tiles.
+    fn drag_sources(&self) -> Vec<(egui::Rect, String, String)> {
         Vec::new()
     }
 }
@@ -103,7 +104,7 @@ impl WebApp for ContentBrowser {
     fn set_drag_hover(&mut self, pos: Option<egui::Pos2>) {
         ContentBrowser::set_drag_hover(self, pos);
     }
-    fn drag_sources(&self) -> Vec<(egui::Rect, String)> {
+    fn drag_sources(&self) -> Vec<(egui::Rect, String, String)> {
         ContentBrowser::drag_sources(self)
     }
 }

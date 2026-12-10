@@ -51,8 +51,19 @@ pub fn load<I: Importer>(
     source: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    // Embedded in the engine: built once, not read from `out`.
+    if enso_asset::import::engine::is_engine(source) {
+        return enso_asset::import::engine::load::<I>(source, cx);
+    }
     let (source, part) = enso_asset::import::split_part(source);
     enso_asset::import::check_path(source)?;
+    // A shared file an engine build made (a default material's shader):
+    // in `cx`, never in `out`.
+    if source.starts_with('@')
+        && let Some(bytes) = cx.generated(&format!("{source}.{}", I::OUTPUT))
+    {
+        return I::load(&bytes, cx);
+    }
     // A generator file's outputs are read through its own compiled file.
     let path = compiled_path(out, source, enso_asset::import::compiled_extension::<I>(source, part));
     let bytes = std::fs::read(&path).map_err(ContentError::io(&path))?;

@@ -120,7 +120,11 @@ impl LoadContext {
         } else {
             path
         };
-        check_path(path)?;
+        // The engine's own (`engine:materials/default.gen.toml#…`) aren't
+        // the content folder's.
+        if !super::engine::is_engine(path) {
+            check_path(path)?;
+        }
         // Cloned out: loading may load (a direct port runs its importer
         // here), and that takes the lock again.
         let port =

@@ -125,6 +125,8 @@ function attach(context, panel, document, dir, rel, file, log) {
   let ready = false;
   /** The helper shows a preview's layers, not the playhead (`showLayers`). */
   let layered = false;
+  /** Assets dropped, waiting for the helper to say where (`placed`, in order). @type {{ kind: string, path: string }[]} */
+  const drops = [];
   /** The viewport's last size, for a helper (re)started after it was said. */
   /** @type {any} */
   let size;
@@ -315,6 +317,7 @@ function attach(context, panel, document, dir, rel, file, log) {
           case "ready":
             ready = true;
             layered = false; // a new helper shows the playhead
+            drops.length = 0; // and won't answer the last one's drops
             components = Array.isArray(event.components) ? event.components : [];
             choices = event.choices && typeof event.choices === "object" ? event.choices : {};
             defaults = event.defaults && typeof event.defaults === "object" ? event.defaults : {};
@@ -329,6 +332,33 @@ function attach(context, panel, document, dir, rel, file, log) {
           case "moved":
             moved(event.entity, event);
             break;
+          case "placed": {
+            // Where a drop lands (asked by `asset_drop`): made in the text, selected.
+            const drop = drops.shift();
+            if (!drop || !Array.isArray(event.point)) break;
+            const entity = Number.isInteger(event.entity) ? event.entity : null;
+            /** @type {number | null} */
+            let index = null;
+            /** @type {string | null} */
+            let problem = null;
+            editor
+              .change((text) => {
+                const result = sceneText.dropAsset(text, { ...drop, point: event.point, entity, file });
+                if ("error" in result) {
+                  problem = result.error;
+                  return null;
+                }
+                index = result.index;
+                return result.text;
+              })
+              .then((done) => {
+                if (done && index !== null) {
+                  editor.select(index);
+                  picked.fire({ editor, index });
+                } else if (problem) vscode.window.showInformationMessage(problem);
+              });
+            break;
+          }
           case "picked": {
             // A click in the viewport: the helper selected it already.
             const index = Number.isInteger(event.entity) ? event.entity : null;
@@ -519,6 +549,17 @@ function attach(context, panel, document, dir, rel, file, log) {
         stop();
         start();
         return;
+      case "asset_drop": {
+        // From this content folder only: a path elsewhere means nothing here.
+        if (message.root !== projects.pathKey(contentRoot)) {
+          vscode.window.showInformationMessage("That's from another content folder: drop assets of this scene's own.");
+          return;
+        }
+        if (!helper || typeof message.path !== "string") return;
+        drops.push({ kind: String(message.kind || ""), path: message.path });
+        helper.send({ type: "place", x: Number(message.x) || 0, y: Number(message.y) || 0 });
+        return;
+      }
       case "command": {
         const command = message.command;
         if (!command || typeof command.type !== "string") return;
@@ -601,6 +642,7 @@ function pageHtml(webview, media) {
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1b1b;
                font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); }
   #viewport { position: absolute; inset: 0; touch-action: none; cursor: default; }
+  #viewport.dropping { outline: 2px dashed var(--vscode-focusBorder); outline-offset: -2px; }
   #view { width: 100%; height: 100%; display: block; user-select: none; }
   #toolbar { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);

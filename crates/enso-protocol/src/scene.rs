@@ -64,6 +64,10 @@ pub enum SceneCommand {
     /// has it), or through the editor's orbit camera, from there. Turning,
     /// panning or zooming the view turns it off. Off to start.
     Through { on: bool },
+    /// Something is dropped at viewport pixel (`x`, `y`): where does it go?
+    /// Answered by [`SceneEvent::Placed`] once the renderer has picked
+    /// there (a frame or so).
+    Place { x: f32, y: f32 },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -193,6 +197,11 @@ pub enum SceneEvent {
     /// scene), or nothing (`None`): the helper selected it already; the
     /// editor selects it too.
     Picked { entity: Option<usize> },
+    /// Where a drop asked about ([`SceneCommand::Place`]) lands: `point`,
+    /// where the pixel's ray meets the ground (y = 0), else in front of
+    /// the camera at its target's distance; `entity`, the file's entity
+    /// drawn there (as `picked` says it), if any. Nothing is selected.
+    Placed { point: [f32; 3], entity: Option<usize> },
 }
 
 /// A component field's default ([`SceneEvent::Ready`]).

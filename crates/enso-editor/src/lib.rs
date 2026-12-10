@@ -243,6 +243,9 @@ pub struct Session {
     /// What clicks picked, in order ([`Editor::picked`]'s answers): taken
     /// by the caller.
     pub picks: Vec<Option<usize>>,
+    /// Where drops landed, in order ([`Editor::placed`]'s answers: the
+    /// point and the entity under it): taken by the caller.
+    pub placed: Vec<(enso_visual::glam::Vec3, Option<usize>)>,
     frames: MailReceiver<Image>,
     scenes: MailReceiver<enso_visual::enso_asset::Loaded<enso_ecs::Scene>>,
     released: MailReceiver<enso_visual::enso_asset::Release<enso_ecs::Scene>>,
@@ -298,6 +301,7 @@ impl Session {
                 debug,
                 picked,
                 picks: Vec::new(),
+                placed: Vec::new(),
                 frames,
                 scenes,
                 released,
@@ -343,8 +347,13 @@ impl Session {
             engine.collect_garbage();
         }
         for picked in self.picked.drain() {
-            let entity = self.editor.picked(picked.entity);
-            self.picks.push(entity);
+            match self.editor.placed(picked.entity) {
+                Some(placed) => self.placed.push(placed),
+                None => {
+                    let entity = self.editor.picked(picked.entity);
+                    self.picks.push(entity);
+                }
+            }
         }
         self.frames.drain().last().ok_or_else(|| "no frame came back (see the log)".to_string())
     }

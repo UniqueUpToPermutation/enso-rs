@@ -528,3 +528,37 @@ test("state machine edits: machines, states, transitions, and animations renamed
   assert.doesNotMatch(noMachine, /machine|state|transition/);
   assert.match(noMachine, /name = "idle"/);
 });
+
+test("dropping assets: a scene or mesh placed as a new entity, a material onto one", () => {
+  const { dropAsset, entities } = require("../sceneText");
+  const file = "scenes/main.scene.toml";
+  const text = `[[entity]]\nname = "cube"\n[entity.Transform]\n[entity.MeshDraw]\nmesh = "#cube.mesh"\nmaterial = "#cube.material"\n\n[[entity]]\nname = "sun"\n[entity.Light]\n`;
+  /** @param {any} result */
+  const ok = (result) => {
+    assert.ok(!("error" in result), result.error);
+    return result;
+  };
+  const lamp = ok(dropAsset(text, { kind: "scene", path: "props/lamp.scene.toml", point: [1, 0, -2.00004], entity: null, file }));
+  const placed = entities(lamp.text)[lamp.index];
+  assert.equal(placed.name, "lamp");
+  assert.deepEqual(placed.components, ["Transform", "Prefab"]);
+  assert.match(lamp.text, /translation = \[1, 0, -2\]\n\[entity.Prefab\]\nscene = "props\/lamp.scene.toml"/);
+
+  // This scene's own output: written as its part; no material (the default).
+  const rock = ok(dropAsset(text, { kind: "mesh", path: `${file}#rock.mesh`, point: [0, 0, 0], entity: 1, file }));
+  assert.equal(entities(rock.text)[rock.index].name, "rock");
+  assert.match(rock.text, /\[entity.MeshDraw\]\nmesh = "#rock.mesh"\n?$/);
+  // Another file's output, in full.
+  const other = ok(dropAsset(text, { kind: "mesh", path: "lib/rocks.gen.toml#boulder.mesh", point: [0, 0, 0], entity: null, file }));
+  assert.match(other.text, /mesh = "lib\/rocks.gen.toml#boulder.mesh"/);
+
+  // A material: onto the entity under the pointer, if it draws a mesh.
+  const painted = ok(dropAsset(text, { kind: "material", path: "lib/rocks.gen.toml#moss.material", point: [0, 0, 0], entity: 0, file }));
+  assert.equal(painted.index, 0);
+  assert.match(painted.text, /material = "lib\/rocks.gen.toml#moss.material"/);
+  assert.doesNotMatch(painted.text, /#cube.material/);
+  assert.ok("error" in dropAsset(text, { kind: "material", path: "m.gen.toml#a.material", point: [0, 0, 0], entity: 1, file }), "the sun has no mesh");
+  assert.ok("error" in dropAsset(text, { kind: "material", path: "m.gen.toml#a.material", point: [0, 0, 0], entity: null, file }), "nothing under it");
+  assert.ok("error" in dropAsset(text, { kind: "scene", path: file, point: [0, 0, 0], entity: null, file }), "not inside itself");
+  assert.ok("error" in dropAsset(text, { kind: "texture", path: "t.png", point: [0, 0, 0], entity: null, file }));
+});

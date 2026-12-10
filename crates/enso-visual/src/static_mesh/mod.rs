@@ -29,16 +29,46 @@ pub const DEFAULT_VERTEX: &str = include_str!("vertex.wgsl");
 /// are the object's [`InstanceValues`](crate::InstanceValues). Not drawn
 /// until its mesh and material have backends.
 ///
-/// In a scene file: `[entity.MeshDraw]` with `mesh`, `material` (paths)
-/// and `color` (default white).
+/// In a scene file: `[entity.MeshDraw]` with `mesh`, `material` (paths;
+/// no material: the engine's default, a purple and orange checker,
+/// [`DEFAULT_MATERIAL`](enso_asset::import::engine::DEFAULT_MATERIAL)) and
+/// `color` (default white).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "MeshDrawFile")]
 pub struct MeshDraw {
     pub mesh: Resource<Mesh>,
     /// Its shader must be of kind `mesh`.
     pub material: Resource<Material>,
     #[serde(default = "crate::scene::white")]
     pub color: Vec4,
+}
+
+/// [`MeshDraw`] as a file writes it: its material may be left out.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeshDrawFile {
+    mesh: Resource<Mesh>,
+    #[serde(default)]
+    material: Option<Resource<Material>>,
+    #[serde(default = "crate::scene::white")]
+    color: Vec4,
+}
+
+impl TryFrom<MeshDrawFile> for MeshDraw {
+    type Error = String;
+
+    /// No material: the engine's default, loaded through the file's
+    /// context as any path it names is.
+    fn try_from(file: MeshDrawFile) -> Result<Self, String> {
+        let material = match file.material {
+            Some(material) => material,
+            None => enso_asset::import::LoadContext::current()
+                .ok_or("the default material, read with no LoadContext entered")?
+                .load::<Material>(enso_asset::import::engine::DEFAULT_MATERIAL)
+                .map_err(|err| err.to_string())?,
+        };
+        Ok(Self { mesh: file.mesh, material, color: file.color })
+    }
 }
 
 impl MeshDraw {

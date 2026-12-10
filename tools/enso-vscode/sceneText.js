@@ -1247,6 +1247,54 @@ function editAnimation(text, edit) {
   return null;
 }
 
+// ---- dropping assets into the scene ------------------------------------------------------
+
+/**
+ * `text` with an asset from the content browser dropped into the scene
+ * editor's viewport: a scene placed (a new entity with a `Prefab`), a mesh
+ * placed (a new entity with a `MeshDraw`, no material: the engine's
+ * default), at `point`; a material put on the entity under the pointer
+ * (`entity`: its `MeshDraw` or `SkinnedDraw`). `file`: this scene's path
+ * in the content folder (its own outputs are written `#gen.out`). The new
+ * text and the entity to select, or why it can't be dropped.
+ * @param {string} text
+ * @param {{ kind: string, path: string, point: number[], entity: number | null, file: string }} drop
+ * @returns {{ text: string, index: number } | { error: string }}
+ */
+function dropAsset(text, drop) {
+  const { kind, path, point, entity, file } = drop;
+  const ref = path.startsWith(`${file}#`) ? path.slice(file.length) : path;
+  const [source, part] = path.split("#");
+  const name = (source.split("/").pop() || "asset").replace(/\.(scene|gen)\.toml$/, "").replace(/\.[^.]*$/, "");
+  /** @param {string} base @param {string} component @param {string} key */
+  const place = (base, component, key) => {
+    const added = addEntity(text, null, base);
+    const at = point.map((x) => Math.round(x * 1000) / 1000);
+    let next = setTranslation(added.text, added.index, at);
+    next = next && addComponent(next, added.index, component);
+    next = next && setComponentKey(next, added.index, component, key, JSON.stringify(ref));
+    return next ? { text: next, index: added.index } : { error: `Couldn't add the ${component}.` };
+  };
+  switch (kind) {
+    case "scene":
+      if (source === file) return { error: "A scene can't be placed inside itself." };
+      return place(name, "Prefab", "scene");
+    case "mesh":
+      // An output's generator names it (`#rock.mesh`: rock).
+      return place(part ? part.split(".")[0] : name, "MeshDraw", "mesh");
+    case "material": {
+      const target = entity === null ? undefined : entities(text)[entity];
+      if (!target) return { error: "Drop a material onto an object in the scene." };
+      const draw = ["MeshDraw", "SkinnedDraw"].find((c) => target.components.includes(c));
+      if (!draw) return { error: `${target.name || "That entity"} has no mesh to put a material on.` };
+      const next = setComponentKey(text, /** @type {number} */ (entity), draw, "material", JSON.stringify(ref));
+      return next ? { text: next, index: /** @type {number} */ (entity) } : { error: "Couldn't set its material." };
+    }
+    default:
+      return { error: `A ${kind || "file like that"} can't be dropped into the scene (scenes, meshes and materials can).` };
+  }
+}
+
 // ---- state machines (docs/design/state-machines.md) -------------------------------------
 
 /**
@@ -1535,6 +1583,7 @@ module.exports = {
   editTrack,
   editAnimation,
   editMachine,
+  dropAsset,
   setFps,
   MAIN,
   DEFAULT_FPS,

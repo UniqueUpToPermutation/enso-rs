@@ -79,7 +79,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
 | `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided, variant)`; `Variant` (`Main`, `Coverage`, `Id`), `ID_FORMAT` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
-| `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `prep.rs`: `MeshPrep`, `VERTEX_BUFFERS` |
+| `src/static_mesh/` | `MeshDraw` (read through `MeshDrawFile`: `material` optional, the engine's `DEFAULT_MATERIAL` when left out), `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `prep.rs`: `MeshPrep`, `VERTEX_BUFFERS` |
 | `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `prep.rs`: `SkinnedPrep` (joint storage buffer) |
 | `src/sky/` | `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); `prep.rs`: `SkyPrep` |
 | `src/text/` | `TextDraw`, `TextAlign`, `PRELUDE`; `font.rs`: `FontLayout` (`new(glyphs, line_height)`, `layout()`) + tests; `prep.rs`: `TextPrep` |

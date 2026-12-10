@@ -270,7 +270,63 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     assert!(!session.editor.through());
 
     clicks_pick(&mut session);
+    drops_place(&mut session);
+    default_material(&mut session);
     session.stop();
+}
+
+/// Where a drop lands (`place`): on the cube, it says the cube (a
+/// material's target) and selects nothing; below the horizon, on the
+/// ground; above it, in front of the camera at its target's distance.
+fn drops_place(session: &mut Session) {
+    use enso_visual::glam::Vec3;
+    assert_eq!(session.editor.scene(SCENE), Ok(2));
+    session.editor.select(None);
+    session.editor.home();
+    render_until_drawn(session);
+    let place = |session: &mut Session, at: Vec2| {
+        session.editor.place(at.x, at.y);
+        session.render().unwrap();
+        std::mem::take(&mut session.placed)
+    };
+    let on_cube = place(session, Vec2::new(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0));
+    assert_eq!(on_cube.len(), 1);
+    assert_eq!(on_cube[0].1, Some(1), "the cube is under it");
+    assert_eq!(session.editor.selected(), None, "a drop selects nothing");
+    assert!(session.picks.is_empty(), "nor is it a click's pick");
+    let ground = place(session, Vec2::new(4.0, HEIGHT as f32 - 4.0));
+    assert_eq!(ground[0].1, None);
+    assert!(ground[0].0.y.abs() < 1e-3, "on the ground: {:?}", ground[0].0);
+    let sky = place(session, Vec2::new(WIDTH as f32 / 2.0, 2.0));
+    let camera = session.editor.view();
+    let distance = sky[0].0.distance(camera.eye);
+    assert!((distance - camera.eye.distance(camera.target)).abs() < 1e-3, "in front of the camera: {:?}", sky[0].0);
+    assert!(sky[0].0.y > 0.0 && sky[0].0 != Vec3::ZERO);
+}
+
+/// A mesh dropped without a material wears the engine's default one
+/// (`engine:materials/default.gen.toml`): a purple and orange checker,
+/// both colours somewhere on the cube.
+fn default_material(session: &mut Session) {
+    let plain = SCENE.replace("material = \"#cube.material\"\n", "").replace("color = [1, 0, 0, 1]\n", "");
+    assert!(!plain.contains("material ="));
+    assert_eq!(session.editor.scene(&plain), Ok(2));
+    session.editor.select(None);
+    session.editor.home();
+    let image = render_until_drawn(session);
+    let (mut purple, mut orange) = (0, 0);
+    for y in (HEIGHT / 4..HEIGHT * 3 / 4).step_by(2) {
+        for x in (WIDTH / 4..WIDTH * 3 / 4).step_by(2) {
+            let [r, g, b] = pixel(&image, Vec2::new(x as f32, y as f32));
+            if b > g + 20 && r > g + 10 {
+                purple += 1;
+            }
+            if r > b + 60 && g > b + 20 {
+                orange += 1;
+            }
+        }
+    }
+    assert!(purple > 20 && orange > 20, "a purple and orange checker: {purple} purple, {orange} orange");
 }
 
 /// A click picks what's drawn there (render-passes.md §4): the cube, then

@@ -6,6 +6,7 @@
 
 mod compile_context;
 mod context;
+pub mod engine;
 pub mod font;
 pub mod generator;
 pub mod ktx;
@@ -263,6 +264,10 @@ pub fn load_file<I: Importer>(
     path: &str,
     cx: &LoadContext,
 ) -> Result<(I::Asset, <I::Asset as Asset>::Data), ContentError> {
+    // Embedded in the engine: built once, not read from `root`.
+    if engine::is_engine(path) {
+        return engine::load::<I>(path, cx);
+    }
     // One of several (a generator file's `#rock.normal`): a part of the file.
     let (path, part) = split_part(path);
     check_path(path)?;

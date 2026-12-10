@@ -137,7 +137,15 @@ drawn, and the handle held).
   file's entity it is, or holds (up its `Parent`s: a nested scene's
   entity), selected (none: deselected), and said as `picked { entity }`.
   Moving further than the slop turns the view by everything moved.
-  `Session` does the same by hand (`picks`). A drag
+  `Session` does the same by hand (`picks`).
+  **Dropping** (`place` command, `Editor::place(x, y)`): where an asset
+  dropped at that pixel goes: the pointer's ray (`view_proj` inverted)
+  on the ground plane (y = 0, when it points down and meets it within
+  10⁴), else in front of the camera at the orbit's distance; kept in
+  `placing` while a radius-0 `PickRequest` asks what's under it.
+  `Editor::placed` turns that pick's answer into `placed { point,
+  entity }` (the file's entity there, for a material dropped on it)
+  instead of a selection. `Session` keeps them in `placed`. A drag
   changes the entity's `Transform` in the world as it goes (`moving`
   once), always from the transform it had when the drag began, and on
   release says what it changed, relative to the parent, for the scene

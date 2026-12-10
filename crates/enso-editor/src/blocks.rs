@@ -257,8 +257,14 @@ impl Block for EditScene {
         }
         self.pool.extend(io.receive(self.returned));
         for picked in io.receive(self.picked) {
-            let entity = self.editor.picked(picked.entity);
-            say(SceneEvent::Picked { entity });
+            // A drop's pick, or a click's.
+            match self.editor.placed(picked.entity) {
+                Some((point, entity)) => say(SceneEvent::Placed { point: point.to_array(), entity }),
+                None => {
+                    let entity = self.editor.picked(picked.entity);
+                    say(SceneEvent::Picked { entity });
+                }
+            }
         }
         for command in io.take(self.commands) {
             match command {
@@ -279,6 +285,7 @@ impl Block for EditScene {
                 SceneCommand::Layers { layers } => self.editor.show_layers(layers),
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
                 SceneCommand::Through { on } => self.editor.set_through(on),
+                SceneCommand::Place { x, y } => self.editor.place(x, y),
                 // AwaitEditor's.
                 SceneCommand::Frame | SceneCommand::Quit | SceneCommand::Unknown => {}
             }

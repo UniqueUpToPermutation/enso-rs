@@ -149,6 +149,34 @@ viewport.addEventListener(
   { passive: false },
 );
 viewport.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// ---- assets dropped from the content browser ------------------------------------------
+//
+// A content browser's tile dragged here (media/main.js: `{ root, path,
+// kind }`): a scene or mesh is placed where it's dropped, a material put on
+// what's under the pointer. The extension asks the helper where that is.
+
+const ASSET_MIME = "application/x-enso-asset";
+/** @param {DragEvent} e */
+const isAsset = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(ASSET_MIME);
+viewport.addEventListener("dragover", (e) => {
+  if (!isAsset(e) || !e.dataTransfer) return;
+  e.preventDefault(); // allows the drop
+  e.dataTransfer.dropEffect = "copy";
+  viewport.classList.add("dropping");
+});
+viewport.addEventListener("dragleave", () => viewport.classList.remove("dropping"));
+viewport.addEventListener("drop", (e) => {
+  viewport.classList.remove("dropping");
+  if (!isAsset(e) || !e.dataTransfer) return;
+  e.preventDefault();
+  try {
+    const { root, path, kind } = JSON.parse(e.dataTransfer.getData(ASSET_MIME));
+    vscode.postMessage({ type: "asset_drop", root: String(root), path: String(path), kind: String(kind || ""), ...at(e) });
+  } catch (err) {
+    vscode.postMessage({ type: "error", message: `drop: ${err}` });
+  }
+});
 view.addEventListener("dragstart", (e) => e.preventDefault());
 
 // ---- the gizmo's mode -----------------------------------------------------------------

@@ -29,7 +29,7 @@ struct Shared {
     /// The app's drop zones as of its last frame, for `drop_target`.
     drop_zones: Vec<(egui::Rect, String)>,
     /// Where drags out can start, as of its last frame, for `drag_source`.
-    drag_sources: Vec<(egui::Rect, String)>,
+    drag_sources: Vec<(egui::Rect, String, String)>,
 }
 
 #[wasm_bindgen]
@@ -117,7 +117,15 @@ impl EnsoView {
     /// the canvas draggable while the pointer is down on one.
     pub fn drag_source(&self, x: f32, y: f32) -> Option<String> {
         let pos = egui::pos2(x, y);
-        self.shared.borrow().drag_sources.iter().find(|(rect, _)| rect.contains(pos)).map(|(_, path)| path.clone())
+        self.shared.borrow().drag_sources.iter().find(|(rect, ..)| rect.contains(pos)).map(|(_, path, _)| path.clone())
+    }
+
+    /// The kind of what a drag starting at (`x`, `y`) carries (`mesh`,
+    /// `material`, `scene`, …; empty if unknown), as its tile shows it;
+    /// `undefined` off a tile. Carried by the drag, for where it's dropped.
+    pub fn drag_kind(&self, x: f32, y: f32) -> Option<String> {
+        let pos = egui::pos2(x, y);
+        self.shared.borrow().drag_sources.iter().find(|(rect, ..)| rect.contains(pos)).map(|(.., kind)| kind.clone())
     }
 
     /// If the app panicked, why (for the webview to show).

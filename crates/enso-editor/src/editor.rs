@@ -115,6 +115,9 @@ pub struct Editor {
     click: Option<Vec2>,
     /// A click to pick at, mailed with the next frame's delta.
     pick: Option<PickRequest>,
+    /// A drop asked about ([`place`](Self::place)): its point, waiting for
+    /// the renderer's pick to say what's under it.
+    placing: Option<Vec3>,
     pointer: Vec2,
     /// The timeline's playhead, in seconds: `animation`'s tracks are drawn
     /// at it (wrapped if it loops; `None`: every animation's).
@@ -171,6 +174,7 @@ impl Editor {
             look: None,
             click: None,
             pick: None,
+            placing: None,
             pointer: Vec2::ZERO,
             time: 0.0,
             animation: None,
@@ -448,16 +452,46 @@ impl Editor {
     /// it is or is part of (an entity of a nested scene: the file's entity
     /// holding it), and say which.
     pub fn picked(&mut self, entity: Option<Entity>) -> Option<usize> {
-        let mut at = entity;
-        let index = loop {
-            let Some(entity) = at else { break None };
-            if let Some(index) = self.entities.iter().position(|&e| e == entity) {
-                break Some(index);
-            }
-            at = self.world.get::<Parent>(entity).map(|p| p.get());
-        };
+        let index = self.file_entity(entity);
         self.select(index);
         index
+    }
+
+    /// The file's entity `entity` is or is part of.
+    fn file_entity(&self, entity: Option<Entity>) -> Option<usize> {
+        let mut at = entity;
+        loop {
+            let entity = at?;
+            if let Some(index) = self.entities.iter().position(|&e| e == entity) {
+                return Some(index);
+            }
+            at = self.world.get::<Parent>(entity).map(|p| p.get());
+        }
+    }
+
+    /// Something dropped at pixel (`x`, `y`): where its ray meets the
+    /// ground (y = 0), else in front of the camera (its target's
+    /// distance); and a pick there, to say what's under it
+    /// ([`placed`](Self::placed)).
+    pub fn place(&mut self, x: f32, y: f32) {
+        let size = self.size_vec();
+        let camera = self.view();
+        let inverse = camera.view_proj(size.x / size.y.max(1.0)).inverse();
+        let ndc = Vec2::new(x / size.x.max(1.0) * 2.0 - 1.0, 1.0 - y / size.y.max(1.0) * 2.0);
+        let near = inverse.project_point3(ndc.extend(0.0));
+        let ray = (inverse.project_point3(ndc.extend(1.0)) - near).normalize_or_zero();
+        let ahead = camera.eye + ray * camera.eye.distance(camera.target);
+        let ground = (ray.y < -1e-3).then(|| near + ray * (-near.y / ray.y)).filter(|p| p.is_finite() && p.distance(camera.eye) < 1e4);
+        self.placing = Some(ground.unwrap_or(ahead));
+        self.pick = Some(PickRequest { x: x.max(0.0) as u32, y: y.max(0.0) as u32, radius: 0 });
+    }
+
+    /// The renderer picked `entity` for a drop asked about: its point and
+    /// the file's entity under it (nothing selected). `None`: no drop was
+    /// waiting (a click's pick).
+    pub fn placed(&mut self, entity: Option<Entity>) -> Option<(Vec3, Option<usize>)> {
+        let point = self.placing.take()?;
+        Some((point, self.file_entity(entity)))
     }
 
     /// The gizmo on the selected entity, if it's in the world.

@@ -1,0 +1,85 @@
+//! Assets embedded in the engine, loaded by `engine:` paths (as the
+//! engine's functions are named, `engine:functions/lambert`): generator
+//! files every project can name without a copy in its content folder.
+//! The first load of an output builds it (no content build has it) and
+//! keeps what it made for the rest of the process.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use super::{CompileContext, ContentError, GeneratorBuild, Importer, LoadContext, split_part};
+use crate::graph::{ENGINE, Part};
+
+/// The engine's generator files, by path (without `engine:`).
+pub static ENGINE_FILES: &[(&str, &str)] =
+    &[("materials/default.gen.toml", include_str!("../../content/materials/default.gen.toml"))];
+
+/// The default material: what a mesh with no material of its own is drawn
+/// in (a purple and orange checker).
+pub const DEFAULT_MATERIAL: &str = "engine:materials/default.gen.toml#default.material";
+
+/// Whether `path` names something embedded in the engine.
+pub fn is_engine(path: &str) -> bool {
+    path.starts_with(ENGINE)
+}
+
+/// What building an output made: the shared files (path, bytes) and the
+/// one that is the output.
+type Made = (Arc<Vec<(String, Arc<[u8]>)>>, String);
+
+/// Load the engine's `path` (`engine:<file>#<generator>.<output>`) as an
+/// `I`: built the first time (cached), its shared files added to `cx`
+/// (a material's shader is one, loaded through `cx` by its `@` path).
+pub fn load<I: Importer>(path: &str, cx: &LoadContext) -> Result<(I::Asset, <I::Asset as crate::Asset>::Data), ContentError> {
+    let (shared, target) = built(path)?;
+    for (p, bytes) in shared.iter() {
+        if cx.generated(p).is_none() {
+            cx.add_generated(p, bytes.clone());
+        }
+    }
+    let bytes = cx.generated(&target).ok_or_else(|| ContentError::Invalid(format!("{path}: {target} not made")))?;
+    I::load(&bytes, cx)
+}
+
+/// `path`'s output built, or as built before.
+fn built(path: &str) -> Result<Made, ContentError> {
+    static BUILT: OnceLock<Mutex<HashMap<String, Made>>> = OnceLock::new();
+    let cache = BUILT.get_or_init(Default::default);
+    if let Some(made) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(path) {
+        return Ok(made.clone());
+    }
+    let (file, part) = split_part(path);
+    let name = file.strip_prefix(ENGINE).unwrap_or(file);
+    let text = ENGINE_FILES
+        .iter()
+        .find(|(p, _)| *p == name)
+        .map(|(_, text)| *text)
+        .ok_or_else(|| ContentError::Invalid(format!("{path}: the engine has no file `{name}`")))?;
+    let Some((generator, output)) = part.and_then(|p| p.split_once('.')) else {
+        return Err(ContentError::Invalid(format!("{path}: name an output of it (`#generator.output`)")));
+    };
+    let mut build = GeneratorBuild::new(text, CompileContext::detached(), Vec::new())?;
+    let made = build.build(&Part::here(generator, output))?;
+    let shared: Vec<(String, Arc<[u8]>)> = build.shared().into_iter().map(|(p, b)| (p, b.into())).collect();
+    let made = (Arc::new(shared), made.path);
+    cache.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_owned(), made.clone());
+    Ok(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Registry, import::MaterialImporter};
+
+    #[test]
+    fn the_default_material_builds_from_the_engine_alone() {
+        let cx = LoadContext::new(Registry::new());
+        cx.set_port(crate::ContentPort::<crate::Shader>::direct_in::<super::super::ShaderImporter>(std::path::Path::new("."), &cx, |_| {}));
+        let (material, _) = load::<MaterialImporter>(DEFAULT_MATERIAL, &cx).expect("builds and loads");
+        assert!(material.shader.path().contains("@shaders/"), "{}", material.shader.path());
+        assert!(load::<MaterialImporter>("engine:nothing.gen.toml#a.b", &cx).is_err());
+        assert!(is_engine(DEFAULT_MATERIAL) && !is_engine("materials/a.gen.toml"));
+    }
+}

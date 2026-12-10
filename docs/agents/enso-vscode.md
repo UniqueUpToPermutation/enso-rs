@@ -1178,6 +1178,21 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   one; an even scale is written as one number), unsaved until Ctrl+S, one
   Ctrl+Z.
   The page doesn't stop key events, so VS Code's keys work in it.
+- **Dropping assets** (`media/sceneView.js` → `sceneEditor.js` →
+  `sceneText.dropAsset`): a content browser tile dragged onto the
+  viewport (`application/x-enso-asset`: `root`, `path`, `kind` from the
+  tile, `drag_kind`) posts `asset_drop` with the frame pixel; one from
+  another project's content is refused. The editor queues `{kind, path}`
+  (`drops`, emptied when a helper starts) and sends `place`; the
+  helper's `placed { point, entity }` takes the oldest and edits the
+  text in one change (undoable): a **scene** a new entity named by its
+  stem at `point` with `Prefab.scene` (not the scene itself); a **mesh**
+  a new entity with `MeshDraw.mesh` and no material (the engine's
+  default checker); a **material** on `entity`'s `MeshDraw` or
+  `SkinnedDraw` (nothing there: a message). This scene's own outputs are
+  written `#gen.out`. A new entity is selected. Textures and fonts
+  aren't droppable yet. VS Code may want Shift held to drop into a
+  webview.
 - **The Scene panel** (`sceneTree.js`, view `enso.scene` in the enso
   sidebar): the entities of the scene editor last active (`sceneEditor`'s
   hub: `currentEditor()`, `onDidChange` on a switch or a text change,

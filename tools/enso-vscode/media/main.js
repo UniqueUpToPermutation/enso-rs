@@ -71,7 +71,7 @@ try {
 // drags from the OS are read here and sent as base64. VS Code only lets
 // drops into a webview through while Shift is held.
 
-/** A content browser's file, dragged out: JSON `{ root, path }`. */
+/** A content browser's file, dragged out: JSON `{ root, path, kind }`. */
 const ASSET_MIME = "application/x-enso-asset";
 
 /** @param {HTMLCanvasElement} canvas @param {MouseEvent} e @returns {[number, number]} */
@@ -94,10 +94,13 @@ const isAssetDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].include
 function offerDrags(viewer, canvas) {
   /** @type {string | undefined} */
   let source;
+  /** Its kind, as its tile shows it (`mesh`, `material`, `scene`, …): for where it's dropped. */
+  let kind = "";
   canvas.addEventListener(
     "pointerdown",
     (e) => {
       source = e.button === 0 ? viewer.drag_source(...canvasPoint(canvas, e)) : undefined;
+      kind = (source !== undefined && viewer.drag_kind(...canvasPoint(canvas, e))) || "";
       canvas.draggable = source !== undefined;
     },
     true,
@@ -107,7 +110,7 @@ function offerDrags(viewer, canvas) {
       e.preventDefault();
       return;
     }
-    e.dataTransfer.setData(ASSET_MIME, JSON.stringify({ root: dragRoot, path: source }));
+    e.dataTransfer.setData(ASSET_MIME, JSON.stringify({ root: dragRoot, path: source, kind }));
     e.dataTransfer.setData("text/plain", source);
     e.dataTransfer.effectAllowed = "copy";
     // The file's name by the pointer, not a picture of the whole canvas.

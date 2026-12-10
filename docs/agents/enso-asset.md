@@ -86,6 +86,16 @@ depend on this crate and find each other by its tags.
     (add a new one to the list). A `content/` folder, so the VS Code
     Projects view lists them under its *enso* entry: `engine:functions/x`
     is `content/functions/x.function.toml`.
+  - `import/engine.rs`: other engine files under `engine:` paths
+    (`ENGINE_FILES`, `include_str!` of `content/`): `DEFAULT_MATERIAL`,
+    `engine:materials/default.gen.toml#default.material`, a purple and
+    orange checker (lambert) worn by a `MeshDraw` with no `material`.
+    Built on first load from the engine alone (`GeneratorBuild`,
+    `CompileContext::detached()`), cached for the process; its shared
+    files (`@materials/…`, never on disk) go into the `LoadContext`
+    (`add_generated`), where content's `load` finds them too.
+    `LoadContext::load` doesn't check `engine:` paths against the
+    content folder.
   - `compile.rs` (step 3): `compile_material(material, functions)`
     (checks, then runs the blocks with calls as composites; their
     `CompileBlock` calls `lower` on the output's terms) →

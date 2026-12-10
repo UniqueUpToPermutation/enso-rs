@@ -398,7 +398,8 @@ struct State {
     /// then the assets pane (→ the current folder).
     drop_zones: Vec<(Rect, String)>,
     /// The file tiles as of the last frame: where a drag out can start.
-    drag_sources: Vec<(Rect, String)>,
+    /// Each file tile: its rect, path and kind (`mesh`, `material`, `scene`, …).
+    drag_sources: Vec<(Rect, String, String)>,
     /// Where a drag is (from the page), for highlighting the target.
     drag_hover: Option<egui::Pos2>,
     now: f64,
@@ -601,7 +602,7 @@ impl ContentBrowser {
     /// Where things can be dropped (for the page, which asks between frames).
     /// The file tiles as last drawn: where a drag out of the browser (to
     /// an asset field in the Properties view) starts.
-    pub fn drag_sources(&self) -> Vec<(Rect, String)> {
+    pub fn drag_sources(&self) -> Vec<(Rect, String, String)> {
         self.state.drag_sources.clone()
     }
 
@@ -1309,8 +1310,9 @@ fn inside_tile(ui: &mut Ui, s: &mut State, path: &str, kind: String) -> egui::Re
         ..assets::TileLook::default()
     };
     let preview = if part.is_none() && has_preview(path) { s.preview(path).cloned() } else { s.thumbnail(path) };
+    let kind = look.kind.clone();
     let response = assets::tile(ui, path, &look, preview.as_ref());
-    s.drag_sources.push((response.rect, path.to_owned()));
+    s.drag_sources.push((response.rect, path.to_owned(), kind));
     response
 }
 
@@ -1419,9 +1421,10 @@ fn tile(ui: &mut Ui, s: &mut State, path: &str, is_dir: bool) -> egui::Response 
         false if has_preview(path) => s.preview(path).cloned(),
         false => s.thumbnail(path),
     };
+    let kind = look.kind.clone();
     let response = assets::tile(ui, path, &look, preview.as_ref());
     if !is_dir {
-        s.drag_sources.push((response.rect, path.to_owned()));
+        s.drag_sources.push((response.rect, path.to_owned(), kind));
     }
     response
 }
@@ -2077,7 +2080,7 @@ mod tests {
                 .collect()
         };
         frame(&mut b, vec![]);
-        let tile = b.state.drag_sources.iter().find(|(_, p)| p == "main.scene.toml").map(|(r, _)| *r).unwrap();
+        let tile = b.state.drag_sources.iter().find(|(_, p, _)| p == "main.scene.toml").map(|(r, _, _)| *r).unwrap();
         b.take_outgoing();
 
         // The arrow: bottom-right of the preview square.

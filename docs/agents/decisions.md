@@ -2232,3 +2232,23 @@ Agent's choices:
   with a 2° margin so a blend starting out still goes the short way.
   Freezing the outgoing animation instead would have stopped loop-to-loop
   transitions dead, and only fixed half the cases.
+
+## 2026-12-10: Assets dropped into the scene editor; an engine default material
+
+- Owner: dragging from the content folder into a scene. A scene dropped
+  becomes a new entity placing it (`Prefab`), a mesh a new entity drawing
+  it, a material dropped on an object its material; textures and fonts
+  not yet. A mesh gets a **default material**, "some kind of checkerboard
+  pattern, not white and black: maybe purple and orange".
+- The default material is an engine file
+  (`engine:materials/default.gen.toml`), a generator like any other,
+  built on first use, so it goes through the real compiler and needs no
+  project content. `MeshDraw.material` became optional in files: a
+  scene can name only a mesh, and it still draws. Writing the default's
+  path into the file instead was rejected: the file would then say
+  "default" forever, even once the engine's default changes.
+- Placement is the ground plane (y = 0) under the pointer, else in front
+  of the camera; the owner didn't pick. Dropping onto a surface (its
+  depth read back like a pick) is the natural next step. The drop asks
+  the helper (`place`) for the point and the entity under it with a
+  radius-0 pick, so a material lands on exactly what's drawn there.
