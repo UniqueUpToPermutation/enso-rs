@@ -286,7 +286,9 @@ impl Block for RunBehaviours {
 }
 
 /// The scene instance `entity`'s behaviour belongs to: its scene's top
-/// entity's parent (none for the top-level scene).
+/// entity's parent, the entity holding the instance's `Prefab` (the
+/// default scene has one too). None only for a scene's entities spawned
+/// without an instance: then every instance hears it.
 fn instance(world: &View<'_>, entity: Entity) -> Option<Entity> {
     let (behaviour,) = world.behaviours.get(entity)?;
     world.parents.get(behaviour.top()).map(|(p,)| p.get())

@@ -149,9 +149,6 @@ signals it gets in one step counts one.
   different fields of one component in one step both land, but a value
   set by game code is overwritten. Reading any registered component
   through the registry is later.
-- `play`/`fire` of a top-level scene's behaviour address every instance
-  with an animation or machine of that name (as `TrackControl` without an
-  instance does).
 - No timers (`delay`), loops over entities, or events from input (MIDI,
   keys) yet; nor the editor.
 

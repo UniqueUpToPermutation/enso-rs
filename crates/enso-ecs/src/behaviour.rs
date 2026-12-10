@@ -20,7 +20,7 @@ pub struct Behaviour {
     graph: usize,
     /// This entity's place in its scene, and its topmost ancestor's there
     /// (whose parent, at run time, is the instance: the entity with the
-    /// `Prefab`, or none for the top-level scene).
+    /// `Prefab`; the default scene is placed under one too).
     me: usize,
     top: usize,
     /// The scene's entities, this instance's own.

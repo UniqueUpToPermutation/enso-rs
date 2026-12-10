@@ -170,3 +170,82 @@ fn mistakes_in_a_scenes_behaviours_fail_its_load() {
     let e = load("[[entity]]\nname = \"a\"\n[entity.Behaviour]\ngraph = 3\n").unwrap_err();
     assert!(e.contains("has `graph`"), "{e}");
 }
+
+/// Places two instances of [`DOOR`] on its first step: one at x = -1, one
+/// at x = 1.
+#[derive(enso_block::Ports, Default)]
+struct TwoDoors {
+    #[output]
+    instantiate: enso_block::Out<enso_ecs::Instantiate>,
+    #[output]
+    transforms: enso_block::Out<enso_ecs::Store<Transform>>,
+    #[state]
+    scene: Option<enso_visual::enso_asset::Resource<enso_ecs::Scene>>,
+}
+
+impl enso_block::Block for TwoDoors {
+    fn process(&mut self, io: &enso_block::Io) {
+        let Some(scene) = self.scene.take() else { return };
+        for x in [-1.0, 1.0] {
+            let instance = io.write(self.instantiate).instantiate(&scene, None);
+            io.write(self.transforms).set(instance, Transform::from_translation(glam::Vec3::new(x, 0.0, 0.0)));
+        }
+    }
+}
+
+/// A door that, on start, plays its `spin` if its instance is right of the
+/// middle: both instances run the same behaviour, only one plays.
+const DOOR: &str = r#"
+[[entity]]
+name = "door"
+[entity.Transform]
+[entity.Behaviour]
+graph = "door"
+
+[[animation]]
+name = "spin"
+autoplay = false
+
+[[track]]
+animation = "spin"
+entity = "door"
+field = "Transform"
+keys = [{ time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" }, { time = 1, rotation_degrees = [0, 90, 0] }]
+
+[behaviours.door.nodes]
+start = { op = "on_start", then = "check" }
+check = { op = "branch", if = { op = "gt", a = { op = "x", of = { op = "get", of = "parent", component = "Transform", field = "translation" } }, b = 0 }, then = "spin" }
+spin  = { op = "play", animation = "spin" }
+"#;
+
+#[test]
+fn instances_of_a_scene_play_their_own_animations() {
+    let ecs = Ecs::new();
+    let (front, data) = load(DOOR).unwrap();
+    let registry = Registry::new();
+    let scene = registry.insert(&ContentPort::made_in_code(|_| {}), "gen:door", front, data.clone());
+    ecs.world_mut().set_asset(scene.key(), SceneBackend::Loaded(Arc::new(data)));
+    let settings = SimSettings { deltas: 1000, fixed_dt: Some(0.5), ..SimSettings::default() };
+    let parallel = SimParallel::default().with_game([enso_sim::GameBlock::new("two doors", TwoDoors { scene: Some(scene), ..TwoDoors::default() })]);
+    let mut ws = enso_sim::workstream_with_parallel(&settings, &ecs, parallel).unwrap();
+    // Step 1 places them; step 2 their behaviours start (right plays from
+    // 0); step 3 it has turned half a second's worth.
+    for _ in 0..3 {
+        ws.step();
+    }
+    let world = ecs.world();
+    let doors: Vec<Entity> = world.storage::<Name>().unwrap().iter().filter(|(_, n)| n.as_str() == "door").map(|(e, _)| e).collect();
+    assert_eq!(doors.len(), 2);
+    let side = |door: Entity| {
+        let parent = world.get::<enso_ecs::Parent>(door).unwrap().get();
+        world.get::<Transform>(parent).unwrap().translation.x
+    };
+    let turned = |door: Entity| world.get::<Transform>(door).unwrap().rotation.angle_between(glam::Quat::IDENTITY).to_degrees();
+    for door in doors {
+        if side(door) > 0.0 {
+            assert!((turned(door) - 45.0).abs() < 0.1, "the right door spins: {}", turned(door));
+        } else {
+            assert!(turned(door) < 1e-3, "the left door doesn't: {}", turned(door));
+        }
+    }
+}

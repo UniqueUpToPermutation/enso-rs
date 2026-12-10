@@ -41,7 +41,8 @@ values) and every later one only the time.
   by `Behaviour::make` over the file's table (`DynamicStore`; a target
   outside the setter's scene is skipped), `play`/`stop`/`fire` on its
   `Out<TrackControl>` for the instance (the parent of `Behaviour::top()`,
-  none for the top-level scene: every instance), variables as
+  the entity holding the instance's `Prefab`, the default scene's too;
+  none only for entities spawned without one: every instance), variables as
   `Store<Behaviour>`; added before `animate`, whose input its track
   control is), `animate` (`Animate`, `animate.rs`: plays every
   `enso_ecs::Animator`, its state machines too: the game's triggers

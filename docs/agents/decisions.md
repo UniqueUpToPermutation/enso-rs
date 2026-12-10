@@ -2344,5 +2344,9 @@ Agent's choices:
   `PropagateTransforms`.
 - **`play`/`fire` address the behaviour's own scene instance** (the parent
   of its topmost scene entity, as `Animate` matches an `Animator`'s
-  parent); a top-level scene has none, so its commands reach every
-  instance with that name, as a game's `TrackControl` without `on` does.
+  parent). Every instance has that entity, the default scene's too
+  (`DefaultScene` instantiates it under an entity with its `Prefab`), so
+  instances of one scene are never tied together (the sim test
+  `instances_of_a_scene_play_their_own_animations`). Only entities spawned
+  some other way, with no parent above their topmost one, would reach
+  every instance, as a game's `TrackControl` without `on` does.
