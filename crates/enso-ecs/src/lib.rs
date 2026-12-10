@@ -88,7 +88,7 @@ mod storage;
 mod store;
 mod world;
 
-pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks};
+pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks, TriggerCommand};
 pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
 pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};

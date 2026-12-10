@@ -263,3 +263,80 @@ fn a_dynamic_store_writes_a_type_chosen_at_run_time() {
     ws.step();
     assert_eq!(ecs.world().get::<Glow>(target), Some(&Glow { level: 3.0, color: [0.0; 3] }));
 }
+
+/// A machine over the scene's `Glow`: `dim` holds it at 0, `lit` at 1,
+/// blending over a second on `light`; `flash` is the trigger anywhere.
+const MACHINE: &str = r#"
+[[entity]]
+name = "lamp"
+[entity.Glow]
+level = 0.5
+
+[[animation]]
+name = "dim"
+loop = true
+length = 1
+
+[[animation]]
+name = "lit"
+loop = true
+length = 1
+
+[[track]]
+animation = "dim"
+entity = "lamp"
+field = "Glow.level"
+keys = [{ time = 0, value = 0 }]
+
+[[track]]
+animation = "lit"
+entity = "lamp"
+field = "Glow.level"
+keys = [{ time = 0, value = 1 }]
+
+[[machine]]
+name = "lamp"
+initial = "off"
+
+[[state]]
+machine = "lamp"
+name = "off"
+animations = ["dim"]
+
+[[state]]
+machine = "lamp"
+name = "on"
+animations = ["lit"]
+
+[[transition]]
+machine = "lamp"
+from = "off"
+to = "on"
+trigger = "light"
+duration = 1.0
+"#;
+
+#[test]
+fn a_machine_plays_its_state_and_blends_on_a_trigger() {
+    register_glow();
+    let (_, data) = load(MACHINE).unwrap();
+    let (_, mut animator) = animator_of(&data);
+    let lamp = data.entities().find(|&e| data.get::<Name>(e).is_some_and(|n| n.as_str() == "lamp")).unwrap();
+    let level = |animator: &Animator| {
+        animator.values().filter(|(e, _)| *e == lamp).find_map(|(_, v)| v.ok()?.into_any().downcast::<Glow>().ok()).unwrap().level
+    };
+    assert_eq!(animator.machines().len(), 1);
+    assert_eq!(animator.playback(1).map(|p| p.playing), Some(false), "`lit` is the machine's: no autoplay");
+    assert_eq!(level(&animator), 0.0, "in `off`: `dim` alone");
+    assert!(!animator.fire("lamp", "nothing"));
+    assert!(animator.fire("lamp", "light"));
+    animator.advance(0.25);
+    assert!((level(&animator) - 0.25).abs() < 1e-5, "a quarter into the blend: {}", level(&animator));
+    animator.advance(1.0);
+    assert_eq!(level(&animator), 1.0, "in `on`");
+
+    // Mistakes are the load's.
+    let err = |from: &str, to: &str| compile(&MACHINE.replace(from, to)).unwrap_err();
+    assert!(err("animations = [\"lit\"]", "animations = [\"bright\"]").contains("no animation is named `bright`"));
+    assert!(err("[[machine]]", "[[machines]]").contains("`machines`"));
+}

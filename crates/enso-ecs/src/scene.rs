@@ -18,7 +18,7 @@ use crate::{
     AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent,
     animation::{Animator, AnimatorData, Group},
 };
-use enso_animation::{Animation, Track, Tracks};
+use enso_animation::{Animation, Machines, Track, Tracks};
 
 /// A scene as everyone sees it: its entities, in file order, with their
 /// names and parents (by index). Its data, the entities' components, is a
@@ -119,22 +119,23 @@ struct FileTrack {
     entity: usize,
 }
 
-/// A file's animations and its tracks.
-type FileAnimations = (Vec<Animation>, Vec<FileTrack>);
+/// A file's animations, its tracks and its state machines.
+type FileAnimations = (Vec<Animation>, Vec<FileTrack>, Machines);
 
 /// The file's entities and tracks, checked, and the file's text without
 /// anything else (its generators, built by the generator importer).
 fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations), ContentError> {
     let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
     let mut table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
-    let known = ["entity", "animation", "track", "timeline", "generators", "parameters"];
+    let known = ["entity", "animation", "track", "timeline", "machine", "state", "transition", "generators", "parameters"];
     if let Some(key) = table.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(invalid(format!(
-            "`{key}`: a scene file has [[entity]], [[animation]] and [[track]] tables, a [timeline], and its generators' [generators] and [parameters]"
+            "`{key}`: a scene file has [[entity]], [[animation]], [[track]], [[machine]], [[state]] and [[transition]] tables, a [timeline], and its generators' [generators] and [parameters]"
         )));
     }
     // The timeline's frame rate is the editor's (checked, not kept).
-    table.retain(|k, _| k == "entity" || k == "animation" || k == "track" || k == "timeline");
+    let kept = ["entity", "animation", "track", "timeline", "machine", "state", "transition"];
+    table.retain(|k, _| kept.contains(&k));
     let list = match table.get("entity") {
         None => &Vec::new(),
         Some(toml::Value::Array(list)) => list,
@@ -214,8 +215,19 @@ fn read_tracks(
     }
     let settings: Tracks = toml::Value::Table(head).try_into().map_err(|err: toml::de::Error| invalid(err.message()))?;
     settings.check().map_err(invalid)?;
+    let mut machine_tables = toml::Table::new();
+    for key in ["machine", "state", "transition"] {
+        if let Some(value) = table.get(key) {
+            machine_tables.insert(key.to_owned(), value.clone());
+        }
+    }
+    let machines: Machines =
+        toml::Value::Table(machine_tables).try_into().map_err(|err: toml::de::Error| invalid(err.message()))?;
     let list = match table.get("track") {
-        None => return Ok((settings.animations, Vec::new())),
+        None => {
+            check_machines(&machines, &settings.animations, &[])?;
+            return Ok((settings.animations, Vec::new(), machines));
+        }
         Some(toml::Value::Array(list)) => list,
         Some(_) => return Err(invalid("`track`: write each as [[track]]")),
     };
@@ -231,7 +243,16 @@ fn read_tracks(
             .ok_or_else(|| invalid(format!("{here}: no entity is named `{}`", track.entity)))?;
         tracks.push(FileTrack { track, entity });
     }
-    Ok((settings.animations, tracks))
+    let all: Vec<Track> = tracks.iter().map(|t| t.track.clone()).collect();
+    check_machines(&machines, &settings.animations, &all)?;
+    Ok((settings.animations, tracks, machines))
+}
+
+/// The machines checked against the file's animations (those declared and
+/// those its tracks name).
+fn check_machines(machines: &Machines, animations: &[Animation], tracks: &[Track]) -> Result<(), ContentError> {
+    let clips = Tracks { timeline: None, animations: animations.to_vec(), tracks: tracks.to_vec() }.clips();
+    machines.check(&clips).map_err(invalid)
 }
 
 impl Importer for SceneImporter {
@@ -314,7 +335,7 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
 /// registered are left out.
 fn animator(
     file: &[FileEntity],
-    (animations, tracks): (Vec<Animation>, Vec<FileTrack>),
+    (animations, tracks, machines): FileAnimations,
     ids: &[Entity],
     registry: &ComponentRegistry,
     skip_unknown: bool,
@@ -356,7 +377,16 @@ fn animator(
             clip_of[t] = c;
         }
     }
-    let data = AnimatorData { tracks: file_tracks.tracks, clips, clip_of, groups, load: Some(load) };
+    // Checked when read; built against the animations as they play here.
+    let machines = machines.build(&clips).map_err(invalid)?;
+    let mut owned = vec![false; clips.len()];
+    for machine in &machines {
+        let states = machine.states.iter().flat_map(|s| s.animations.iter().copied());
+        for c in states.chain(machine.transitions.iter().filter_map(|t| t.animation.map(|(c, _)| c))) {
+            owned[c] = true;
+        }
+    }
+    let data = AnimatorData { tracks: file_tracks.tracks, clips, clip_of, groups, machines, owned, load: Some(load) };
     for group in &data.groups {
         let firsts = group.tracks.iter().map(|(i, field)| (field.as_deref(), data.tracks[*i].keys[0].sample()));
         data.make(group, firsts).map_err(|err| {

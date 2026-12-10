@@ -11,7 +11,8 @@ use crate::{SIM_STEP, SimStep};
 /// Plays every instance's animation tracks ([`Animator`]s): moves each
 /// playing track on by the step's `dt` (times its speed), then applies the
 /// game's [`TrackControl`] (play, stop, seek, speed, by name: a track
-/// started this step starts from where it is), then
+/// started this step starts from where it is) and every state machine,
+/// then fires the game's triggers (docs/design/state-machines.md), then
 /// writes each animated component as its tracks make it: `Transform`s
 /// through a typed store (so [`PropagateTransforms`](enso_ecs::PropagateTransforms)
 /// places them this step), the rest through a [`DynamicStore`].
@@ -58,8 +59,8 @@ impl Block for Animate {
             present.insert(entity);
             let instance = parent.map(|p| p.get());
             let mine: Vec<_> = commands.iter().filter(|c| c.instance.is_none() || c.instance == instance).collect();
-            let playing = (0..animator.animations().len()).any(|i| animator.playback(i).is_some_and(|p| p.playing));
-            if !playing && mine.is_empty() && self.seen.contains(&entity) {
+            let fired: Vec<_> = control.triggers().iter().filter(|c| c.instance.is_none() || c.instance == instance).collect();
+            if !animator.moving() && mine.is_empty() && fired.is_empty() && self.seen.contains(&entity) {
                 continue; // nothing moves
             }
             self.seen.insert(entity);
@@ -69,6 +70,10 @@ impl Block for Animate {
             animator.advance(dt);
             for command in mine {
                 animator.control(&command.animation, command.action);
+            }
+            // After moving on: a transition fired now starts now.
+            for command in fired {
+                animator.fire(&command.machine, &command.trigger);
             }
             for (target, value) in animator.values() {
                 // A value the component refuses (checked when loaded) is skipped.
