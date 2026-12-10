@@ -107,6 +107,19 @@ blocks, port marks, order edges and `MergeMode::Drain`
   unlinked `Out<TrackControl>` to every `In<TrackControl>` in Parallel). The
   format and sampling are `enso-animation`'s (`Track`, `Key`, `Value`,
   `Interpolation`).
+  **Behaviours** (design/behaviours.md): `behaviour.rs`'s `Behaviour`
+  component (graph index into an `Arc<SceneBehaviours>` shared by the
+  scene's behaviours and instances: graphs, entity names, each entity's
+  file tables (`bases`), the `LoadContext`; `me`, `top` (the topmost scene
+  ancestor: its parent is the instance), `entities` (the scene's, mapped
+  per instance by `map_entities`), `variables`). The importer's `read`
+  takes `[entity.Behaviour] graph = "<name>"` out of the components (not
+  registered: it names a graph of the file) and `read_behaviours` reads
+  `[behaviours.<name>]` (`enso_behaviour::Graph::read`) and checks the
+  names, animations, machines and triggers it uses; `load_scene` checks its
+  `set` components are registered (unless `load_known`) and gives each
+  such entity its `Behaviour`. `behaviours` is in
+  `GeneratorFile::SCENE_KEYS`.
   **State machines** (design/state-machines.md): `AnimatorData` also holds
   the scene's built `machines` (enso-animation `Machine`s, from
   `[[machine]]`/`[[state]]`/`[[transition]]`, checked in `read_tracks` with

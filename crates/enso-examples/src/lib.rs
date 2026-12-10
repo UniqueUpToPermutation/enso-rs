@@ -23,6 +23,7 @@ use glam::Vec4;
 pub mod headless;
 pub mod lights;
 pub mod notes;
+pub mod signals;
 pub mod sky;
 pub mod sprites;
 pub mod static_mesh;

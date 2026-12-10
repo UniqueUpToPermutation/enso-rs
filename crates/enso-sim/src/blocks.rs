@@ -153,6 +153,8 @@ impl Block for SimParallel {
         self.scene_clock = r.child("scene clock", SceneClock::default());
         self.scene_uploader = r.child("scene uploader", SceneUploader::default());
         self.default_scene = r.child("default scene", DefaultScene::new(self.scene.take()));
+        // Behaviours run before `animate` (their track control is its input).
+        r.child("run behaviours", crate::RunBehaviours::default());
         self.animate = r.child("animate", crate::Animate::default());
         // Late: links the game's track control to `animate` (see `TrackControlLinks`).
         r.late_child("track control links", enso_ecs::TrackControlLinks, LateScope::Parallel);

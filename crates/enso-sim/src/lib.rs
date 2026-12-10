@@ -52,10 +52,12 @@
 //! ```
 
 mod animate;
+mod behaviours;
 mod blocks;
 mod module;
 
 pub use animate::Animate;
+pub use behaviours::{MAX_WAVES, RunBehaviours};
 pub use blocks::{
     DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, workstream, workstream_with,
     workstream_with_parallel,

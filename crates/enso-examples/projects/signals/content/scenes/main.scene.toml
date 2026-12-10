@@ -1,0 +1,166 @@
+# Behaviours (docs/design/behaviours.md): a conductor beats along a row of
+# five cubes. Every tick it works out which cube the beat is on (two a
+# second) and says `beat` to its children; each cube lights up and grows
+# when the beat is its own, from where it stands. The ball starts spinning
+# on beat 0 and stops on beat 3 (its `spin` animation). No game code.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+eye = [0, 2.5, 7]
+target = [0, 0.6, 0]
+
+[[entity]]
+name = "conductor"
+[entity.Transform]
+[entity.Behaviour]
+graph = "conductor"
+
+[[entity]]
+name = "cube 0"
+parent = "conductor"
+[entity.Transform]
+translation = [-3, 0, 0]
+[entity.MeshDraw]
+mesh = "#cube.mesh"
+material = "#cube.material"
+color = [0.2, 0.3, 0.6, 1]
+[entity.Behaviour]
+graph = "cube"
+
+[[entity]]
+name = "cube 1"
+parent = "conductor"
+[entity.Transform]
+translation = [-1.5, 0, 0]
+[entity.MeshDraw]
+mesh = "#cube.mesh"
+material = "#cube.material"
+color = [0.2, 0.3, 0.6, 1]
+[entity.Behaviour]
+graph = "cube"
+
+[[entity]]
+name = "cube 2"
+parent = "conductor"
+[entity.Transform]
+translation = [0, 0, 0]
+[entity.MeshDraw]
+mesh = "#cube.mesh"
+material = "#cube.material"
+color = [0.2, 0.3, 0.6, 1]
+[entity.Behaviour]
+graph = "cube"
+
+[[entity]]
+name = "cube 3"
+parent = "conductor"
+[entity.Transform]
+translation = [1.5, 0, 0]
+[entity.MeshDraw]
+mesh = "#cube.mesh"
+material = "#cube.material"
+color = [0.2, 0.3, 0.6, 1]
+[entity.Behaviour]
+graph = "cube"
+
+[[entity]]
+name = "cube 4"
+parent = "conductor"
+[entity.Transform]
+translation = [3, 0, 0]
+[entity.MeshDraw]
+mesh = "#cube.mesh"
+material = "#cube.material"
+color = [0.2, 0.3, 0.6, 1]
+[entity.Behaviour]
+graph = "cube"
+
+[[entity]]
+name = "ball"
+parent = "conductor"
+[entity.Transform]
+translation = [0, 1.8, 0]
+[entity.MeshDraw]
+mesh = "#ball.mesh"
+material = "#cube.material"
+color = [0.9, 0.9, 0.95, 1]
+[entity.Behaviour]
+graph = "ball"
+
+# ------------------------------------------------------------------------
+# The ball's spin, started and stopped by its behaviour.
+
+[[animation]]
+name = "spin"
+length = 8
+loop = true
+autoplay = false
+
+[[track]]
+animation = "spin"
+entity = "ball"
+field = "Transform"
+keys = [
+    { time = 0, translation = [0, 1.8, 0], rotation_degrees = [0, 0, 0], interpolation = "linear" },
+    { time = 2, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+    { time = 4, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+    { time = 6, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+    { time = 8, rotation_degrees = [0, 360, 0] },
+]
+
+# ------------------------------------------------------------------------
+# Behaviours: graphs the entities above run (their [entity.Behaviour]).
+
+[behaviours.conductor]
+# Two beats a second along five cubes: which one, told to every child.
+
+[behaviours.conductor.nodes]
+tick  = { op = "on_tick", then = "tell" }
+which = { op = "floor", x = { op = "mod", a = { op = "mul", a = "tick.time", b = 2 }, b = 5 } }
+tell  = { op = "send", signal = "beat", to = "children", value = "which" }
+
+[behaviours.cube]
+# Lit and grown while the beat is on it: its place in the row, from where
+# it stands (x = -3, -1.5, 0, 1.5, 3 is 0..4).
+
+[behaviours.cube.nodes]
+beat  = { op = "on", signal = "beat", then = ["color", "size"] }
+place = { op = "floor", x = { op = "add", a = { op = "div", a = { op = "add", a = { op = "x", of = { op = "get", component = "Transform", field = "translation" } }, b = 3 }, b = 1.5 }, b = 0.5 } }
+mine  = { op = "eq", a = "beat.value", b = "place" }
+color = { op = "set", component = "MeshDraw", field = "color", value = { op = "select", if = "mine", a = [1.0, 0.75, 0.2, 1.0], b = [0.2, 0.3, 0.6, 1.0] } }
+size  = { op = "set", component = "Transform", field = "scale", value = { op = "select", if = "mine", a = 1.3, b = 1.0 } }
+
+[behaviours.ball]
+# Spins from beat 0, stops at beat 3.
+
+[behaviours.ball.nodes]
+beat  = { op = "on", signal = "beat", then = ["start", "end"] }
+start = { op = "branch", if = { op = "eq", a = "beat.value", b = 0 }, then = "play" }
+end   = { op = "branch", if = { op = "eq", a = "beat.value", b = 3 }, then = "halt" }
+play  = { op = "play", animation = "spin" }
+halt  = { op = "stop", animation = "spin" }
+
+# ------------------------------------------------------------------------
+# The scene's generators: its material and meshes (docs/design/scene-generators.md).
+
+[generators.cube]
+# Lit by a fixed light from above, never quite dark; the draw's colour.
+
+[generators.cube.nodes]
+diffuse = { op = "add", a = { op = "mul", a = { op = "max", a = { op = "dot", a = "world_normal", b = { op = "normalize", x = [0.4, 1.0, 0.3] } }, b = 0.0 }, b = 0.8 }, b = 0.2 }
+
+[generators.cube.outputs.material]
+kind = "material"
+domain = "mesh"
+color = { op = "mul", a = "vertex_color.rgb", b = "diffuse" }
+
+[generators.cube.outputs.mesh]
+kind = "mesh"
+value = { op = "cube", size = 0.8 }
+
+[generators.ball]
+
+[generators.ball.outputs.mesh]
+kind = "mesh"
+value = { op = "cube", size = 0.6 }

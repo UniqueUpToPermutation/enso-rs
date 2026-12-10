@@ -2311,3 +2311,38 @@ Agent's choices:
   a move was written as their own value and "bob" put them back. Now a
   new helper is always told the Timeline's animation: what's drawn is
   what an edit changes.
+
+## 2026-12-10: Behaviours, step 1 (design/behaviours.md)
+
+- Owner: entities talk in signals, a Blueprint-like behaviour routing an
+  entity's inputs to outputs, run by a dynamic "Run behaviours" block in
+  the sim, in parallel, waves until no signal is pending. Owner's answers:
+  writes land at the end of the step (B1), signals are sent to an entity
+  (B2), exec and data pins (B3), graphs in the scene file, runtime first
+  (B4).
+- **A new crate, `enso-behaviour`**, plain data like `enso-animation`: the
+  format, its checks and the interpreter, generic over the entity type
+  (`World` trait), so the ECS holds graphs without the interpreter knowing
+  the ECS, and the editor can reuse it in WebAssembly later.
+- **A run returns effects and changes nothing**, reading only the
+  start-of-step world: the waves' runs are independent, so `par_iter` is
+  safe and the result doesn't depend on how rayon splits them. Each wave
+  is in entity order and effects are applied in (wave, entity, run) order:
+  the "later wave wins, ties by entity order" of B1. A consequence the
+  owner should know: a variable read twice in a step reads the
+  start-of-step value both times (`pinger` in the sim test).
+- **The file is generator-like**: `{ op = ..., pin = ... }`, `"node.pin"`
+  references, inline pure nodes, so step 2's canvas can show it as the
+  material graphs are shown. `then` may be a list (a sequence); `branch`
+  has `then`/`else`. Exec and data wires may not loop (checked at load);
+  `MAX_ACTIONS` per run and `MAX_WAVES` per step cut off what still runs
+  away (a signal ping-pong), dropped rather than hanging the sim.
+- **`set` on a component other than `Transform`** is made over the file's
+  value through the registry, as an animation track's is: no component
+  can yet be read back as TOML from the world. `Transform` is typed (over
+  the start-of-step value), so behaviours' moves land this step for
+  `PropagateTransforms`.
+- **`play`/`fire` address the behaviour's own scene instance** (the parent
+  of its topmost scene entity, as `Animate` matches an `Animator`'s
+  parent); a top-level scene has none, so its commands reach every
+  instance with that name, as a game's `TrackControl` without `on` does.

@@ -1,0 +1,165 @@
+# Design: behaviours (entities talking in signals)
+
+**Status:** step 1 built (2026-12-10): the file, `enso-behaviour`, the
+`Behaviour` component, the `RunBehaviours` block, the nodes of §3, the
+`signals` example. The graph editor in VS Code is step 2.
+Owner's decisions are under *Decisions*; **Proposal** marks the agent's.
+
+## Owner's brief (2026-12-10)
+
+> Now I want to start implementing the behaviour system. It will be very
+> similar to unreal's blueprint system. Entities communicate via signals.
+> Each entity has a set of input signals and output signals and a single
+> behaviour routes data from input to output. So for example, OnTick is an
+> input signal and will carry with it timing information, then we can
+> string together blocks to form interesting behaviours. In particular,
+> behaviours can do things like trigger animations, or state transitions,
+> set component data, etc. There will need to be a dynamic block in the
+> simulation called "Run behaviours" that executes everything and it will
+> need read access to the ECS. We should be able to trivially parallelize
+> behaviours and our policy will be to continue to run behaviours in
+> parallel until there are no more signals pending.
+
+## Decisions (owner)
+
+B1. **Writes land at the end of the step.** Every behaviour reads the
+    world as it was when the step began; what behaviours write is collected
+    and applied once, after the last wave. Two writes to the same field in
+    one step: the later wave wins, ties by entity order. (Like the rest of
+    the ECS: start-of-step reads, staged stores.)
+B2. **A signal is sent to an entity**: itself, its parent, its children, an
+    entity of its scene by name, or an entity it was given (a signal's
+    payload). The receiver handles it if its behaviour has that input;
+    otherwise the signal is dropped.
+B3. **Exec and data pins**, as in Blueprints: an input signal starts an
+    execution wire through action nodes, in order (set a component, play an
+    animation, fire a trigger, send a signal, branch); pure nodes (maths,
+    reading a component) are evaluated when an action needs their value.
+B4. **Behaviours live in the scene file**, beside its generators; an
+    entity's `Behaviour` component names one. The runtime comes first, the
+    VS Code graph editor (on the existing graph canvas) after.
+
+## 1. The file (Proposal)
+
+A behaviour is a graph of named nodes under `[behaviours.<name>]`, written
+like a generator's nodes (`{ op = ..., pin = ... }`, an input naming
+another node's output as `"node.pin"`, or an inline node); an entity uses
+one with a `Behaviour` component:
+
+```toml
+[[entity]]
+name = "door"
+[entity.Behaviour]
+graph = "door"            # a [behaviours.door] of this scene
+
+[behaviours.door]
+# Opens when something says "open", says "opened" to whoever asked.
+
+[behaviours.door.variables]
+open = false              # kept by each entity, between steps
+
+[behaviours.door.nodes]
+asked  = { op = "on", signal = "open", then = "check" }
+check  = { op = "branch", if = { op = "not", x = "open" }, then = ["swing", "mark", "reply"] }
+swing  = { op = "fire", machine = "door", trigger = "open" }
+mark   = { op = "set_var", var = "open", value = true }
+reply  = { op = "send", signal = "opened", to = "asked.from" }
+```
+
+- **Exec:** an event or action node's `then` names the node(s) to run
+  next, in order (a list is a sequence); `branch` has `then` and `else`.
+  Exec wires may not loop (checked when the scene loads), so a run always
+  ends.
+- **Data:** an input is a constant (`2.0`, `true`, `[0, 1, 0]`), a node's
+  output (`"tick.time"`; `"node"` alone is its only output), a variable
+  (`"open"`), `"self"`, or an inline pure node. Data wires may not loop
+  either.
+- **Input signals** are the behaviour's `on` nodes (and `on_tick`,
+  `on_start`); **output signals** its `send` nodes. Both are read from the
+  graph (`Graph::inputs`, `Graph::outputs`), not declared twice.
+
+## 2. Values
+
+`Bool`, `Number` (f32), `Vec3`, `Vec4`, `Entity`, and `None` (what a
+missing thing reads as: a parent the root hasn't). Maths broadcasts a
+number over a vector. A value of the wrong type for a pin makes the action
+do nothing (it never panics on the live path); the scene's check catches
+what it can when it loads (unknown ops, pins, nodes, signals' shapes).
+
+## 3. The nodes of step 1 (Proposal)
+
+| Kind | Nodes |
+|---|---|
+| Events (start exec) | `on_tick` (`dt`, `time`, `step`), `on_start` (the first step an entity has the behaviour), `on { signal }` (`value`, `from`) |
+| Actions (exec) | `set { of?, component, field, value }`, `set_var { var, value }`, `play`/`stop { animation }`, `fire { machine, trigger }`, `send { signal, to, value? }`, `branch { if }`, `sequence` |
+| Pure | `add` `sub` `mul` `div` `min` `max` `mod` (`a`, `b`), `neg` `abs` `sin` `cos` `floor` `fract` `not` (`x`), `lt` `le` `gt` `ge` `eq` `ne` `and` `or` (`a`, `b`), `select { if, a, b }`, `vec3 { x, y, z }`, `x`/`y`/`z`/`w { of }`, `get { of?, component, field }`, `parent { of? }`, `entity { name }` |
+
+`to` of `send` takes an entity, or `"children"` (each child). `of`
+defaults to `self`. In step 1 `get` reads a `Transform`'s `translation`,
+`rotation_degrees` or `scale`; `set` writes those, or a field of any
+registered component of an entity of the behaviour's scene (over the
+file's value, as an animation track does: §6).
+
+## 4. Running: the `RunBehaviours` block (Proposal)
+
+One block in the sim's Parallel phase (`run behaviours`), the
+"dynamic block" of the brief: which entities run and what they do comes
+from the world, not from the block graph.
+
+1. **Wave 0:** every entity with a `Behaviour` gets `tick` (if it has an
+   `on_tick`) and `start` (its first step).
+2. **A wave** runs every entity with pending signals **in parallel**
+   (rayon, the engine's pool): each runs its signals in the order they
+   came, reading only the start-of-step world, and returns what it did
+   (*effects*): writes, animation commands, signals sent.
+3. Signals sent become the next wave's; **waves go on until none are
+   pending** (the brief's policy), at most 64 a step: past that the rest
+   are dropped and it says so once (a behaviour pinging itself forever
+   must not hang the sim).
+4. **After the last wave** the effects are applied in order (wave, then
+   entity, then the order a run made them): `Store<Transform>`, a
+   `DynamicStore` for other components, `TrackControl` to `Animate` (for
+   the behaviour's own scene instance), and the `Behaviour`s' variables.
+
+Each run is a pure function of (graph, entity, signal, start-of-step
+world), so the order runs happen in can't change the result: the
+parallelism is free, and a step is deterministic.
+
+One consequence of B1 worth knowing: a variable read twice in one step
+reads its start-of-step value both times, so a behaviour counting the
+signals it gets in one step counts one.
+
+## 5. Where the code lives (Proposal)
+
+- **`enso-behaviour`** (new, plain data like `enso-animation`): the file
+  format, checking and building a `Graph`, the values and the interpreter
+  (`run`), generic over the entity type and reading the world through a
+  small `World` trait. Shared later by the VS Code editor (WebAssembly).
+- **`enso-ecs`**: the `Behaviour` component (the graph, the variables, the
+  scene's entities mapped to the instance's own, so `entity { name }` finds
+  its scene's), made by the scene importer from `[behaviours]` and
+  `[entity.Behaviour]`.
+- **`enso-sim`**: `RunBehaviours`, linked like any block (its
+  `Out<TrackControl>` to `Animate` by `TrackControlLinks`).
+
+## 6. Limits of step 1
+
+- `set` on a component other than `Transform` starts from the entity's
+  value in the scene file (as tracks do), so two behaviours setting
+  different fields of one component in one step both land, but a value
+  set by game code is overwritten. Reading any registered component
+  through the registry is later.
+- `play`/`fire` of a top-level scene's behaviour address every instance
+  with an animation or machine of that name (as `TrackControl` without an
+  instance does).
+- No timers (`delay`), loops over entities, or events from input (MIDI,
+  keys) yet; nor the editor.
+
+## 7. Steps
+
+1. The runtime: the file, `enso-behaviour`, `Behaviour`, `RunBehaviours`,
+   the nodes above, an example with a golden image.
+2. The editor: a Behaviours tab on the graph canvas (nodes, exec and data
+   wires), the selection in Properties, signals shown live from the
+   helper.
+3. More nodes and events (timers, input, reading any component).

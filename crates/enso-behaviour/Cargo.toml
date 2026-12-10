@@ -1,0 +1,12 @@
+[package]
+name = "enso-behaviour"
+description = "Behaviours: graphs of nodes in a scene file that entities run when signals reach them (plain data and an interpreter, generic over the entity type)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Vectors and rotations, the workspace's math (builds for WebAssembly).
+glam.workspace = true
+# A behaviour is read from the scene file's TOML; `set` writes TOML values.
+toml.workspace = true

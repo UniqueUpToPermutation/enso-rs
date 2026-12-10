@@ -29,6 +29,7 @@ enso-content = { path = "crates/enso-content" }
 enso-sim = { path = "crates/enso-sim" }
 enso-ecs = { path = "crates/enso-ecs" }
 enso-animation = { path = "crates/enso-animation" }
+enso-behaviour = { path = "crates/enso-behaviour" }
 enso-preview = { path = "crates/enso-preview" }
 enso-editor = { path = "crates/enso-editor" }
 

@@ -1,0 +1,127 @@
+//! An entity's behaviour (docs/design/behaviours.md): which of its scene's
+//! `[behaviours]` graphs it runs, its variables, and what it needs to find
+//! its scene's entities. Made by the scene importer from
+//! `[entity.Behaviour] graph = "<name>"`; run by the sim's `RunBehaviours`.
+
+use std::sync::Arc;
+
+use enso_asset::import::LoadContext;
+use enso_behaviour::{Graph, Value};
+
+use crate::{Component, ComponentRegistry, DynamicValue, Entity, animation::set_field};
+
+/// An entity's behaviour: a graph of its scene, run when a signal reaches
+/// it. Its variables live here, written (like any component) at the end of
+/// the step.
+#[derive(Clone)]
+pub struct Behaviour {
+    scene: Arc<SceneBehaviours>,
+    /// Index into the scene's graphs.
+    graph: usize,
+    /// This entity's place in its scene, and its topmost ancestor's there
+    /// (whose parent, at run time, is the instance: the entity with the
+    /// `Prefab`, or none for the top-level scene).
+    me: usize,
+    top: usize,
+    /// The scene's entities, this instance's own.
+    entities: Vec<Entity>,
+    variables: Vec<Value<Entity>>,
+}
+
+/// What every behaviour of every instance of a scene shares.
+pub(crate) struct SceneBehaviours {
+    pub graphs: Vec<(String, Graph)>,
+    /// Each entity's name.
+    pub names: Vec<Option<String>>,
+    /// Each entity's components as the file has them: what `set` writes
+    /// over, as an animation track does.
+    pub bases: Vec<Vec<(String, toml::Table)>>,
+    /// Where the scene was loaded, so a component naming assets (a
+    /// `MeshDraw`'s mesh) is made the same way again.
+    pub load: Option<(LoadContext, Option<String>)>,
+}
+
+impl Behaviour {
+    pub(crate) fn new(scene: Arc<SceneBehaviours>, graph: usize, me: usize, top: usize, entities: Vec<Entity>) -> Self {
+        let variables = scene.graphs[graph].1.variables().iter().map(|(_, v)| v.constant()).collect();
+        Self { scene, graph, me, top, entities, variables }
+    }
+
+    /// The graph it runs.
+    pub fn graph(&self) -> &Graph {
+        &self.scene.graphs[self.graph].1
+    }
+
+    /// The graph's name (`[behaviours.<name>]`).
+    pub fn name(&self) -> &str {
+        &self.scene.graphs[self.graph].0
+    }
+
+    /// The entity it's on.
+    pub fn entity(&self) -> Entity {
+        self.entities[self.me]
+    }
+
+    /// The scene's topmost entity above it (itself, if it's at the top):
+    /// its parent is the instance.
+    pub fn top(&self) -> Entity {
+        self.entities[self.top]
+    }
+
+    /// The entity of its scene (this instance's) called `name`.
+    pub fn named(&self, name: &str) -> Option<Entity> {
+        let i = self.scene.names.iter().position(|n| n.as_deref() == Some(name))?;
+        Some(self.entities[i])
+    }
+
+    /// Variable `i` (as it was when the step began).
+    pub fn variable(&self, i: usize) -> Value<Entity> {
+        self.variables.get(i).copied().unwrap_or_default()
+    }
+
+    pub fn set_variable(&mut self, i: usize, value: Value<Entity>) {
+        if let Some(v) = self.variables.get_mut(i) {
+            *v = value;
+        }
+    }
+
+    /// Component `component` of `target`, made from the file's value with
+    /// `fields` set over it: `None` if `target` isn't an entity of this
+    /// scene's instance or nobody registered the component; an error if it
+    /// refuses the values.
+    pub fn make(
+        &self,
+        target: Entity,
+        component: &str,
+        fields: &[(&str, toml::Value)],
+    ) -> Option<Result<Box<dyn DynamicValue>, String>> {
+        let at = self.entities.iter().position(|&e| e == target)?;
+        let make = ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner()).maker(component)?;
+        let mut table = self.scene.bases[at].iter().find(|(c, _)| c == component).map(|(_, t)| t.clone()).unwrap_or_default();
+        for (field, value) in fields {
+            set_field(&mut table, field, value.clone());
+        }
+        let made = || make(toml::Value::Table(table));
+        Some(match &self.scene.load {
+            Some((cx, path)) => cx.reenter(path.as_deref(), made),
+            None => made(),
+        })
+    }
+}
+
+impl Component for Behaviour {
+    fn map_entities(&mut self, map: &mut dyn FnMut(Entity) -> Entity) {
+        for entity in &mut self.entities {
+            *entity = map(*entity);
+        }
+        for value in &mut self.variables {
+            *value = value.map(&mut *map);
+        }
+    }
+}
+
+impl std::fmt::Debug for Behaviour {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Behaviour").field("graph", &self.name()).field("variables", &self.variables).finish()
+    }
+}

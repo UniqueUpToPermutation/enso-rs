@@ -1283,6 +1283,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "enso-behaviour"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "toml",
+]
+
+[[package]]
 name = "enso-block"
 version = "0.1.0"
 dependencies = [
@@ -1338,6 +1346,7 @@ dependencies = [
  "atomic_refcell",
  "enso-animation",
  "enso-asset",
+ "enso-behaviour",
  "enso-block",
  "glam 0.34.2",
  "serde",
@@ -1451,11 +1460,14 @@ dependencies = [
 name = "enso-sim"
 version = "0.1.0"
 dependencies = [
+ "enso-behaviour",
  "enso-block",
  "enso-ecs",
  "enso-engine",
  "enso-visual",
  "glam 0.34.2",
+ "log",
+ "rayon",
  "serde",
  "toml",
 ]

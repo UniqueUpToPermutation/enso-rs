@@ -2,7 +2,9 @@
 
 enso's example scenes as **engine projects** (render-blocks.md V3,
 scenes.md step 5): `static_mesh`, `sky`, `tentacles`, `text`, `sprites`,
-`notes`, and `lights` (materials.md step 4: a sun and three lamps, all
+`notes`, `signals` (design/behaviours.md: a conductor's beat along five
+cubes, the ball spun between beats; all behaviours, no game blocks), and
+`lights` (materials.md step 4: a sun and three lamps, all
 `[entity.Light]`s in the scene file; each lamp an entity with a bulb
 `MeshDraw` and a point `Light`, circled by the game; ridged shapes lit
 along their tangents). Each is a project folder (content: a scene file, materials,

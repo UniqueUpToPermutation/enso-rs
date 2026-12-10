@@ -21,4 +21,6 @@ serde.workspace = true
 toml.workspace = true
 # A scene's [[track]] tables, and sampling them.
 enso-animation.workspace = true
+# A scene's [behaviours] graphs, held by its entities' `Behaviour`s.
+enso-behaviour.workspace = true
 thiserror.workspace = true

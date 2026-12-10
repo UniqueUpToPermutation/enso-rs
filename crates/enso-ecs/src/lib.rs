@@ -84,11 +84,13 @@ mod query;
 mod registry;
 mod scene;
 mod animation;
+mod behaviour;
 mod storage;
 mod store;
 mod world;
 
 pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks, TriggerCommand};
+pub use behaviour::Behaviour;
 pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
 pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};

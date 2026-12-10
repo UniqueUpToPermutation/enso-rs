@@ -29,7 +29,21 @@ values) and every later one only the time.
   `scene clock` (`SceneClock`), `scene uploader` (`enso_ecs::SceneUploader`:
   `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
   section; its tags go unmatched without content, a warning), `default scene`
-  (`DefaultScene`), `animate` (`Animate`, `animate.rs`: plays every
+  (`DefaultScene`), `run behaviours` (`RunBehaviours`, `behaviours.rs`,
+  design/behaviours.md §4: every entity's `enso_ecs::Behaviour`; wave 0
+  `start` (first step seen, `#[state] started`) and `tick`, then waves of
+  the signals sent, each wave's entities in parallel with rayon (`par_iter`
+  over a `BTreeMap` in entity order, `collect` keeps it: deterministic),
+  reading only start-of-step queries through a `View` implementing
+  `enso_behaviour::World`, until none is pending or `MAX_WAVES` (64; the
+  rest dropped, logged once); then the effects in order: `Transform` fields
+  over the start-of-step value (`Store<Transform>`), other components made
+  by `Behaviour::make` over the file's table (`DynamicStore`; a target
+  outside the setter's scene is skipped), `play`/`stop`/`fire` on its
+  `Out<TrackControl>` for the instance (the parent of `Behaviour::top()`,
+  none for the top-level scene: every instance), variables as
+  `Store<Behaviour>`; added before `animate`, whose input its track
+  control is), `animate` (`Animate`, `animate.rs`: plays every
   `enso_ecs::Animator`, its state machines too: the game's triggers
   applied after its other commands, the blended values written, rotations
   kept near the transforms as last shown (its `transforms` query);

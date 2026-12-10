@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AssetStore, Component, ComponentRegistry, DynamicDelta, Entity, Name, Parent,
     animation::{Animator, AnimatorData, Group},
+    behaviour::{Behaviour, SceneBehaviours},
 };
+use enso_behaviour::Graph;
 use enso_animation::{Animation, Machines, Track, Tracks};
 
 /// A scene as everyone sees it: its entities, in file order, with their
@@ -107,6 +109,8 @@ struct FileEntity {
     name: Option<String>,
     parent: Option<usize>,
     components: Vec<(String, toml::Value)>,
+    /// The behaviour it runs (`[entity.Behaviour] graph = "<name>"`).
+    behaviour: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> ContentError {
@@ -122,16 +126,19 @@ struct FileTrack {
 /// A file's animations, its tracks and its state machines.
 type FileAnimations = (Vec<Animation>, Vec<FileTrack>, Machines);
 
-/// The file's entities and tracks, checked, and the file's text without
-/// anything else (its generators, built by the generator importer).
-fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations), ContentError> {
+/// A file's behaviours (`[behaviours.<name>]`), in name order.
+type FileBehaviours = Vec<(String, Graph)>;
+
+/// The file's entities, tracks and behaviours, checked, and the file's text
+/// without anything else (its generators, built by the generator importer).
+fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations, FileBehaviours), ContentError> {
     let text = std::str::from_utf8(bytes).map_err(|err| invalid(format!("not UTF-8: {err}")))?;
     let mut table: toml::Table = toml::from_str(text).map_err(|err| invalid(err.message()))?;
     // A scene's own tables (shared with the generator file's reader, which skips them).
     let own = enso_asset::graph::GeneratorFile::SCENE_KEYS;
     if let Some(key) = table.keys().find(|k| !own.contains(&k.as_str()) && !matches!(k.as_str(), "generators" | "parameters")) {
         return Err(invalid(format!(
-            "`{key}`: a scene file has [[entity]], [[animation]], [[track]], [[machine]], [[state]] and [[transition]] tables, a [timeline], and its generators' [generators] and [parameters]"
+            "`{key}`: a scene file has [[entity]], [[animation]], [[track]], [[machine]], [[state]] and [[transition]] tables, a [timeline], [behaviours], and its generators' [generators] and [parameters]"
         )));
     }
     // The timeline's frame rate is the editor's (checked, not kept).
@@ -174,13 +181,23 @@ fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations), 
             Some(_) => return Err(invalid(format!("{here}: `parent` is an entity's name"))),
         };
         let mut components = Vec::new();
+        let mut behaviour = None;
         for (key, value) in entry.iter().filter(|(k, _)| *k != "name" && *k != "parent") {
             if !value.is_table() {
                 return Err(invalid(format!("{here}: `{key}` isn't a component (write it as [entity.{key}])")));
             }
+            if key == "Behaviour" {
+                // Not a registered component: it names a graph of this file.
+                let table = value.as_table().expect("checked above");
+                match (table.get("graph"), table.len()) {
+                    (Some(toml::Value::String(graph)), 1) => behaviour = Some(graph.clone()),
+                    _ => return Err(invalid(format!("{here}: [entity.Behaviour] has `graph`, a behaviour's name"))),
+                }
+                continue;
+            }
             components.push((key.clone(), value.clone()));
         }
-        entities.push(FileEntity { name: names[i].clone(), parent, components });
+        entities.push(FileEntity { name: names[i].clone(), parent, components, behaviour });
     }
 
     // No cycles: from each entity, its parents run out.
@@ -197,8 +214,62 @@ fn read(bytes: &[u8]) -> Result<(toml::Table, Vec<FileEntity>, FileAnimations), 
         }
     }
     let tracks = read_tracks(&table, &entities)?;
+    let behaviours = read_behaviours(&table, &entities, &tracks)?;
     table.remove("timeline");
-    Ok((table, entities, tracks))
+    Ok((table, entities, tracks, behaviours))
+}
+
+/// The file's `[behaviours.<name>]` tables, each read and checked against
+/// the file: the entities it names, the animations it plays, the machines
+/// and triggers it fires; and every entity's `Behaviour` naming one.
+fn read_behaviours(
+    table: &toml::Table,
+    entities: &[FileEntity],
+    (animations, tracks, machines): &FileAnimations,
+) -> Result<FileBehaviours, ContentError> {
+    let empty = toml::Table::new();
+    let list = match table.get("behaviours") {
+        None => &empty,
+        Some(toml::Value::Table(list)) => list,
+        Some(_) => return Err(invalid("`behaviours`: write each as [behaviours.<name>]")),
+    };
+    let all: Vec<Track> = tracks.iter().map(|t| t.track.clone()).collect();
+    let clips = Tracks { timeline: None, animations: animations.clone(), tracks: all }.clips();
+    let mut out = Vec::new();
+    for (name, value) in list {
+        let here = format!("behaviour `{name}`");
+        let toml::Value::Table(value) = value else { return Err(invalid(format!("{here}: write it as [behaviours.{name}]"))) };
+        let graph = Graph::read(value).map_err(|err| invalid(format!("{here}: {err}")))?;
+        for entity in graph.names_used() {
+            if !entities.iter().any(|e| e.name.as_deref() == Some(entity)) {
+                return Err(invalid(format!("{here}: no entity is named `{entity}`")));
+            }
+        }
+        let (played, fired) = graph.animations_used();
+        for animation in played {
+            if !clips.iter().any(|c| c.animation.name == animation) {
+                return Err(invalid(format!("{here}: no animation is named `{animation}`")));
+            }
+        }
+        for (machine, trigger) in fired {
+            if !machines.machines.iter().any(|m| m.name == machine) {
+                return Err(invalid(format!("{here}: no state machine is named `{machine}`")));
+            }
+            if !machines.transitions.iter().any(|t| t.machine == machine && t.trigger.as_deref() == Some(trigger)) {
+                return Err(invalid(format!("{here}: no transition of `{machine}` waits for `{trigger}`")));
+            }
+        }
+        out.push((name.clone(), graph));
+    }
+    for (i, entity) in entities.iter().enumerate() {
+        if let Some(graph) = &entity.behaviour
+            && !out.iter().any(|(name, _)| name == graph)
+        {
+            let who = entity.name.as_ref().map_or(format!("entity {}", i + 1), |n| format!("entity `{n}`"));
+            return Err(invalid(format!("{who}: no behaviour is named `{graph}` ([behaviours.{graph}])")));
+        }
+    }
+    Ok(out)
 }
 
 /// The file's `[[animation]]` tables and `[timeline]`, checked, and its
@@ -288,7 +359,7 @@ impl SceneImporter {
 /// registered skipped (named) rather than failing it.
 fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(Scene, DynamicDelta, Vec<String>), ContentError> {
     {
-        let (_, file, tracks) = read(compiled)?;
+        let (_, file, tracks, behaviours) = read(compiled)?;
         let mut skipped: Vec<String> = Vec::new();
         let mut delta = DynamicDelta::new();
         let ids: Vec<Entity> = file.iter().map(|_| delta.spawn()).collect();
@@ -318,6 +389,33 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
             Ok::<_, ContentError>(())
         })?;
         let load = (cx.clone(), LoadContext::current_within());
+        if file.iter().any(|e| e.behaviour.is_some()) {
+            if !skip_unknown {
+                for (name, graph) in &behaviours {
+                    if let Some(component) = graph.components_set().into_iter().find(|c| !registry.contains(c)) {
+                        return Err(invalid(format!("behaviour `{name}`: no component type is registered as `{component}`")));
+                    }
+                }
+            }
+            let scene = Arc::new(SceneBehaviours {
+                graphs: behaviours,
+                names: file.iter().map(|e| e.name.clone()).collect(),
+                bases: file
+                    .iter()
+                    .map(|e| e.components.iter().filter_map(|(c, v)| Some((c.clone(), v.as_table()?.clone()))).collect())
+                    .collect(),
+                load: Some(load.clone()),
+            });
+            for (i, entity) in file.iter().enumerate() {
+                let Some(graph) = &entity.behaviour else { continue };
+                let graph = scene.graphs.iter().position(|(name, _)| name == graph).expect("checked by read");
+                let mut top = i;
+                while let Some(parent) = file[top].parent {
+                    top = parent;
+                }
+                delta.set(ids[i], Behaviour::new(scene.clone(), graph, i, top, ids.clone()));
+            }
+        }
         if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown, load)? {
             let id = delta.spawn();
             delta.set(id, Name::new("animation"));

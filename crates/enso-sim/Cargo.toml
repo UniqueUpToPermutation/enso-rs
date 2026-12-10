@@ -16,6 +16,12 @@ enso-engine.workspace = true
 enso-visual.workspace = true
 glam.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
+# Behaviours: their graphs and interpreter (RunBehaviours runs them).
+enso-behaviour.workspace = true
+# RunBehaviours runs a wave's entities in parallel, on the engine's pool.
+rayon.workspace = true
+# A behaviour's `set` of a component other than Transform is made from TOML.
 toml.workspace = true
+# Saying once that behaviours ran out of waves.
+log.workspace = true
+
