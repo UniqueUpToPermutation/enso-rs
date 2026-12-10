@@ -27,6 +27,7 @@ struct SpriteRaw {
     spin: f32,
     billboard: u32,
     param_slot: u32,
+    entity: u32,
 }
 
 impl InstanceData for SpriteRaw {
@@ -36,7 +37,7 @@ impl InstanceData for SpriteRaw {
 }
 
 impl SpriteRaw {
-    fn new(d: &SpriteDraw, model: Mat4) -> Self {
+    fn new(d: &SpriteDraw, model: Mat4, entity: u32) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             color: d.color.to_array(),
@@ -45,11 +46,12 @@ impl SpriteRaw {
             spin: d.spin,
             billboard: d.billboard.index(),
             param_slot: 0, // assigned in upload
+            entity,
         }
     }
 }
 
-const SPRITE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+const SPRITE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
     0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, // model matrix columns
     4 => Float32x4, // color
     5 => Float32x4, // uv_rect
@@ -57,6 +59,7 @@ const SPRITE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     7 => Float32,   // spin
     8 => Uint32,    // billboard
     9 => Uint32,    // param_slot
+    10 => Uint32,   // entity
 ];
 
 /// The vertex buffers of `sprite` pipelines: per instance only (the quad's
@@ -103,14 +106,14 @@ impl Block for SpritePrep {
         instances.clear();
         let (draws, materials) = (io.read(self.draws), io.read(self.materials));
         let materials = materials.view();
-        for (_, (draw, transform, values)) in draws.view().iter() {
+        for (entity, (draw, transform, values)) in draws.view().iter() {
             let material_key = draw.material.key();
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Sprite) else {
                 continue;
             };
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: () };
-            let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()));
+            let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()), crate::draws::entity_id(entity));
             instances.push(key, instance, |out| material.pack_instance(values, out));
         }
         instances.upload(context.gpu());
@@ -127,7 +130,7 @@ impl Block for SpritePrep {
                 list.bind_group(INSTANCE_PARAMS_GROUP, instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                list.pipeline(key.material, &material.pipeline);
+                list.pipeline(&material.pipelines);
                 list.bind_group(1, &material.bind_group);
             }
             current = Some(key);

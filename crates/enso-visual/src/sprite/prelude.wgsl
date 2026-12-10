@@ -30,6 +30,7 @@ struct SpriteIn {
     @location(7) spin: f32,               // in-plane rotation, radians
     @location(8) billboard: u32,          // 0 = fixed, 1 = camera, 2 = upright
     @location(9) param_slot: u32,         // index of this sprite's `Instance` block
+    @location(10) entity: u32,            // the drawing entity's index + 1 (what the ID pass writes)
 };
 
 fn instance_model(s: SpriteIn) -> mat4x4<f32> {

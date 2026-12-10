@@ -1,7 +1,7 @@
 # Design: kinds and passes (depth, shadows, entity IDs)
 
-**Status:** decided, being built (2026-12-09; step 1 built, see *Built
-so far*). The owner's decisions are under
+**Status:** decided, being built (2026-12-09; steps 1–2 built, see
+*Built so far*). The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Continues [render-blocks.md](render-blocks.md)
 (the renderer as blocks) and [materials.md](materials.md) (shaders made
@@ -38,6 +38,30 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
   The render bundles are gone: a bundle fixes its targets' formats, and
   a list must be drawable into any pass's targets. **Every golden image
   unchanged.** §1 below describes the renderer before this step.
+- **Step 2 (2026-12-09): the variants** (§3). As built, differing from §3:
+  - **One module, three fragment entry points.** The compiler writes
+    `fs_coverage` and `fs_id` beside `fs_main` in the same source (not a
+    compile per variant), so they share `vs_main` by construction; a
+    variant is a pipeline with another entry point. Both keep only what
+    `discard` and the opacity need (a vec4 `color`'s alpha when there's
+    no `opacity`: the compiler's rule).
+  - **The cut-off is a pipeline constant**, `override enso_cutoff`: the
+    shader doesn't know its material's blend, the pipeline does (0.5
+    blended, 0 opaque).
+  - **`entity` is the entity's index + 1**, not an index into a table of
+    the frame's drawn entities: the prep blocks run side by side and
+    would need one shared table, while the render world mirrors the sim's
+    ids (one id space), so the ID pass maps an index back through it
+    (step 3).
+  - **Variant pipelines are made on first use** in `Pipelines`, the
+    uploader's cached pipelines per (shader, blend, culling), so shared
+    by the materials drawn alike; a `DrawList` holds them and
+    `replay(pass, variant)` picks. The sky has none.
+  - Generator files' importer `VERSION` 2: built content rebuilds its
+    shaders with the variants.
+  - Tests: `material_wgsl` validates the variants of every domain and
+    checks what they keep; a GPU test (`shader.rs`) builds every
+    variant's pipeline, opaque and blended. Golden images unchanged.
 
 ## 1. Today (before step 1)
 

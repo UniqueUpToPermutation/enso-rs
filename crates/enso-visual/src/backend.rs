@@ -5,13 +5,13 @@
 //! through `In<Assets<…Backend>>` pins. Every handle in them is a cheap,
 //! shared clone (wgpu handles are reference-counted).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use enso_asset::{AssetKey, BlendMode, ShaderKind};
 use enso_ecs::{Component, DatabaseDelta};
 
 use crate::{
-    ParamInfo,
+    ParamInfo, RenderContext, Variant,
     params::{ParamLayout, ParamName, ParamValue},
     skinned_mesh::Skeleton,
     text::FontLayout,
@@ -48,6 +48,9 @@ pub struct ShaderBackend {
     pub(crate) instance_layout: Arc<ParamLayout>,
     /// Its fragment shader may `discard` (leaving pixels unwritten).
     pub(crate) discards: bool,
+    /// It has the coverage and ID variants (`fs_coverage`, `fs_id`: the
+    /// material compiler's, but not the sky's).
+    pub(crate) variants: bool,
 }
 
 impl ShaderBackend {
@@ -90,7 +93,7 @@ pub struct MaterialBackend {
     pub kind: ShaderKind,
     pub shader: AssetKey,
     pub blend: BlendMode,
-    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) pipelines: Arc<Pipelines>,
     pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) buffer: wgpu::Buffer,
     pub(crate) layout: Arc<ParamLayout>,
@@ -140,6 +143,52 @@ impl MaterialBackend {
         for (name, value) in values {
             self.instance_layout.write(block, self.field(*name), value);
         }
+    }
+}
+
+/// A material's pipelines: the main one (made with the backend), and the
+/// other [`Variant`]s, made the first time a pass asks for one (the ID
+/// variant only once someone picks). A material made again (its shader or
+/// a texture changed) gets new ones.
+#[derive(Debug)]
+pub struct Pipelines {
+    main: wgpu::RenderPipeline,
+    context: RenderContext,
+    shader: ShaderBackend,
+    blend: BlendMode,
+    double_sided: bool,
+    /// Coverage, ID: `None` if it failed (said once).
+    variants: [OnceLock<Option<wgpu::RenderPipeline>>; 2],
+}
+
+impl Pipelines {
+    pub(crate) fn new(
+        main: wgpu::RenderPipeline,
+        context: RenderContext,
+        shader: ShaderBackend,
+        blend: BlendMode,
+        double_sided: bool,
+    ) -> Self {
+        Self { main, context, shader, blend, double_sided, variants: Default::default() }
+    }
+
+    /// The pipeline drawing as `variant`, if the shader has it.
+    pub(crate) fn get(&self, variant: Variant) -> Option<&wgpu::RenderPipeline> {
+        let slot = match variant {
+            Variant::Main => return Some(&self.main),
+            Variant::Coverage => 0,
+            Variant::Id => 1,
+        };
+        if !self.shader.variants {
+            return None;
+        }
+        self.variants[slot]
+            .get_or_init(|| {
+                crate::shader::pipeline(&self.context, &self.shader, self.blend, self.double_sided, variant)
+                    .inspect_err(|e| log::error!("render: {e}"))
+                    .ok()
+            })
+            .as_ref()
     }
 }
 

@@ -6,13 +6,23 @@
 //! one, the renderer's default vertex stage for the domain is used (the
 //! sky's is always its prelude's).
 //!
+//! **Variants** (design/render-passes.md §3): beside `fs_main`, every
+//! domain but the sky gets `fs_coverage` (only what decides whether a
+//! fragment is there: `discard`, and `opacity` below the pipeline's
+//! `enso_cutoff`) and `fs_id` (the same, then the instance's `entity`), for
+//! the passes that draw coverage (depth, shadows) and entity IDs. They
+//! share `vs_main`, so every pass puts every vertex where the main one does.
+//!
 //! **Lights** are the renderer's: a graph that reads them uses
 //! `enso_light_count() -> u32`, `enso_light(i: u32) -> EnsoLight` and
 //! `struct EnsoLight { position: vec3<f32>, kind: u32, color: vec3<f32>,
 //! intensity: f32, direction: vec3<f32>, range: f32 }` (`kind` 0:
 //! directional, 1: point), which the renderer declares beside the globals.
 
-use std::{collections::HashMap, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 use super::{Constant, Domain, Type, compile::*, ops};
 use crate::ShaderKind;
@@ -192,6 +202,9 @@ pub fn generate(compiled: &CompiledMaterial) -> String {
         out.push_str(&vertex(compiled, graph));
     }
     out.push_str(&fragment(compiled));
+    if kind(compiled) != ShaderKind::Sky {
+        out.push_str(&variants(compiled));
+    }
     out
 }
 
@@ -275,6 +288,9 @@ fn vs_out(compiled: &CompiledMaterial) -> String {
         }
         _ => {}
     }
+    // What `fs_id` writes (the renderer's default vertex stages have it too).
+    let _ = writeln!(out, "    @location({location}) @interpolate(flat) entity: u32,");
+    location += 1;
     for (k, ty) in compiled.varyings.iter().enumerate() {
         let _ = writeln!(out, "    @location({}) var{k}: {},", location + k, wgsl_type(*ty));
     }
@@ -300,7 +316,7 @@ fn vertex(compiled: &CompiledMaterial, graph: &StageGraph) -> String {
                     "fn vs_main({input}, i: InstanceIn) -> VsOut {{\n    let model = {model};\n{}",
                     if instance { "    let inst = instance_data(i);\n" } else { "" }
                 ),
-                "    let local_normal = NORMAL;\n    let local = v.position + OFFSET;\n    let world = model * vec4<f32>(local, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize((model * vec4<f32>(local_normal, 0.0)).xyz);\n    out.uv = v.uv;\n    out.color = i.color;\n    out.param_slot = i.param_slot;\n    out.position = local;\n    out.normal = local_normal;\n    out.world_tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);\n".to_owned(),
+                "    let local_normal = NORMAL;\n    let local = v.position + OFFSET;\n    let world = model * vec4<f32>(local, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * world;\n    out.world_position = world.xyz;\n    out.world_normal = normalize((model * vec4<f32>(local_normal, 0.0)).xyz);\n    out.uv = v.uv;\n    out.color = i.color;\n    out.param_slot = i.param_slot;\n    out.entity = i.entity;\n    out.position = local;\n    out.normal = local_normal;\n    out.world_tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);\n".to_owned(),
             )
         }
         ShaderKind::Sprite => (
@@ -308,7 +324,7 @@ fn vertex(compiled: &CompiledMaterial, graph: &StageGraph) -> String {
                 "fn vs_main(@builtin(vertex_index) vertex: u32, sprite: SpriteIn) -> VsOut {{\n    let corner = sprite_corner(vertex, sprite);\n{}",
                 if instance { "    let inst = instance_data(sprite);\n" } else { "" }
             ),
-            "    var out: VsOut;\n    out.clip = globals.view_proj * vec4<f32>(corner.world_position, 1.0);\n    out.world_position = corner.world_position;\n    out.world_normal = corner.normal;\n    out.uv = corner.uv;\n    out.color = sprite.color;\n    out.param_slot = sprite.param_slot;\n".to_owned(),
+            "    var out: VsOut;\n    out.clip = globals.view_proj * vec4<f32>(corner.world_position, 1.0);\n    out.world_position = corner.world_position;\n    out.world_normal = corner.normal;\n    out.uv = corner.uv;\n    out.color = sprite.color;\n    out.param_slot = sprite.param_slot;\n    out.entity = sprite.entity;\n".to_owned(),
         ),
         ShaderKind::Text => (
             format!(
@@ -317,7 +333,7 @@ fn vertex(compiled: &CompiledMaterial, graph: &StageGraph) -> String {
             ),
             // The offset moves the glyph in the text's plane, after the
             // graph read `world` (as a mesh's reads the unmoved vertex).
-            "    let placed = model * vec4<f32>(corner.position + (OFFSET).xy, 0.0, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * placed;\n    out.world_position = placed.xyz;\n    out.world_normal = normalize(model[2].xyz);\n    out.uv = corner.uv;\n    out.color = glyph.color;\n    out.param_slot = glyph.param_slot;\n    out.glyph = f32(glyph.index);\n".to_owned(),
+            "    let placed = model * vec4<f32>(corner.position + (OFFSET).xy, 0.0, 1.0);\n    var out: VsOut;\n    out.clip = globals.view_proj * placed;\n    out.world_position = placed.xyz;\n    out.world_normal = normalize(model[2].xyz);\n    out.uv = corner.uv;\n    out.color = glyph.color;\n    out.param_slot = glyph.param_slot;\n    out.entity = glyph.entity;\n    out.glyph = f32(glyph.index);\n".to_owned(),
         ),
         ShaderKind::Sky => unreachable!("the sky's vertex stage is its prelude's"),
     };
@@ -348,11 +364,17 @@ fn without_unused_instance(function: String) -> String {
     function.lines().filter(|l| !l.trim_start().starts_with("let inst = ")).map(|l| format!("{l}\n")).collect()
 }
 
-fn fragment(compiled: &CompiledMaterial) -> String {
+/// The fragment stage's parameters.
+fn fragment_input(compiled: &CompiledMaterial) -> String {
     let mut input = if kind(compiled) == ShaderKind::Sky { "in: SkyIn" } else { "in: VsOut" }.to_owned();
     if uses_stage(compiled, &["front_facing"]) {
         input.push_str(", @builtin(front_facing) front: bool");
     }
+    input
+}
+
+fn fragment(compiled: &CompiledMaterial) -> String {
+    let input = fragment_input(compiled);
     let mut out = format!("\n@fragment\nfn fs_main({input}) -> @location(0) vec4<f32> {{\n");
     if !compiled.instance.is_empty() {
         out.push_str("    let inst = instances[in.param_slot];\n");
@@ -379,6 +401,85 @@ fn fragment(compiled: &CompiledMaterial) -> String {
     }
     let _ = writeln!(out, "    return {color};\n}}");
     without_unused_instance(out)
+}
+
+/// The variants' fragment stages, `fs_coverage` and `fs_id`: only the
+/// instructions `discard` and the opacity need (`opacity`, or a vec4
+/// colour's alpha), then the cut-off (a blended
+/// material's pipelines set `enso_cutoff`; an opaque one's leave it at 0,
+/// which no opacity is below).
+fn variants(compiled: &CompiledMaterial) -> String {
+    let graph = &compiled.fragment;
+    let find = |name: &str| graph.outputs.iter().find(|(n, _)| n == name).map(|(_, o)| o);
+    let (discard, opacity) = (find("discard"), find("opacity"));
+    let mut writer = Writer::new(compiled, Stage::Fragment, graph);
+    // Without an `opacity`, a vec4 colour's alpha is the opacity.
+    let alpha = match opacity {
+        Some(_) => None,
+        None => find("color").filter(|o| writer.operand(o).1 == Type::Vec4),
+    };
+    let block = needed(&graph.block, discard.into_iter().chain(opacity).chain(alpha));
+    writer.block(&block, 1);
+    let mut body = String::new();
+    if !compiled.instance.is_empty() {
+        body.push_str("    let inst = instances[in.param_slot];\n");
+    }
+    body.push_str(&writer.out);
+    if let Some(discard) = discard {
+        let _ = writeln!(body, "    if {} {{\n        discard;\n    }}", writer.operand(discard).0);
+    }
+    let opacity = match (opacity, alpha) {
+        (Some(opacity), _) => Some(writer.widened(opacity, Type::F32)),
+        (None, Some(color)) => Some(format!("({}).w", writer.operand(color).0)),
+        (None, None) => None,
+    };
+    if let Some(opacity) = opacity {
+        let _ = writeln!(body, "    if {opacity} < enso_cutoff {{\n        discard;\n    }}");
+    }
+    let input = fragment_input(compiled);
+    let coverage = without_unused_instance(format!("\n@fragment\nfn fs_coverage({input}) {{\n{body}}}\n"));
+    let id = without_unused_instance(format!(
+        "\n@fragment\nfn fs_id({input}) -> @location(0) u32 {{\n{body}    return in.entity;\n}}\n"
+    ));
+    format!(
+        "\n// The opacity below which the variants leave a fragment out (set per pipeline).\noverride enso_cutoff: f32 = 0.0;\n{coverage}{id}"
+    )
+}
+
+/// The instructions of `block` that `outputs` need (with everything inside
+/// the loops and branches they keep). Instructions only read earlier ones,
+/// so one pass from the end finds them all.
+fn needed<'a>(block: &[Instr], outputs: impl Iterator<Item = &'a Operand>) -> Vec<Instr> {
+    fn reads(operand: &Operand, into: &mut HashSet<u32>) {
+        if let Base::Value(n) | Base::Acc(n) = operand.base {
+            into.insert(n);
+        }
+    }
+    fn instr_reads(instr: &Instr, into: &mut HashSet<u32>) {
+        match &instr.kind {
+            InstrKind::Op { args, .. } => args.iter().for_each(|a| reads(a, into)),
+            InstrKind::ForEach { init, body, next } => {
+                reads(init, into);
+                reads(next, into);
+                body.iter().for_each(|i| instr_reads(i, into));
+            }
+            InstrKind::Branch { condition, then, then_value, otherwise, else_value } => {
+                [condition, then_value, else_value].into_iter().for_each(|o| reads(o, into));
+                then.iter().chain(otherwise).for_each(|i| instr_reads(i, into));
+            }
+        }
+    }
+    let mut wanted = HashSet::new();
+    outputs.for_each(|o| reads(o, &mut wanted));
+    let mut kept: Vec<Instr> = Vec::new();
+    for instr in block.iter().rev() {
+        if wanted.contains(&instr.id) {
+            instr_reads(instr, &mut wanted);
+            kept.push(instr.clone());
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 /// Writes a stage's instructions.

@@ -481,7 +481,8 @@ acc = "next"                 # the value the next item gets
 
 The prelude of each domain stays the contract: it fixes the vertex
 inputs and the stage inputs. The generated `vs_main` and `fs_main`
-replace today's hand-written ones.
+replace today's hand-written ones. (Since 2026-12-09 it also writes
+`fs_coverage` and `fs_id`, the passes' variants: render-passes.md §3.)
 
 The shading model is not a property of the material, as it is in Unreal.
 It's a function node that `color` is wired to. A material without one is

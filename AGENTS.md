@@ -154,7 +154,7 @@ cargo doc -p enso-visual --no-deps --open           # browse the public API
   pass blocks recording render bundles (now prep blocks and `MainPass`, render-passes.md), `GpuUploader`, every kind an asset, examples per block,
   engine examples in `enso-examples`
 - [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (decided,
-  2026-12-09; step 1 built: prep blocks, `DrawList`, `MainPass`): each kind prepared once per frame (a draw list), drawn by several passes (main,
+  2026-12-09; steps 1–2 built: prep blocks, `DrawList`, `MainPass`; shader variants): each kind prepared once per frame (a draw list), drawn by several passes (main,
   entity ID, later depth pre-pass and shadows), each its own camera, targets and shader variant
   (main, coverage, id) from the same material graph; picking as an ID pass run on a click
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in

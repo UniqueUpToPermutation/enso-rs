@@ -11,6 +11,7 @@ struct VsOut {
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
     @location(4) @interpolate(flat) param_slot: u32,
+    @location(5) @interpolate(flat) entity: u32,
 };
 
 @vertex
@@ -23,5 +24,6 @@ fn vs_main(@builtin(vertex_index) vertex: u32, sprite: SpriteIn) -> VsOut {
     out.uv = corner.uv;
     out.color = sprite.color;
     out.param_slot = sprite.param_slot;
+    out.entity = sprite.entity;
     return out;
 }

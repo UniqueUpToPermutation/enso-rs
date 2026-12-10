@@ -25,6 +25,28 @@ use crate::{
     skinned_mesh, sky, sprite, static_mesh, text,
 };
 
+/// Which fragment stage a pipeline draws a material's shader with
+/// (design/render-passes.md §3). Every variant shares the shader's
+/// `vs_main`, so each puts every vertex where the main one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Variant {
+    /// `fs_main`: the picture.
+    Main,
+    /// `fs_coverage`: depth only, the fragments the material leaves out
+    /// left out (its `discard`, and a blended one's opacity below 0.5).
+    Coverage,
+    /// `fs_id`: coverage, writing the drawing entity's index + 1 into an
+    /// [`ID_FORMAT`] target.
+    Id,
+}
+
+/// The format of the [`Variant::Id`] target.
+pub const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+/// The opacity below which a blended material's variants leave a fragment
+/// out (`enso_cutoff` in the generated shader).
+const BLENDED_CUTOFF: f64 = 0.5;
+
 /// Frame-wide uniforms, bound at `@group(0)` for every kind of shader.
 /// Must match `GlobalsUniform` in `context.rs` byte for byte.
 pub const GLOBALS_WGSL: &str = r#"
@@ -182,22 +204,32 @@ pub(crate) fn build_shader(
         material_layout,
         instance_layout,
         discards: mentions(source, "discard"),
+        variants: mentions(source, "fs_coverage") && mentions(source, "fs_id"),
     };
-    pipeline(ctx, &backend, BlendMode::Opaque, false)?;
+    pipeline(ctx, &backend, BlendMode::Opaque, false, Variant::Main)?;
     Ok(backend)
 }
 
 /// The pipeline drawing `shader` with `blend` (and back faces too, if
-/// `double_sided`; sprites and text always are, the sky ignores both).
+/// `double_sided`; sprites and text always are, the sky ignores both), as
+/// `variant`. A shader without the variants (the sky's, a hand-written
+/// one) has only [`Variant::Main`]: asking for another is an error.
 pub(crate) fn pipeline(
     ctx: &RenderContext,
     shader: &ShaderBackend,
     blend: BlendMode,
     double_sided: bool,
+    variant: Variant,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
     let device = &ctx.gpu.device;
     let layout = ctx.pipeline_layout(shader.kind);
     let label = &*shader.label;
+    if variant != Variant::Main && !shader.variants {
+        return Err(RenderError::ShaderCompile {
+            label: label.to_owned(),
+            message: format!("the shader has no {variant:?} variant (not made by the material compiler, or the sky)"),
+        });
+    }
     if shader.kind == ShaderKind::Sky {
         return capture_errors(device, label, || {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -261,6 +293,32 @@ pub(crate) fn pipeline(
             wgpu::BlendState { color: add, alpha: add }
         }
     };
+    // A variant writes depth even for a blended material: what's left of
+    // it after the cut-off is there.
+    let (entry, targets, depth_write, cutoff) = match variant {
+        Variant::Main => (
+            "fs_main",
+            vec![Some(wgpu::ColorTargetState {
+                format: ctx.color_format,
+                blend: Some(blend_state),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            blend == BlendMode::Opaque,
+            None,
+        ),
+        Variant::Coverage => ("fs_coverage", vec![], true, Some(blend)),
+        Variant::Id => (
+            "fs_id",
+            vec![Some(wgpu::ColorTargetState { format: ID_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            true,
+            Some(blend),
+        ),
+    };
+    let constants = cutoff.map(|blend| [("enso_cutoff", if blend == BlendMode::Opaque { 0.0 } else { BLENDED_CUTOFF })]);
+    let fragment_options = wgpu::PipelineCompilationOptions {
+        constants: constants.as_ref().map_or(&[], |c| &c[..]),
+        ..Default::default()
+    };
     capture_errors(device, label, || {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
@@ -279,7 +337,7 @@ pub(crate) fn pipeline(
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: ctx.depth_format,
-                depth_write_enabled: Some(blend == BlendMode::Opaque),
+                depth_write_enabled: Some(depth_write),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -287,13 +345,9 @@ pub(crate) fn pipeline(
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader.module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: ctx.color_format,
-                    blend: Some(blend_state),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                entry_point: Some(entry),
+                compilation_options: fragment_options,
+                targets: &targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -303,7 +357,60 @@ pub(crate) fn pipeline(
 
 #[cfg(test)]
 mod tests {
-    use super::mentions;
+    use enso_asset::graph::{EngineOnly, Library, MaterialGraph, compile_material};
+
+    use super::*;
+    use crate::Gpu;
+
+    /// A material whose opacity is its colour's alpha.
+    fn compile_alpha(kind: ShaderKind) -> String {
+        let text = format!("domain = \"{kind}\"\n[output]\ncolor = [1.0, 0.0, 0.0, 0.5]\n");
+        let material = MaterialGraph::parse(&text).unwrap();
+        compile_material(&material, &Library::new(EngineOnly)).unwrap().wgsl
+    }
+
+    /// Every variant of a compiled material links into a pipeline (the
+    /// shared `vs_main` and `VsOut`, the instance's `entity`, the
+    /// `enso_cutoff` override, the ID target), for every domain with them,
+    /// opaque and blended; the sky has only the main one.
+    #[test]
+    fn every_variant_of_a_compiled_material_builds() {
+        let gpu = Gpu::new_blocking(Gpu::create_instance(), None).expect("this test needs a GPU adapter");
+        let ctx = RenderContext::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+        for kind in ShaderKind::ALL {
+            // Opacity and discard from a texture, a lit colour, a vertex
+            // graph moving the vertices (so the generated VsOut is used).
+            let mut text = format!(
+                "domain = \"{kind}\"\n[parameters]\nalbedo = {{ type = \"texture\" }}\n[nodes]\ntap = {{ op = \"sample\", texture = \"albedo\", uv = \"uv\" }}\n[output]\ncolor = \"tap.xyz\"\n"
+            );
+            if kind == ShaderKind::Sky {
+                text = format!("domain = \"{kind}\"\n[output]\ncolor = [0.2, 0.4, 0.8]\n");
+            } else {
+                text.push_str("opacity = \"tap.w\"\ndiscard = { op = \"lt\", a = \"tap.x\", b = 0.1 }\n");
+                text = text.replace(
+                    "color = \"tap.xyz\"",
+                    "color = { op = \"interpolate\", value = \"vertex_color.xyz\" }",
+                );
+            }
+            let material = MaterialGraph::parse(&text).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            let compiled = compile_material(&material, &Library::new(EngineOnly))
+                .unwrap_or_else(|e| panic!("{kind}: {:?}", e.iter().map(ToString::to_string).collect::<Vec<_>>()));
+            let shader = build_shader(&ctx, kind, &format!("{kind}"), &compiled.wgsl)
+                .unwrap_or_else(|e| panic!("{kind}: {e}\n{}", compiled.wgsl));
+            assert_eq!(shader.variants, kind != ShaderKind::Sky, "{kind}");
+            assert!(build_shader(&ctx, kind, "alpha", &compile_alpha(kind)).is_ok(), "{kind}: a vec4 colour");
+            for blend in [BlendMode::Opaque, BlendMode::Alpha] {
+                for variant in [Variant::Main, Variant::Coverage, Variant::Id] {
+                    let built = pipeline(&ctx, &shader, blend, false, variant);
+                    if kind == ShaderKind::Sky && variant != Variant::Main {
+                        assert!(built.is_err(), "the sky has no {variant:?} variant");
+                    } else {
+                        built.unwrap_or_else(|e| panic!("{kind} {blend:?} {variant:?}: {e}\n{}", compiled.wgsl));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mentions_finds_words_outside_line_comments() {

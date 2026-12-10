@@ -32,6 +32,7 @@ struct GlyphIn {
     @location(6) uv_rect: vec4<f32>,  // atlas uv: min.xy at the top-left, max.xy bottom-right
     @location(7) index: u32,          // index of this character in the string
     @location(8) param_slot: u32,     // index of this draw's `Instance` block
+    @location(9) entity: u32,         // the drawing entity's index + 1 (what the ID pass writes)
 };
 
 fn instance_model(g: GlyphIn) -> mat4x4<f32> {

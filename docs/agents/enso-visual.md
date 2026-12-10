@@ -67,14 +67,14 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform` |
 | `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
-| `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta` |
+| `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
-| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay`; `covers_target` (the sky); tags `SKY_DRAWS`..`TEXT_DRAWS` |
+| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(pass, variant)` (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS` |
 | `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each), depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
-| `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided)` |
+| `src/shader.rs` + `material.wgsl` | `GLOBALS_WGSL`, `MATERIAL_WGSL`, `compose`/`compose_with_structs`, `compose_shader(kind, source)` (pub: the whole module a shader compiles as), `reflect_params`, `capture_errors`, `build_shader(ctx, kind, label, source)`, `pipeline(ctx, shader, blend, double_sided, variant)`; `Variant` (`Main`, `Coverage`, `Id`), `ID_FORMAT` |
 | `src/instancing.rs` | `InstanceBatches`: sort by `BatchKey`, batch, instance vertex buffer + per-shader parameter segments (storage buffer, one bind group per segment) |
 | `src/static_mesh/` | `MeshDraw`, `PRELUDE` (loc 0-2 vertex, 3-8 instance, group 2 `instances`), `prep.rs`: `MeshPrep`, `VERTEX_BUFFERS` |
 | `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `prep.rs`: `SkinnedPrep` (joint storage buffer) |
@@ -252,7 +252,8 @@ Instance` placeholders when the user source doesn't declare them, since
 the preludes bind both), reflects the parameter structs, makes the
 module, and builds one opaque pipeline to check it links. Pipelines are
 per material (`shader::pipeline`: blend and culling are the material's),
-cached by the uploader per (shader, blend, double-sided).
+cached by the uploader per (shader, blend, double-sided), as `Pipelines`
+with their variants.
 
 Shaders are generated from material graphs (enso-asset `graph`), never
 written by hand. What a generated source holds, per kind:
@@ -264,6 +265,21 @@ written by hand. What a generated source holds, per kind:
 | sky | `fs_main(SkyIn)` (the prelude has `sky_vs_main`); optional `struct Material` |
 | text | `fs_main(VsOut)`, plus `vs_main(@builtin(vertex_index) u32, GlyphIn)` if it has a vertex graph; optional structs |
 | sprite | `fs_main(VsOut)`, plus `vs_main(@builtin(vertex_index) u32, SpriteIn)` if it has a vertex graph; optional structs |
+
+**Variants** (design/render-passes.md §3): every kind but the sky also
+gets `fs_coverage(VsOut)` (no output) and `fs_id(VsOut) -> @location(0)
+u32`, in the same module, sharing `vs_main`. They keep only the
+instructions `discard` and the opacity need (`opacity`, or a vec4
+`color`'s alpha) and leave a fragment out below `override enso_cutoff`
+(0.5 for a blended material's pipelines, 0 for an opaque one's); `fs_id`
+returns `in.entity`. Every kind's instance input has `entity: u32` (the
+drawing entity's index + 1, `draws::entity_id`; 0 is nothing) after
+`param_slot`, and every `VsOut` (`vertex.wgsl`'s and the generated one)
+has `@interpolate(flat) entity` after its fixed fields, before the
+varyings. `shader::pipeline(.., Variant)` picks the entry point, its
+targets (main: the colour; coverage: none; ID: `ID_FORMAT`, `R32Uint`)
+and the cut-off; variants always write depth. `ShaderBackend::variants`
+says the source has them (not the sky's).
 
 Bind groups:
 

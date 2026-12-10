@@ -2123,3 +2123,17 @@ Agent's choices:
   swap in another variant of the material's shader (step 2).
 - Kept the example names (`mesh_pass` ...) and golden images: they show
   one kind each, drawn by `MainPass`.
+
+## 2026-12-09: Shader variants are entry points of one module
+
+- Step 2 of render-passes.md. The coverage and ID variants are
+  `fs_coverage` and `fs_id` written beside `fs_main` by the material
+  compiler, not separate compiles: one module, one `vs_main`, so every
+  pass places vertices identically by construction, and a variant is just
+  a pipeline (entry point, targets, the `enso_cutoff` override).
+- The cut-off is an override constant because blend lives on the
+  material (its pipelines), not in the shader.
+- An instance's `entity` is the entity's index + 1 rather than an index
+  into a per-frame table: the prep blocks run in parallel (one table
+  would need sharing), and the render world uses the sim's entity ids,
+  so the index resolves there. Generations stay out of shaders.

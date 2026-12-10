@@ -3,6 +3,7 @@
 use enso_block::{Block, In, Io, Ports};
 
 use crate::{
+    Variant,
     draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS},
     frame::{FRAME, FrameInfo},
     target::{FrameTarget, TARGET},
@@ -94,7 +95,7 @@ impl Block for MainPass {
             });
             for list in lists.iter().filter(|list| !list.is_empty()) {
                 pass.set_bind_group(0, &frame.globals, &[]);
-                list.replay(&mut pass);
+                list.replay(&mut pass, Variant::Main);
             }
         }
         gpu.queue.submit([encoder.finish()]);

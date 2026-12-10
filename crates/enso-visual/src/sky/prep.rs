@@ -34,11 +34,9 @@ impl Block for SkyPrep {
         let materials = io.read(self.materials);
         let materials = materials.view();
         let sky = frame.as_ref().and_then(|frame| frame.sky);
-        let material = sky
-            .and_then(|key| Some((key, materials.get(key)?)))
-            .filter(|(_, material)| material.kind == ShaderKind::Sky);
-        let Some((key, material)) = material else { return };
-        list.pipeline(key, &material.pipeline);
+        let material = sky.and_then(|key| materials.get(key)).filter(|material| material.kind == ShaderKind::Sky);
+        let Some(material) = material else { return };
+        list.pipeline(&material.pipelines);
         list.bind_group(1, &material.bind_group);
         list.draw(0..3, 0..1);
         list.covers_target = !material.discards;

@@ -194,7 +194,48 @@ fn validate(domain: ShaderKind, label: &str, text: &str) -> String {
     let entries: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
     assert!(entries.contains(&"fs_main"), "{label}: {entries:?}");
     assert_eq!(entries.contains(&"vs_main"), domain != ShaderKind::Sky, "{label}: {entries:?}");
+    for variant in ["fs_coverage", "fs_id"] {
+        assert_eq!(entries.contains(&variant), domain != ShaderKind::Sky, "{label}: {entries:?}");
+    }
     compiled.wgsl
+}
+
+/// The text of entry point `name` in `wgsl`.
+fn function<'a>(wgsl: &'a str, name: &str) -> &'a str {
+    let start = wgsl.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no {name}:\n{wgsl}"));
+    let end = wgsl[start..].find("\n}\n").map_or(wgsl.len(), |e| start + e + 3);
+    &wgsl[start..end]
+}
+
+/// The coverage and ID variants (render-passes.md §3) keep only what
+/// decides whether a fragment is there: the everything material's colour
+/// (its lights, its samples) is left out, its `discard` and `opacity`
+/// kept; the ID variant then writes the entity.
+#[test]
+fn the_variants_keep_only_coverage() {
+    for domain in ShaderKind::ALL.into_iter().filter(|d| *d != ShaderKind::Sky) {
+        let wgsl = validate(domain, &format!("{domain}: everything"), &everything(domain));
+        let main = function(&wgsl, "fs_main");
+        assert!(main.contains("enso_light_count()"), "{domain}: the colour is lit:\n{main}");
+        for name in ["fs_coverage", "fs_id"] {
+            let variant = function(&wgsl, name);
+            assert!(!variant.contains("enso_light"), "{domain}: {name} has no lighting:\n{variant}");
+            assert!(variant.contains("discard;"), "{domain}: {name} discards:\n{variant}");
+            assert!(variant.contains("< enso_cutoff"), "{domain}: {name} cuts opacity off:\n{variant}");
+        }
+        assert!(function(&wgsl, "fs_id").contains("return in.entity;"), "{domain}");
+        // A material that can't leave anything out has empty variants.
+        let plain = validate(domain, &format!("{domain}: plain"), &format!("domain = \"{domain}\"\n[output]\ncolor = [1.0, 0.0, 0.0]\n"));
+        assert_eq!(function(&plain, "fs_coverage"), "fn fs_coverage(in: VsOut) {\n}\n", "{domain}");
+        // Without an `opacity`, a vec4 colour's alpha is cut off.
+        let alpha = validate(
+            domain,
+            &format!("{domain}: alpha"),
+            &format!("domain = \"{domain}\"\n[output]\ncolor = {{ op = \"vec4\", x = 1.0, y = 0.0, z = 0.0, w = \"uv.x\" }}\n"),
+        );
+        let coverage = function(&alpha, "fs_coverage");
+        assert!(coverage.contains(").w < enso_cutoff"), "{domain}: the colour's alpha:\n{coverage}");
+    }
 }
 
 #[test]

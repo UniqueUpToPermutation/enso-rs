@@ -33,6 +33,7 @@ struct InstanceIn {
     @location(10) color: vec4<f32>,
     @location(11) joint_offset: u32,  // where this instance's matrices start in joint_matrices
     @location(12) param_slot: u32,    // index of this instance's `Instance` block
+    @location(13) entity: u32,        // the drawing entity's index + 1 (what the ID pass writes)
 };
 
 fn instance_model(i: InstanceIn) -> mat4x4<f32> {

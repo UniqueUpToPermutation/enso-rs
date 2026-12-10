@@ -162,7 +162,9 @@ depend on this crate and find each other by its tags.
     shows one generator while another is broken).
   - `wgsl.rs`: per-domain tables (`stage_input`: the WGSL of each stage
     input in each domain's stage; `has_vertex_stage`, `output_stage`,
-    `MAX_TEXTURES`) and `generate`. Its names are the preludes'
+    `MAX_TEXTURES`) and `generate` (also `fs_coverage` and `fs_id`, the
+    passes' variants, from only the instructions `discard` and the
+    opacity need: `variants`, `needed`). Its names are the preludes'
     (enso-visual `*/prelude.wgsl`, `material.wgsl`): change both
     together, and run enso-visual's `tests/material_wgsl.rs`.
   - `mod.rs`: `GraphError { node, input, message }` (`node` is

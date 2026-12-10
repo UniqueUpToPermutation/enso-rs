@@ -30,6 +30,7 @@ struct InstanceIn {
     @location(7) model_3: vec4<f32>,
     @location(8) color: vec4<f32>,
     @location(9) param_slot: u32,  // index of this instance's `Instance` block
+    @location(10) entity: u32,     // the drawing entity's index + 1 (what the ID pass writes)
 };
 
 fn instance_model(i: InstanceIn) -> mat4x4<f32> {

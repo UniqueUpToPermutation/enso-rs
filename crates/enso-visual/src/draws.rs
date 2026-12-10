@@ -5,13 +5,22 @@
 //! A list is what a render bundle would record, kept as commands instead:
 //! the pipelines, bind groups, buffers and draw calls, in order. A pass
 //! binds its own globals (its camera) at group 0, then replays the list
-//! into its render pass. Nothing in a list depends on a camera: instances
-//! carry object → world matrices.
+//! into its render pass as one [`Variant`] of every material's shader.
+//! Nothing in a list depends on a camera: instances carry object → world
+//! matrices.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
-use enso_asset::AssetKey;
 use enso_block::Tag;
+use enso_ecs::Entity;
+
+use crate::{Variant, backend::Pipelines};
+
+/// What an instance's `entity` holds (and the ID pass writes) for `entity`:
+/// its index + 1, so 0 is nothing. Generations stay out of shaders.
+pub(crate) fn entity_id(entity: Entity) -> u32 {
+    entity.index().wrapping_add(1)
+}
 
 /// The tags of the prep blocks' outputs, in draw order: the passes
 /// request each.
@@ -35,13 +44,8 @@ pub struct DrawList {
 /// What a pass does, in order. Group 0 is never set: it's the pass's.
 #[derive(Clone, Debug)]
 enum Command {
-    /// The material's pipeline from here on (the material, so a pass can
-    /// use another variant of it).
-    Pipeline {
-        #[expect(dead_code, reason = "read once passes pick shader variants (render-passes.md, step 2)")]
-        material: AssetKey,
-        pipeline: wgpu::RenderPipeline,
-    },
+    /// A material's pipelines from here on: the pass picks its variant.
+    Pipeline(Arc<Pipelines>),
     BindGroup { index: u32, group: wgpu::BindGroup },
     VertexBuffer { slot: u32, buffer: wgpu::Buffer },
     /// 32-bit indices.
@@ -61,9 +65,9 @@ impl DrawList {
         self.covers_target = false;
     }
 
-    /// Draw with `material`'s `pipeline` from here on.
-    pub(crate) fn pipeline(&mut self, material: AssetKey, pipeline: &wgpu::RenderPipeline) {
-        self.commands.push(Command::Pipeline { material, pipeline: pipeline.clone() });
+    /// Draw with a material's `pipelines` from here on.
+    pub(crate) fn pipeline(&mut self, pipelines: &Arc<Pipelines>) {
+        self.commands.push(Command::Pipeline(pipelines.clone()));
     }
 
     /// Bind `group` at `index` (never 0: the pass's).
@@ -88,11 +92,21 @@ impl DrawList {
         self.commands.push(Command::Draw { vertices, instances });
     }
 
-    /// Replay it into `pass`, whose group 0 (the globals) is bound already.
-    pub(crate) fn replay(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Replay it into `pass`, whose group 0 (the globals) is bound already,
+    /// each material drawn as `variant`. A material without it (the sky's,
+    /// for any but the main one) draws nothing.
+    pub(crate) fn replay(&self, pass: &mut wgpu::RenderPass<'_>, variant: Variant) {
+        let mut drawing = false;
         for command in &self.commands {
             match command {
-                Command::Pipeline { pipeline, .. } => pass.set_pipeline(pipeline),
+                Command::Pipeline(pipelines) => {
+                    let pipeline = pipelines.get(variant);
+                    drawing = pipeline.is_some();
+                    if let Some(pipeline) = pipeline {
+                        pass.set_pipeline(pipeline);
+                    }
+                }
+                Command::DrawIndexed { .. } | Command::Draw { .. } if !drawing => {}
                 Command::BindGroup { index, group } => pass.set_bind_group(*index, group, &[]),
                 Command::VertexBuffer { slot, buffer } => pass.set_vertex_buffer(*slot, buffer.slice(..)),
                 Command::IndexBuffer { buffer } => pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32),

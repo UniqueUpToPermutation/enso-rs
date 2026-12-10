@@ -12,6 +12,7 @@ struct VsOut {
     @location(3) color: vec4<f32>,
     @location(4) @interpolate(flat) param_slot: u32,
     @location(5) @interpolate(flat) glyph: f32,
+    @location(6) @interpolate(flat) entity: u32,
 };
 
 @vertex
@@ -26,6 +27,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, glyph: GlyphIn) -> VsOut {
     out.uv = corner.uv;
     out.color = glyph.color;
     out.param_slot = glyph.param_slot;
+    out.entity = glyph.entity;
     out.glyph = f32(glyph.index);
     return out;
 }

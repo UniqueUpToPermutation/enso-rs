@@ -28,6 +28,7 @@ struct GlyphRaw {
     uv: [f32; 4],
     index: u32,
     param_slot: u32,
+    entity: u32,
 }
 
 impl InstanceData for GlyphRaw {
@@ -36,13 +37,14 @@ impl InstanceData for GlyphRaw {
     }
 }
 
-const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, // model matrix columns
     4 => Float32x4, // color
     5 => Float32x4, // rect
     6 => Float32x4, // uv_rect
     7 => Uint32,    // index
     8 => Uint32,    // param_slot
+    9 => Uint32,    // entity
 ];
 
 /// The vertex buffers of `text` pipelines: one instance per glyph.
@@ -96,7 +98,7 @@ impl Block for TextPrep {
         b.instances.clear();
         let (draws, fonts, materials) = (io.read(self.draws), io.read(self.fonts), io.read(self.materials));
         let (fonts, materials) = (fonts.view(), materials.view());
-        for (_, (draw, string, transform, values)) in draws.view().iter() {
+        for (entity, (draw, string, transform, values)) in draws.view().iter() {
             let (font_key, material_key) = (draw.font.key(), draw.material.key());
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Text) else {
                 continue;
@@ -116,6 +118,7 @@ impl Block for TextPrep {
                     uv: glyph.uv,
                     index: glyph.index,
                     param_slot: 0, // assigned in upload
+                    entity: crate::draws::entity_id(entity),
                 };
                 // Every glyph of this draw gets the same Instance values.
                 b.instances.push(key, instance, |out| material.pack_instance(values, out));
@@ -136,7 +139,7 @@ impl Block for TextPrep {
                 list.bind_group(INSTANCE_PARAMS_GROUP, b.instances.segment(batch.segment));
             }
             if current.is_none_or(|c| c.material != key.material) {
-                list.pipeline(key.material, &material.pipeline);
+                list.pipeline(&material.pipelines);
                 list.bind_group(1, &material.bind_group);
             }
             if current.is_none_or(|c| c.mesh != key.mesh) {

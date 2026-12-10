@@ -13,9 +13,10 @@ use enso_block::{Block, In, Inbox, Io, Out, Ports};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    RenderContext,
+    RenderContext, Variant,
     backend::{
-        BackendDelta, FontBackend, MaterialBackend, MeshBackend, ShaderBackend, SkeletonBackend, TextureBackend,
+        BackendDelta, FontBackend, MaterialBackend, MeshBackend, Pipelines, ShaderBackend, SkeletonBackend,
+        TextureBackend,
     },
     context::MAX_TEXTURES,
     params::{ParamLayout, ParamName, ParamValue},
@@ -95,8 +96,9 @@ struct Known {
     /// Materials that couldn't be built (tried again only if a dependency
     /// changes).
     broken: HashSet<AssetKey>,
-    /// By shader, blend and culling.
-    pipelines: HashMap<(AssetKey, BlendMode, bool), wgpu::RenderPipeline>,
+    /// By shader, blend and culling (with their variants, made when asked
+    /// for: shared by every material drawn the same way).
+    pipelines: HashMap<(AssetKey, BlendMode, bool), Arc<Pipelines>>,
 }
 
 impl Block for GpuUploader {
@@ -357,12 +359,13 @@ fn material_backend(
     data: &MaterialData,
     shader: &ShaderBackend,
 ) -> Result<MaterialBackend, crate::RenderError> {
-    let pipeline = match known.pipelines.get(&(data.shader, data.blend, data.double_sided)) {
-        Some(pipeline) => pipeline.clone(),
+    let pipelines = match known.pipelines.get(&(data.shader, data.blend, data.double_sided)) {
+        Some(pipelines) => pipelines.clone(),
         None => {
-            let pipeline = shader::pipeline(ctx, shader, data.blend, data.double_sided)?;
-            known.pipelines.insert((data.shader, data.blend, data.double_sided), pipeline.clone());
-            pipeline
+            let main = shader::pipeline(ctx, shader, data.blend, data.double_sided, Variant::Main)?;
+            let pipelines = Arc::new(Pipelines::new(main, ctx.clone(), shader.clone(), data.blend, data.double_sided));
+            known.pipelines.insert((data.shader, data.blend, data.double_sided), pipelines.clone());
+            pipelines
         }
     };
     if data.textures.len() > MAX_TEXTURES {
@@ -422,7 +425,7 @@ fn material_backend(
         kind: shader.kind,
         shader: data.shader,
         blend: data.blend,
-        pipeline,
+        pipelines,
         bind_group,
         buffer,
         layout,

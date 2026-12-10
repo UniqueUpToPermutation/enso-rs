@@ -14,6 +14,7 @@ struct VsOut {
     @location(5) position: vec3<f32>,
     @location(6) normal: vec3<f32>,
     @location(7) world_tangent: vec4<f32>,
+    @location(8) @interpolate(flat) entity: u32,
 };
 
 @vertex
@@ -27,6 +28,7 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VsOut {
     out.uv = v.uv;
     out.color = i.color;
     out.param_slot = i.param_slot;
+    out.entity = i.entity;
     out.position = v.position;
     out.normal = v.normal;
     out.world_tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
