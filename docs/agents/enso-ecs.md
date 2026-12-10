@@ -117,7 +117,10 @@ blocks, port marks, order edges and `MergeMode::Drain`
   plus each machine's `MachinePlayer::layers`), `values_of(layers)`: per
   field `blend_values`/`blend_rotations` over the layers that animate it,
   with the file's value as the base (a `Transform`'s parts default to
-  identity), so two layers on one field **average**. `TrackControl::fire`
+  identity), so two layers on one field **average**. `values_near` /
+  `values_of_near` take the rotation each target shows now (its
+  `Transform`), so a blended rotation keeps its way round rather than
+  flipping to the short way mid-blend (state-machines.md §3). `TrackControl::fire`
   queues a `TriggerCommand`.
 - `registry.rs` also: `DynamicValue` (a boxed component of a type chosen
   at run time: `insert_into(world, entity)`, `as_any`, `into_any`),

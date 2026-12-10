@@ -103,6 +103,17 @@ else `Σ wᵢ·vᵢ / W`. Rotations blend as quaternions (normalized weighted
 sum, signs aligned). A field only the outgoing state animates thus slides
 back to the file's value as it fades out.
 
+*Built:* signs aligned alone is the short way between rotations, and
+that flips when a rotation still playing passes halfway round from the
+one it blends with (owner, 2026-12-10: "a jarring transition where the
+sphere suddenly jumps" on `stop` in `lights`: the ring still circling as
+it faded). So the blend is kept near **the rotation shown last frame**
+(the entity's `Transform`: `blend_rotations(…, near)`): of the ways the
+signs allow, the one landing nearest it, if nearer than the short way by
+more than 2° (`KEEP_WAY`; a blend just starting still goes the short
+way). The spin then winds back to rest. The sim's `Animate` reads the
+transforms for it; the helper its world's.
+
 ## 4. At run time: the sim (Proposal)
 
 - The `Animator` of a scene with machines holds one `MachinePlayer` per

@@ -426,24 +426,49 @@ pub fn blend_values(base: Option<Value>, samples: &[(f32, Value)]) -> Option<Val
 
 /// Rotations weighed together as [`blend_values`] does numbers: a
 /// normalized weighted sum of quaternions, each turned to the same side as
-/// the first (`q` and `−q` are one rotation).
-pub fn blend_rotations(base: Option<Quat>, samples: &[(f32, Quat)]) -> Option<Quat> {
-    let first = samples.iter().find(|(w, _)| *w > 0.0)?.1;
-    let side = |q: Quat| if q.dot(first) < 0.0 { -q } else { q };
-    let mut sum = glam::Vec4::ZERO;
-    let mut total = 0.0;
-    for (w, q) in samples.iter().filter(|(w, _)| *w > 0.0) {
-        sum += glam::Vec4::from(side(*q)) * *w;
-        total += w;
-    }
+/// the first (`q` and `−q` are one rotation), so between two rotations it
+/// goes the short way.
+///
+/// `near`: the rotation shown last frame, if any. The short way flips when
+/// a rotation still playing passes halfway round from the one it's
+/// blending with (a spinning ring fading to rest), which would jump; so
+/// if another way (other sides) lands nearer `near` by more than
+/// [`KEEP_WAY`], that way is kept instead. The margin keeps the short way
+/// where the ways barely differ (a blend just starting).
+pub fn blend_rotations(base: Option<Quat>, samples: &[(f32, Quat)], near: Option<Quat>) -> Option<Quat> {
+    let mut items: Vec<(f32, glam::Vec4)> = samples.iter().filter(|(w, _)| *w > 0.0).map(|(w, q)| (*w, glam::Vec4::from(*q))).collect();
+    let total: f32 = items.iter().map(|(w, _)| w).sum();
+    let first = items.first()?.1;
     if let Some(base) = base
         && total < 1.0
     {
-        sum += glam::Vec4::from(side(base)) * (1.0 - total);
+        items.push((1.0 - total, glam::Vec4::from(base)));
     }
-    let q = Quat::from_vec4(sum);
-    (q.length_squared() > 1e-12).then(|| q.normalize())
+    // One way: each on the first's side (bit i set: item i + 1 turned over).
+    let way = |flips: u32| {
+        let sum = items.iter().enumerate().fold(glam::Vec4::ZERO, |sum, (i, (w, q))| {
+            let flipped = i > 0 && flips & (1 << (i - 1)) != 0;
+            let sign = if (q.dot(first) < 0.0) != flipped { -1.0 } else { 1.0 };
+            sum + *q * (sign * *w)
+        });
+        let q = Quat::from_vec4(sum);
+        (q.length_squared() > 1e-12).then(|| q.normalize())
+    };
+    let short = way(0);
+    // Up to 8 rotations at once (128 ways); more: the short way.
+    let (Some(near), 2..=8) = (near, items.len()) else { return short };
+    let off = |q: Quat| 2.0 * q.dot(near).abs().min(1.0).acos();
+    let short_off = short.map_or(f32::INFINITY, off);
+    let best = (1..1u32 << (items.len() - 1)).filter_map(way).map(|q| (off(q), q)).min_by(|a, b| a.0.total_cmp(&b.0));
+    match best {
+        Some((best_off, q)) if best_off + KEEP_WAY < short_off => Some(q),
+        _ => short,
+    }
 }
+
+/// How much nearer last frame's rotation another way must land than the
+/// short way to be kept ([`blend_rotations`]): 2°.
+pub const KEEP_WAY: f32 = 2.0 * std::f32::consts::PI / 180.0;
 
 #[cfg(test)]
 mod tests {
@@ -577,6 +602,32 @@ on_finish = true
         assert!(close(&weights(&player, &door), &[(0, 0.25, 1.0)]), "`shut` from when `swing` ended");
     }
 
+    /// A ring spinning while it fades halfway to rest: the short way back
+    /// flips as it passes 180° from rest; kept near last frame, it doesn't
+    /// jump, and a blend just starting still takes the short way.
+    #[test]
+    fn a_rotation_fading_out_keeps_its_way_past_halfway_round() {
+        let turned = |degrees: f32| Quat::from_rotation_y(degrees.to_radians());
+        let angle = |a: Quat, b: Quat| 2.0 * a.dot(b).abs().min(1.0).acos().to_degrees();
+        let half = |degrees: f32, near| blend_rotations(Some(Quat::IDENTITY), &[(0.5, turned(degrees))], near).unwrap();
+        // The short way alone: 179° and 181° blend to ~90° and ~270°.
+        assert!(angle(half(179.0, None), half(181.0, None)) > 170.0, "it would jump");
+        // Kept near last frame: a degree's turn moves it half a degree.
+        let mut shown = half(170.0, None);
+        for step in 1..=40 {
+            let next = half(170.0 + step as f32, Some(shown));
+            assert!(angle(shown, next) < 0.6, "no jump at {}°", 170 + step);
+            shown = next;
+        }
+        assert!(angle(shown, turned(105.0)) < 0.1, "210° halfway to rest the long way: 105°, not 285°");
+        // Starting a blend from 260° (shown as it was): the short way, on through 360.
+        let start = blend_rotations(Some(Quat::IDENTITY), &[(0.99, turned(260.0))], Some(turned(259.0))).unwrap();
+        assert!(angle(start, turned(260.0 + 0.01 * 100.0)) < 0.3, "the short way: {}", angle(start, turned(261.0)));
+        // One rotation alone, or none to keep near: as before.
+        let alone = blend_rotations(None, &[(1.0, turned(200.0))], Some(Quat::IDENTITY)).unwrap();
+        assert!(angle(alone, turned(200.0)) < 1e-3);
+    }
+
     #[test]
     fn any_state_triggers_and_finishing_move_on() {
         let (_, door) = door();
@@ -606,7 +657,7 @@ on_finish = true
         let blended = blend_values(None, &[(0.5, v(&[2.0])), (1.5, v(&[6.0]))]).unwrap();
         assert_eq!(blended.as_slice(), [5.0]);
         assert_eq!(blend_values(Some(v(&[1.0])), &[(0.0, v(&[9.0]))]), None, "nothing weighs: the caller keeps its value");
-        let half = blend_rotations(None, &[(0.5, Quat::IDENTITY), (0.5, -Quat::from_rotation_y(1.0))]).unwrap();
+        let half = blend_rotations(None, &[(0.5, Quat::IDENTITY), (0.5, -Quat::from_rotation_y(1.0))], None).unwrap();
         assert!(half.angle_between(Quat::from_rotation_y(0.5)) < 1e-3, "the short way, whatever the sign");
     }
 }

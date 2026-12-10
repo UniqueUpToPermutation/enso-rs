@@ -207,6 +207,17 @@ impl Animator {
         self.values_of(self.layers())
     }
 
+    /// [`values`](Self::values), each target's rotation kept near what
+    /// `shown` says it is now (its `Transform`'s, last frame's): a
+    /// rotation fading out while it turns doesn't jump
+    /// ([`blend_rotations`]).
+    pub fn values_near<'a>(
+        &'a self,
+        shown: impl Fn(Entity) -> Option<glam::Quat> + 'a,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
+        self.values_of_near(self.layers(), shown)
+    }
+
     /// The same, as the editor's playhead shows it: animation `animation`
     /// (`None`: every one) at `time` seconds, whatever its playback; the
     /// other animations' fields at the file's values.
@@ -227,14 +238,24 @@ impl Animator {
     /// while they weigh less than 1: `blend_values`); a field no layer
     /// animates now as the file has it.
     pub fn values_of(&self, layers: Vec<Layer>) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + '_ {
+        self.values_of_near(layers, |_| None)
+    }
+
+    /// [`values_of`](Self::values_of), rotations kept near `shown`'s (see
+    /// [`values_near`](Self::values_near)).
+    pub fn values_of_near<'a>(
+        &'a self,
+        layers: Vec<Layer>,
+        shown: impl Fn(Entity) -> Option<glam::Quat> + 'a,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
         self.data.groups.iter().filter_map(move |group| {
             let entity = *self.targets.get(group.target)?;
-            Some((entity, self.data.make(group, self.blend(group, &layers))))
+            Some((entity, self.data.make(group, self.blend(group, &layers, shown(entity)))))
         })
     }
 
-    /// `group`'s fields as `layers` make them.
-    fn blend<'a>(&self, group: &'a Group, layers: &[Layer]) -> Vec<(Option<&'a str>, Sample)> {
+    /// `group`'s fields as `layers` make them (a rotation kept near `near`).
+    fn blend<'a>(&self, group: &'a Group, layers: &[Layer], near: Option<glam::Quat>) -> Vec<(Option<&'a str>, Sample)> {
         let mut fields: Vec<(&str, Vec<(f32, Value)>)> = Vec::new();
         let (mut moved, mut turned, mut scaled) = (Vec::new(), Vec::new(), Vec::new());
         for (i, field) in &group.tracks {
@@ -271,7 +292,7 @@ impl Animator {
             let pose = Pose {
                 translation: blend_values(base_value(&group.base, "translation").or(Value::vector(&[0.0; 3])), &moved)
                     .map(|v| glam::Vec3::from_slice(v.as_slice())),
-                rotation: blend_rotations(Some(base_rotation(&group.base)), &turned),
+                rotation: blend_rotations(Some(base_rotation(&group.base)), &turned, near),
                 scale: blend_values(base_value(&group.base, "scale").or(ones), &scaled),
             };
             out.push((None, Sample::Pose(pose)));

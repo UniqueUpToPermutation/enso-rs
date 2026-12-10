@@ -677,7 +677,9 @@ impl Editor {
                         .filter(|l| l.time.is_finite() && l.weight.is_finite())
                         .filter_map(|l| Some(Layer { clip: animator.animation_index(&l.animation)?, time: l.time, weight: l.weight.clamp(0.0, 1.0) }))
                         .collect();
-                    animator.values_of(layers).collect()
+                    // Kept near what's shown: a spin fading out doesn't jump.
+                    let world = &self.world;
+                    animator.values_of_near(layers, |e| world.get::<Transform>(e).map(|t| t.rotation)).collect()
                 }
                 None => animator.values_at(self.time, self.animation.as_deref()).collect(),
             };

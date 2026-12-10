@@ -30,6 +30,10 @@ pub struct Animate {
     pub control: In<TrackControl>,
     #[input]
     pub animators: In<Query<(Animator, Option<Parent>)>>,
+    /// The transforms as last shown: a rotation fading out while it turns
+    /// stays near it ([`Animator::values_near`]).
+    #[input(name = "transforms")]
+    pub shown: In<Query<(Transform,)>>,
     /// The animators, their tracks moved on. Named like the input it
     /// updates (a field can't be: Rust names must differ).
     #[output(name = "animators")]
@@ -52,6 +56,8 @@ impl Block for Animate {
         let commands = control.commands();
         let animators = io.read(self.animators);
         let view = animators.view();
+        let shown = io.read(self.shown);
+        let shown = shown.view();
         let (mut set_animators, mut transforms, mut components) =
             (io.write(self.set_animators), io.write(self.transforms), io.write(self.components));
         let mut present = HashSet::new();
@@ -75,7 +81,7 @@ impl Block for Animate {
             for command in fired {
                 animator.fire(&command.machine, &command.trigger);
             }
-            for (target, value) in animator.values() {
+            for (target, value) in animator.values_near(|e| shown.get(e).map(|(t,)| t.rotation)) {
                 // A value the component refuses (checked when loaded) is skipped.
                 let Ok(value) = value else { continue };
                 match value.as_any().downcast_ref::<Transform>() {

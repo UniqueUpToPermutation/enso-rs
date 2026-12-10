@@ -2223,3 +2223,12 @@ Agent's choices:
   its target: no half-blended pile-ups, and the result is predictable.
 - **Backward wires loop below** in `GraphCanvas` (all views): A→B and
   B→A otherwise lay on one line.
+
+- **A blended rotation keeps its way round** (owner: the ring jumped on
+  `stop`): the short way flips as a still-turning rotation passes
+  halfway round from the one it fades into, and no stateless blend of a
+  spin can avoid a jump somewhere, so the blend is kept near the rotation
+  shown last frame (the `Transform` already in the world; no new state),
+  with a 2° margin so a blend starting out still goes the short way.
+  Freezing the outgoing animation instead would have stopped loop-to-loop
+  transitions dead, and only fixed half the cases.

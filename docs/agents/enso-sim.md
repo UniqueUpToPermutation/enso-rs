@@ -31,7 +31,8 @@ values) and every later one only the time.
   section; its tags go unmatched without content, a warning), `default scene`
   (`DefaultScene`), `animate` (`Animate`, `animate.rs`: plays every
   `enso_ecs::Animator`, its state machines too: the game's triggers
-  applied after its other commands, the blended values written;
+  applied after its other commands, the blended values written, rotations
+  kept near the transforms as last shown (its `transforms` query);
   timeline.md §3, state-machines.md §4), `track control links`
   (`enso_ecs::TrackControlLinks`, late: every game block's unlinked
   `Out<TrackControl>` → `animate`'s drained input, so any number may control
