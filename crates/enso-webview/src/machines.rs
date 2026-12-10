@@ -420,10 +420,11 @@ impl MachinesApp {
         self.ask(MachinesRequest::Layers { layers });
     }
 
-    fn fire(&mut self, trigger: &str) {
+    /// The preview takes transition `i` (its row's ▶).
+    fn take(&mut self, i: usize) {
         let Some(preview) = &self.preview else { return };
         let Some(machine) = self.machine(&preview.machine).cloned() else { return };
-        self.preview.as_mut().expect("checked").player.fire(&machine, trigger);
+        self.preview.as_mut().expect("checked").player.take(&machine, i);
     }
 
     /// The selection as Properties shows it.
@@ -587,7 +588,7 @@ impl MachinesApp {
                     _ => format!("{state} · {:.1} s", player.time),
                 };
                 // As wide as it can get (the longest names, three digits), so
-                // the trigger buttons after it don't move as it counts.
+                // what's after it doesn't move as it counts.
                 let longest = machine.states.iter().map(|s| s.name.as_str()).max_by_key(|n| n.chars().count()).unwrap_or("");
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let color = ui.visuals().strong_text_color();
@@ -597,15 +598,7 @@ impl MachinesApp {
                     .fold(0.0, f32::max);
                 let (rect, _) = ui.allocate_exact_size(vec2(widest, ui.spacing().interact_size.y), Sense::hover());
                 ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, status, font, color);
-                ui.separator();
-                for trigger in self.tables.triggers(&shown).into_iter().map(str::to_owned).collect::<Vec<_>>() {
-                    // Live when the state (or the one it's going to) answers it.
-                    let mut probe = player;
-                    let live = probe.fire(&machine, &trigger);
-                    if ui.add_enabled(live, egui::Button::new(&trigger)).on_hover_text("Fire this trigger").clicked() {
-                        self.fire(&trigger);
-                    }
-                }
+                ui.weak("▶ on a transition takes it");
             }
         }
     }
@@ -639,6 +632,10 @@ impl MachinesApp {
         let current = preview.zip(built.as_ref()).map(|(p, m)| m.states[p.state].name.clone());
         // A built transition's index is the table's among its machine's (both in file order).
         let running = preview.and_then(|p| p.running).map(|r| r.transition);
+        // While previewing, each transition the preview could take now (its ▶ live).
+        let live: Option<Vec<bool>> = preview.zip(built.as_ref()).map(|(p, m)| {
+            (0..transitions.len()).map(|i| i < m.transitions.len() && { p }.take(m, i)).collect()
+        });
 
         let mut nodes: Vec<CanvasNode> = (0..leaving.len())
             .map(|n| {
@@ -682,6 +679,7 @@ impl MachinesApp {
             initial: initial.as_deref(),
             current: current.as_deref(),
             running,
+            live: live.as_deref(),
             selected: self.selected.clone(),
             places: &self.places,
             accent,
@@ -723,6 +721,7 @@ impl MachinesApp {
         let machine = machine.to_owned();
         match action {
             Action::Select(selection) => self.selected = Some(selection),
+            Action::Take(i) => self.take(i),
             Action::AddState(at) => {
                 let name = Self::unique(states, "state");
                 self.selected = Some(Selection::State(name.clone()));
@@ -781,7 +780,12 @@ enum Action {
     AddTransition { from: String, to: String },
     DeleteState(String),
     DeleteTransition(usize),
+    /// The preview takes this transition (its row's ▶).
+    Take(usize),
 }
+
+/// The room a transition's ▶ takes in its row, previewing or not.
+const TAKE_WIDTH: f32 = 22.0;
 
 /// The canvas's view of a machine: states, their transitions' rows.
 struct Viewer<'a> {
@@ -794,6 +798,8 @@ struct Viewer<'a> {
     /// The preview's state, and its running transition.
     current: Option<&'a str>,
     running: Option<usize>,
+    /// While previewing: which transitions it could take now.
+    live: Option<&'a [bool]>,
     selected: Option<Selection>,
     places: &'a [Pos2],
     accent: Color32,
@@ -881,9 +887,33 @@ impl CanvasViewer for Viewer<'_> {
             text = text.color(self.accent);
         }
         let to = &self.transitions[i].to;
-        let row = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.selectable_label(selected, text));
-        if row.inner.on_hover_text(format!("To `{to}`: click to edit it in Properties")).clicked() {
+        let accent = self.accent;
+        let live = self.live.map(|live| live.get(i).copied().unwrap_or(false));
+        let (label, take) = ui
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = ui.selectable_label(selected, text);
+                // Its ▶, left of it: the room kept when not previewing, so
+                // a node doesn't widen as a preview starts.
+                // Drawn here, not a Button: exactly this size either way.
+                let sense = if live == Some(true) { Sense::click() } else { Sense::hover() };
+                let (rect, take) = ui.allocate_exact_size(vec2(TAKE_WIDTH, ui.spacing().interact_size.y), sense);
+                let take = live.map(|live| {
+                    if live && take.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    }
+                    let color = if live { accent } else { ui.visuals().weak_text_color().gamma_multiply(0.5) };
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "▶", font, color);
+                    if live { take.on_hover_text(format!("Take it now: to `{to}`")) } else { take.on_hover_text("Not from the state the preview is in") }
+                });
+                (label, take)
+            })
+            .inner;
+        if label.on_hover_text(format!("To `{to}`: click to edit it in Properties")).clicked() {
             self.actions.push(Action::Select(Selection::Transition(i)));
+        }
+        if take.is_some_and(|t| t.clicked()) {
+            self.actions.push(Action::Take(i));
         }
         let color = if self.running == Some(i) { self.accent } else { ui.visuals().text_color() };
         PinLook::filled(PinShape::Triangle, color)
@@ -1012,7 +1042,7 @@ duration = 1.0
         let layers = &sent.last().unwrap()["layers"];
         assert_eq!(layers[0]["animation"], "shut");
         assert_eq!(layers[0]["weight"], 1.0);
-        app.fire("open");
+        app.take(0); // closed → open, on `open`
         app.step_preview(0.05);
         let layers = requests(&mut app).last().unwrap()["layers"].clone();
         let names: Vec<_> = layers.as_array().unwrap().iter().map(|l| l["animation"].as_str().unwrap().to_owned()).collect();

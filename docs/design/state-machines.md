@@ -147,8 +147,12 @@ sends what to show each frame, as the Timeline sends its playhead:
   `MachinesApp`, following the active scene editor like the Timeline.
 - **A bar:** the machine (picked; added, renamed, deleted), its initial
   state, and **Preview** (▶ starts the machine in its initial state, ■
-  stops; while previewing, a button per trigger the current state answers,
-  and its state's time).
+  stops; while previewing, its state's time).
+- *Built:* triggering is in the graph (owner, 2026-12-10: "move the
+  triggering of events into the graph view"): while previewing, each
+  transition's row has a ▶ that takes that transition now
+  (`MachinePlayer::take`), live only from the state the preview is in;
+  the bar's trigger buttons are gone.
 - **The graph** (`GraphCanvas`): a node per state (its name, ★ when
   initial, its animations as the subtitle), one input pin (entered), an
   output row per transition leaving it (its trigger, or *on finish*, and

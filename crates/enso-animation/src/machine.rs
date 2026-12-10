@@ -300,6 +300,26 @@ impl MachinePlayer {
         }
     }
 
+    /// Transition `i` taken now, whatever it waits for (the editor's
+    /// preview: a transition's row clicked): if it leaves the state (its
+    /// own, or one from any state). During a transition, it's looked for
+    /// from the target, the transition ending at once, as [`fire`](Self::fire)
+    /// does. Whether it started.
+    pub fn take(&mut self, machine: &Machine, i: usize) -> bool {
+        if machine.states.is_empty() || i >= machine.transitions.len() {
+            return false;
+        }
+        let state = self.running.map_or(self.state, |r| machine.transitions[r.transition].to);
+        if machine.transitions[i].from.is_some_and(|from| from != state) {
+            return false;
+        }
+        if self.running.is_some() {
+            self.enter(machine, state);
+        }
+        self.start(machine, i, 0.0);
+        true
+    }
+
     /// The transitions from `state`: its own, then those from any state.
     fn leaving(machine: &Machine, state: usize) -> impl Iterator<Item = usize> + '_ {
         let own = (0..machine.transitions.len()).filter(move |&i| machine.transitions[i].from == Some(state));
@@ -626,6 +646,21 @@ on_finish = true
         // One rotation alone, or none to keep near: as before.
         let alone = blend_rotations(None, &[(1.0, turned(200.0))], Some(Quat::IDENTITY)).unwrap();
         assert!(angle(alone, turned(200.0)) < 1e-3);
+    }
+
+    #[test]
+    fn a_transition_taken_by_hand_only_from_its_state() {
+        let (_, door) = door();
+        let mut player = MachinePlayer::new(&door);
+        let leaving_closed = (0..door.transitions.len()).find(|&i| door.transitions[i].from == Some(player.state)).unwrap();
+        let elsewhere = (0..door.transitions.len()).find(|&i| door.transitions[i].from.is_some_and(|f| f != player.state)).unwrap();
+        let mut probe = player;
+        assert!(!probe.take(&door, elsewhere), "not from this state");
+        assert_eq!(probe.state, player.state);
+        assert!(player.take(&door, leaving_closed));
+        let to = door.transitions[leaving_closed].to;
+        assert!(player.running.is_some() || player.state == to, "started");
+        assert!(!player.take(&door, door.transitions.len()), "no such transition");
     }
 
     #[test]

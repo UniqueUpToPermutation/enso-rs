@@ -267,9 +267,9 @@ drag states to arrange them. Click a state or a transition to edit it in
 Properties.
 
 **▶ Preview** plays the machine in the scene editor's viewport from its
-initial state; a button per trigger fires it (dimmed when the current
-state has no transition for it), ⟲ starts again, ■ stops (the Timeline's
-playhead again). Double-click a state to jump to it. Every change is an
+initial state. Each transition's row then has a ▶: click it to take that
+transition now (dimmed when the preview isn't in the state it leaves).
+⟲ starts again, ■ stops (the Timeline's playhead again). Double-click a state to jump to it. Every change is an
 edit of the scene file (undo, save). The `lights` example has a machine,
 `show`, to try.
 

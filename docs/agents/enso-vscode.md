@@ -1403,9 +1403,14 @@ Design: [design/state-machines.md](../design/state-machines.md) §6.
   again; `setTime` resends it after layers even if unchanged), `select
   { item? }`, `undo` / `redo`.
 - **Preview** is the view's: a `MachinePlayer` advanced by `stable_dt` each
-  frame, its `layers()` posted; trigger buttons live when `fire` on a copy
-  would take one. The status text has a fixed width (its widest), so the
-  buttons don't move as it counts.
+  frame, its `layers()` posted. **Transitions are taken in the graph**
+  (owner, 2026-12-10): each row has a ▶ left of its label (`TAKE_WIDTH`,
+  drawn by hand so it's exactly that size, its room kept when not
+  previewing, so nodes don't resize), live when `MachinePlayer::take` on
+  a copy would start it (that transition, not its trigger by name: one
+  name may be on a state's own and an any-state transition; on-finish
+  ones too). The bar keeps ▶ / ■ / ⟲ and the status, at a fixed width
+  (its widest).
 - **Properties:** `select` makes the panel's Properties source (`{ type:
   "machine", item }`) and follows it; Properties draws `MachineForm`
   (machine_form.rs: a state's name, initial, animations, delete; a
