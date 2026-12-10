@@ -13,7 +13,7 @@ use enso_block::Engine;
 use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, Snap};
 use enso_visual::{
-    Camera, RenderDelta, RenderSceneGlobals, Transform,
+    Camera, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
@@ -29,6 +29,13 @@ use enso_preview::viewport::{MAX_SIZE, Viewport};
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
 pub type Image = enso_preview::Image;
+
+/// A left press that moves less than this (pixels) before it's let go is
+/// a click (it picks); further, a drag (it turns the view).
+const CLICK_SLOP: f32 = 4.0;
+/// How far around a click (pixels) a pick looks: thin things are hard to
+/// hit exactly.
+const PICK_RADIUS: u32 = 3;
 
 /// What goes over a frame: the gizmo as it was when the frame was asked
 /// for ([`Editor::frame`]), and its handle under the pointer or dragged.
@@ -122,6 +129,11 @@ pub struct Editor {
     hover: Option<Handle>,
     drag: Option<Drag>,
     look: Option<Look>,
+    /// Where a left press began that may still be a click (it hasn't
+    /// moved [`CLICK_SLOP`] yet): the view doesn't turn until it has.
+    click: Option<Vec2>,
+    /// A click to pick at, mailed with the next frame's delta.
+    pick: Option<PickRequest>,
     pointer: Vec2,
     /// The timeline's playhead, in seconds: `animation`'s tracks are drawn
     /// at it (wrapped if it loops; `None`: every animation's).
@@ -173,6 +185,8 @@ impl Editor {
             hover: None,
             drag: None,
             look: None,
+            click: None,
+            pick: None,
             pointer: Vec2::ZERO,
             time: 0.0,
             animation: None,
@@ -373,6 +387,7 @@ impl Editor {
                         (PointerButton::Middle, _) | (_, true) => Look::Pan,
                         _ => Look::Turn,
                     });
+                    self.click = (pointer.button == PointerButton::Left && !pointer.shift).then_some(at);
                 }
             }
             PointerKind::Move => {
@@ -382,6 +397,16 @@ impl Editor {
                         events.push(event);
                     }
                 } else if let Some(look) = self.look {
+                    // Still a click: the view holds. Past it, the view
+                    // turns by all the pointer moved.
+                    let delta = match self.click {
+                        Some(start) if at.distance(start) < CLICK_SLOP => return events,
+                        Some(start) => {
+                            self.click = None;
+                            at - start
+                        }
+                        None => delta,
+                    };
                     self.set_through(false);
                     match look {
                         Look::Turn => self.orbit.turn(delta),
@@ -400,6 +425,12 @@ impl Editor {
                     events.push(moved(drag.entity, drag.gizmo.mode, &now));
                 }
                 self.look = None;
+                if let Some(start) = self.click.take()
+                    && pointer.kind == PointerKind::Up
+                {
+                    let (x, y) = (start.x.max(0.0).round() as u32, start.y.max(0.0).round() as u32);
+                    self.pick = Some(PickRequest { x, y, radius: PICK_RADIUS });
+                }
                 if pointer.kind == PointerKind::Leave {
                     self.hover = None;
                 }
@@ -410,6 +441,28 @@ impl Editor {
             }
         }
         events
+    }
+
+    /// The click to pick at, if there's one to ask the renderer about (with
+    /// the next frame's delta: the renderer draws only when one comes).
+    pub fn take_pick(&mut self) -> Option<PickRequest> {
+        self.pick.take()
+    }
+
+    /// The renderer picked `entity` (or nothing): select the file's entity
+    /// it is or is part of (an entity of a nested scene: the file's entity
+    /// holding it), and say which.
+    pub fn picked(&mut self, entity: Option<Entity>) -> Option<usize> {
+        let mut at = entity;
+        let index = loop {
+            let Some(entity) = at else { break None };
+            if let Some(index) = self.entities.iter().position(|&e| e == entity) {
+                break Some(index);
+            }
+            at = self.world.get::<Parent>(entity).map(|p| p.get());
+        };
+        self.select(index);
+        index
     }
 
     /// The gizmo on the selected entity, if it's in the world.

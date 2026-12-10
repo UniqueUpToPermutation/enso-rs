@@ -134,6 +134,13 @@ function register(context, log) {
   context.subscriptions.push(
     view,
     sceneEditor.onDidChange(refresh),
+    // A click in the viewport picked an entity: shown selected here too.
+    sceneEditor.onDidPick(({ editor, index }) => {
+      if (editor !== sceneEditor.currentEditor() || index === null || !view.visible) return;
+      view.reveal(element(index), { select: true, focus: false, expand: true }).then(undefined, (err) => {
+        log.appendLine(`scene panel: ${String(err)}`);
+      });
+    }),
     view.onDidChangeSelection((event) => {
       const editor = sceneEditor.currentEditor();
       if (!editor) return;

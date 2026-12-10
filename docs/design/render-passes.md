@@ -1,7 +1,7 @@
 # Design: kinds and passes (depth, shadows, entity IDs)
 
-**Status:** decided, being built (2026-12-09; steps 1–3 built, see
-*Built so far*). The owner's decisions are under
+**Status:** built (2026-12-09: steps 1–4, see *Built so far*; depth
+pre-pass and shadows later, their own design). The owner's decisions are under
 *Decisions*; sections marked **Proposal** are the agent's; **Open** marks
 questions for the owner. Continues [render-blocks.md](render-blocks.md)
 (the renderer as blocks) and [materials.md](materials.md) (shaders made
@@ -82,6 +82,20 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
     (`id_pass.ids.png`, entities coloured by first appearance) as golden
     images; picks of each kind, a cut-out gap, a glow's faint edge, the
     glass, nothing.
+- **Step 4 (2026-12-09): picking in the scene editor** (§4). As built:
+  - A left press off the gizmo that moves under 4 px is a click; the view
+    doesn't turn until it moves further (then by all it moved).
+  - `EditScene` mails the `PickRequest` just before the next frame's
+    delta; the renderer takes it in the step that delta wakes, or the next
+    (a waiting Begin raises only its own inbox's budget), so a frame later
+    at most. The `Picked` is turned into the file's entity (up through
+    `Parent`s), selected, and said as `picked { entity }`.
+  - The extension selects it as a Scene panel click does
+    (`sceneEditor.onDidPick`; the panel reveals it). A click on nothing
+    deselects; the panel's highlight stays (VS Code's tree view can't
+    select nothing).
+  - Tested in enso-examples' editor test (one session per process): the
+    cube picked, nothing, a nudge still a click, a drag not.
 
 ## 1. Today (before step 1)
 

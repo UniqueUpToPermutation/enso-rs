@@ -2151,3 +2151,15 @@ Agent's choices:
 - `Picked` carries the read square (`IdRegion`), so a test can draw the
   whole ID image as a golden image (entities coloured by first
   appearance, since entity IDs come from a process-wide allocator).
+
+## 2026-12-09: Clicks pick in the scene editor; the view turns only past 4 px
+
+- Step 4 of render-passes.md. A left press off the gizmo is a click until
+  it moves 4 px; the view doesn't turn before that, so a click never
+  nudges it. The pick request rides with the next frame's delta, since the
+  render workstream steps only on deltas; an answer a frame late is fine
+  for a click.
+- A picked entity inside a nested scene selects the file's entity that
+  holds it (the file is what the editor edits).
+- The editor's integration test stays one test (one `Session` per
+  process: the registries are global); picking is a part of it.

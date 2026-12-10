@@ -1,7 +1,8 @@
 //! The scene editor's helper (enso-editor) on a real project: a scene from
 //! text, drawn offscreen through the editor's camera, an entity moved,
-//! turned and scaled with the gizmo, a text that doesn't load refused. A process of its own (the
-//! asset and component registries are global).
+//! turned and scaled with the gizmo, a text that doesn't load refused,
+//! entities picked by clicking. One test: a process of its own (the asset
+//! and component registries are global), and one session in it.
 
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -258,5 +259,48 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     assert!(!session.editor.has_camera() && !session.editor.through());
     session.editor.set_through(true);
     assert!(!session.editor.through());
+
+    clicks_pick(&mut session);
     session.stop();
+}
+
+/// A click picks what's drawn there (render-passes.md §4): the cube, then
+/// nothing (deselected); a press that barely moves is still a click (the
+/// view holds), one that moves further turns the view and picks nothing.
+/// (Part of the test above: one session per process, its registries are
+/// global.)
+fn clicks_pick(session: &mut Session) {
+    assert_eq!(session.editor.scene(SCENE), Ok(2));
+    session.editor.select(None);
+    session.editor.home();
+    render_until_drawn(session);
+    let centre = Vec2::new(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    let corner = Vec2::new(4.0, 4.0);
+    let click = |session: &mut Session, from: Vec2, to: Vec2| {
+        assert!(session.editor.pointer(pointer(PointerKind::Down, from)).is_empty());
+        assert!(session.editor.pointer(pointer(PointerKind::Move, to)).is_empty());
+        assert!(session.editor.pointer(pointer(PointerKind::Up, to)).is_empty());
+        session.render().unwrap();
+        std::mem::take(&mut session.picks)
+    };
+
+    // The cube: picked and selected (the gizmo on it).
+    assert_eq!(click(session, centre, centre), [Some(1)]);
+    assert_eq!(session.editor.selected(), Some(1));
+    assert!(session.editor.gizmo().is_some());
+
+    // Nothing there: deselected.
+    assert_eq!(click(session, corner, corner), [None]);
+    assert_eq!(session.editor.selected(), None);
+
+    // A nudge under the slop is a click; the view doesn't turn.
+    let view = session.editor.orbit().camera();
+    assert_eq!(click(session, centre, centre + Vec2::new(2.0, 1.0)), [Some(1)]);
+    assert_eq!(session.editor.orbit().camera().eye, view.eye, "the view held");
+
+    // A drag turns the view and picks nothing.
+    session.editor.select(None);
+    assert!(click(session, centre, centre + Vec2::new(30.0, 0.0)).is_empty());
+    assert_ne!(session.editor.orbit().camera().eye, view.eye, "the view turned");
+    assert_eq!(session.editor.selected(), None);
 }

@@ -118,7 +118,19 @@ drawn, and the handle held).
   `EditScene` says `camera { through, available }` whenever either
   changes (the page's button).
 - **Pointer** (frame pixels): left on a gizmo handle drags it; otherwise
-  left or right turns, middle or Shift pans, the wheel zooms. A drag
+  left or right turns, middle or Shift pans, the wheel zooms. **A left
+  click picks** (design/render-passes.md step 4): a left press (no
+  Shift) off the gizmo that moves less than `CLICK_SLOP` (4 px) before
+  it's let go doesn't turn the view; on release it's a `PickRequest`
+  (`PICK_RADIUS` 3 px around the press) that `EditScene` mails (tag
+  `PICK`) just before the next frame's delta (the renderer steps only on
+  a delta; its `IdPass` takes the request in that step if it was waiting
+  when the step began, else the next: a frame later at most). The
+  `Picked` back (inbox, tag `PICKED`) goes to `Editor::picked`: the
+  file's entity it is, or holds (up its `Parent`s: a nested scene's
+  entity), selected (none: deselected), and said as `picked { entity }`.
+  Moving further than the slop turns the view by everything moved.
+  `Session` does the same by hand (`picks`). A drag
   changes the entity's `Transform` in the world as it goes (`moving`
   once), always from the transform it had when the drag began, and on
   release says what it changed, relative to the parent, for the scene

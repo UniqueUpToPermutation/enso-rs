@@ -239,6 +239,11 @@ the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
 
+Click an entity in the scene editor's viewport to select it (in the
+Scene panel and Properties too); click empty space to deselect. A click
+picks what's drawn under the pointer, its transparent parts left out (a
+sprite's soft edge picks what's behind). Dragging still turns the view.
+
 To see a camera track play, press the camera button in the scene editor
 (beside Home): the viewport looks through the scene's camera at the
 playhead while you scrub or play the Timeline. Turning, panning or zooming

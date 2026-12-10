@@ -53,6 +53,9 @@ const editors = new Set();
 let current;
 /** Fired when `current` changes, or its text. */
 const changed = new vscode.EventEmitter();
+/** Fired when an editor's selection changes from its viewport (a click
+ * picked an entity, or nothing): `{ editor, index }`, for the Scene panel. */
+const picked = new vscode.EventEmitter();
 
 /** The scene editor the Scene panel shows, if any. */
 function currentEditor() {
@@ -299,6 +302,13 @@ function attach(context, panel, document, dir, rel, file, log) {
           case "moved":
             moved(event.entity, event);
             break;
+          case "picked": {
+            // A click in the viewport: the helper selected it already.
+            const index = Number.isInteger(event.entity) ? event.entity : null;
+            editor.select(index);
+            picked.fire({ editor, index });
+            break;
+          }
           case "error":
             loadError = typeof event.message === "string" ? event.message : null;
             showEntity();
@@ -600,4 +610,4 @@ function pageHtml(webview, media) {
 </html>`;
 }
 
-module.exports = { register, VIEW_TYPE, currentEditor, onDidChange: changed.event, textOf };
+module.exports = { register, VIEW_TYPE, currentEditor, onDidChange: changed.event, onDidPick: picked.event, textOf };

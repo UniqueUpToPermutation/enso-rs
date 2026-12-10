@@ -1173,7 +1173,12 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   The page doesn't stop key events, so VS Code's keys work in it.
 - **The Scene panel** (`sceneTree.js`, view `enso.scene` in the enso
   sidebar): the entities of the scene editor last active (`sceneEditor`'s
-  hub: `currentEditor()`, `onDidChange` on a switch or a text change),
+  hub: `currentEditor()`, `onDidChange` on a switch or a text change,
+  `onDidPick` when a click in the viewport picked an entity: the helper's
+  `picked` event, which `editor.select`s it like a click here; the panel
+  reveals it, selected, unfocused; a click on nothing deselects in the
+  editor and Properties, while the panel's highlight stays: a tree view
+  can't be told to select nothing),
   **parsed from the document's text** in JS (`sceneText.entities`: name,
   parent, component tables, in file order; `hierarchy` by parent name,
   an unknown parent shown at the top), so it is right before any helper

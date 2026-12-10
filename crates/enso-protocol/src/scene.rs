@@ -174,6 +174,11 @@ pub enum SceneEvent {
     /// camera (`through`) or the orbit camera, and whether the scene has
     /// a camera at all (`available`).
     Camera { through: bool, available: bool },
+    /// A click in the viewport picked the file's `entity` (the one drawn
+    /// there, or the file's entity it's part of: an instance of a nested
+    /// scene), or nothing (`None`): the helper selected it already; the
+    /// editor selects it too.
+    Picked { entity: Option<usize> },
 }
 
 /// A component field's default ([`SceneEvent::Ready`]).

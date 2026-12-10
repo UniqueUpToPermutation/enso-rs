@@ -7,10 +7,12 @@
 //!                            │            or a frame due; paces frames
 //!                            ├─ parallel  EditorParallel
 //!                            │  ├─ edit scene  EditScene: the Editor (the world, camera, gizmo);
-//!                            │  │              events ──▶ network; RenderDelta ──FRAME_DELTA──▶ render
+//!                            │  │              events ──▶ network; RenderDelta ──FRAME_DELTA──▶ render;
+//!                            │  │              a click's PickRequest ──PICK──▶ render (with the delta)
 //!                            │  └─ draw gizmo  DrawGizmo: the frame drawn + its overlay ──▶ encode
 //!                            └─ end       Repeat
-//!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene
+//!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene;
+//!                            IdPass ──PICKED──▶ EditScene (selects it, says `picked`)
 //!  encode ──unsent──▶ AwaitEditor
 //! ```
 //!
@@ -35,7 +37,7 @@ use enso_ecs::Scene;
 use enso_preview::network::NetworkMail;
 use enso_protocol::scene::{SceneCommand, SceneEvent};
 use enso_visual::{
-    RenderDelta,
+    PICK, PICKED, PickRequest, Picked, RenderDelta,
     enso_asset::{Asset, Loaded, Release},
     runtime::{DRAWN, FRAME_DELTA},
 };
@@ -207,6 +209,13 @@ pub struct EditScene {
     pub events: Outbox<NetworkMail>,
     #[outbox(requests = FRAME_DELTA)]
     pub delta: Outbox<RenderDelta>,
+    /// A click to pick at: to the renderer's `IdPass`, with a frame's delta
+    /// (the renderer draws only when one comes).
+    #[outbox(requests = PICK)]
+    pub pick: Outbox<PickRequest>,
+    /// What it picked.
+    #[inbox(capacity = 8, requests = PICKED)]
+    pub picked: Inbox<Picked>,
     #[output(provides = OVERLAY)]
     pub overlay: Out<Option<Overlay>>,
 }
@@ -225,6 +234,8 @@ impl EditScene {
             returned: Inbox::default(),
             events: Outbox::default(),
             delta: Outbox::default(),
+            pick: Outbox::default(),
+            picked: Inbox::default(),
             overlay: Out::default(),
         }
     }
@@ -243,6 +254,10 @@ impl Block for EditScene {
             self.editor.scene_released(release);
         }
         self.pool.extend(io.receive(self.returned));
+        for picked in io.receive(self.picked) {
+            let entity = self.editor.picked(picked.entity);
+            say(SceneEvent::Picked { entity });
+        }
         for command in io.take(self.commands) {
             match command {
                 SceneCommand::Scene { text } => match self.editor.scene(&text) {
@@ -268,6 +283,13 @@ impl Block for EditScene {
         if *io.read(self.frame_due) {
             let mut delta = self.pool.pop().unwrap_or_default();
             let overlay = self.editor.frame(&mut delta);
+            // Before the delta: the renderer's step this delta wakes takes it
+            // if it came before that step began, else the next one does (a
+            // waiting Begin raises only its own inbox's budget): a frame
+            // later at most, and frames keep coming after a click.
+            if let Some(pick) = self.editor.take_pick() {
+                io.send(self.pick, pick);
+            }
             io.send(self.delta, delta);
             *io.write(self.overlay) = Some(overlay);
         }
