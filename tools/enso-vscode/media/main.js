@@ -6,6 +6,7 @@
 // Messages travel as JSON strings into Rust, and as objects to VS Code.
 
 import init, { EnsoView } from "./webview/enso_webview.js";
+import { ScreenPoints } from "./screenPoints.js";
 
 // @ts-ignore: provided by VS Code inside webviews.
 const vscode = acquireVsCodeApi();
@@ -19,6 +20,7 @@ let dragRoot = "";
 
 window.addEventListener("message", (event) => {
   if (event.data && event.data.type === "drag_root") dragRoot = String(event.data.root || "");
+  if (event.data && event.data.type === "asset_drag") return; // acceptAssetDrops' own
   const json = JSON.stringify(event.data);
   if (view) {
     view.receive(json);
@@ -85,99 +87,135 @@ const isAssetDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].include
 
 // ---- drags out of the content browser -------------------------------------------------
 //
-// A file tile can be dragged onto an asset field in the Properties view (a
-// scene's entity). egui's own drags can't leave the canvas, so this is a
-// native drag: while the pointer is down on a file tile (the app's
-// `drag_source`), the canvas is draggable, and the drag carries the file.
+// A tile (the app's `drag_source`) can be dragged onto the scene editor's
+// viewport or an asset field in the Properties view. Those are other
+// webviews, and Chromium won't deliver a drag between cross-site frames
+// (every webview is its own site), so this isn't a native drag: the press
+// keeps the pointer (capture), and its screen position goes, through the
+// extension (assetDrag.js), to the webviews that take drops; each turns it
+// into its own coordinates (`ScreenPoints`).
 
 /** @param {EnsoView} viewer @param {HTMLCanvasElement} canvas */
 function offerDrags(viewer, canvas) {
-  /** @type {string | undefined} */
-  let source;
-  /** Its kind, as its tile shows it (`mesh`, `material`, `scene`, …): for where it's dropped. */
-  let kind = "";
+  /** @type {{ path: string, kind: string, id: number, x: number, y: number } | undefined} */
+  let press;
+  let dragging = false;
+  /** Set while egui is told the press ended (those events must reach it). */
+  let releasing = false;
+  /** @type {HTMLDivElement | undefined} */
+  let label;
+  /** @type {PointerEvent | undefined} the newest move, sent once a frame */
+  let pending;
+  /** @param {string} phase @param {{screenX: number, screenY: number}} at */
+  const send = (phase, at) => {
+    if (!press) return;
+    vscode.postMessage({ type: "asset_drag", phase, x: at.screenX, y: at.screenY, root: dragRoot, path: press.path, kind: press.kind });
+  };
+  const finish = () => {
+    if (press) {
+      try {
+        canvas.releasePointerCapture(press.id);
+      } catch {}
+    }
+    press = undefined;
+    dragging = false;
+    pending = undefined;
+    if (label) label.remove();
+    label = undefined;
+    document.body.style.cursor = "";
+  };
   canvas.addEventListener(
     "pointerdown",
     (e) => {
-      source = e.button === 0 ? viewer.drag_source(...canvasPoint(canvas, e)) : undefined;
-      kind = (source !== undefined && viewer.drag_kind(...canvasPoint(canvas, e))) || "";
-      canvas.draggable = source !== undefined;
+      if (releasing) return;
+      const at = canvasPoint(canvas, e);
+      const path = e.button === 0 ? viewer.drag_source(...at) : undefined;
+      press = path === undefined ? undefined : { path, kind: viewer.drag_kind(...at) || "", id: e.pointerId, x: e.clientX, y: e.clientY };
+      dragging = false;
     },
     true,
   );
-  canvas.addEventListener("dragstart", (e) => {
-    if (source === undefined || !e.dataTransfer) {
-      e.preventDefault();
-      return;
-    }
-    e.dataTransfer.setData(ASSET_MIME, JSON.stringify({ root: dragRoot, path: source, kind }));
-    e.dataTransfer.setData("text/plain", source);
-    e.dataTransfer.effectAllowed = "copy";
-    // The file's name by the pointer, not a picture of the whole canvas.
-    const label = document.createElement("div");
-    label.textContent = source.split("/").pop() || source;
-    label.style.cssText =
-      "position:fixed;top:-100px;left:0;padding:3px 8px;border-radius:3px;font:12px sans-serif;" +
-      "background:var(--vscode-editorWidget-background,#333);color:var(--vscode-foreground,#eee);" +
-      "border:1px solid var(--vscode-focusBorder,#07f)";
-    document.body.appendChild(label);
-    e.dataTransfer.setDragImage(label, 10, 10);
-    setTimeout(() => label.remove(), 0);
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      if (!press || releasing) return;
+      if (!dragging) {
+        if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
+        dragging = true;
+        try {
+          canvas.setPointerCapture(press.id);
+        } catch {}
+        // The press is the drag's now: let egui go, off the canvas (no click).
+        releasing = true;
+        const away = { bubbles: true, clientX: -10000, clientY: -10000, button: 0, buttons: 0 };
+        canvas.dispatchEvent(new PointerEvent("pointerup", { ...away, pointerType: "mouse", isPrimary: true }));
+        canvas.dispatchEvent(new MouseEvent("mouseleave", away));
+        releasing = false;
+        label = document.createElement("div");
+        label.textContent = press.path.split(/[/#]/).pop() || press.path;
+        label.style.cssText =
+          "position:fixed;pointer-events:none;z-index:10;padding:3px 8px;border-radius:3px;font:12px sans-serif;" +
+          "background:var(--vscode-editorWidget-background,#333);color:var(--vscode-foreground,#eee);" +
+          "border:1px solid var(--vscode-focusBorder,#07f)";
+        document.body.appendChild(label);
+        document.body.style.cursor = "copy";
+      }
+      e.stopImmediatePropagation();
+      if (label) label.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 12}px)`;
+      if (!pending) requestAnimationFrame(() => pending && (send("move", pending), (pending = undefined)));
+      pending = e;
+    },
+    true,
+  );
+  window.addEventListener(
+    "pointerup",
+    (e) => {
+      if (!press || releasing) return;
+      if (dragging) {
+        e.stopImmediatePropagation();
+        send("drop", e);
+      }
+      finish();
+    },
+    true,
+  );
+  const cancel = () => {
+    if (dragging) send("end", { screenX: 0, screenY: 0 });
+    finish();
+  };
+  window.addEventListener("pointercancel", () => !releasing && cancel(), true);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && dragging) cancel();
   });
-  canvas.addEventListener("dragend", () => {
-    canvas.draggable = false;
-    source = undefined;
-    // The drag took the pointer away from egui mid-press: let go, off the
-    // canvas (no click), and say it left.
-    const away = { bubbles: true, clientX: -10000, clientY: -10000, button: 0, buttons: 0 };
-    canvas.dispatchEvent(new PointerEvent("pointerup", { ...away, pointerType: "mouse", isPrimary: true }));
-    canvas.dispatchEvent(new MouseEvent("mouseleave", away));
-  });
+  window.addEventListener("blur", () => dragging && cancel());
 }
 
 // ---- drops on the Properties view's asset fields --------------------------------------
 
 /** @param {EnsoView} viewer @param {HTMLCanvasElement} canvas */
 function acceptAssetDrops(viewer, canvas) {
-  // Capture: before eframe's own canvas handlers (which would take it as a file drop).
-  window.addEventListener(
-    "dragover",
-    (e) => {
-      if (!isAssetDrag(e)) return;
-      e.stopPropagation();
-      const at = canvasPoint(canvas, e);
-      viewer.drag_hover(...at);
-      const onField = viewer.drop_target(...at) !== undefined;
-      if (onField) e.preventDefault(); // allows the drop
-      if (e.dataTransfer) e.dataTransfer.dropEffect = onField ? "copy" : "none";
-    },
-    true,
-  );
-  window.addEventListener(
-    "dragleave",
-    (e) => {
-      if (!e.relatedTarget) viewer.drag_end();
-    },
-    true,
-  );
-  window.addEventListener(
-    "drop",
-    (e) => {
-      if (!isAssetDrag(e) || !e.dataTransfer) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const zone = viewer.drop_target(...canvasPoint(canvas, e));
+  const screen = new ScreenPoints();
+  window.addEventListener("message", (event) => {
+    const m = event.data;
+    if (!m || m.type !== "asset_drag") return;
+    const client = m.phase === "end" ? undefined : screen.toClient(Number(m.x), Number(m.y));
+    const inside = !!client && client[0] >= 0 && client[1] >= 0 && client[0] < window.innerWidth && client[1] < window.innerHeight;
+    if (!client || !inside) {
       viewer.drag_end();
-      if (zone === undefined) return;
-      try {
-        const { root, path } = JSON.parse(e.dataTransfer.getData(ASSET_MIME));
-        viewer.receive(JSON.stringify({ type: "asset_drop", zone, path: String(path), root: String(root) }));
-      } catch (err) {
-        vscode.postMessage({ type: "error", message: `drop: ${err}` });
-      }
-    },
-    true,
-  );
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const at = /** @type {[number, number]} */ ([client[0] - r.left, client[1] - r.top]);
+    if (m.phase === "move") {
+      viewer.drag_hover(...at);
+      return;
+    }
+    const zone = viewer.drop_target(...at);
+    viewer.drag_end();
+    if (zone !== undefined) {
+      viewer.receive(JSON.stringify({ type: "asset_drop", zone, path: String(m.path), root: String(m.root) }));
+    }
+  });
 }
 
 /** Dropped files from the OS are sent through postMessage: keep it sane. */

@@ -559,20 +559,27 @@ in a project. Builds go to `target/<rel>` of the enso folder
   `import { target, files: [{path, data | dir}] }`. Taken top-level names
   get ` (2)` (`uniqueName`, before the extension). The extension answers
   `imported { paths }`, which the view records as `Created`.
-- **Dragging a file out** (to an asset field in the Properties view;
-  `media/main.js` `offerDrags`): egui's drags can't leave the canvas, so
-  it's a native HTML drag. On `pointerdown` (capture) over a file tile
-  (`drag_source(x, y)`: last frame's file tile rects, `drag_sources`)
-  the canvas is made `draggable`; `dragstart` puts `{ root, path }` under
-  `application/x-enso-asset` (and the path as text), the file's name as
-  the drag image; `root` is the browser's key, told to the page by
-  `drag_root { root }` on `ready`. On `dragend` the canvas stops being
-  draggable and gets a `pointerup` and `mouseleave` far off the canvas:
-  the native drag took the pointer mid-press, and egui would otherwise
-  think the button still down (off the canvas: no click). Its own drags
-  over itself don't import (`isAssetDrag`). VS Code's webview host only
-  takes over drags of files, so a drag with just these types reaches the
-  other webview (not tried in VS Code by the agent yet).
+- **Dragging a tile out** (to the scene editor's viewport or an asset
+  field in the Properties view; `media/main.js` `offerDrags`, the
+  extension's `assetDrag.js`, `media/screenPoints.js`): **not a native
+  drag**: Chromium won't deliver drag events between cross-site frames
+  on one page, and every webview is its own site (the owner's native
+  drag into the scene editor never arrived). Instead a press on a tile
+  (`drag_source(x, y)`/`drag_kind`: last frame's tile rects,
+  `drag_sources`) that moves 6 px becomes a drag: the canvas captures
+  the pointer (the press's frame keeps getting its events wherever it
+  goes), egui gets a `pointerup`/`mouseleave` far off the canvas (no
+  click), moves are hidden from it, a label follows the pointer, and
+  `asset_drag { phase: move|drop|end, x, y (screen), root, path, kind }`
+  goes to the extension (moves once a frame; Escape, a cancel or losing
+  focus: `end`). `root` is the browser's key, told to the page by
+  `drag_root { root }` on `ready`. `assetDrag.relay` passes it to every
+  **visible** target (`addTarget`: each scene editor, the Properties
+  tab). A target turns the screen point into its own with
+  `ScreenPoints`: learnt from any pointer event over it (`screenX -
+  clientX`; the zoom from two far points), so it needs the pointer to
+  have passed over it once since its layout last changed; unknown, it
+  ignores the drag.
 - **Tiles are shared** (`assets.rs`): `assets::tile` (a `TileLook`:
   side, folder, kind, selected, the drag's position for a folder's drop
   highlight, the settings dot) and `art` (the preview square),
@@ -1180,8 +1187,9 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   The page doesn't stop key events, so VS Code's keys work in it.
 - **Dropping assets** (`media/sceneView.js` → `sceneEditor.js` →
   `sceneText.dropAsset`): a content browser tile dragged onto the
-  viewport (`application/x-enso-asset`: `root`, `path`, `kind` from the
-  tile, `drag_kind`) posts `asset_drop` with the frame pixel; one from
+  viewport (relayed `asset_drag`, above: outlined, its name by the
+  pointer) posts `asset_drop` with the frame pixel; no helper running
+  yet, or one that doesn't answer `place` in 5 s (older), says so; one from
   another project's content is refused. The editor queues `{kind, path}`
   (`drops`, emptied when a helper starts) and sends `place`; the
   helper's `placed { point, entity }` takes the oldest and edits the
@@ -1191,8 +1199,7 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   default checker); a **material** on `entity`'s `MeshDraw` or
   `SkinnedDraw` (nothing there: a message). This scene's own outputs are
   written `#gen.out`. A new entity is selected. Textures and fonts
-  aren't droppable yet. VS Code may want Shift held to drop into a
-  webview.
+  aren't droppable yet.
 - **The Scene panel** (`sceneTree.js`, view `enso.scene` in the enso
   sidebar): the entities of the scene editor last active (`sceneEditor`'s
   hub: `currentEditor()`, `onDidChange` on a switch or a text change,
@@ -1302,8 +1309,8 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
     generator says), those files and the outputs of that kind of the
     scenes and libraries there (this scene's first) as tiles; a click
     sets the value (`set`; this scene's own output written `#gen.out`). Each field is a drop zone (`zone`:
-    component and key); the page (`acceptAssetDrops`) takes only
-    `application/x-enso-asset` drags, over a zone, and hands the drop to
+    component and key); the page (`acceptAssetDrops`) takes relayed
+    `asset_drag`s (`drag_hover` while moving), over a zone, and hands the drop to
     the app as `asset_drop { zone, path, root }`: set if the root is the
     scene's content folder and the asset (a file, or an output dragged
     from inside a scene or library) is of the field's kind, else an error

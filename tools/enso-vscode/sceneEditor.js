@@ -23,6 +23,7 @@ const projects = require("./projects");
 const sceneText = require("./sceneText");
 const properties = require("./propertiesView");
 const content = require("./content");
+const assetDrag = require("./assetDrag");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "enso.sceneEditor";
@@ -118,6 +119,9 @@ function attach(context, panel, document, dir, rel, file, log) {
   /** @param {any} message */
   const post = (message) => panel.webview.postMessage(message);
   let disposed = false;
+  /** Drops asked about (`place`), and answered (`placed`): a helper that never answers is said. */
+  let dropsAsked = 0;
+  let dropsAnswered = 0;
 
   /** @type {{ send: (command: any) => void, stop: () => void } | undefined} */
   let helper;
@@ -318,6 +322,7 @@ function attach(context, panel, document, dir, rel, file, log) {
             ready = true;
             layered = false; // a new helper shows the playhead
             drops.length = 0; // and won't answer the last one's drops
+            dropsAnswered = dropsAsked;
             components = Array.isArray(event.components) ? event.components : [];
             choices = event.choices && typeof event.choices === "object" ? event.choices : {};
             defaults = event.defaults && typeof event.defaults === "object" ? event.defaults : {};
@@ -334,6 +339,7 @@ function attach(context, panel, document, dir, rel, file, log) {
             break;
           case "placed": {
             // Where a drop lands (asked by `asset_drop`): made in the text, selected.
+            dropsAnswered += 1;
             const drop = drops.shift();
             if (!drop || !Array.isArray(event.point)) break;
             const entity = Number.isInteger(event.entity) ? event.entity : null;
@@ -523,7 +529,10 @@ function attach(context, panel, document, dir, rel, file, log) {
     showEntity();
   });
 
+  // Assets dragged onto the viewport (assetDrag.js).
+  const assetDrops = assetDrag.addTarget({ post, visible: () => panel.visible });
   panel.onDidDispose(() => {
+    assetDrops.dispose();
     disposed = true;
     editors.delete(editor);
     if (current === editor) {
@@ -555,9 +564,21 @@ function attach(context, panel, document, dir, rel, file, log) {
           vscode.window.showInformationMessage("That's from another content folder: drop assets of this scene's own.");
           return;
         }
-        if (!helper || typeof message.path !== "string") return;
+        if (typeof message.path !== "string") return;
+        if (!helper || !ready) {
+          vscode.window.showInformationMessage("The scene editor's helper isn't running yet: drop it again once the scene shows.");
+          return;
+        }
         drops.push({ kind: String(message.kind || ""), path: message.path });
         helper.send({ type: "place", x: Number(message.x) || 0, y: Number(message.y) || 0 });
+        // An older helper doesn't know `place` and never answers.
+        const mine = ++dropsAsked;
+        setTimeout(() => {
+          if (!disposed && dropsAnswered < mine && drops.length > 0) {
+            drops.length = 0;
+            vscode.window.showWarningMessage("The scene editor's helper didn't answer the drop: close and reopen the scene to restart it.");
+          }
+        }, 5000);
         return;
       }
       case "command": {
@@ -643,6 +664,9 @@ function pageHtml(webview, media) {
                font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); }
   #viewport { position: absolute; inset: 0; touch-action: none; cursor: default; }
   #viewport.dropping { outline: 2px dashed var(--vscode-focusBorder); outline-offset: -2px; }
+  .drop-label { display: none; position: fixed; left: 0; top: 0; pointer-events: none; z-index: 10; padding: 3px 8px;
+    border-radius: 3px; font: 12px sans-serif; background: var(--vscode-editorWidget-background);
+    color: var(--vscode-foreground); border: 1px solid var(--vscode-focusBorder); }
   #view { width: 100%; height: 100%; display: block; user-select: none; }
   #toolbar { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
@@ -674,7 +698,7 @@ function pageHtml(webview, media) {
 <div id="toolbar"><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="through" title="Look through the scene's camera, at the playhead (turning the view leaves it)" aria-label="Look through the scene's camera" disabled>${CAMERA_ICON}</button><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
-<script nonce="${nonce}" src="${script}"></script>
+<script type="module" nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;
 }

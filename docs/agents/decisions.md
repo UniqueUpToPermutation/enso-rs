@@ -2252,3 +2252,17 @@ Agent's choices:
   depth read back like a pick) is the natural next step. The drop asks
   the helper (`place`) for the point and the entity under it with a
   radius-0 pick, so a material lands on exactly what's drawn there.
+
+## 2026-12-10: Assets dragged between webviews by relay, not a native drag
+
+- The native HTML drag out of the content browser (above)
+  never reached the scene editor's viewport: Chromium blocks drag events
+  between cross-site frames of one page (Electron restored that check),
+  and every VS Code webview is its own site. The Properties view's asset
+  fields were in the same position.
+- So the content browser keeps the pointer itself (pointer capture: the
+  pressed frame gets the moves wherever they go) and sends the screen
+  position through the extension (`assetDrag.js`) to every visible
+  target, which works out its own coordinates from what the pointer
+  showed it earlier (`ScreenPoints`). The price: a target the pointer
+  hasn't crossed since its layout changed can't place a drop.

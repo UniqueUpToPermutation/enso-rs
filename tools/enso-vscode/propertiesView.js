@@ -22,6 +22,7 @@
 const vscode = require("vscode");
 const { webviewHtml } = require("./webviewHtml");
 const undoHub = require("./undoHub");
+const assetDrag = require("./assetDrag");
 const { openType } = require("./typeSource");
 
 /**
@@ -109,7 +110,10 @@ function create() {
       active.handle(message);
     }
   });
+  // Assets dragged onto its asset fields (assetDrag.js).
+  const drops = assetDrag.addTarget({ post: (m) => panel.webview.postMessage(m), visible: () => panel.visible });
   panel.onDidDispose(() => {
+    drops.dispose();
     view = null;
     ready = false;
     if (active && active.shown) active.shown(false);

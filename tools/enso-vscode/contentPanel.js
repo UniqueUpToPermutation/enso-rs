@@ -20,6 +20,7 @@ const projects = require("./projects");
 const { webviewHtml } = require("./webviewHtml");
 const properties = require("./propertiesView");
 const undoHub = require("./undoHub");
+const assetDrag = require("./assetDrag");
 
 /** The Content view, once VS Code has made it. @type {vscode.WebviewView | null} */
 let hostView = null;
@@ -337,6 +338,10 @@ function attach(view, t) {
 
   disposables.push(view.webview.onDidReceiveMessage(async (message) => {
     switch (message && message.type) {
+      case "asset_drag":
+        // A tile dragged out: to the scene editors and Properties (assetDrag.js).
+        assetDrag.relay(message);
+        return;
       case "ready":
         ready = true;
         posters.set(key, post);

@@ -247,7 +247,8 @@ picks what's drawn under the pointer, its transparent parts left out (a
 sprite's soft edge picks what's behind). Dragging still turns the view.
 
 Drag an asset from the Content tab into the scene editor's viewport
-(hold Shift if VS Code won't let it drop): a scene is placed as a new
+(move the pointer over the scene editor once first, so it knows where
+it is on screen): a scene is placed as a new
 entity, a mesh becomes a new entity drawing it (in a purple and orange
 checker until you give it a material), and a material dropped on an
 object gives it that material. New entities land on the ground under the

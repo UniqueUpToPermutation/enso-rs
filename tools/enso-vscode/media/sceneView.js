@@ -5,6 +5,7 @@
 // Plain script, no WebAssembly: the tree and the properties are VS Code's
 // own views.
 "use strict";
+import { ScreenPoints } from "./screenPoints.js";
 
 // @ts-ignore: given by VS Code to webviews
 const vscode = acquireVsCodeApi();
@@ -156,26 +157,33 @@ viewport.addEventListener("contextmenu", (e) => e.preventDefault());
 // kind }`): a scene or mesh is placed where it's dropped, a material put on
 // what's under the pointer. The extension asks the helper where that is.
 
-const ASSET_MIME = "application/x-enso-asset";
-/** @param {DragEvent} e */
-const isAsset = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(ASSET_MIME);
-viewport.addEventListener("dragover", (e) => {
-  if (!isAsset(e) || !e.dataTransfer) return;
-  e.preventDefault(); // allows the drop
-  e.dataTransfer.dropEffect = "copy";
-  viewport.classList.add("dropping");
-});
-viewport.addEventListener("dragleave", () => viewport.classList.remove("dropping"));
-viewport.addEventListener("drop", (e) => {
+// Not a native drag: Chromium won't deliver one between webviews (cross-site
+// frames). The content browser keeps the pointer and its screen position
+// comes through the extension (`asset_drag`: move, drop, end).
+const screen = new ScreenPoints();
+const dropLabel = document.createElement("div");
+dropLabel.className = "drop-label";
+document.body.appendChild(dropLabel);
+const endDrop = () => {
   viewport.classList.remove("dropping");
-  if (!isAsset(e) || !e.dataTransfer) return;
-  e.preventDefault();
-  try {
-    const { root, path, kind } = JSON.parse(e.dataTransfer.getData(ASSET_MIME));
-    vscode.postMessage({ type: "asset_drop", root: String(root), path: String(path), kind: String(kind || ""), ...at(e) });
-  } catch (err) {
-    vscode.postMessage({ type: "error", message: `drop: ${err}` });
+  dropLabel.style.display = "none";
+};
+window.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || m.type !== "asset_drag") return;
+  const client = m.phase === "end" ? undefined : screen.toClient(Number(m.x), Number(m.y));
+  const rect = viewport.getBoundingClientRect();
+  const inside = !!client && client[0] >= rect.left && client[0] < rect.right && client[1] >= rect.top && client[1] < rect.bottom;
+  if (!client || !inside) return endDrop();
+  if (m.phase === "move") {
+    viewport.classList.add("dropping");
+    dropLabel.textContent = String(m.path).split(/[/#]/).pop() || "";
+    dropLabel.style.display = "block";
+    dropLabel.style.transform = `translate(${client[0] + 12}px, ${client[1] + 12}px)`;
+    return;
   }
+  endDrop();
+  vscode.postMessage({ type: "asset_drop", root: String(m.root), path: String(m.path), kind: String(m.kind || ""), ...at({ clientX: client[0], clientY: client[1] }) });
 });
 view.addEventListener("dragstart", (e) => e.preventDefault());
 
