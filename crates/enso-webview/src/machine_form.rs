@@ -6,7 +6,11 @@
 
 use egui::Ui;
 
-use crate::machines::{MachineEdit, MachineItem};
+use crate::{
+    assets,
+    inside::PartKind,
+    machines::{MachineEdit, MachineItem},
+};
 
 /// The form, over the item the State Machines view last sent.
 pub struct MachineForm {
@@ -83,16 +87,37 @@ impl MachineForm {
                 if all_animations.is_empty() {
                     ui.weak("The scene has no animations yet: make one in the Timeline.");
                 }
-                for animation in &all_animations {
-                    let mut on = animations.contains(animation);
-                    if ui.checkbox(&mut on, animation).changed() {
-                        let mut list: Vec<String> = animations.iter().filter(|a| *a != animation).cloned().collect();
-                        if on {
-                            // In the scene's order.
-                            list = all_animations.iter().filter(|a| list.contains(a) || *a == animation).cloned().collect();
+                // Each a field (chosen like an asset, ✕ removes it), then one to add another.
+                let mut list = animations.clone();
+                let mut changed = false;
+                let free = |list: &[String], keep: Option<&str>| -> Vec<String> {
+                    all_animations.iter().filter(|a| Some(a.as_str()) == keep || !list.contains(a)).cloned().collect()
+                };
+                for (i, current) in animations.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let names = free(&list, Some(current));
+                        let width = (ui.available_width() - 30.0).max(120.0);
+                        ui.allocate_ui(egui::vec2(width, 30.0), |ui| {
+                            if let Some(Some(chosen)) = assets::part_field(ui, ("state-animation", i), PartKind::Animation, Some(current), &names, None) {
+                                list[i] = chosen;
+                                changed = true;
+                            }
+                        });
+                        if ui.small_button("✕").on_hover_text("Stop playing it here").clicked() {
+                            list.retain(|a| a != current);
+                            changed = true;
                         }
-                        self.edits.push(MachineEdit::SetAnimations { machine: machine.clone(), name: name.clone(), animations: list });
-                    }
+                    });
+                }
+                let addable = free(&list, None);
+                if !addable.is_empty()
+                    && let Some(Some(chosen)) = assets::part_field(ui, "state-animation-add", PartKind::Animation, None, &addable, Some("add an animation…"))
+                {
+                    list.push(chosen);
+                    changed = true;
+                }
+                if changed {
+                    self.edits.push(MachineEdit::SetAnimations { machine: machine.clone(), name: name.clone(), animations: list });
                 }
                 ui.add_space(8.0);
                 if ui.button(format!("{} Delete state", enso_ui::icons::TRASH)).on_hover_text("Its transitions go too").clicked() {
@@ -161,11 +186,8 @@ impl MachineForm {
                     }
                     ui.end_row();
                     ui.label("Plays");
-                    let mut choices = vec![String::new()];
-                    choices.extend(all_animations.iter().cloned());
-                    let shown = animation.clone().unwrap_or_default();
-                    if let Some(picked) = pick(ui, "enso-transition-animation", &shown, &choices, |s| if s.is_empty() { "nothing (a blend)".into() } else { s.into() }) {
-                        let value = (!picked.is_empty()).then_some(picked);
+                    let none = Some("nothing (a blend)");
+                    if let Some(value) = assets::part_field(ui, ("transition-animation", index), PartKind::Animation, animation.as_deref(), &all_animations, none) {
                         set(&mut self.edits, &|e| if let MachineEdit::SetTransition { animation, .. } = e { *animation = Some(value.clone()) });
                     }
                     ui.end_row();

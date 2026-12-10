@@ -2375,3 +2375,22 @@ Agent's choices:
   sim is paused there), so showing signals as they pass needs the helper
   to run them first.
 
+## 2026-12-10: a scene's animations, machines and behaviours in the content browser
+
+- **Owner's ask:** timelines, state machines and behaviours show in the
+  content browser, and Properties fields selecting them bring up the
+  content browser (as asset fields do).
+- **They're the scene's own, named by name**, not assets with paths: an
+  entity or node can only name its own scene's. So they show only inside
+  their scene (a section each, beside its generators' outputs), and a
+  field's picker lists only that scene's (`assets::part_field`, a picker
+  of tiles like the asset picker's, no folders). A tile still needs a
+  path (selection, hover): `file#behaviour:door`, used nowhere else.
+- **Double-click opens it where it's edited**: the scene in its editor and
+  the tab (Timeline, State Machines, Behaviours) on it, through a pending
+  ask the tab takes once it shows that scene (`sceneParts.js`), as the
+  tabs follow the current scene editor and may not exist yet.
+- **An entity's behaviour names come from the text as edited** (sent with
+  the entity model), not the content listing (the saved file's text), so
+  a behaviour just made in the Behaviours tab can be chosen before saving.
+

@@ -15,6 +15,80 @@ pub struct Inside {
     /// content folder (`textures/checker.png`, `scenes/tree.scene.toml`)
     /// and other files' outputs (`textures.gen.toml#rock.albedo`).
     pub references: Vec<String>,
+    /// A scene's animations (its `[[animation]]`s, then those only its
+    /// tracks name: `main` when a track names none), state machines and
+    /// behaviours, by name, in file order: [`PartKind`].
+    pub animations: Vec<String>,
+    pub machines: Vec<String>,
+    pub behaviours: Vec<String>,
+}
+
+/// What a scene holds by name, besides entities and generators: shown
+/// inside it in the content browser, chosen by name in the Properties view
+/// (an entity's behaviour, the animation a node plays…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PartKind {
+    Animation,
+    Machine,
+    Behaviour,
+}
+
+impl PartKind {
+    pub const ALL: [PartKind; 3] = [PartKind::Animation, PartKind::Machine, PartKind::Behaviour];
+
+    /// As tiles and messages say it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Animation => "animation",
+            Self::Machine => "state machine",
+            Self::Behaviour => "behaviour",
+        }
+    }
+
+    /// Its key in a part's path ([`part_path`]) and the extension's messages.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Animation => "animation",
+            Self::Machine => "machine",
+            Self::Behaviour => "behaviour",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    /// The tab that edits it.
+    pub fn tab(self) -> &'static str {
+        match self {
+            Self::Animation => "Timeline",
+            Self::Machine => "State Machines",
+            Self::Behaviour => "Behaviours",
+        }
+    }
+}
+
+impl Inside {
+    pub fn parts(&self, kind: PartKind) -> &[String] {
+        match kind {
+            PartKind::Animation => &self.animations,
+            PartKind::Machine => &self.machines,
+            PartKind::Behaviour => &self.behaviours,
+        }
+    }
+}
+
+/// The path a part's tile goes by (never written into a file: a part is
+/// named by its name): `scenes/main.scene.toml#behaviour:door`.
+pub fn part_path(file: &str, kind: PartKind, name: &str) -> String {
+    format!("{file}#{}:{name}", kind.key())
+}
+
+/// A [`part_path`]'s file, kind and name.
+pub fn split_part_path(path: &str) -> Option<(&str, PartKind, &str)> {
+    let (file, part) = path.split_once('#')?;
+    let (key, name) = part.split_once(':')?;
+    Some((file, PartKind::from_key(key)?, name))
 }
 
 /// What `text` (a scene or library) holds and names; `exists` says which
@@ -33,6 +107,24 @@ pub fn inside(text: &str, exists: impl Fn(&str) -> bool) -> Result<Inside, Strin
                 found.outputs.push((format!("{generator}.{output}"), kind.to_owned()));
             }
         }
+    }
+    let names = |key: &str| -> Vec<String> {
+        doc.get(key).and_then(|a| a.as_array_of_tables()).map_or(Vec::new(), |list| {
+            list.iter().filter_map(|t| t.get("name")?.as_str().map(str::to_owned)).collect()
+        })
+    };
+    found.animations = names("animation");
+    if let Some(tracks) = doc.get("track").and_then(|a| a.as_array_of_tables()) {
+        for track in tracks.iter() {
+            let name = track.get("animation").and_then(|a| a.as_str()).unwrap_or(enso_animation::MAIN);
+            if !found.animations.iter().any(|a| a == name) {
+                found.animations.push(name.to_owned());
+            }
+        }
+    }
+    found.machines = names("machine");
+    if let Some(behaviours) = doc.get("behaviours").and_then(|b| b.as_table_like()) {
+        found.behaviours = behaviours.iter().filter(|(_, b)| b.is_table_like()).map(|(name, _)| name.to_owned()).collect();
     }
     let mut seen = BTreeSet::new();
     let mut strings = Vec::new();
@@ -115,5 +207,32 @@ value = 1.0
         // Only files that are there: "rock", "uv", "#rock.mesh" aren't.
         assert!(inside(SCENE, |_| false).unwrap().references.is_empty());
         assert!(inside("[[entity]\n", |_| true).is_err());
+    }
+
+    #[test]
+    fn a_scenes_animations_machines_and_behaviours() {
+        let text = r#"
+[[animation]]
+name = "spin"
+[[track]]
+animation = "spin"
+entity = "a"
+field = "Transform"
+[[track]]
+entity = "a"
+field = "MeshDraw.color"
+[[machine]]
+name = "show"
+[behaviours.door.nodes]
+[behaviours.lamp]
+"#;
+        let found = inside(text, |_| false).unwrap();
+        assert_eq!(found.animations, ["spin", "main"]);
+        assert_eq!(found.parts(PartKind::Machine), ["show"]);
+        assert_eq!(found.behaviours, ["door", "lamp"]);
+        let path = part_path("scenes/a.scene.toml", PartKind::Behaviour, "door");
+        assert_eq!(path, "scenes/a.scene.toml#behaviour:door");
+        assert_eq!(split_part_path(&path), Some(("scenes/a.scene.toml", PartKind::Behaviour, "door")));
+        assert_eq!(split_part_path("scenes/a.scene.toml#rock.mesh"), None);
     }
 }

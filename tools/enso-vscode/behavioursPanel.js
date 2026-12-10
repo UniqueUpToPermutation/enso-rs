@@ -20,6 +20,7 @@ const vscode = require("vscode");
 const path = require("path");
 const { webviewHtml } = require("./webviewHtml");
 const sceneEditor = require("./sceneEditor");
+const sceneParts = require("./sceneParts");
 const properties = require("./propertiesView");
 const { textIfStill } = require("./sceneText");
 
@@ -60,8 +61,13 @@ function attach(view, log) {
       return;
     }
     post({ type: "scene", file: path.basename(editor.document.uri.fsPath), text: sceneEditor.textOf(editor.document) });
+    // What the content browser asked to see, once this scene is shown.
+    const asked = ready ? sceneParts.take("behaviour", editor.document.uri.fsPath) : null;
+    if (asked !== null) post({ type: "show", name: asked });
   };
   const following = sceneEditor.onDidChange(send);
+  const asking = sceneParts.onDidRequest(send);
+  view.onDidDispose(() => asking.dispose());
 
   // The selected node, in the Properties view; its changes are made by the view.
   /** @type {import("./propertiesView").Source} */

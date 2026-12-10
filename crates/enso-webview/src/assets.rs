@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::{
     content::{FileInfo, Thumbnail, file_name, folders_down_to, parent},
+    inside::{Inside, PartKind, split_part_path},
     history,
     preview::{Preview, Previews},
 };
@@ -36,6 +37,10 @@ pub struct Listing {
     /// (`files`' `text`): [`index_outputs`](Self::index_outputs).
     #[serde(skip)]
     pub outputs: Vec<Output>,
+    /// What each scene and library holds, from its text (its animations,
+    /// machines and behaviours: [`PartKind`]), by path.
+    #[serde(skip)]
+    pub insides: BTreeMap<String, Inside>,
 }
 
 /// A generator's output in a scene or library of the content folder.
@@ -133,15 +138,22 @@ impl Listing {
     /// in their texts; one that doesn't read has none.
     pub fn index_outputs(&mut self) {
         self.outputs.clear();
+        self.insides.clear();
         for (path, info) in &self.files {
             let Some(text) = info.text.as_deref().filter(|_| path.ends_with(".scene.toml") || path.ends_with(".gen.toml")) else {
                 continue;
             };
             if let Ok(found) = crate::inside::inside(text, |p| self.files.contains_key(p)) {
-                let outputs = found.outputs.into_iter();
+                let outputs = found.outputs.iter().cloned();
                 self.outputs.extend(outputs.map(|(name, kind)| Output { file: path.clone(), name, kind }));
+                self.insides.insert(path.clone(), found);
             }
         }
+    }
+
+    /// Scene `file`'s parts of `kind` (none if it isn't read).
+    pub fn parts(&self, file: &str, kind: PartKind) -> &[String] {
+        self.insides.get(file).map_or(&[], |i| i.parts(kind))
     }
 
     pub fn output(&self, file: &str, name: &str) -> Option<&Output> {
@@ -302,6 +314,9 @@ pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>)
 /// name, and its colour (VS Code's for that kind of symbol); `None`: the
 /// plain file icon.
 pub fn file_glyph(path: &str) -> Option<(char, Color32)> {
+    if let Some((_, kind, _)) = split_part_path(path) {
+        return Some(part_glyph(kind));
+    }
     let name = file_name(path).to_ascii_lowercase();
     if name.ends_with(".function.toml") {
         // VS Code's function/method symbol, in its purple (symbolIcon.functionForeground).
@@ -345,6 +360,98 @@ fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std:
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     ui.painter().layout_job(job)
+}
+
+/// A scene part's icon and colour (VS Code's symbol colours): an
+/// animation's a play button, a state machine's a hierarchy, a
+/// behaviour's an event.
+pub fn part_glyph(kind: PartKind) -> (char, Color32) {
+    match kind {
+        PartKind::Animation => (icons::by_name("play-circle").unwrap_or(icons::PULSE), Color32::from_rgb(0x4E, 0xC9, 0xB0)),
+        PartKind::Machine => (icons::by_name("git-compare").unwrap_or(icons::SYMBOL_CLASS), Color32::from_rgb(0x75, 0xBE, 0xFF)),
+        PartKind::Behaviour => (icons::by_name("symbol-event").unwrap_or(icons::PULSE), Color32::from_rgb(0xEE, 0x9D, 0x28)),
+    }
+}
+
+/// A field naming one of the scene's parts of `kind` (`value`; `None`:
+/// unset), as an [`asset_field`] shows an asset: a small tile (its icon,
+/// name, kind; a warning when the scene has no part by that name).
+/// Clicking it opens a picker of the scene's parts of that kind (`names`),
+/// and `none` (its label) when it may be unset. Returns what was chosen:
+/// `Some(Some(name))`, or `Some(None)` for none.
+pub fn part_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, kind: PartKind, value: Option<&str>, names: &[String], none: Option<&str>) -> Option<Option<String>> {
+    let height = 30.0;
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let id = ui.make_persistent_id(("enso-part-field", salt));
+    let found = value.is_none_or(|v| names.iter().any(|n| n == v));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let widget = visuals.widgets.style(&response);
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, 4.0, widget.weak_bg_fill, widget.bg_stroke, egui::StrokeKind::Inside);
+        let (glyph, color) = if found { part_glyph(kind) } else { (icons::WARNING, visuals.warn_fg_color) };
+        let glyph_at = egui::pos2(rect.left() + 14.0, rect.center().y);
+        let glyph_color = if value.is_some() { color } else { visuals.weak_text_color() };
+        painter.text(glyph_at, Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), glyph_color);
+        let left = rect.left() + 28.0;
+        let room = rect.right() - left - 20.0;
+        let (text, color, font) = match value {
+            Some(v) if found => (v.to_owned(), visuals.strong_text_color(), FontId::proportional(13.0)),
+            Some(v) => (format!("{v}: no such {} in this scene", kind.word()), visuals.warn_fg_color, FontId::proportional(13.0)),
+            None => (none.unwrap_or("none").to_owned(), visuals.weak_text_color(), FontId::proportional(13.0)),
+        };
+        let text = elided(ui, &text, font, color, room);
+        painter.galley(egui::pos2(left, rect.center().y - text.size().y / 2.0), text, color);
+        painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, icons::CHEVRON_DOWN, FontId::proportional(12.0), visuals.weak_text_color());
+    }
+    let response = response.on_hover_text(format!("The scene's {}: click to choose", kind.word()));
+    let popup_id = id.with("popup");
+    let mut chosen = None;
+    egui::Popup::from_toggle_button_response(&response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width.max(260.0))
+        .show(|ui| {
+            let filter_id = popup_id.with("filter");
+            let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
+            if names.len() > 6 {
+                ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").desired_width(f32::INFINITY));
+                ui.separator();
+            }
+            let wanted = filter.to_lowercase();
+            // (Unset already: choosing none would change nothing.)
+            if let Some(label) = none.filter(|_| value.is_some())
+                && ui.selectable_label(false, label).clicked()
+            {
+                chosen = Some(None);
+            }
+            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                if names.is_empty() {
+                    ui.weak(format!("The scene has no {} yet: make one in the {} tab.", kind.word(), kind.tab()));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for name in names.iter().filter(|n| wanted.is_empty() || n.to_lowercase().contains(&wanted)) {
+                        let look = TileLook {
+                            side: PICKER_TILE,
+                            kind: kind.word().to_owned(),
+                            selected: value == Some(name.as_str()),
+                            label: Some(name.clone()),
+                            ..TileLook::default()
+                        };
+                        if tile(ui, &crate::inside::part_path("", kind, name), &look, None).clicked() {
+                            chosen = Some(Some(name.clone()));
+                        }
+                    }
+                });
+            });
+            ui.data_mut(|d| d.insert_temp(filter_id, filter));
+        });
+    if chosen.is_some() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    chosen.filter(|c| c.as_deref() != value)
 }
 
 /// What kind of asset a file is, by its name (`meshes/cube.mesh.toml` →

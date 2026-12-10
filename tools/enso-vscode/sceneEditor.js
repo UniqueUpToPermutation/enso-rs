@@ -252,7 +252,8 @@ function attach(context, panel, document, dir, rel, file, log) {
       .then(() => show && vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup"))
       .catch((/** @type {any} */ err) => log.appendLine(`content browser: ${err}`));
   };
-  browse(true);
+  // (Not when it's opened for its tab: the content browser asked.)
+  browse(!require("./sceneParts").waiting(document.uri.fsPath));
   // The content folder, for asset fields and their pickers: listed now and
   // again a little after it changes (the key matches the content
   // browser's, which its drags carry).

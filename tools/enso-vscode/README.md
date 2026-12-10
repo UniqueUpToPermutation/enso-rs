@@ -168,7 +168,9 @@ again without bringing it in front of the Timeline.
 - **Assets:** tiles with previews. Click a tile to edit its settings,
   click the background to edit the folder's; double-click opens a file
   (a scene in the scene editor); the arrow in the corner of a scene's
-  or `.gen.toml` library's tile goes inside it: its generators and the
+  or `.gen.toml` library's tile goes inside it: its generators, a scene's
+  animations, state machines and behaviours (double-click one to open the
+  scene and its Timeline, State Machines or Behaviours tab on it), and the
   assets it uses;
   once the content is built, tiles show thumbnails, drawn in the
   background (the first time compiles the drawing program, which takes
@@ -319,6 +321,11 @@ pins in Properties: a value, a name (with suggestions for animations,
 variables and entities), or ✕ to unwire one. Every change is an edit of
 the scene file (undo, save). The `signals` example has three behaviours to
 try. An entity runs one with `[entity.Behaviour] graph = "<name>"`.
+
+In Properties, fields naming one of the scene's animations, state
+machines or behaviours (an entity's `Behaviour` graph, the animation a
+node plays or a state plays, the machine a `fire` node fires) are tiles,
+like asset fields: click one to choose from the scene's.
 
 ## Settings
 

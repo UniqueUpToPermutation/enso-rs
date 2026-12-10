@@ -61,6 +61,8 @@ pub enum MachinesMessage {
         animation: Option<String>,
     },
     Clear,
+    /// Show this machine (the content browser asked).
+    Show { name: String },
     #[serde(other)]
     Unknown,
 }
@@ -248,6 +250,7 @@ impl MachinesApp {
                 self.playhead = (time, animation);
                 self.read(&text);
             }
+            Ok(MachinesMessage::Show { name }) => self.pick(name),
             Ok(MachinesMessage::Clear) => {
                 self.stop_preview();
                 *self = Self { outgoing: std::mem::take(&mut self.outgoing), ..Self::new() };
@@ -255,6 +258,20 @@ impl MachinesApp {
             }
             _ => {}
         }
+    }
+
+    /// Show machine `name` (if the scene has it).
+    fn pick(&mut self, name: String) {
+        if self.shown.as_ref() == Some(&name) || !self.machine_names().contains(&name) {
+            return;
+        }
+        self.stop_preview();
+        self.shown = Some(name.clone());
+        self.name_edit = name;
+        self.selected = None;
+        self.fit_pending = true;
+        self.lay_out();
+        self.send_select();
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
@@ -519,15 +536,8 @@ impl MachinesApp {
                         }
                     }
                 });
-            if let Some(name) = picked
-                && self.shown.as_ref() != Some(&name)
-            {
-                self.stop_preview();
-                self.shown = Some(name.clone());
-                self.name_edit = name;
-                self.selected = None;
-                self.fit_pending = true;
-                self.lay_out();
+            if let Some(name) = picked {
+                self.pick(name);
             }
             if ui.button(icons::ADD.to_string()).on_hover_text("Add a state machine").clicked() {
                 let name = Self::unique(&names, "machine");
@@ -1087,5 +1097,17 @@ duration = 1.0
         assert_eq!(app.states(), ["closed", "open"], "still drawn");
         app.start_preview();
         assert!(app.preview.is_none(), "no preview");
+    }
+
+    #[test]
+    fn show_picks_a_machine() {
+        let mut app = MachinesApp::new();
+        let two = format!("{SCENE}\n[[machine]]\nname = \"lift\"\n");
+        scene(&mut app, &two);
+        assert_eq!(app.shown.as_deref(), Some("door"));
+        app.receive(&serde_json::json!({ "type": "show", "name": "lift" }).to_string());
+        assert_eq!(app.shown.as_deref(), Some("lift"));
+        app.receive(&serde_json::json!({ "type": "show", "name": "nothing" }).to_string());
+        assert_eq!(app.shown.as_deref(), Some("lift"));
     }
 }

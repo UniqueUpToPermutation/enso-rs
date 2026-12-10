@@ -22,6 +22,7 @@ const vscode = require("vscode");
 const path = require("path");
 const { webviewHtml } = require("./webviewHtml");
 const sceneEditor = require("./sceneEditor");
+const sceneParts = require("./sceneParts");
 const sceneText = require("./sceneText");
 const properties = require("./propertiesView");
 
@@ -63,8 +64,13 @@ function attach(view, log) {
     }
     const file = path.basename(editor.document.uri.fsPath);
     post({ type: "scene", file, text: sceneEditor.textOf(editor.document), time: editor.time, animation: editor.animation });
+    // What the content browser asked to see, once this scene is shown.
+    const asked = ready ? sceneParts.take("machine", editor.document.uri.fsPath) : null;
+    if (asked !== null) post({ type: "show", name: asked });
   };
   const following = sceneEditor.onDidChange(send);
+  const asking = sceneParts.onDidRequest(send);
+  view.onDidDispose(() => asking.dispose());
 
   /** A change to the machines, from this view or the Properties form. @param {any} edit */
   const edit = async (edit) => {

@@ -16,6 +16,8 @@
 //!                    tree_new_folder { parent, name }  ·  tree_rename { path, name }  ·  tree_delete { path }
 //!                    (the Projects view's folder menu, done here so they can be undone)
 //! view → extension   read { path }  ·  create_folder { path }  ·  open { path }  ·  reveal { path }
+//!                    open_part { file, kind, name }   (open the scene, and the tab editing
+//!                        its animation, machine or behaviour `name` on it)
 //!                    inspect_material { path }   (open the inspector on a .gen.toml, a
 //!                                                 .scene.toml or a .function.toml; `file#gen.out`:
 //!                                                 that output)
@@ -45,9 +47,12 @@
 //! **Inside a scene or library** ([`crate::inside`]): the arrow in the
 //! corner of its tile (or *Go Inside* in its menu) goes in; double-clicking
 //! it opens it in VS Code, as any file. Inside: its generators' outputs,
-//! then the other assets it names, as tiles; the breadcrumb (or Up) comes
-//! back out. Double-clicking an output opens the inspector on it; a named
-//! file is opened (a scene or library has the arrow too).
+//! then a scene's animations, state machines and behaviours, then the
+//! other assets it names, as tiles; the breadcrumb (or Up) comes back out.
+//! Double-clicking an output opens the inspector on it; an animation,
+//! machine or behaviour, the scene and the tab that edits it, on it
+//! (`open_part`); a named file is opened (a scene or library has the arrow
+//! too).
 //!
 //! Settings are layered as the build layers them (`enso_content::plan`):
 //! the importer's defaults, then the folder files (`textures.toml`) from
@@ -71,6 +76,7 @@ use crate::{
     assets,
     history::{self, FileRequest, HistoryRequest},
     inspect::{InspectChange, InspectModel, Notice, PreviewRef, Row, Section},
+    inside::{PartKind, part_path},
     preview::{Preview, Previews, has_preview},
 };
 
@@ -181,6 +187,10 @@ pub enum ContentRequest {
     ImportDialog { target: String, folders: bool },
     /// Open the file in VS Code.
     Open { path: String },
+    /// Open scene `file` and the tab that edits its part `name` of `kind`
+    /// (`animation`, `machine`, `behaviour`: Timeline, State Machines,
+    /// Behaviours) on it.
+    OpenPart { file: String, kind: String, name: String },
     /// Show it in VS Code's explorer.
     Reveal { path: String },
     /// Open the inspector on a `.gen.toml`, `.scene.toml` or
@@ -400,6 +410,9 @@ struct State {
     /// The file tiles as of the last frame: where a drag out can start.
     /// Each file tile: its rect, path and kind (`mesh`, `material`, `scene`, …).
     drag_sources: Vec<(Rect, String, String)>,
+    /// This frame's tiles of a scene's animations, machines and behaviours
+    /// (not dragged anywhere): where each is, by its part path.
+    part_tiles: Vec<(Rect, String)>,
     /// Where a drag is (from the page), for highlighting the target.
     drag_hover: Option<egui::Pos2>,
     now: f64,
@@ -433,6 +446,7 @@ impl Default for ContentBrowser {
                 renaming: None,
                 drop_zones: Vec::new(),
                 drag_sources: Vec::new(),
+                part_tiles: Vec::new(),
                 drag_hover: None,
                 now: 0.0,
                 tile: 112.0,
@@ -659,6 +673,7 @@ impl ContentBrowser {
         }
         self.state.drop_zones.clear();
         self.state.drag_sources.clear();
+        self.state.part_tiles.clear();
         self.state.shortcuts(ui.ctx());
 
         // One line on top (the folder's path, then the tools), then the tiles.
@@ -1243,6 +1258,11 @@ fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
                 });
             }
         });
+        if file.ends_with(".scene.toml") {
+            for kind in PartKind::ALL {
+                parts_section(ui, s, file, kind, found.parts(kind));
+            }
+        }
         ui.add_space(12.0);
         ui.strong(format!("{} Uses · {}", icons::LINK_EXTERNAL, found.references.len()))
             .on_hover_text("Other assets it names: files of the content folder, other files' outputs");
@@ -1280,6 +1300,51 @@ fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
                 });
             }
         });
+    });
+}
+
+/// A scene's animations, state machines or behaviours (`names`, of
+/// `kind`), as tiles: double-click (or *Open in …*) opens the scene and the
+/// tab that edits it, on it.
+fn parts_section(ui: &mut Ui, s: &mut State, file: &str, kind: PartKind, names: &[String]) {
+    let (glyph, _) = assets::part_glyph(kind);
+    let title = match kind {
+        PartKind::Animation => "Animations",
+        PartKind::Machine => "State Machines",
+        PartKind::Behaviour => "Behaviours",
+    };
+    ui.add_space(12.0);
+    ui.strong(format!("{glyph} {title} · {}", names.len()))
+        .on_hover_text(format!("Its {}s: double-click one to open it in the {} tab", kind.word(), kind.tab()));
+    if names.is_empty() {
+        ui.weak(format!("None yet: the {} tab makes them.", kind.tab()));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for name in names {
+            let path = part_path(file, kind, name);
+            let look = assets::TileLook {
+                side: s.tile,
+                kind: kind.word().to_owned(),
+                selected: s.inside_selected.as_deref() == Some(path.as_str()),
+                label: Some(name.clone()),
+                ..assets::TileLook::default()
+            };
+            let response = assets::tile(ui, &path, &look, None);
+            s.part_tiles.push((response.rect, path.clone()));
+            let open = ContentRequest::OpenPart { file: file.to_owned(), kind: kind.key().to_owned(), name: name.clone() };
+            if response.double_clicked() {
+                s.post(&open);
+            } else if response.clicked() {
+                s.inside_selected = Some(path.clone());
+            }
+            response.context_menu(|ui| {
+                if ui.button(format!("Open in {}", kind.tab())).clicked() {
+                    s.post(&open);
+                }
+            });
+        }
     });
 }
 
@@ -2139,5 +2204,47 @@ mod tests {
         frame(&mut b, vec![button(true), button(false)]);
         assert_eq!(b.state.inside, None, "double-click doesn't go inside");
         assert_eq!(opened(&mut b), ["main.scene.toml"]);
+    }
+
+    /// Inside a scene: its animations, machines and behaviours as tiles;
+    /// double-clicking one asks to open it in its tab.
+    #[test]
+    fn a_scenes_animations_machines_and_behaviours_open_in_their_tabs() {
+        let ctx = egui::Context::default();
+        let mut b = ContentBrowser::new();
+        let text = "[[entity]]\nname = \"a\"\n[[animation]]\nname = \"spin\"\n[[machine]]\nname = \"show\"\n[behaviours.door.nodes]\n";
+        b.receive(
+            &serde_json::json!({ "type": "content", "project": "p", "dirs": [], "files": [{ "path": "main.scene.toml", "text": text }] })
+                .to_string(),
+        );
+        b.state.go_inside("main.scene.toml");
+        let mut time = 0.0;
+        let mut frame = |b: &mut ContentBrowser, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 900.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| b.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut b, vec![]);
+        let paths: Vec<&str> = b.state.part_tiles.iter().map(|(_, p)| p.as_str()).collect();
+        assert_eq!(paths, ["main.scene.toml#animation:spin", "main.scene.toml#machine:show", "main.scene.toml#behaviour:door"]);
+        let door = b.state.part_tiles[2].0.center();
+        b.take_outgoing();
+        let button = |pressed| egui::Event::PointerButton { pos: door, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut b, vec![egui::Event::PointerMoved(door)]);
+        frame(&mut b, vec![button(true), button(false)]);
+        frame(&mut b, vec![button(true), button(false)]);
+        let asked: Vec<serde_json::Value> = b
+            .take_outgoing()
+            .into_iter()
+            .filter_map(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+            .filter(|m| m["type"] == "open_part")
+            .collect();
+        assert_eq!(asked, [serde_json::json!({ "type": "open_part", "file": "main.scene.toml", "kind": "behaviour", "name": "door" })]);
     }
 }

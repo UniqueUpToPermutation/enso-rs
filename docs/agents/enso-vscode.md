@@ -638,6 +638,25 @@ in a project. Builds go to `target/<rel>` of the enso folder
   its menu, shows its generators' outputs and the other assets it names
   (`enso_webview::inside`, read from the file's text: files of the
   content folder and `file#gen.out` strings), as tiles with thumbnails;
+  a scene's **parts** too (owner, 2026-12-10: timelines, state machines
+  and behaviours in the content browser): its animations (`[[animation]]`
+  names, then those only tracks name), machines and behaviours
+  (`inside::PartKind`), each a section of tiles with its icon
+  (`assets::part_glyph`; a tile's path `file#behaviour:door`,
+  `inside::part_path`, never written into a file). Double-clicking one
+  sends `open_part { file, kind, name }`: contentPanel.js asks
+  `sceneParts.ask` (pending, so the scene editor opening for it doesn't
+  bring the Content tab forward, `sceneParts.waiting`), opens the scene,
+  focuses the tab (`enso.timeline` / `enso.machines` / `enso.behaviours`);
+  that tab, sending the scene, `take`s the ask and posts its view
+  `show { name }` (each view's `pick`). **Fields naming parts** in
+  Properties are `assets::part_field`s (a tile and a picker of the scene's
+  parts of that kind, `none` when it may be unset): an entity's
+  `Behaviour.graph` (names from `entityModel`'s `behaviours`,
+  `sceneText.behaviourNames`, the text as edited), a behaviour node's
+  `animation`/`machine` pins (`BehaviourItem::animations`/`machines`), a
+  state's animations (one field each, ✕, and one to add) and a
+  transition's animation (`MachineForm`).
   the breadcrumb ends in the file, Up is Back. Double-click an output:
   `inspect_material { path: "file#gen.out" }`, the inspector opened on
   that output (materialPanel.js `inspect` splits the part: `wanted` for

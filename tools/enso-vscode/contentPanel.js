@@ -16,6 +16,7 @@ const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
 const content = require("./content");
+const sceneParts = require("./sceneParts");
 const projects = require("./projects");
 const { webviewHtml } = require("./webviewHtml");
 const properties = require("./propertiesView");
@@ -437,6 +438,15 @@ function attach(view, t) {
         // The Explorer view if the file is in the workspace, else the OS's.
         const inWorkspace = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
         await vscode.commands.executeCommand(inWorkspace ? "revealInExplorer" : "revealFileInOS", vscode.Uri.file(file));
+        return;
+      }
+      case "open_part": {
+        // Open the scene (its editor), then its tab on the part.
+        const file = content.resolveInside(root, message.file);
+        if (!file || typeof message.name !== "string") return;
+        if (!sceneParts.ask(file, message.kind, message.name)) return;
+        await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file));
+        await sceneParts.focus(message.kind);
         return;
       }
       case "inspect_material":

@@ -1,7 +1,7 @@
 //! The Properties view's form for the node selected in the Behaviours view
 //! (docs/design/behaviours.md): its name, what it does, and each pin: a
-//! name pin's name (with the scene's animations, variables or entities to
-//! pick from), a value pin's constant or where it's wired from (✕ unwires
+//! name pin's name (the scene's animations and machines chosen from tiles,
+//! [`assets::part_field`]; variables or entities suggested), a value pin's constant or where it's wired from (✕ unwires
 //! it). Each change is a [`BehaviourEdit`], made in the scene's text by the
 //! Behaviours view.
 
@@ -9,7 +9,11 @@ use std::collections::HashMap;
 
 use egui::{RichText, Ui};
 
-use crate::behaviours::{BehaviourEdit, BehaviourItem};
+use crate::{
+    assets,
+    behaviours::{BehaviourEdit, BehaviourItem},
+    inside::PartKind,
+};
 
 pub struct BehaviourForm {
     item: BehaviourItem,
@@ -58,11 +62,10 @@ impl BehaviourForm {
         self.edits.push(BehaviourEdit::SetPin { behaviour, node, pin: pin.to_owned(), value });
     }
 
-    /// Names a name pin can take: the scene's animations, the behaviour's
-    /// variables, the scene's entities.
+    /// Names a name pin can take: the behaviour's variables, the scene's
+    /// entities (its animations and machines are [`assets::part_field`]s).
     fn suggestions(&self, pin: &str) -> &[String] {
         match pin {
-            "animation" => &self.item.animations,
             "var" => &self.item.variables,
             "name" => &self.item.entities,
             _ => &[],
@@ -99,6 +102,22 @@ impl BehaviourForm {
                         ui.label(RichText::new(format!("← {source}")).monospace());
                         if ui.small_button("✕").on_hover_text("Unwire it").clicked() {
                             self.set(&pin.name, String::new());
+                        }
+                        return;
+                    }
+                    // The scene's animations and machines: chosen like assets.
+                    let part = match pin.name.as_str() {
+                        "animation" if pin.text => Some((PartKind::Animation, &item.animations)),
+                        "machine" if pin.text => Some((PartKind::Machine, &item.machines)),
+                        _ => None,
+                    };
+                    if let Some((kind, names)) = part {
+                        let value = (!pin.value.is_empty()).then_some(pin.value.as_str());
+                        let none = pin.optional.then_some("none");
+                        if let Some(chosen) = assets::part_field(ui, (&item.node, &pin.name), kind, value, names, none) {
+                            let chosen = chosen.unwrap_or_default();
+                            self.typed.insert(pin.name.clone(), chosen.clone());
+                            self.set(&pin.name, chosen);
                         }
                         return;
                     }

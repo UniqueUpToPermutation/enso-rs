@@ -65,6 +65,8 @@ pub enum BehavioursMessage {
     Clear,
     /// A change from the Properties view's form.
     Apply { edit: BehaviourEdit },
+    /// Show this behaviour (the content browser asked).
+    Show { name: String },
     #[serde(other)]
     Unknown,
 }
@@ -108,6 +110,9 @@ pub struct BehaviourItem {
     pub variables: Vec<String>,
     pub entities: Vec<String>,
     pub animations: Vec<String>,
+    /// The scene's state machines (for a `fire` node's `machine`).
+    #[serde(default)]
+    pub machines: Vec<String>,
 }
 
 /// One pin of the selected node.
@@ -198,6 +203,7 @@ struct Shown {
 struct SceneNames {
     entities: Vec<String>,
     animations: Vec<String>,
+    machines: Vec<String>,
 }
 
 pub struct BehavioursApp {
@@ -287,8 +293,23 @@ impl BehavioursApp {
                 self.send_select();
             }
             Ok(BehavioursMessage::Apply { edit }) => self.apply(edit),
+            Ok(BehavioursMessage::Show { name }) => self.pick(name),
             _ => {}
         }
+    }
+
+    /// Show behaviour `name` (if the scene has it).
+    fn pick(&mut self, name: String) {
+        if self.shown_name.as_ref() == Some(&name) || !self.names().contains(&name) {
+            return;
+        }
+        self.shown_name = Some(name.clone());
+        self.name_edit = name.clone();
+        self.selected = None;
+        self.fit_pending = true;
+        self.shown = self.build(&name);
+        self.lay_out();
+        self.send_select();
     }
 
     pub fn take_outgoing(&mut self) -> Vec<String> {
@@ -316,7 +337,10 @@ impl BehavioursApp {
             list.iter().filter_map(|e| e.get("name")?.as_str().map(str::to_owned)).collect()
         });
         let animations = crate::timeline::read(&self.text).map(|r| r.clips.iter().map(|c| c.animation.name.clone()).collect());
-        self.scene = SceneNames { entities: entity_names, animations: animations.unwrap_or_default() };
+        let machines = table.get("machine").and_then(|m| m.as_array()).map_or(Vec::new(), |list| {
+            list.iter().filter_map(|m| m.get("name")?.as_str().map(str::to_owned)).collect()
+        });
+        self.scene = SceneNames { entities: entity_names, animations: animations.unwrap_or_default(), machines };
         let names = self.names();
         if self.shown_name.as_ref().is_none_or(|s| !names.contains(s)) {
             self.shown_name = names.first().cloned();
@@ -461,6 +485,7 @@ impl BehavioursApp {
             variables: self.shown.variables.iter().map(|(n, _)| n.clone()).collect(),
             entities: self.scene.entities.clone(),
             animations: self.scene.animations.clone(),
+            machines: self.scene.machines.clone(),
         })
     }
 
@@ -777,15 +802,8 @@ impl BehavioursApp {
                         }
                     }
                 });
-            if let Some(name) = picked
-                && self.shown_name.as_ref() != Some(&name)
-            {
-                self.shown_name = Some(name.clone());
-                self.name_edit = name.clone();
-                self.selected = None;
-                self.fit_pending = true;
-                self.shown = self.build(&name);
-                self.lay_out();
+            if let Some(name) = picked {
+                self.pick(name);
             }
             if ui.button(icons::ADD.to_string()).on_hover_text("Add a behaviour").clicked() {
                 self.add_behaviour();
@@ -1480,5 +1498,18 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
         assert_eq!(to["wired"], "asked.from");
         assert_eq!(v["item"]["variables"], serde_json::json!(["open"]));
         assert_eq!(v["item"]["entities"], serde_json::json!(["door"]));
+    }
+
+    #[test]
+    fn show_picks_a_behaviour_and_the_scenes_machines_reach_the_form() {
+        let mut app = BehavioursApp::new();
+        let text = format!("{SCENE}\n[behaviours.lamp.nodes]\ngo = {{ op = \"on_tick\" }}\n[[machine]]\nname = \"show\"\n");
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        assert_eq!(app.shown_name.as_deref(), Some("door"));
+        app.receive(&serde_json::json!({ "type": "show", "name": "lamp" }).to_string());
+        assert_eq!(app.shown_name.as_deref(), Some("lamp"));
+        assert_eq!(app.scene.machines, ["show"]);
+        app.receive(&serde_json::json!({ "type": "show", "name": "nothing" }).to_string());
+        assert_eq!(app.shown_name.as_deref(), Some("lamp"));
     }
 }

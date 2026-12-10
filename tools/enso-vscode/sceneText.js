@@ -394,7 +394,25 @@ function entityModel(text, index, animation, defaults = {}) {
     }
     return { name, fields: merged };
   });
-  return { entity: index, name: entity.name, parent: entity.parent, components };
+  return { entity: index, name: entity.name, parent: entity.parent, components, behaviours: behaviourNames(text) };
+}
+
+/**
+ * The scene's behaviours' names (`[behaviours.<name>]` and its subtables'
+ * headers), in file order, once each: what an entity's `Behaviour.graph`
+ * may name.
+ * @param {string} text @returns {string[]}
+ */
+function behaviourNames(text) {
+  /** @type {string[]} */
+  const names = [];
+  for (const line of text.split("\n")) {
+    const found = /^\s*\[\s*behaviours\s*\.\s*("([^"]*)"|'([^']*)'|[A-Za-z0-9_-]+)/.exec(line);
+    if (!found) continue;
+    const name = found[2] ?? found[3] ?? found[1];
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
 }
 
 /**
@@ -1677,6 +1695,7 @@ module.exports = {
   setTranslation,
   setTransform,
   entityModel,
+  behaviourNames,
   parseValue,
   formatValue,
   setComponentKey,

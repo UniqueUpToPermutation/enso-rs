@@ -32,6 +32,7 @@ use enso_ui::{humanize, icons};
 
 use crate::{
     assets::{self, AssetRef, Listing},
+    inside::PartKind,
     preview::Previews,
 };
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,10 @@ pub struct EntityModel {
     /// The helper couldn't load the scene as it is (shown above).
     #[serde(default)]
     pub error: Option<String>,
+    /// The scene's behaviours (what `Behaviour.graph` may name), from its
+    /// text as edited.
+    #[serde(default)]
+    pub behaviours: Vec<String>,
 }
 
 /// One component: its table's values, in the file's order.
@@ -323,6 +328,19 @@ impl EntityView {
                             }
                         });
                         ui.push_id(&field.key, |ui| {
+                            // An entity's behaviour: one of the scene's, chosen from tiles.
+                            if component.name == "Behaviour" && field.key == "graph" {
+                                let value = match &field.value {
+                                    Some(Value::String(v)) if !v.is_empty() => Some(v.as_str()),
+                                    _ => None,
+                                };
+                                let names = self.model.as_ref().map_or(Vec::new(), |m| m.behaviours.clone());
+                                if let Some(Some(chosen)) = assets::part_field(ui, "behaviour-graph", PartKind::Behaviour, value, &names, None) {
+                                    let (component, key) = (component.name.clone(), field.key.clone());
+                                    self.change(EntityChange::Set { component, key, value: Value::String(chosen) });
+                                }
+                                return;
+                            }
                             // A value naming an asset (a file, or a generator's
                             // output) is a tile opening the picker, never text.
                             let asset = match (&field.value, assets.listing) {

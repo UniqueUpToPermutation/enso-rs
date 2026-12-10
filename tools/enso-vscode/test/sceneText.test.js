@@ -93,6 +93,7 @@ test("an entity's components and values, as the Properties tab shows them", () =
       },
       { name: "MeshDraw", fields: [{ key: "mesh", value: "meshes/cube.mesh.toml", text: '"meshes/cube.mesh.toml"' }] },
     ],
+    behaviours: [],
   });
   assert.equal(entityModel(SCENE, 7), null);
 
@@ -653,4 +654,19 @@ test("a view's whole new text is written only over the text it was made from", (
   assert.strictEqual(require("../sceneText").textIfStill("a", { base: "a", text: "b" }), "b");
   assert.strictEqual(require("../sceneText").textIfStill("a2", { base: "a", text: "b" }), null);
   assert.strictEqual(require("../sceneText").textIfStill("a", { text: "b" }), null);
+});
+
+test("the scene's behaviours' names, for an entity's Behaviour.graph", () => {
+  const { behaviourNames } = require("../sceneText");
+  const text = [
+    "[[entity]]",
+    "[entity.Behaviour]",
+    'graph = "door"',
+    "[behaviours.door]",
+    "[behaviours.door.nodes]",
+    "[behaviours.lamp.variables]",
+    '[behaviours."big gate".nodes]',
+    "# [behaviours.commented]",
+  ].join("\n");
+  assert.deepEqual(behaviourNames(text), ["door", "lamp", "big gate"]);
 });

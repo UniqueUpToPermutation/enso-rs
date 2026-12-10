@@ -62,6 +62,8 @@ pub enum TimelineMessage {
     },
     /// No scene editor is open.
     Clear,
+    /// Show this animation (the content browser asked).
+    Show { name: String },
     #[serde(other)]
     Unknown,
 }
@@ -336,6 +338,11 @@ impl TimelineApp {
             }
             TimelineMessage::Clear => {
                 *self = Self { window: self.window, names_width: self.names_width, snap: self.snap, ..Self::default() }
+            }
+            TimelineMessage::Show { name } => {
+                if self.animation != name && self.clips.iter().any(|c| c.animation.name == name) {
+                    self.pick(name);
+                }
             }
             TimelineMessage::Unknown => {}
         }
@@ -1379,5 +1386,19 @@ keys = [{ time = 1, value = 3 }, { time = 0.5, value = 1 }]
         assert_eq!(app.length(), 0.0, "main: the lamp's track doesn't read");
         assert_eq!(app.snap(0.26, false), 0.3, "on by default, to the scene's 10 fps");
         assert_eq!(app.snap(0.26, true), 0.26, "Shift: free");
+    }
+
+    /// The content browser asks for an animation: it's shown from its
+    /// start (and the editor told); one the scene hasn't changes nothing.
+    #[test]
+    fn show_picks_an_animation() {
+        let mut app = TimelineApp::new();
+        app.receive(&scene(SCENE, 0.5));
+        app.take_outgoing();
+        app.receive(&serde_json::json!({ "type": "show", "name": "bounce" }).to_string());
+        assert_eq!((app.animation.as_str(), app.time), ("bounce", 0.0));
+        assert!(app.take_outgoing().iter().any(|m| m.contains(r#""animation":"bounce""#)));
+        app.receive(&serde_json::json!({ "type": "show", "name": "nothing" }).to_string());
+        assert_eq!(app.animation, "bounce");
     }
 }
