@@ -2163,3 +2163,28 @@ Agent's choices:
   holds it (the file is what the editor edits).
 - The editor's integration test stays one test (one `Session` per
   process: the registries are global); picking is a part of it.
+
+## 2026-12-10: Debug drawing is mail, collected by a drained input
+
+- Owner: immediate-mode debug 3D (points, lines, triangles, like im3d),
+  submitted every frame rather than stored, with an aggregator collecting
+  every block's (design/debug-draw.md).
+- **Mail, not the ECS:** a drawing lives one frame, so it never enters the
+  sim's world or a `RenderDelta` (which carry only changes and are never
+  skipped). The sim mails it every step, empty too; the renderer draws
+  the newest and may skip older ones, unlike deltas.
+- **The aggregator is a drained input linked by a late block**
+  (`CollectDebugDraw` + `DebugDrawLinks`), like `TrackControl`: game
+  blocks write an untagged `Out<DebugDraw>`, any number of them, and
+  start every step empty.
+- **Same step as the scene:** the drawing is sent in the sim's Parallel,
+  before End's delta, and mail goes out when sent; the renderer's
+  `AwaitDebugDraw` runs after `AwaitDeltas` and takes it with a
+  zero-timeout `wait` (a step counts its inbox budgets when it starts).
+  No frame of lag, and Begin still waits on one inbox.
+- **Fixed pipelines in the `DrawList`** (`Command::Fixed`): debug drawing
+  isn't a material, so it has no coverage or ID variant; only the main
+  pass draws it, and picking ignores it.
+- **Screen-space sizes, linear interpolation:** lines and points are
+  pixel-sized quads; the distance across is `@interpolate(linear)`, since
+  perspective correction thinned a line running towards the camera.

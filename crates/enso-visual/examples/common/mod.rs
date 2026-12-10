@@ -32,7 +32,7 @@ use std::{
 use enso_block::{Engine, MailSender, Workstream};
 use enso_ecs::{Component, Ecs, Entity, World, WorldTransform};
 use enso_visual::{
-    Camera, MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Sky, Target, Transform,
+    Camera, DEBUG_DRAW, DebugDraw, MaterialValues, Passes, RenderDelta, RenderSceneGlobals, Sky, Target, Transform,
     enso_asset::{
         Asset, Contents, ContentPort, Font, Loaded, Material, Mesh, Registry, Release, Resource, Shader, Skeleton,
         Texture, TextureData, TextureFormat,
@@ -70,6 +70,10 @@ pub trait Example: 'static {
     /// Change the scene for `time` (seconds). Called once per frame. Only
     /// what changes needs touching: the scene keeps everything else.
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>);
+
+    /// This frame's debug drawing (design/debug-draw.md): drawn for one
+    /// frame only, so drawn again every frame. Called after `simulate`.
+    fn debug(&mut self, _time: f64, _draw: &mut DebugDraw) {}
 }
 
 /// Handed to [`Example::init`].
@@ -350,6 +354,8 @@ struct Simulation<E> {
     scene: Entity,
     engine: Engine,
     frames: MailSender<RenderDelta>,
+    /// The debug drawing's inbox (a sim's `CollectDebugDraw` mails it).
+    debug: MailSender<DebugDraw>,
     assets: Assets,
 }
 
@@ -360,6 +366,7 @@ impl<E: Example> Simulation<E> {
         let root = enso_visual::runtime::root(&Ecs::new(), target, E::PASSES);
         let render = engine.add("render", Workstream::build(root).expect("the render workstream builds"));
         let frames = engine.sender_tag(FRAME_DELTA).unwrap();
+        let debug = engine.sender_tag(DEBUG_DRAW).unwrap();
         let mut assets = Assets::new(&engine, render);
 
         let sim = Ecs::new();
@@ -371,7 +378,7 @@ impl<E: Example> Simulation<E> {
             let setup = &mut Setup { sim: Sim { world: &mut world, scene }, assets: &mut assets };
             (E::init(setup), scene)
         };
-        Self { example, sim, scene, engine, frames, assets }
+        Self { example, sim, scene, engine, frames, debug, assets }
     }
 
     /// Step to `time` (seconds): the example changes its scene, and what
@@ -385,6 +392,11 @@ impl<E: Example> Simulation<E> {
         world_transforms(&mut world);
         let mut delta = RenderDelta::default();
         world.collect(&mut delta);
+        // As a sim does: the drawing first, so it's there when the delta
+        // wakes the renderer.
+        let mut draw = DebugDraw::default();
+        self.example.debug(time, &mut draw);
+        self.debug.send(draw);
         self.frames.send(delta);
         self.assets.release_dropped();
     }

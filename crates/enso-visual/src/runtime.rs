@@ -77,7 +77,8 @@ use enso_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Frame, GpuUploader, IdPass, MainPass, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
+    Frame, GpuUploader, IdPass, MainPass,
+    debug::{AwaitDebugDraw, DebugPrep}, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
     target::{SURFACE, WindowSurface},
 };
 
@@ -203,7 +204,8 @@ impl Block for AwaitDeltas {
 /// The render workstream's Begin phase: gets everything a frame needs, on
 /// the workstream's own thread, in this order:
 ///
-/// 1. [`AwaitDeltas`]: waits for the sim's changes;
+/// 1. [`AwaitDeltas`]: waits for the sim's changes, then
+///    [`AwaitDebugDraw`] takes the debug drawing of the same step;
 /// 2. [`Target`]: what to draw into (the window's next image, acquired just
 ///    before it's drawn into);
 /// 3. [`GpuUploader`]: puts newly loaded assets (meshes, textures,
@@ -212,13 +214,21 @@ impl Block for AwaitDeltas {
 pub struct RenderBegin {
     parts: Option<Target>,
     pub deltas: Child<AwaitDeltas>,
+    /// The newest debug drawing (design/debug-draw.md).
+    pub debug: Child<AwaitDebugDraw>,
     pub target: Child<Target>,
     pub uploader: Child<GpuUploader>,
 }
 
 impl RenderBegin {
     pub fn new(target: Target) -> Self {
-        Self { parts: Some(target), deltas: Child::default(), target: Child::default(), uploader: Child::default() }
+        Self {
+            parts: Some(target),
+            deltas: Child::default(),
+            debug: Child::default(),
+            target: Child::default(),
+            uploader: Child::default(),
+        }
     }
 }
 
@@ -235,9 +245,12 @@ impl Block for RenderBegin {
         // Registered once per build; a rebuild brings a fresh one.
         let Some(target) = self.parts.take() else { return };
         self.deltas = r.child("await deltas", AwaitDeltas::default());
+        self.debug = r.child("await debug drawing", AwaitDebugDraw::default());
         self.target = r.child("target", target);
         self.uploader = r.child("gpu uploader", GpuUploader::default());
         r.order(self.deltas, self.target);
+        // After the delta wakes the renderer: the sim mails its drawing first.
+        r.order(self.deltas, self.debug);
     }
 }
 
@@ -251,13 +264,15 @@ pub struct Passes {
     pub skinned: bool,
     pub sprites: bool,
     pub texts: bool,
+    /// Debug drawing (design/debug-draw.md).
+    pub debug: bool,
 }
 
 impl Passes {
     /// Every pass.
-    pub const ALL: Self = Self { sky: true, meshes: true, skinned: true, sprites: true, texts: true };
+    pub const ALL: Self = Self { sky: true, meshes: true, skinned: true, sprites: true, texts: true, debug: true };
     /// None (add the ones wanted: `Passes { sky: true, ..Passes::NONE }`).
-    pub const NONE: Self = Self { sky: false, meshes: false, skinned: false, sprites: false, texts: false };
+    pub const NONE: Self = Self { sky: false, meshes: false, skinned: false, sprites: false, texts: false, debug: false };
 }
 
 impl Default for Passes {
@@ -283,6 +298,7 @@ pub struct RenderParallel {
     pub skinned: Option<Child<SkinnedPrep>>,
     pub sprites: Option<Child<SpritePrep>>,
     pub texts: Option<Child<TextPrep>>,
+    pub debug: Option<Child<DebugPrep>>,
     pub main: Child<MainPass>,
     /// Draws entity IDs when a `PickRequest` arrives (tag `PICK`).
     pub ids: Child<IdPass>,
@@ -298,6 +314,7 @@ impl RenderParallel {
             skinned: None,
             sprites: None,
             texts: None,
+            debug: None,
             main: Child::default(),
             ids: Child::default(),
         }
@@ -327,6 +344,7 @@ impl Block for RenderParallel {
         self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPrep::default()));
         self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
         self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
+        self.debug = passes.debug.then(|| r.child("debug drawing", DebugPrep::default()));
         self.main = r.child("main pass", MainPass::default());
         self.ids = r.child("id pass", IdPass::default());
     }

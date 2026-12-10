@@ -69,9 +69,11 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
-| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(pass, variant)` (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS` |
+| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(pass, variant)` (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS`, `DEBUG_DRAWS`; `Command::Fixed` (a pipeline that isn't a material's: drawn by the main variant only) |
+| `src/debug/mod.rs` | Debug drawing (design/debug-draw.md): `DebugDraw` (layers `depth_tested`, `on_top`), `DebugLayer` (points, lines, triangles; aabb, box, axes, circle, sphere, grid), the raw GPU structs; `CollectDebugDraw` (the aggregator: a drained `In<DebugDraw>`, mailed to `DEBUG_DRAW` every step), `DebugDrawLinks` (late: links Parallel `Out<DebugDraw>`s to it), `AwaitDebugDraw` (render Begin: the newest drawing, tag `DEBUG_FRAME`) |
+| `src/debug/prep.rs`, `debug.wgsl` | `DebugPrep` (a prep block, `Passes::debug`): three growing vertex buffers, fixed pipelines (`DrawList::fixed_pipeline`: main variant only), per layer triangles → lines → points; the shader (screen-space line and point quads, antialiased) |
 | `src/id_pass.rs` | `IdPass` block (Parallel): only in a step with `PickRequest`s in its inbox (tag `PICK`): every kind but the sky with `Variant::Id`, through the frame's globals, into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
-| `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each), depth buffer (state), submit, present |
+| `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each; debug drawing last), depth buffer (state), submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
@@ -87,6 +89,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `tests/material_wgsl.rs` | Material graphs compiled (enso-asset) for every domain, composed with the real preludes (and the default vertex stages), validated by naga (no GPU); the generated `VsOut` starts as the default's |
 | `src/*/vertex.wgsl` | Each kind's default vertex stage (`DEFAULT_VERTEX`: `struct VsOut`, `vs_main`), for materials without a vertex graph (M17) |
 | `src/light.rs` | `Light` (`LightKind::{Directional, Point}`, colour, intensity, range; scene files: `[entity.Light]`), `MAX_LIGHTS`, `GpuLight`/`LightsUniform` (`pack`: directional first, the first 16) |
+| `examples/debug_draw.rs` | Debug drawing beside a lit cube and ball: grid, axes, wire sphere and ring, a box on top seen through the cube, points and lines of several sizes, a see-through fan, a line through the near plane (`Example::debug`, sent every frame like a sim's aggregator) |
 | `examples/id_pass.rs` | The ID pass: a cube, a sphere behind a soft glow, a cut-out tree, a glass cube, text; its tests pick (`Headless::pick`) and compare the false-coloured ID image with `golden/id_pass.ids.png` |
 | `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials.gen.toml#lights.material`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
@@ -124,7 +127,9 @@ see [enso-sim.md](enso-sim.md)), like everything in the scene.
   scene and the backends live in the workstream's ECS** (the scene a
   mirror of the sim's; the backends in its asset section, by key).
   - **Begin, `RenderBegin`:** `AwaitDeltas` → `Target` (ordered with
-    `r.order`) → `GpuUploader` (linked by the `CONTEXT` tag).
+    `r.order`) → `GpuUploader` (linked by the `CONTEXT` tag);
+    `AwaitDebugDraw` ordered after `AwaitDeltas` (it looks for the
+    debug drawing without waiting: the sim mailed it before the delta).
     - `AwaitDeltas` waits for a delta mailed to `FRAME_DELTA`, **with no
       timeout: the thread parks until one comes** (owner, 2026-12-01: no
       redrawing unchanged frames; a resize shows the last frame until the
@@ -165,7 +170,9 @@ loop, quit (Esc), and material hot reload.
 - **`Simulation`** builds an `Engine` with one render workstream
   (`runtime::root`, with `E::PASSES`: all by default) and steps it by hand: `step(time)` =
   `simulate(time, &mut Sim)`, set the scene's time, `world.collect` into
-  a fresh delta, mail it (`engine.sender_tag(FRAME_DELTA)`), mail
+  a fresh delta, mail `Example::debug`'s drawing (`DEBUG_DRAW`, before
+  the delta, as a sim's aggregator does) and the delta
+  (`engine.sender_tag(FRAME_DELTA)`), mail
   `Release`s of dropped assets; `draw()` = `engine.step_all()`.
 - **Assets**, as content would: `Setup::graph_material(name, file,
   edit)` compiles `examples/materials/<file>` (`import::load_file::<
@@ -325,7 +332,8 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 
 ## Frame flow (one step of the render workstream)
 
-1. **Begin:** deltas joined (`AwaitDeltas`), target acquired (`Target`),
+1. **Begin:** deltas joined (`AwaitDeltas`), the newest debug drawing
+   taken (`AwaitDebugDraw`), target acquired (`Target`),
    backends made (`GpuUploader`): textures uploaded (all mips; a failure →
    the checker, `failed: true`), fonts (atlas `Rgba8Unorm` + info buffer
    + bind group, `FontLayout`), shaders built (an error keeps the

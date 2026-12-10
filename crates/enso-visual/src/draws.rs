@@ -29,6 +29,8 @@ pub const MESH_DRAWS: Tag<DrawList> = Tag::named("enso_visual::render::draws::me
 pub const SKINNED_DRAWS: Tag<DrawList> = Tag::named("enso_visual::render::draws::skinned");
 pub const SPRITE_DRAWS: Tag<DrawList> = Tag::named("enso_visual::render::draws::sprite");
 pub const TEXT_DRAWS: Tag<DrawList> = Tag::named("enso_visual::render::draws::text");
+/// The debug drawing's (design/debug-draw.md): the main pass draws it last.
+pub const DEBUG_DRAWS: Tag<DrawList> = Tag::named("enso_visual::render::draws::debug");
 
 /// One kind's draws this frame, as commands to replay in a pass. Empty:
 /// nothing to draw. Its GPU objects are reference-counted handles, so a
@@ -46,6 +48,9 @@ pub struct DrawList {
 enum Command {
     /// A material's pipelines from here on: the pass picks its variant.
     Pipeline(Arc<Pipelines>),
+    /// A pipeline of the renderer's own (debug drawing): only the main
+    /// pass draws with it.
+    Fixed(wgpu::RenderPipeline),
     BindGroup { index: u32, group: wgpu::BindGroup },
     VertexBuffer { slot: u32, buffer: wgpu::Buffer },
     /// 32-bit indices.
@@ -68,6 +73,12 @@ impl DrawList {
     /// Draw with a material's `pipelines` from here on.
     pub(crate) fn pipeline(&mut self, pipelines: &Arc<Pipelines>) {
         self.commands.push(Command::Pipeline(pipelines.clone()));
+    }
+
+    /// Draw with `pipeline` from here on, in the main pass only (other
+    /// passes skip what follows, until the next pipeline).
+    pub(crate) fn fixed_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
+        self.commands.push(Command::Fixed(pipeline.clone()));
     }
 
     /// Bind `group` at `index` (never 0: the pass's).
@@ -103,6 +114,12 @@ impl DrawList {
                     let pipeline = pipelines.get(variant);
                     drawing = pipeline.is_some();
                     if let Some(pipeline) = pipeline {
+                        pass.set_pipeline(pipeline);
+                    }
+                }
+                Command::Fixed(pipeline) => {
+                    drawing = variant == Variant::Main;
+                    if drawing {
                         pass.set_pipeline(pipeline);
                     }
                 }

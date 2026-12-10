@@ -205,9 +205,13 @@ fn sim_and_renderer_step_each_other() {
     let draw = Draw { globals: In::default(), times: times.clone(), frames: frames.clone() };
     let root = enso_ecs::phased(&scene, AwaitDeltas::default(), draw, Repeat::default());
     let render = engine.add("render", Workstream::build(root).unwrap());
-    // No content here: only the scene uploader's mail from it goes unmatched.
+    // No content here, and a stand-in renderer: only the scene uploader's
+    // mail from content and the debug drawing to the renderer go unmatched.
     let unresolved = engine.unresolved_tags();
-    assert!(unresolved.iter().all(|u| u.path.starts_with("sim/simulate/main/scene uploader/")), "{unresolved:?}");
+    let expected = |path: &str| {
+        path.starts_with("sim/simulate/main/scene uploader/") || path == "sim/simulate/main/collect debug drawing/mail"
+    };
+    assert!(unresolved.iter().all(|u| expected(&u.path)), "{unresolved:?}");
     let parallel = engine.parallel::<SimParallel>(sim).unwrap();
     assert!(engine.get(parallel.scene_clock).is_ok() && engine.get(parallel.scene_uploader).is_ok());
 

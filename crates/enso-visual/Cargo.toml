@@ -70,3 +70,7 @@ test = true
 [[example]]
 name = "id_pass"
 test = true
+
+[[example]]
+name = "debug_draw"
+test = true

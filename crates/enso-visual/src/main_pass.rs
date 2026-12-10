@@ -4,7 +4,7 @@ use enso_block::{Block, In, Io, Ports};
 
 use crate::{
     Variant,
-    draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS},
+    draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS},
     frame::{FRAME, FrameInfo},
     target::{FrameTarget, TARGET},
 };
@@ -14,7 +14,7 @@ use crate::{
 /// Last in Parallel: one render pass into the target, through the
 /// scene's camera (the frame's globals at group 0), drawing each kind's
 /// prepared draws in draw order (sky, meshes, skinned meshes, sprites,
-/// text: blended ones land on top), then submits and, for a window,
+/// text: blended ones land on top; then debug drawing), then submits and, for a window,
 /// presents. Kinds not linked (an example testing one) draw nothing.
 ///
 /// When the sky covers the target, its pixels replace whatever was there,
@@ -35,6 +35,9 @@ pub struct MainPass {
     pub sprites: In<DrawList>,
     #[input(requests = TEXT_DRAWS)]
     pub texts: In<DrawList>,
+    /// Debug drawing: last, over everything.
+    #[input(requests = DEBUG_DRAWS)]
+    pub debug: In<DrawList>,
     /// The shared depth buffer, remade when the target's size changes.
     #[state]
     depth: Option<((u32, u32), wgpu::TextureView)>,
@@ -62,7 +65,7 @@ impl Block for MainPass {
         }
         let depth = &self.depth.as_ref().expect("made above").1;
 
-        let lists = [self.sky, self.meshes, self.skinned, self.sprites, self.texts].map(|list| io.read(list));
+        let lists = [self.sky, self.meshes, self.skinned, self.sprites, self.texts, self.debug].map(|list| io.read(list));
         let color_load = if lists[0].covers_target {
             // SAFETY: the sky draws first, as a fullscreen triangle with
             // REPLACE blending, from a shader without `discard`, so every

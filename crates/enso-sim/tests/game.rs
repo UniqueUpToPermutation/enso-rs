@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use enso_block::{Block, In, Io, Out, Ports, Workstream};
+use enso_block::{Block, Delivery, Engine, In, Io, Out, Ports, Workstream};
 use enso_ecs::{DynamicDelta, Ecs, Name, Query, Scene, SceneBackend, Store, WorldTransform};
-use enso_sim::{GameBlock, SIM_STEP, SimParallel, SimSettings, SimStep};
+use enso_sim::{GameBlock, SIM_STEP, SimParallel, SimRoot, SimSettings, SimStep};
 use enso_visual::{
-    RenderSceneGlobals, Transform,
+    DebugDraw, RenderSceneGlobals, Transform,
     enso_asset::{ContentPort, Registry},
+    glam::{Vec3, Vec4},
 };
 
 /// Steps go at once (the deltas never come back, so allow plenty), each
@@ -119,4 +120,50 @@ fn settings_are_checked() {
     let parsed: SimSettings = toml::from_str("fixed_dt = 0.25\nscene = \"scenes/main.scene.toml\"").unwrap();
     assert_eq!((parsed.fixed_dt, parsed.scene.as_deref()), (Some(0.25), Some("scenes/main.scene.toml")));
     assert!(check(parsed).is_ok());
+}
+
+/// Draws a point at x = its number, a line on top too when asked.
+#[derive(Ports, Default)]
+struct Draws {
+    number: f32,
+    on_top: bool,
+    #[output]
+    draw: Out<DebugDraw>,
+}
+
+impl Block for Draws {
+    fn process(&mut self, io: &Io) {
+        let mut draw = io.write(self.draw);
+        draw.point(Vec3::X * self.number, 4.0, Vec4::ONE);
+        if self.on_top {
+            draw.on_top.line(Vec3::ZERO, Vec3::Y, Vec4::ONE);
+        }
+    }
+}
+
+#[test]
+fn every_blocks_debug_drawing_is_collected_and_mailed_each_step() {
+    let ecs = Ecs::new();
+    let game = [
+        GameBlock::new("one", Draws { number: 1.0, ..Default::default() }),
+        GameBlock::new("two", Draws { number: 2.0, on_top: true, ..Default::default() }),
+    ];
+    let mut engine = Engine::new();
+    let id = engine.add("sim", by_hand(&ecs, SimParallel::default().with_game(game)));
+    // The aggregator's outbox (it requests DEBUG_DRAW: the renderer provides it).
+    let root = engine.root::<SimRoot>(id).unwrap();
+    let main = engine.get(engine.get(root.parallel).unwrap().main).unwrap();
+    let collect = engine.get(main.debug_draw).unwrap().mail;
+    let drawings = engine.listen(collect, Delivery::Queue(16)).unwrap();
+    for _ in 0..3 {
+        engine.step_all();
+    }
+    let got: Vec<DebugDraw> = std::iter::from_fn(|| drawings.try_recv()).collect();
+    assert_eq!(got.len(), 3, "one drawing a step");
+    for draw in &got {
+        let mut xs: Vec<f32> = draw.point_positions().map(|p| p.x).collect();
+        xs.sort_by(f32::total_cmp);
+        assert_eq!(xs, [1.0, 2.0], "both blocks' points, not the steps before's too");
+        assert_eq!(draw.on_top.counts(), (0, 1, 0));
+    }
 }

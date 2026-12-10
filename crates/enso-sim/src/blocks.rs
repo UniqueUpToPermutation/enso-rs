@@ -100,6 +100,8 @@ pub struct SimParallel {
     pub default_scene: Child<DefaultScene>,
     pub animate: Child<crate::Animate>,
     pub propagate_transforms: Child<PropagateTransforms>,
+    /// Every block's debug drawing, mailed to the renderer each step.
+    pub debug_draw: Child<enso_visual::debug::CollectDebugDraw>,
     /// The default scene, until [`DefaultScene`] gets it.
     scene: Option<Resource<Scene>>,
     /// The game's blocks, until `register` adds them.
@@ -154,6 +156,10 @@ impl Block for SimParallel {
         self.animate = r.child("animate", crate::Animate::default());
         // Late: links the game's track control to `animate` (see `TrackControlLinks`).
         r.late_child("track control links", enso_ecs::TrackControlLinks, LateScope::Parallel);
+        // The aggregator of debug drawing, and the late block linking every
+        // block's `Out<DebugDraw>` to it (design/debug-draw.md).
+        self.debug_draw = r.child("collect debug drawing", enso_visual::debug::CollectDebugDraw::default());
+        r.late_child("debug drawing links", enso_visual::debug::DebugDrawLinks, LateScope::Parallel);
         // Late: it takes every block's transform writes (see `PropagateTransforms`).
         self.propagate_transforms =
             r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel);

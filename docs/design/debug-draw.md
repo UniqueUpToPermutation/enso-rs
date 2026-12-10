@@ -1,0 +1,110 @@
+# Debug drawing (immediate mode)
+
+Status: **built** (2026-12-10). Owner's request: "a new subrenderer for
+immediate mode debug 3d. It should be able to draw points, lines, and
+triangles (like im3d) … submitted to the renderer every frame, as opposed
+to stored in the registry. There should be an aggregator for immediate
+mode 3d that collects all debug output from other blocks."
+
+## 1. What it is
+
+Any block draws points, lines and triangles for **one frame**: nothing is
+kept, so what isn't drawn again next frame is gone. Nothing goes into the
+ECS or the `RenderDelta`s ("the registry"): the drawing travels as mail,
+a fresh one every step.
+
+```rust
+#[derive(Ports, Default)]
+struct ShowBounds {
+    #[output]
+    debug: Out<DebugDraw>,    // untagged: linked to the aggregator for you
+}
+
+impl Block for ShowBounds {
+    fn process(&mut self, io: &Io) {
+        let mut draw = io.write(self.debug);
+        draw.sphere(Vec3::ZERO, 1.0, Vec4::ONE);           // depth-tested
+        draw.on_top.aabb(min, max, Vec4::new(1.0, 0.3, 0.8, 1.0));  // over everything
+    }
+}
+```
+
+- **`DebugDraw`**: two `DebugLayer`s: `depth_tested` (hidden behind the
+  scene; `DebugDraw` derefs to it) and `on_top` (always seen).
+- **`DebugLayer`**: the primitives, like im3d's:
+  - `point(at, size_px, color)`: a round point, its size in pixels;
+  - `line(a, b, color)` (2 px), `line_width(a, b, width_px, color)`,
+    `polyline`;
+  - `triangle(a, b, c, color)`: filled, both sides;
+  - shapes built from them: `aabb`, `box_lines(Mat4)` (a unit cube
+    transformed: an entity's box), `axes(Mat4, length)` (red/green/blue),
+    `circle(center, normal, radius)`, `sphere` (three circles), `grid`.
+  - Colours are linear RGBA; alpha blends.
+- Sizes are **pixels**, whatever the distance (lines and points are
+  screen-space quads, antialiased over a pixel's fringe).
+
+## 2. The aggregator, and how it reaches the renderer
+
+```
+game block ─Out<DebugDraw>─┐
+game block ─Out<DebugDraw>─┼─▶ CollectDebugDraw ─mail DEBUG_DRAW─▶ AwaitDebugDraw ─▶ DebugPrep ─▶ MainPass
+animate…   ─Out<DebugDraw>─┘     (sim Parallel)                      (render Begin)    (Parallel)   (last)
+```
+
+- **`CollectDebugDraw`** (the aggregator, in the sim's `SimParallel`): one
+  `#[input(merge = Drain)] In<DebugDraw>`. **`DebugDrawLinks`**, a late
+  block, links every block's unlinked `Out<DebugDraw>` in the Parallel
+  phase to it, as `TrackControlLinks` does for `TrackControl`: blocks
+  draw without a tag, as many as like. Drain moves each block's drawing
+  in and leaves it empty, so every step starts blank. It mails the whole
+  drawing to `DEBUG_DRAW` **every step**, an empty one too (that's what
+  clears the last frame's).
+- **`AwaitDebugDraw`** (render Begin, after `AwaitDeltas`): the inbox
+  providing `DEBUG_DRAW`. Mail goes out when sent, so the sim's drawing
+  (sent in its Parallel) arrives before its delta (sent in End). When the
+  delta wakes the renderer, `AwaitDebugDraw` looks again without waiting
+  (`io.wait(inbox, Some(Duration::ZERO))`: a step's inbox budgets are
+  counted when it starts) and takes the newest: the drawing belongs to the
+  same sim step as the scene. Several arriving together (the renderer
+  behind): only the newest is drawn. None new: the last one is kept, so a
+  window redrawn without a new step still shows it.
+- **`DebugPrep`** (render Parallel, a kind's prep block: `Passes::debug`):
+  writes the points, lines and triangle vertices into three growing
+  vertex buffers and lists the draws (`DEBUG_DRAWS`): per layer,
+  triangles, then lines, then points.
+- **`MainPass`** draws the list **last**, over everything else.
+
+A workstream other than the sim can collect its own: add a
+`CollectDebugDraw` and a `DebugDrawLinks` to its Parallel phase; its mail
+reaches the same inbox.
+
+## 3. Drawing
+
+One shader (`src/debug/debug.wgsl`), three vertex stages sharing a
+fragment stage, with the frame's globals at group 0 (like every kind):
+
+- **Triangles:** a vertex buffer of `(position, color)`, three per
+  triangle.
+- **Lines:** instanced, six vertices each: both ends projected, a quad
+  `width + 2` pixels wide (square caps; one pixel of fringe faded out).
+  An end behind the eye is first clipped to just in front of it, so a line
+  through the camera isn't flipped. The distance across is interpolated
+  **linearly in screen space** (`@interpolate(linear)`): perspective
+  correction would fade a line whose ends are at very different depths
+  too early near its near end.
+- **Points:** instanced quads, the fragment stage cutting a round point.
+- Pipelines: alpha blending, no culling, no depth writes; depth test
+  `LessEqual` (`depth_tested`) or `Always` (`on_top`).
+
+Not drawn by other passes: debug drawing has fixed pipelines, not a
+material, so `DrawList::replay` plays it only for `Variant::Main`. Picking
+never hits it.
+
+## 4. Not yet
+
+- Text labels (im3d's `Text`): needs the MSDF kind in screen space.
+- A per-drawing lifetime ("keep for 2 seconds"): the caller redraws
+  instead.
+- Debug drawing from the editor's world (it has no sim step; the
+  editor would collect its own).
+- Thick lines with joins (a polyline's segments overlap at corners).
