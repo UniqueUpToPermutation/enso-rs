@@ -622,3 +622,29 @@ name = "floor"
   assert.ok("error" in pasteEntities(scene, "hello", undefined));
   assert.ok("error" in pasteEntities(scene, "[generators.x]\nout = 1\n", undefined));
 });
+
+test("several entities copy, paste and delete together", () => {
+  const { copyEntities, pasteEntities, deleteEntity, entities } = require("../sceneText");
+  const scene = `[[entity]]
+name = "ring"
+
+[[entity]]
+name = "lamp"
+parent = "ring"
+
+[[entity]]
+name = "floor"
+
+[[entity]]
+name = "wall"
+`;
+  // The ring takes its lamp; the lamp chosen too isn't copied twice.
+  const clip = /** @type {string} */ (copyEntities(scene, [0, 1, 3]));
+  assert.deepStrictEqual(entities(clip).map((e) => e.name), ["ring", "lamp", "wall"]);
+  const pasted = pasteEntities(scene, clip, undefined);
+  assert.ok("text" in pasted);
+  assert.deepStrictEqual(entities(pasted.text).slice(4).map((e) => [e.name, e.parent]), [["ring 2", null], ["lamp 2", "ring 2"], ["wall 2", null]]);
+  assert.deepStrictEqual(pasted.tops, [4, 6], "the top ones, to select");
+  assert.deepStrictEqual(entities(deleteEntity(scene, [0, 3])).map((e) => e.name), ["floor"]);
+  assert.strictEqual(copyEntities(scene, []), null);
+});

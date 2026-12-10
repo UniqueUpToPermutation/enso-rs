@@ -261,8 +261,8 @@ impl Block for EditScene {
             match self.editor.placed(picked.entity) {
                 Some((point, entity)) => say(SceneEvent::Placed { point: point.to_array(), entity }),
                 None => {
-                    let entity = self.editor.picked(picked.entity);
-                    say(SceneEvent::Picked { entity });
+                    let (entity, entities) = self.editor.picked(picked.entity);
+                    say(SceneEvent::Picked { entity, entities });
                 }
             }
         }
@@ -272,7 +272,7 @@ impl Block for EditScene {
                     Ok(entities) => say(SceneEvent::Loaded { entities }),
                     Err(message) => say(SceneEvent::Error { message }),
                 },
-                SceneCommand::Select { entity } => self.editor.select(entity),
+                SceneCommand::Select { entity, entities } => self.editor.select_many(entity, &entities),
                 SceneCommand::Gizmo { mode } => self.editor.set_mode(mode),
                 SceneCommand::Pointer(pointer) => {
                     for event in self.editor.pointer(pointer) {

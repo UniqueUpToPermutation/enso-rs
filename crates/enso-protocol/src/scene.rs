@@ -27,10 +27,14 @@ pub enum SceneCommand {
     /// The scene file as it is now (saved or not): drawn instead of the
     /// last one (a text that doesn't load isn't: an [`SceneEvent::Error`]).
     Scene { text: String },
-    /// The entity the gizmo is on (`None`: none).
+    /// What's selected: `entities` (none: nothing), the gizmo on `entity`,
+    /// the active one (last picked; one of them). Without `entities`, just
+    /// `entity`.
     Select {
         #[serde(default)]
         entity: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entities: Vec<usize>,
     },
     /// What the gizmo does: move, rotate or scale (`translate` to start).
     Gizmo { mode: GizmoMode },
@@ -179,6 +183,8 @@ pub enum SceneEvent {
     /// changed (relative to its parent; the others are absent), for the
     /// editor to write. Rotation as the file writes it: Euler degrees, X
     /// then Y then Z (`rotation_degrees`).
+    /// With several selected, one per entity the drag moved, all but the
+    /// last `more`: the editor writes them as one edit.
     Moved {
         entity: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +193,8 @@ pub enum SceneEvent {
         rotation_degrees: Option<[f32; 3]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scale: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// What the view looks through, said when it changes: the scene's
     /// camera (`through`) or the orbit camera, and whether the scene has
@@ -195,8 +203,14 @@ pub enum SceneEvent {
     /// A click in the viewport picked the file's `entity` (the one drawn
     /// there, or the file's entity it's part of: an instance of a nested
     /// scene), or nothing (`None`): the helper selected it already; the
-    /// editor selects it too.
-    Picked { entity: Option<usize> },
+    /// editor selects it too. `entities`: everything selected now (a
+    /// Ctrl/Cmd-click adds `entity` to what was, or takes it away), the
+    /// active one `entity` (after taking one away: the last left).
+    Picked {
+        entity: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entities: Vec<usize>,
+    },
     /// Where a drop asked about ([`SceneCommand::Place`]) lands: `point`,
     /// where the pixel's ray meets the ground (y = 0), else in front of
     /// the camera at its target's distance; `entity`, the file's entity
@@ -233,11 +247,17 @@ mod tests {
             })
         );
         let select: SceneCommand = serde_json::from_str(r#"{"type":"select"}"#).unwrap();
-        assert_eq!(select, SceneCommand::Select { entity: None });
+        assert_eq!(select, SceneCommand::Select { entity: None, entities: vec![] });
+        let several: SceneCommand = serde_json::from_str(r#"{"type":"select","entity":2,"entities":[0,2]}"#).unwrap();
+        assert_eq!(several, SceneCommand::Select { entity: Some(2), entities: vec![0, 2] });
         let unknown: SceneCommand = serde_json::from_str(r#"{"type":"later"}"#).unwrap();
         assert_eq!(unknown, SceneCommand::Unknown);
-        let moved = SceneEvent::Moved { entity: 2, translation: Some([1.0, 0.0, 0.5]), rotation_degrees: None, scale: None };
+        let moved = SceneEvent::Moved { entity: 2, translation: Some([1.0, 0.0, 0.5]), rotation_degrees: None, scale: None, more: false };
         assert_eq!(serde_json::to_string(&moved).unwrap(), r#"{"type":"moved","entity":2,"translation":[1.0,0.0,0.5]}"#);
+        let first = SceneEvent::Moved { entity: 0, translation: None, rotation_degrees: None, scale: Some([2.0; 3]), more: true };
+        assert_eq!(serde_json::to_string(&first).unwrap(), r#"{"type":"moved","entity":0,"scale":[2.0,2.0,2.0],"more":true}"#);
+        let picked = SceneEvent::Picked { entity: Some(1), entities: vec![3, 1] };
+        assert_eq!(serde_json::to_string(&picked).unwrap(), r#"{"type":"picked","entity":1,"entities":[3,1]}"#);
         let time: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":1.5}"#).unwrap();
         assert_eq!(time, SceneCommand::Time { seconds: 1.5, animation: None });
         let shown: SceneCommand = serde_json::from_str(r#"{"type":"time","seconds":2,"animation":"intro"}"#).unwrap();

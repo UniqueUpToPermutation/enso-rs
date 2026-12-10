@@ -38,25 +38,39 @@ const CLICK_SLOP: f32 = 4.0;
 /// hit exactly.
 const PICK_RADIUS: u32 = 3;
 
-/// A gizmo handle being dragged.
+/// A selected entity a gizmo drag moves, as it was when the drag began.
 #[derive(Debug, Clone, Copy)]
+struct Held {
+    /// Its place in the file.
+    index: usize,
+    /// Its transform then (relative to its parent), and where it was in
+    /// the world.
+    start: Transform,
+    start_world: Vec3,
+    /// World → its parent's space, and the parent's rotation.
+    to_parent: Mat4,
+    parent_rotation: Quat,
+}
+
+/// A gizmo handle being dragged.
+#[derive(Debug, Clone)]
 struct Drag {
-    /// The entity's place in the file.
+    /// The active entity's place in the file (the gizmo's).
     entity: usize,
     handle: Handle,
     /// The gizmo when the drag began (the camera doesn't move meanwhile).
     gizmo: Gizmo,
-    /// The entity's transform then (relative to its parent).
+    /// The active entity's transform then (relative to its parent).
     start: Transform,
+    /// Every selected entity it moves (the active one first), but those
+    /// under another selected one: they go with it.
+    held: Vec<Held>,
     /// Where the pointer was then.
     pointer: Vec2,
     /// Where along the handle's axis the pointer was then (move, scale).
     along: f32,
     /// Moving in a plane: where the pointer's ray met it then.
     grab: Vec3,
-    /// World → the entity's parent's space, and the parent's rotation.
-    to_parent: Mat4,
-    parent_rotation: Quat,
     /// Rotating: the pointer from the gizmo's centre at the last move, and
     /// how far it has turned around it since the drag began (radians,
     /// clockwise on screen; past a whole turn too).
@@ -102,7 +116,9 @@ pub struct Editor {
     through: bool,
     /// Home once the scene is placed (it was loaded, or Home asked).
     home_pending: bool,
-    selected: Option<usize>,
+    /// What's selected (places in the file), the active one (the gizmo's)
+    /// last.
+    selected: Vec<usize>,
     /// What the gizmo does, and how its drags snap.
     mode: GizmoMode,
     snap: Snap,
@@ -113,8 +129,13 @@ pub struct Editor {
     /// Where a left press began that may still be a click (it hasn't
     /// moved [`CLICK_SLOP`] yet): the view doesn't turn until it has.
     click: Option<Vec2>,
-    /// A click to pick at, mailed with the next frame's delta.
+    /// Ctrl/Cmd held at that press: what it picks is added to the
+    /// selection, or taken out of it.
+    click_toggle: bool,
+    /// A click to pick at, mailed with the next frame's delta; whether it
+    /// toggles.
     pick: Option<PickRequest>,
+    pick_toggle: bool,
     /// A drop asked about ([`place`](Self::place)): its point, waiting for
     /// the renderer's pick to say what's under it.
     placing: Option<Vec3>,
@@ -168,7 +189,9 @@ impl Editor {
             home_pending: true,
             mode: GizmoMode::Translate,
             snap: Snap::default(),
-            selected: None,
+            selected: Vec::new(),
+            click_toggle: false,
+            pick_toggle: false,
             hover: None,
             drag: None,
             look: None,
@@ -329,17 +352,40 @@ impl Editor {
         self.time
     }
 
-    /// Put the gizmo on the file's entity `index` (`None`: no gizmo).
+    /// Select the file's entity `index` alone, the gizmo on it (`None`:
+    /// nothing).
     pub fn select(&mut self, index: Option<usize>) {
-        if self.selected != index {
-            self.selected = index;
+        self.select_many(index, index.as_slice());
+    }
+
+    /// Select the file's `entities`, the gizmo on `active` (one of them:
+    /// else the last).
+    pub fn select_many(&mut self, active: Option<usize>, entities: &[usize]) {
+        let mut selected: Vec<usize> = Vec::with_capacity(entities.len() + 1);
+        for &index in entities {
+            if !selected.contains(&index) {
+                selected.push(index);
+            }
+        }
+        if let Some(active) = active {
+            selected.retain(|&i| i != active);
+            selected.push(active);
+        }
+        if self.selected != selected {
+            self.selected = selected;
             self.drag = None;
             self.hover = None;
         }
     }
 
+    /// The active entity: the gizmo's.
     pub fn selected(&self) -> Option<usize> {
-        self.selected
+        self.selected.last().copied()
+    }
+
+    /// Everything selected, the active one last.
+    pub fn selection(&self) -> &[usize] {
+        &self.selected
     }
 
     /// What the gizmo does from now on (a drag in progress ends).
@@ -366,7 +412,7 @@ impl Editor {
 
     /// The gizmo handle under the pointer, or being dragged.
     pub fn active_handle(&self) -> Option<Handle> {
-        self.drag.map(|d| d.handle).or(self.hover)
+        self.drag.as_ref().map(|d| d.handle).or(self.hover)
     }
 
     /// The pointer did something over the viewport: what the editor
@@ -387,10 +433,11 @@ impl Editor {
                         _ => Look::Turn,
                     });
                     self.click = (pointer.button == PointerButton::Left && !pointer.shift).then_some(at);
+                    self.click_toggle = pointer.ctrl;
                 }
             }
             PointerKind::Move => {
-                if let Some(mut drag) = self.drag {
+                if let Some(mut drag) = self.drag.clone() {
                     drag.ctrl = pointer.ctrl;
                     if let Some(event) = self.drag_to(drag, at) {
                         events.push(event);
@@ -418,10 +465,21 @@ impl Editor {
             PointerKind::Up | PointerKind::Leave => {
                 if let Some(drag) = self.drag.take()
                     && drag.moved
-                    && let Some(&entity) = self.entities.get(drag.entity)
                 {
-                    let now = self.world.get::<Transform>(entity).copied().unwrap_or_default();
-                    events.push(moved(drag.entity, drag.gizmo.mode, &now));
+                    // One per entity moved, the last without `more`.
+                    let mut moves: Vec<SceneEvent> = drag
+                        .held
+                        .iter()
+                        .filter_map(|held| {
+                            let entity = *self.entities.get(held.index)?;
+                            let now = self.world.get::<Transform>(entity).copied().unwrap_or_default();
+                            Some(moved(held.index, drag.gizmo.mode, &held.start, &now, true))
+                        })
+                        .collect();
+                    if let Some(SceneEvent::Moved { more, .. }) = moves.last_mut() {
+                        *more = false;
+                    }
+                    events.extend(moves);
                 }
                 self.look = None;
                 if let Some(start) = self.click.take()
@@ -429,6 +487,7 @@ impl Editor {
                 {
                     let (x, y) = (start.x.max(0.0).round() as u32, start.y.max(0.0).round() as u32);
                     self.pick = Some(PickRequest { x, y, radius: PICK_RADIUS });
+                    self.pick_toggle = self.click_toggle;
                 }
                 if pointer.kind == PointerKind::Leave {
                     self.hover = None;
@@ -450,11 +509,27 @@ impl Editor {
 
     /// The renderer picked `entity` (or nothing): select the file's entity
     /// it is or is part of (an entity of a nested scene: the file's entity
-    /// holding it), and say which.
-    pub fn picked(&mut self, entity: Option<Entity>) -> Option<usize> {
+    /// holding it), and say which: the active one and everything selected.
+    /// A Ctrl/Cmd-click adds it to the selection, or takes it out (nothing
+    /// picked: the selection stays).
+    pub fn picked(&mut self, entity: Option<Entity>) -> (Option<usize>, Vec<usize>) {
         let index = self.file_entity(entity);
-        self.select(index);
-        index
+        if std::mem::take(&mut self.pick_toggle) {
+            if let Some(index) = index {
+                let mut selected = self.selected.clone();
+                if selected.contains(&index) {
+                    selected.retain(|&i| i != index);
+                    let active = selected.last().copied();
+                    self.select_many(active, &selected);
+                } else {
+                    selected.push(index);
+                    self.select_many(Some(index), &selected);
+                }
+            }
+        } else {
+            self.select(index);
+        }
+        (self.selected(), self.selected.clone())
     }
 
     /// The file's entity `entity` is or is part of.
@@ -484,6 +559,7 @@ impl Editor {
         let ground = (ray.y < -1e-3).then(|| near + ray * (-near.y / ray.y)).filter(|p| p.is_finite() && p.distance(camera.eye) < 1e4);
         self.placing = Some(ground.unwrap_or(ahead));
         self.pick = Some(PickRequest { x: x.max(0.0) as u32, y: y.max(0.0) as u32, radius: 0 });
+        self.pick_toggle = false;
     }
 
     /// The renderer picked `entity` for a drop asked about: its point and
@@ -496,7 +572,7 @@ impl Editor {
 
     /// The gizmo on the selected entity, if it's in the world.
     pub fn gizmo(&self) -> Option<Gizmo> {
-        let entity = *self.entities.get(self.selected?)?;
+        let entity = *self.entities.get(self.selected()?)?;
         let (_, rotation, origin) = self.world.get::<WorldTransform>(entity)?.matrix().to_scale_rotation_translation();
         // Scaling is along the entity's own axes; moving and turning, the world's.
         let axes = match self.mode {
@@ -507,8 +583,10 @@ impl Editor {
     }
 
     fn start_drag(&mut self, gizmo: Gizmo, handle: Handle, at: Vec2) {
-        let Some(index) = self.selected else { return };
-        let Some(&entity) = self.entities.get(index) else { return };
+        let Some(index) = self.selected() else { return };
+        if self.entities.get(index).is_none() {
+            return;
+        }
         let along = match (gizmo.mode, handle) {
             (GizmoMode::Translate | GizmoMode::Scale, Handle::Axis(axis)) => match gizmo.along(gizmo.axes[axis], at) {
                 Some(along) => along,
@@ -523,25 +601,34 @@ impl Editor {
             },
             None => Vec3::ZERO,
         };
-        let parent = self.world.get::<Parent>(entity).map(|p| p.get());
-        let parent_world =
-            parent.and_then(|p| self.world.get::<WorldTransform>(p)).map_or(Mat4::IDENTITY, |w| w.matrix());
-        let to_parent = parent_world.inverse();
-        if !to_parent.is_finite() {
+        let Some(active) = self.held(index) else {
             return; // a parent scaled to nothing: nowhere to move to
-        }
-        let (_, parent_rotation, _) = parent_world.to_scale_rotation_translation();
+        };
+        // The others selected, but those under another selected entity
+        // (they go with it); one that can't move stays.
+        let picked: Vec<Entity> = self.selected.iter().filter_map(|&i| self.entities.get(i).copied()).collect();
+        let others = self.selected.iter().filter(|&&i| i != index).filter_map(|&i| {
+            let entity = *self.entities.get(i)?;
+            let mut up = self.world.get::<Parent>(entity).map(|p| p.get());
+            while let Some(parent) = up {
+                if picked.contains(&parent) {
+                    return None;
+                }
+                up = self.world.get::<Parent>(parent).map(|p| p.get());
+            }
+            self.held(i)
+        });
+        let held: Vec<Held> = std::iter::once(active).chain(others).collect();
         let centre = gizmo.screen(gizmo.origin).unwrap_or(at);
         self.drag = Some(Drag {
             entity: index,
             handle,
             gizmo,
-            start: self.world.get::<Transform>(entity).copied().unwrap_or_default(),
+            start: active.start,
+            held,
             pointer: at,
             along,
             grab,
-            to_parent,
-            parent_rotation,
             last: at - centre,
             turned: 0.0,
             moved: false,
@@ -549,26 +636,48 @@ impl Editor {
         });
     }
 
-    /// The dragged entity as the pointer at `at` makes it: moved along the
-    /// arrow, turned around the ring's axis, or scaled.
+    /// The file's entity `index` as a drag begins, if it can move (its
+    /// parent isn't scaled to nothing).
+    fn held(&self, index: usize) -> Option<Held> {
+        let entity = *self.entities.get(index)?;
+        let parent = self.world.get::<Parent>(entity).map(|p| p.get());
+        let parent_world =
+            parent.and_then(|p| self.world.get::<WorldTransform>(p)).map_or(Mat4::IDENTITY, |w| w.matrix());
+        let to_parent = parent_world.inverse();
+        if !to_parent.is_finite() {
+            return None;
+        }
+        let (_, parent_rotation, _) = parent_world.to_scale_rotation_translation();
+        let start = self.world.get::<Transform>(entity).copied().unwrap_or_default();
+        // From its own transform, not its `WorldTransform`: that lags a
+        // drag just made until the next frame.
+        let start_world = parent_world.transform_point3(start.translation);
+        Some(Held { index, start, start_world, to_parent, parent_rotation })
+    }
+
+    /// The dragged entities as the pointer at `at` makes them: moved along
+    /// the arrow (all by as much), turned around the ring's axis (all
+    /// around the gizmo), or scaled (each in place, by as much).
     fn drag_to(&mut self, mut drag: Drag, at: Vec2) -> Option<SceneEvent> {
-        let entity = *self.entities.get(drag.entity)?;
         let gizmo = drag.gizmo;
-        let mut transform = drag.start;
+        /// What the drag does to each held entity.
+        enum Change {
+            Move(Vec3),
+            Turn(Quat),
+            Scale(Vec3),
+        }
         // In whole steps when snapping (Ctrl/Cmd: the other way).
         let snapping = self.snap.on != drag.ctrl;
         let step = |x: f32, size: f32| if snapping && size.is_finite() && size > 0.0 { (x / size).round() * size } else { x };
         let snap = self.snap;
-        match (gizmo.mode, drag.handle) {
+        let change = match (gizmo.mode, drag.handle) {
             (GizmoMode::Translate, Handle::Axis(axis)) => {
                 let along = gizmo.along(gizmo.axes[axis], at)?;
-                let world = gizmo.origin + gizmo.axes[axis] * step(along - drag.along, snap.translate);
-                transform.translation = drag.to_parent.transform_point3(world);
+                Change::Move(gizmo.axes[axis] * step(along - drag.along, snap.translate))
             }
             (GizmoMode::Translate, Handle::Plane(_) | Handle::Centre) => {
                 let now = gizmo.on_plane(plane_normal(&gizmo, drag.handle)?, at)?;
-                let offset = (now - drag.grab).to_array().map(|x| step(x, snap.translate));
-                transform.translation = drag.to_parent.transform_point3(gizmo.origin + Vec3::from(offset));
+                Change::Move(Vec3::from((now - drag.grab).to_array().map(|x| step(x, snap.translate))))
             }
             (GizmoMode::Rotate, Handle::Axis(axis)) => {
                 let now = at - gizmo.screen(gizmo.origin)?;
@@ -585,9 +694,7 @@ impl Editor {
                 let toward = gizmo.axes[axis].dot(gizmo.eye - gizmo.origin) > 0.0;
                 let angle = if toward { -drag.turned } else { drag.turned };
                 let angle = step(angle.to_degrees(), snap.rotate_degrees).to_radians();
-                let turn = Quat::from_axis_angle(gizmo.axes[axis], angle);
-                transform.rotation =
-                    (drag.parent_rotation.inverse() * turn * drag.parent_rotation * drag.start.rotation).normalize();
+                Change::Turn(Quat::from_axis_angle(gizmo.axes[axis], angle))
             }
             (GizmoMode::Scale, Handle::Axis(axis)) => {
                 let along = gizmo.along(gizmo.axes[axis], at)?;
@@ -596,9 +703,13 @@ impl Editor {
                 }
                 let start = drag.start.scale[axis];
                 let scaled = start * (along / drag.along).max(0.01);
-                // A step bigger, or smaller, never to nothing.
+                // A step bigger, or smaller, never to nothing (the active
+                // entity's; the others by as much).
                 let snapped = start + step(scaled - start, snap.scale);
-                transform.scale[axis] = if snapped > 0.0 { snapped } else { scaled };
+                let now = if snapped > 0.0 { snapped } else { scaled };
+                let mut factor = Vec3::ONE;
+                factor[axis] = if start.abs() > 1e-6 { now / start } else { (along / drag.along).max(0.01) };
+                Change::Scale(factor)
             }
             (GizmoMode::Scale, Handle::Centre) => {
                 let moved = at - drag.pointer;
@@ -612,15 +723,37 @@ impl Editor {
                         factor = snapped / largest;
                     }
                 }
-                transform.scale = drag.start.scale * factor;
+                Change::Scale(Vec3::splat(factor))
             }
             _ => return None,
+        };
+        // Turning: around the active entity (held first), where it was.
+        let pivot = drag.held.first().map_or(gizmo.origin, |h| h.start_world);
+        for held in &drag.held {
+            let Some(&entity) = self.entities.get(held.index) else { continue };
+            let mut transform = held.start;
+            match change {
+                Change::Move(offset) => transform.translation = held.to_parent.transform_point3(held.start_world + offset),
+                // The one turned around stays put (no rounding off).
+                Change::Turn(turn) if held.index == drag.entity => {
+                    transform.rotation =
+                        (held.parent_rotation.inverse() * turn * held.parent_rotation * held.start.rotation).normalize();
+                }
+                Change::Turn(turn) => {
+                    let world = pivot + turn * (held.start_world - pivot);
+                    transform.translation = held.to_parent.transform_point3(world);
+                    transform.rotation =
+                        (held.parent_rotation.inverse() * turn * held.parent_rotation * held.start.rotation).normalize();
+                }
+                Change::Scale(factor) => transform.scale = held.start.scale * factor,
+            }
+            self.world.insert(entity, transform);
         }
-        self.world.insert(entity, transform);
         let first = !drag.moved;
         drag.moved = true;
+        let entity = drag.entity;
         self.drag = Some(drag);
-        first.then_some(SceneEvent::Moving { entity: drag.entity })
+        first.then_some(SceneEvent::Moving { entity })
     }
 
     /// A scene content loaded (one the edited scene nests: a prefab).
@@ -753,10 +886,12 @@ fn plane_normal(gizmo: &Gizmo, handle: Handle) -> Option<Vec3> {
     }
 }
 
-/// What a drag in `mode` changed of `entity`'s transform (`now`), as the
-/// editor writes it: a moved entity's translation, a turned one's rotation
-/// (Euler degrees, X then Y then Z), a scaled one's scale.
-fn moved(entity: usize, mode: GizmoMode, now: &Transform) -> SceneEvent {
+/// What a drag in `mode` changed of `entity`'s transform (`start` →
+/// `now`), as the editor writes it: a moved entity's translation, a turned
+/// one's rotation (Euler degrees, X then Y then Z), a scaled one's scale;
+/// and its translation whenever that changed (one of several turned around
+/// the gizmo moves round it).
+fn moved(entity: usize, mode: GizmoMode, start: &Transform, now: &Transform, more: bool) -> SceneEvent {
     let (mut translation, mut rotation_degrees, mut scale) = (None, None, None);
     match mode {
         GizmoMode::Translate => translation = Some(now.translation.to_array()),
@@ -766,7 +901,10 @@ fn moved(entity: usize, mode: GizmoMode, now: &Transform) -> SceneEvent {
         }
         GizmoMode::Scale => scale = Some(now.scale.to_array()),
     }
-    SceneEvent::Moved { entity, translation, rotation_degrees, scale }
+    if translation.is_none() && now.translation.distance(start.translation) > 1e-5 {
+        translation = Some(now.translation.to_array());
+    }
+    SceneEvent::Moved { entity, translation, rotation_degrees, scale, more }
 }
 
 /// Load assets of kind `T` through content's loader, if it has one.

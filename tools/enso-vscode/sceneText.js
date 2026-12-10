@@ -631,13 +631,17 @@ function addEntity(text, parent, base = "entity") {
 }
 
 /**
- * `text` without entity `index` and everything under it, and their tracks.
- * @param {string} text @param {number} index
+ * `text` without entity `index` (or each of several) and everything under
+ * it, and their tracks.
+ * @param {string} text @param {number | number[]} index
  */
 function deleteEntity(text, index) {
   const list = entities(text);
-  if (!list[index]) return text;
-  const gone = subtree(list, index);
+  const indices = (Array.isArray(index) ? index : [index]).filter((i) => list[i]);
+  if (!indices.length) return text;
+  /** @type {Set<number>} */
+  const gone = new Set();
+  for (const i of indices) for (const n of subtree(list, i)) gone.add(n);
   const lines = text.split("\n");
   const ranges = entityRanges(lines);
   let keep = lines.filter((_, i) => !ranges.some(([start, end], n) => gone.has(n) && i >= start && i < end));
@@ -703,15 +707,18 @@ function reparentEntity(text, index, parent) {
 // Tracks and state machines naming them stay behind.
 
 /**
- * The text of entity `index` and everything under it, in file order (the
- * copied entity keeps its `parent`: where a paste with nothing selected
- * puts it). `null` if there's no such entity.
- * @param {string} text @param {number} index @returns {string | null}
+ * The text of entity `index` (or of each of several) and everything under
+ * it, in file order (a copied entity keeps its `parent`: where a paste with
+ * nothing selected puts it). `null` if there's no such entity.
+ * @param {string} text @param {number | number[]} index @returns {string | null}
  */
 function copyEntities(text, index) {
   const list = entities(text);
-  if (!list[index]) return null;
-  const taken = subtree(list, index);
+  const indices = (Array.isArray(index) ? index : [index]).filter((i) => list[i]);
+  if (!indices.length) return null;
+  /** @type {Set<number>} */
+  const taken = new Set();
+  for (const i of indices) for (const n of subtree(list, i)) taken.add(n);
   const lines = text.split("\n");
   /** @type {string[]} */
   const blocks = [];
@@ -729,10 +736,10 @@ function copyEntities(text, index) {
  * `[[entity]]` tables) added at its end: each renamed if its name is taken
  * (`cube` → `cube 2`, `cube 2` → `cube 3`), their parents following. The
  * top ones go under entity `parent` (`null`: the top); `undefined` keeps
- * the parent they name if this scene has it, else the top. The text and
- * the first top one's index, or an error.
+ * the parent they name if this scene has it, else the top. The text, the
+ * first top one's index and every top one's, or an error.
  * @param {string} text @param {string} clip @param {number | null | undefined} parent
- * @returns {{ text: string, index: number } | { error: string }}
+ * @returns {{ text: string, index: number, tops: number[] } | { error: string }}
  */
 function pasteEntities(text, clip, parent) {
   const pasted = clip.replace(/\r\n?/g, "\n").split("\n");
@@ -779,7 +786,8 @@ function pasteEntities(text, clip, parent) {
     if (entity.name !== null) setHeadKey(pasted, entity.index, "name", /** @type {string} */ (renamed.get(entity.name)));
     setHeadKey(pasted, entity.index, "parent", to);
   }
-  const first = copied.find((e) => e.parent === null || !names.has(e.parent)) || copied[0];
+  const tops = copied.filter((e) => e.parent === null || !names.has(e.parent));
+  const first = tops[0] || copied[0];
   // The entities alone (the renames moved lines: their ranges again).
   const blocks = entityRanges(pasted).map(([start, end]) => {
     const block = pasted.slice(start, end);
@@ -788,7 +796,7 @@ function pasteEntities(text, clip, parent) {
   });
   while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
   lines = [...lines, ...(lines.length ? [""] : []), blocks.join("\n\n"), ""];
-  return { text: lines.join("\n"), index: list.length + first.index };
+  return { text: lines.join("\n"), index: list.length + first.index, tops: tops.map((e) => list.length + e.index) };
 }
 
 // ---- animations ---------------------------------------------------------------------------

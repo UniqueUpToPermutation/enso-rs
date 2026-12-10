@@ -241,6 +241,12 @@ the field has a track there). Once a
 field is animated, changing it in Properties or with the gizmo keys it
 at the playhead. Every change is an edit of the scene file (undo, save).
 
+Select several entities with Ctrl/Cmd-click (in the viewport or the
+Scene panel; Shift-click a range in the panel). The gizmo sits on the
+last one picked, and Properties shows it; dragging moves, turns (around
+the gizmo) or scales them all. Delete, copy, cut and duplicate take them
+all.
+
 Copy, cut, paste and duplicate entities with Ctrl/Cmd+C, X, V and D in
 the scene editor or the Scene panel (or its right-click menu). An entity
 goes with everything under it; a paste lands beside the selected entity,

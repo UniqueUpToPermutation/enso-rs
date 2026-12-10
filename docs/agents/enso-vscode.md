@@ -1224,7 +1224,19 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   Properties tab, the text) replaces the selected item, and VS Code then
   reports an empty selection: while the entity is still there it stays
   selected (its new item revealed with `select`, no focus), so the
-  Properties tab keeps showing it; only a delete deselects. Commands: Add Entity (title
+  Properties tab keeps showing it; only a delete deselects. **Several
+  at once** (`canSelectMany`; the editor's `selection` and `selected`,
+  the active one: the gizmo's, Properties shows it; `selectMany` sends
+  `select { entity, entities }`): the tree's Shift/Ctrl/Cmd-clicks, or
+  Ctrl/Cmd-clicks in the viewport (`picked { entity, entities }`). The
+  active one is the one just added, else the one that was. The tree
+  can't be told to select several: an entity the panel reveals itself
+  (`show`, after a viewport click or a paste) is selected there alone,
+  and that one selection change is ignored (`revealing`, cleared after
+  500 ms) so the editor keeps the rest. Delete, Copy, Cut and Duplicate
+  take the whole selection (an entity's menu outside it: that one);
+  a paste selects every top entity pasted. A drag of several says
+  `moved` per entity, all but the last `more`: one edit. Commands: Add Entity (title
   bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
   taken or empty name, renames the `parent =` lines naming it), Delete
   (inline, Delete / Cmd+Backspace; asks when it has children, which go

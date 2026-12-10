@@ -135,7 +135,12 @@ drawn, and the handle held).
   when the step began, else the next: a frame later at most). The
   `Picked` back (inbox, tag `PICKED`) goes to `Editor::picked`: the
   file's entity it is, or holds (up its `Parent`s: a nested scene's
-  entity), selected (none: deselected), and said as `picked { entity }`.
+  entity), selected (none: deselected), and said as `picked { entity,
+  entities }`. **Several selected** (`select { entity, entities }`,
+  `select_many`; `selected` a list, the active one last: `selected()`,
+  `selection()`): a Ctrl/Cmd press (`click_toggle`, carried to the pick
+  as `pick_toggle`) adds what it picks, as the active one, or takes it
+  away (the last left active); picking nothing leaves the selection.
   Moving further than the slop turns the view by everything moved.
   `Session` does the same by hand (`picks`).
   **Dropping** (`place` command, `Editor::place(x, y)`): where an asset
@@ -151,7 +156,17 @@ drawn, and the handle held).
   release says what it changed, relative to the parent, for the scene
   editor to write into the text: `moved { entity, translation }`,
   `{ entity, rotation_degrees }` (Euler XYZ, as the file reads it) or
-  `{ entity, scale }`.
+  `{ entity, scale }`. With several selected, the gizmo is on the active
+  one and a drag holds them all (`Drag::held`, a `Held` each: start
+  transform, world position, parent space; those under another selected
+  entity left out, they go with it; the start position from the
+  parent's matrix and the entity's own `Transform`, as its
+  `WorldTransform` lags a drag just made until the next frame): moved by
+  the same world offset, turned around the active one's start position
+  (the others' positions and rotations; its `moved` then has the new
+  `translation` too), or scaled
+  each in place by the active one's factor; on release a `moved` each,
+  all but the last `more` (the extension writes them as one edit).
 - **Gizmo mode** (`gizmo { mode }`, `Editor::set_mode`; a drag in
   progress ends):
   - *translate*: the world point on the axis nearest the pointer's ray,

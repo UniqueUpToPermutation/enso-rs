@@ -98,7 +98,24 @@ function register(context, log) {
     treeDataProvider: provider,
     dragAndDropController: dragAndDrop,
     showCollapseAll: true,
+    canSelectMany: true,
   });
+  /**
+   * The entity this panel last showed selected itself (a click in the
+   * viewport, a new entity): the tree selects only that one then, which
+   * isn't the editor choosing it alone (a Ctrl/Cmd-click kept the others).
+   * @type {number | null}
+   */
+  let revealing = null;
+  /** Show entity `index` selected (only it, in the tree). @param {number} index @param {boolean} focus */
+  const show = (index, focus) => {
+    revealing = index;
+    // Revealing what's selected already changes nothing: don't wait on it.
+    setTimeout(() => {
+      if (revealing === index) revealing = null;
+    }, 500);
+    return view.reveal(element(index), { select: true, focus, expand: true });
+  };
   read();
   const refresh = () => {
     read();
@@ -110,15 +127,15 @@ function register(context, log) {
 
   /** The entity a command is for: the one it was given (a menu), else the selection. */
   const target = (/** @type {Element | undefined} */ given) => given || view.selection[0];
-  /** Apply `after` to the current editor, then select entity `select` (if any). */
-  const apply = async (/** @type {string} */ after, /** @type {number | null} */ select) => {
+  /** Apply `after` to the current editor, then select entity `select` (if any; with `also`, those too). */
+  const apply = async (/** @type {string} */ after, /** @type {number | null} */ select, /** @type {number[]} */ also = []) => {
     const editor = sceneEditor.currentEditor();
     if (!editor || !(await editor.edit(after))) return;
     refresh();
     if (select !== null) {
-      editor.select(select);
+      editor.selectMany([...also, select], select);
       try {
-        await view.reveal(element(select), { select: true, focus: true, expand: true });
+        await show(select, true);
       } catch (err) {
         log.appendLine(`scene panel: ${String(err)}`);
       }
@@ -137,15 +154,23 @@ function register(context, log) {
     // A click in the viewport picked an entity: shown selected here too.
     sceneEditor.onDidPick(({ editor, index }) => {
       if (editor !== sceneEditor.currentEditor() || index === null || !view.visible) return;
-      view.reveal(element(index), { select: true, focus: false, expand: true }).then(undefined, (err) => {
+      show(index, false).then(undefined, (err) => {
         log.appendLine(`scene panel: ${String(err)}`);
       });
     }),
     view.onDidChangeSelection((event) => {
       const editor = sceneEditor.currentEditor();
       if (!editor) return;
+      const shown = revealing;
+      revealing = null;
       if (event.selection.length) {
-        editor.select(event.selection[0].index);
+        const indices = event.selection.map((e) => e.index);
+        // Shown by this panel, not chosen: the editor's selection stands.
+        if (indices.length === 1 && indices[0] === shown && editor.selection.includes(shown)) return;
+        // The active one: the one just added, else the one that was.
+        const added = indices.find((i) => !editor.selection.includes(i));
+        const active = added !== undefined ? added : editor.selected !== null && indices.includes(editor.selected) ? editor.selected : indices[indices.length - 1];
+        editor.selectMany(indices, active);
         return;
       }
       // Nothing selected: the selected item went away, as when its entity
@@ -155,7 +180,7 @@ function register(context, log) {
       const kept = editor.selected;
       if (kept !== null && kept < list.length) {
         if (view.visible) {
-          view.reveal(element(kept), { select: true, focus: false }).then(undefined, (err) => {
+          show(kept, false).then(undefined, (err) => {
             log.appendLine(`scene panel: ${String(err)}`);
           });
         }
@@ -196,20 +221,23 @@ function register(context, log) {
     }),
     vscode.commands.registerCommand("enso.sceneDelete", async (/** @type {Element | undefined} */ given) => {
       const now = text();
-      const entity = target(given);
-      if (now === undefined || !entity) return;
-      const under = sceneText.subtree(list, entity.index).size - 1;
+      const indices = chosenAll(given);
+      if (now === undefined || !indices.length) return;
+      /** @type {Set<number>} */
+      const gone = new Set();
+      for (const i of indices) for (const n of sceneText.subtree(list, i)) gone.add(n);
+      const under = gone.size - indices.length;
       if (under > 0) {
-        const label = list[entity.index]?.name ?? `entity ${entity.index + 1}`;
+        const label = indices.length === 1 ? (list[indices[0]]?.name ?? `entity ${indices[0] + 1}`) : `these ${indices.length} entities`;
         const yes = "Delete";
         const pick = await vscode.window.showWarningMessage(
-          `Delete ${label} and the ${under} ${under === 1 ? "entity" : "entities"} under it?`,
+          `Delete ${label} and the ${under} ${under === 1 ? "entity" : "entities"} under ${indices.length === 1 ? "it" : "them"}?`,
           { modal: true },
           yes,
         );
         if (pick !== yes) return;
       }
-      await apply(sceneText.deleteEntity(now, entity.index), null);
+      await apply(sceneText.deleteEntity(now, indices), null);
     }),
     // Copy, cut, paste, duplicate: the entity and everything under it, as
     // its text on the clipboard (sceneText.copyEntities); from the menu,
@@ -222,7 +250,7 @@ function register(context, log) {
       const copied = copy(given);
       if (!copied) return;
       await vscode.env.clipboard.writeText(copied.text);
-      await apply(sceneText.deleteEntity(copied.scene, copied.index), null);
+      await apply(sceneText.deleteEntity(copied.scene, copied.indices), null);
     }),
     vscode.commands.registerCommand("enso.scenePaste", async (/** @type {Element | undefined} */ given) => {
       await paste(await vscode.env.clipboard.readText(), chosen(given));
@@ -234,18 +262,29 @@ function register(context, log) {
     }),
   );
 
-  /** The entity a copy is of: the one given (a menu), else the editor's selection. */
+  /** The entity a paste goes beside: the one given (a menu), else the editor's active one. */
   function chosen(/** @type {Element | undefined} */ given) {
     const editor = sceneEditor.currentEditor();
     return given ? given.index : editor ? editor.selected : null;
   }
-  /** Entity `given`'s text (and the scene's, and its index), if there's one. */
+  /**
+   * The entities a command is for: the editor's selection, or the one
+   * given (a menu on an entity outside the selection: it alone).
+   * @param {Element | undefined} given @returns {number[]}
+   */
+  function chosenAll(given) {
+    const editor = sceneEditor.currentEditor();
+    const selection = editor ? editor.selection : [];
+    if (given && !selection.includes(given.index)) return [given.index];
+    return [...selection];
+  }
+  /** The chosen entities' text (and the scene's, and their indices), if there are some. */
   function copy(/** @type {Element | undefined} */ given) {
     const scene = text();
-    const index = chosen(given);
-    if (scene === undefined || index === null) return undefined;
-    const copied = sceneText.copyEntities(scene, index);
-    return copied === null ? undefined : { text: copied, scene, index };
+    const indices = chosenAll(given);
+    if (scene === undefined || !indices.length) return undefined;
+    const copied = sceneText.copyEntities(scene, indices);
+    return copied === null ? undefined : { text: copied, scene, indices };
   }
   /**
    * Paste `clip`: beside entity `beside` (under its parent), or with nothing
@@ -263,7 +302,8 @@ function register(context, log) {
       vscode.window.showInformationMessage(result.error);
       return;
     }
-    await apply(result.text, result.index);
+    // Every top one pasted selected, the first the active one.
+    await apply(result.text, result.index, result.tops);
   }
 }
 

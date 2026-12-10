@@ -38,7 +38,9 @@ const COMMIT_MS = 400;
  *   document: vscode.TextDocument,
  *   panel: vscode.WebviewPanel,
  *   selected: number | null,
+ *   selection: number[],
  *   select: (index: number | null) => void,
+ *   selectMany: (indices: number[], active: number | null) => void,
  *   edit: (after: string) => Promise<boolean>,
  *   time: number,
  *   animation: string,
@@ -172,12 +174,20 @@ function attach(context, panel, document, dir, rel, file, log) {
   const editor = {
     document,
     panel,
-    // The entity the gizmo is on: the Scene panel's selection.
+    // The entity the gizmo is on (the active one: Properties shows it),
+    // and everything selected (it too): the Scene panel's selection.
     selected: null,
+    selection: [],
     select(index) {
-      if (editor.selected === index) return;
+      editor.selectMany(index === null ? [] : [index], index);
+    },
+    selectMany(indices, active) {
+      const all = [...new Set(indices)];
+      const index = active !== null && all.includes(active) ? active : all.length ? all[all.length - 1] : null;
+      if (editor.selected === index && all.length === editor.selection.length && all.every((i) => editor.selection.includes(i))) return;
       editor.selected = index;
-      if (helper && ready) helper.send({ type: "select", entity: index });
+      editor.selection = all;
+      if (helper && ready) helper.send({ type: "select", entity: index, entities: all });
       showEntity();
       // Picked (in the Scene panel too, which doesn't make this tab
       // active): Properties shows it, whatever it followed before (a
@@ -332,10 +342,12 @@ function attach(context, panel, document, dir, rel, file, log) {
             if (gizmo) handle.send(gizmo);
             sendScene();
             if (editor.time > 0 || editor.animation !== sceneText.MAIN) handle.send({ type: "time", seconds: editor.time, animation: editor.animation });
-            handle.send({ type: "select", entity: editor.selected });
+            handle.send({ type: "select", entity: editor.selected, entities: editor.selection });
             break;
           case "moved":
-            moved(event.entity, event);
+            // One per entity a drag moved, all but the last `more`: one edit.
+            movedBatch.push(event);
+            if (!event.more) moved(movedBatch.splice(0));
             break;
           case "placed": {
             // Where a drop lands (asked by `asset_drop`): made in the text, selected.
@@ -366,9 +378,11 @@ function attach(context, panel, document, dir, rel, file, log) {
             break;
           }
           case "picked": {
-            // A click in the viewport: the helper selected it already.
+            // A click in the viewport: the helper selected it already
+            // (a Ctrl/Cmd-click: added to the selection, or taken away).
             const index = Number.isInteger(event.entity) ? event.entity : null;
-            editor.select(index);
+            const all = Array.isArray(event.entities) ? event.entities.filter(Number.isInteger) : index === null ? [] : [index];
+            editor.selectMany(all, index);
             picked.fire({ editor, index });
             break;
           }
@@ -400,36 +414,44 @@ function attach(context, panel, document, dir, rel, file, log) {
     if (handle) handle.stop();
   };
 
+  /** `moved` events of a drag still coming (`more`). @type {any[]} */
+  const movedBatch = [];
+
   /**
-   * The gizmo let go of entity `index`: what it changed (`translation`,
-   * `rotation_degrees` or `scale`) into the text, as one edit (one Ctrl+Z).
-   * @param {number} index @param {any} event
+   * The gizmo let go: what it changed of each entity it moved
+   * (`translation`, `rotation_degrees` or `scale`) into the text, as one
+   * edit (one Ctrl+Z).
+   * @param {any[]} events
    */
-  const moved = async (index, event) => {
+  const moved = async (events) => {
     const vector = (/** @type {any} */ v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
-    /** @type {any} */
-    const change = {};
-    for (const key of ["translation", "rotation_degrees", "scale"]) if (vector(event[key])) change[key] = event[key];
-    if (!Number.isInteger(index) || Object.keys(change).length === 0) return;
     await commit(); // values from the Properties tab first
     let text = textOf(document);
-    // An animated value is keyed at the playhead instead.
-    const entity = sceneText.entities(text)[index];
-    const animated = sceneText.trackFields(text, entity ? entity.name : null, editor.animation);
-    for (const key of Object.keys(change)) {
-      if (!entity || entity.name === null || !animated.has(`Transform.${key}`)) continue;
-      const keyed = sceneText.keyTrack(text, editor.animation, entity.name, `Transform.${key}`, editor.time, change[key]);
-      if (keyed !== null) {
-        text = keyed;
-        delete change[key];
+    for (const event of events) {
+      const index = event.entity;
+      /** @type {any} */
+      const change = {};
+      for (const key of ["translation", "rotation_degrees", "scale"]) if (vector(event[key])) change[key] = event[key];
+      if (!Number.isInteger(index) || Object.keys(change).length === 0) continue;
+      // An animated value is keyed at the playhead instead.
+      const entity = sceneText.entities(text)[index];
+      const animated = sceneText.trackFields(text, entity ? entity.name : null, editor.animation);
+      for (const key of Object.keys(change)) {
+        if (!entity || entity.name === null || !animated.has(`Transform.${key}`)) continue;
+        const keyed = sceneText.keyTrack(text, editor.animation, entity.name, `Transform.${key}`, editor.time, change[key]);
+        if (keyed !== null) {
+          text = keyed;
+          delete change[key];
+        }
       }
+      const after = Object.keys(change).length ? sceneText.setTransform(text, index, change) : text;
+      if (after === null) {
+        log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
+        continue;
+      }
+      text = after;
     }
-    const after = Object.keys(change).length ? sceneText.setTransform(text, index, change) : text;
-    if (after === null) {
-      log.appendLine(`scene editor: ${file}: no entity ${index} to move`);
-      return;
-    }
-    await editor.edit(after);
+    await editor.edit(text);
   };
 
   /** Write the changes waiting in `pending` into the document (one edit). */

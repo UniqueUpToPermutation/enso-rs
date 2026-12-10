@@ -2277,3 +2277,20 @@ Agent's choices:
   selection, like a new sibling. Tracks and state machines naming the
   copied entities stay behind: copying an entity shouldn't add tracks to
   animations the paste target may not want.
+
+## 2026-12-10: Several entities selected; the last picked is the active one
+
+- Owner: "make it possible to select multiple things". Ctrl/Cmd-click
+  adds or removes (the viewport and the Scene panel; Shift for a range
+  in the panel, as VS Code trees do). Shift-click in the viewport stays
+  a pan.
+- One entity is **active**, the last picked: the gizmo sits on it and
+  Properties shows it (editing several at once in Properties is left
+  for later). Turning goes around the gizmo, i.e. the active entity's
+  pivot, not the selection's middle: the gizmo shows where things turn
+  around, and it is where the user put it. Scaling is each in place.
+- Entities under another selected one are left out of a drag (they go
+  with their parent), else they'd move twice.
+- The helper says one `moved` per entity with `more` on all but the
+  last, rather than a new event: the single-entity case stays as it
+  was on the wire.

@@ -350,7 +350,7 @@ impl Session {
             match self.editor.placed(picked.entity) {
                 Some(placed) => self.placed.push(placed),
                 None => {
-                    let entity = self.editor.picked(picked.entity);
+                    let (entity, _) = self.editor.picked(picked.entity);
                     self.picks.push(entity);
                 }
             }

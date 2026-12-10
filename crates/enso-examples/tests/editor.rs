@@ -105,7 +105,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     // Dragged along X: moved there, then said where to.
     let further = tip + (tip - from).normalize() * 30.0;
     let events = drag(&mut session, tip, further);
-    let [SceneEvent::Moved { entity: 1, translation: Some([x, y, z]), rotation_degrees: None, scale: None }] = events[..]
+    let [SceneEvent::Moved { entity: 1, translation: Some([x, y, z]), rotation_degrees: None, scale: None, more: false }] = events[..]
     else {
         panic!("{events:?}")
     };
@@ -142,7 +142,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let on_ring = *gizmo.ring(2).iter().find(|&&p| gizmo.hit(p) == Some(Handle::Axis(2))).expect("the Z ring is seen");
     let turned = centre + Vec2::from_angle(std::f32::consts::FRAC_PI_4).rotate(on_ring - centre);
     let events = drag(&mut session, on_ring, turned);
-    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: Some([x, y, z]), scale: None }] = events[..]
+    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: Some([x, y, z]), scale: None, more: false }] = events[..]
     else {
         panic!("{events:?}")
     };
@@ -153,7 +153,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let gizmo = session.editor.gizmo().unwrap();
     let (from, tip) = gizmo.line(0).expect("the X handle is seen");
     let events = drag(&mut session, tip, tip + (tip - from).normalize() * 20.0);
-    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: None, scale: Some([x, y, z]) }] = events[..]
+    let [SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: None, scale: Some([x, y, z]), more: false }] = events[..]
     else {
         panic!("{events:?}")
     };
@@ -269,10 +269,99 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.editor.set_through(true);
     assert!(!session.editor.through());
 
+    several_move(&mut session);
     clicks_pick(&mut session);
+    clicks_add_and_take_away(&mut session);
     drops_place(&mut session);
     default_material(&mut session);
     session.stop();
+}
+
+/// Several selected: the gizmo on the active one, a drag moves them all
+/// by as much (one `moved` each, all but the last `more`), but not one
+/// under another selected (it goes with its parent).
+fn several_move(session: &mut Session) {
+    let scene = format!(
+        "{SCENE}\n[[entity]]\nname = \"other\"\n[entity.Transform]\ntranslation = [1, 0, -1]\n\n[[entity]]\nname = \"child\"\nparent = \"cube\"\n[entity.Transform]\ntranslation = [0, 1, 0]\n"
+    );
+    assert_eq!(session.editor.scene(&scene), Ok(4));
+    session.editor.set_snap(Snap { on: false, ..Snap::default() });
+    session.editor.select_many(Some(1), &[2, 3, 1]);
+    assert_eq!(session.editor.selected(), Some(1), "the gizmo's");
+    assert_eq!(session.editor.selection(), [2, 3, 1]);
+    session.render().unwrap();
+    let gizmo = session.editor.gizmo().expect("a gizmo on the cube");
+    let (from, tip) = gizmo.line(0).expect("the X arrow is seen");
+    let events = drag(session, tip, tip + (tip - from).normalize() * 30.0);
+    let [
+        SceneEvent::Moved { entity: 1, translation: Some(cube), more: true, .. },
+        SceneEvent::Moved { entity: 2, translation: Some(other), more: false, .. },
+    ] = events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert!(cube[0] > 0.1, "moved along X: {cube:?}");
+    assert!((other[0] - 1.0 - cube[0]).abs() < 1e-4 && other[1].abs() < 1e-4 && (other[2] + 1.0).abs() < 1e-4, "as far: {other:?}");
+
+    // Turned a quarter round the Z ring: both turn, the other one round
+    // the cube (the gizmo's centre), so it moves too.
+    session.editor.set_mode(GizmoMode::Rotate);
+    session.editor.set_snap(Snap { on: true, rotate_degrees: 90.0, ..Snap::default() });
+    session.render().unwrap();
+    let gizmo = session.editor.gizmo().unwrap();
+    let centre = gizmo.screen(gizmo.origin).unwrap();
+    let on_ring = *gizmo.ring(2).iter().find(|&&p| gizmo.hit(p) == Some(Handle::Axis(2))).expect("the Z ring is seen");
+    let turned = centre + Vec2::from_angle(std::f32::consts::FRAC_PI_2 * 0.9).rotate(on_ring - centre);
+    let events = drag(session, on_ring, turned);
+    let [
+        SceneEvent::Moved { entity: 1, translation: None, rotation_degrees: Some(cube_turn), more: true, .. },
+        SceneEvent::Moved { entity: 2, translation: Some(other_now), rotation_degrees: Some(other_turn), more: false, .. },
+    ] = events[..]
+    else {
+        panic!("{events:?}")
+    };
+    assert!((cube_turn[2].abs() - 90.0).abs() < 0.1 && (other_turn[2] - cube_turn[2]).abs() < 0.1, "both a quarter: {cube_turn:?} {other_turn:?}");
+    // The other was 1 to the cube's right (in X): a quarter round Z puts it 1 above or below.
+    let (dx, dy) = (other_now[0] - cube[0], other_now[1] - cube[1]);
+    assert!(dx.abs() < 1e-3 && (dy.abs() - 1.0).abs() < 1e-3 && (other_now[2] + 1.0).abs() < 1e-3, "round the cube: {other_now:?}");
+    session.editor.set_mode(GizmoMode::Translate);
+    session.editor.select(None);
+}
+
+/// A Ctrl/Cmd-click adds what it picks to the selection, the active one
+/// now; again, takes it away; on nothing, the selection stays.
+fn clicks_add_and_take_away(session: &mut Session) {
+    assert_eq!(session.editor.scene(SCENE), Ok(2));
+    session.editor.select(None);
+    session.editor.home();
+    // Turning: no box at the gizmo's centre to press on (its rings are
+    // further out).
+    session.editor.set_mode(GizmoMode::Rotate);
+    render_until_drawn(session);
+    let centre = Vec2::new(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    let click = |session: &mut Session, at: Vec2| {
+        let ctrl = |kind| Pointer { ctrl: true, ..pointer(kind, at) };
+        assert!(session.editor.pointer(ctrl(PointerKind::Down)).is_empty());
+        assert!(session.editor.pointer(ctrl(PointerKind::Up)).is_empty());
+        session.render().unwrap();
+        std::mem::take(&mut session.picks)
+    };
+    assert_eq!(click(session, centre), [Some(1)]);
+    assert_eq!(session.editor.selection(), [1], "added");
+    assert_eq!(click(session, Vec2::new(4.0, 4.0)), [Some(1)], "nothing there: as it was");
+    // With the camera selected too (the cube still the active one): on
+    // the cube off its centre, where the gizmo's rings (edge on) aren't.
+    session.editor.select_many(Some(1), &[0, 1]);
+    let image = session.render().unwrap();
+    let gizmo = session.editor.gizmo().expect("on the cube");
+    let off = (-20..=20)
+        .flat_map(|y| (-20..=20).map(move |x| centre + Vec2::new(x as f32, y as f32)))
+        .find(|&at| gizmo.hit(at).is_none() && pixel(&image, at)[0] > 80 && pixel(&image, at)[1] < 60)
+        .expect("somewhere on the cube no handle is");
+    assert_eq!(click(session, off), [Some(0)], "taken away: the one left is active");
+    assert_eq!(session.editor.selection(), [0]);
+    session.editor.select(None);
+    session.editor.set_mode(GizmoMode::Translate);
 }
 
 /// Where a drop lands (`place`): on the cube, it says the cube (a
