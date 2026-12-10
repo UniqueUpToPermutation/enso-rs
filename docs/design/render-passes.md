@@ -20,6 +20,9 @@ P2. **Passes may look through different cameras** ("not all passes might
     not have the same camera"): a shadow pass looks from its light.
 P3. **Picking is an entity ID pass, run only when asked** (a click), not
     a second target of the main pass drawn every frame.
+P4. **A click picks the nearest thing only** (O1: no cycling through
+    what's behind), **the entity that draws** (O2: no Alt-click for the
+    parent), and **no hover highlight for now** (O3: later).
 
 ## 1. Today
 
@@ -179,14 +182,11 @@ compiled per variant, sharing the vertex stage:
    `picked` event, the extension selecting it.
 5. Later: depth pre-pass; shadows (their own design).
 
-## Open
+## Answered (owner, 2026-12-09)
 
-O1. **Several things under the click:** the ID pass sees only the
-    nearest. Should clicking the same spot again pick the next one
-    behind (needs a pass per click that skips what was picked)? Proposal:
-    not now.
-O2. **Alt-click picks the parent** (a prefab's instance, a ring of
-    lamps)? Proposal: yes, cheap once picking works.
-O3. **Hover highlight** (the entity under the pointer outlined): an ID
-    pass per pointer move, throttled, or the ID as a second target of
-    the main pass in the editor. Proposal: later, if wanted.
+O1. **Several things under the click** (clicking again picks the next
+    one behind)? **No.**
+O2. **Alt-click picks the parent?** **No.**
+O3. **Hover highlight** (the entity under the pointer outlined)?
+    **Later** (then: an ID pass per pointer move, throttled, or the ID as
+    a second target of the main pass in the editor).
