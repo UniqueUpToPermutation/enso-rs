@@ -10,11 +10,13 @@
 //! workstream as a `RenderDelta` ([`Editor::frame`]), as the sim's does.
 
 use enso_block::Engine;
-use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
+use enso_ecs::{Animator, Children, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use enso_animation::Layer;
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, ShownLayer, Snap};
 use enso_visual::{
-    Camera, DebugDraw, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
+    Camera, DebugDraw, DebugLayer, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
+    skinned_mesh::SkinnedDraw,
+    static_mesh::MeshDraw,
     enso_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
@@ -51,6 +53,14 @@ struct Held {
     to_parent: Mat4,
     parent_rotation: Quat,
 }
+
+/// The boxes round what's selected: the active entity's, the others'.
+const SELECTED_ACTIVE: Vec4 = Vec4::new(1.0, 0.8, 0.25, 1.0);
+const SELECTED: Vec4 = Vec4::new(1.0, 0.5, 0.1, 0.8);
+/// The box round a selected entity that draws nothing (world units).
+const MARKER: f32 = 0.3;
+/// Their lines' width (pixels): wider than debug drawing's, to be seen.
+const OUTLINE_WIDTH: f32 = 3.0;
 
 /// A gizmo handle being dragged.
 #[derive(Debug, Clone)]
@@ -793,9 +803,73 @@ impl Editor {
             self.world.insert(self.camera, camera);
         }
         self.world.collect(delta);
+        self.outline(&mut draw.on_top);
         if let Some(gizmo) = self.gizmo() {
             gizmo.debug(&mut draw.on_top, self.active_handle());
         }
+    }
+
+    /// A box round each selected entity (the active one brighter): one
+    /// mesh's own (turned with it), the box holding all it draws (a group,
+    /// a nested scene), or a small one where it is (nothing drawn: a light,
+    /// the camera).
+    fn outline(&self, layer: &mut DebugLayer) {
+        let active = self.selected();
+        for &index in &self.selected {
+            let Some(&entity) = self.entities.get(index) else { continue };
+            let color = if Some(index) == active { SELECTED_ACTIVE } else { SELECTED };
+            let boxes = self.drawn_boxes(entity);
+            match boxes[..] {
+                [one] => {
+                    layer.box_lines_width(one, OUTLINE_WIDTH, color);
+                }
+                [] => {
+                    let at = self.world.get::<WorldTransform>(entity).map_or(Vec3::ZERO, |w| w.matrix().w_axis.truncate());
+                    // Not one round the eye (the scene's camera, looked
+                    // through or from Home): it would cross the whole view.
+                    if (at - self.view().eye).abs().max_element() <= MARKER {
+                        continue;
+                    }
+                    layer.box_lines_width(Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(MARKER)), OUTLINE_WIDTH, color);
+                }
+                _ => {
+                    let corners = boxes.iter().flat_map(|&b| {
+                        (0..8).map(move |i| {
+                            let unit = Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32) - Vec3::splat(0.5);
+                            b.transform_point3(unit)
+                        })
+                    });
+                    let (min, max) = corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
+                    let around = Mat4::from_translation((min + max) * 0.5) * Mat4::from_scale(max - min);
+                    layer.box_lines_width(around, OUTLINE_WIDTH, color);
+                }
+            }
+        }
+    }
+
+    /// The boxes of the meshes `root` and everything under it draw, each
+    /// as the world matrix of a unit cube (−0.5..0.5) round its mesh.
+    fn drawn_boxes(&self, root: Entity) -> Vec<Mat4> {
+        let mut boxes = Vec::new();
+        let mut stack = vec![root];
+        while let Some(entity) = stack.pop() {
+            // Its mesh's bounds, once loaded.
+            let bounds = |mesh: &Mesh| (mesh.vertices > 0).then_some((mesh.min, mesh.max));
+            let mesh = match (self.world.get::<MeshDraw>(entity), self.world.get::<SkinnedDraw>(entity)) {
+                (Some(draw), _) => draw.mesh.get().and_then(bounds),
+                (None, Some(draw)) => draw.mesh.get().and_then(bounds),
+                (None, None) => None,
+            };
+            if let (Some((min, max)), Some(world)) = (mesh, self.world.get::<WorldTransform>(entity)) {
+                // A flat mesh (a floor) still gets a box to see.
+                let size = (max - min).max(Vec3::splat(1e-3));
+                boxes.push(world.matrix() * Mat4::from_translation((min + max) * 0.5) * Mat4::from_scale(size));
+            }
+            if let Some(children) = self.world.get::<Children>(entity) {
+                stack.extend(children.iter());
+            }
+        }
+        boxes
     }
 
     /// The world as it should be drawn: nested scenes in, only the

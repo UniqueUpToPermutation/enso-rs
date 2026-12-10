@@ -2294,3 +2294,20 @@ Agent's choices:
 - The helper says one `moved` per entity with `more` on all but the
   last, rather than a new event: the single-entity case stays as it
   was on the wire.
+
+## 2026-12-10: Selection drawn as boxes; the helper always shown the Timeline's animation
+
+- Owner: "very difficult to see what I have selected … maybe display a
+  bounding box". A box round each selected entity, drawn on top (seen
+  through what's in front, like the gizmo), the active one brighter: a
+  mesh's own bounds turned with it (tight round a turned cube), a group's
+  or nested scene's one box round all it draws, a small box for
+  something that draws nothing. Meshes' bounds were already on the
+  `Mesh` front end, so no new data travels.
+- Owner: the lights example's lamps "don't properly move". The helper
+  started out drawing every animation's tracks (nothing told it the
+  Timeline's animation, `main` at 0), but a gizmo move is keyed only into
+  the Timeline's animation; the lamps' positions are on "bob" tracks, so
+  a move was written as their own value and "bob" put them back. Now a
+  new helper is always told the Timeline's animation: what's drawn is
+  what an edit changes.

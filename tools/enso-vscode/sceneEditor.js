@@ -341,7 +341,11 @@ function attach(context, panel, document, dir, rel, file, log) {
             if (size) handle.send(size);
             if (gizmo) handle.send(gizmo);
             sendScene();
-            if (editor.time > 0 || editor.animation !== sceneText.MAIN) handle.send({ type: "time", seconds: editor.time, animation: editor.animation });
+            // Always: without it the helper draws every animation's
+            // tracks, while a gizmo move is keyed only into the Timeline's
+            // animation (else written as the entity's own value, which
+            // another animation's track then puts back).
+            handle.send({ type: "time", seconds: editor.time, animation: editor.animation });
             handle.send({ type: "select", entity: editor.selected, entities: editor.selection });
             break;
           case "moved":

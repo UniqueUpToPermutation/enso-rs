@@ -214,6 +214,11 @@ impl DebugLayer {
 
     /// The edges of the unit cube (−0.5..0.5) placed by `transform`.
     pub fn box_lines(&mut self, transform: Mat4, color: Vec4) -> &mut Self {
+        self.box_lines_width(transform, LINE_WIDTH, color)
+    }
+
+    /// [`box_lines`](Self::box_lines), `width` pixels wide.
+    pub fn box_lines_width(&mut self, transform: Mat4, width: f32, color: Vec4) -> &mut Self {
         let corner = |i: usize| {
             let unit = Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32) - Vec3::splat(0.5);
             transform.transform_point3(unit)
@@ -221,7 +226,7 @@ impl DebugLayer {
         for i in 0..8 {
             for bit in [1, 2, 4] {
                 if i & bit == 0 {
-                    self.line(corner(i), corner(i | bit), color);
+                    self.line_width(corner(i), corner(i | bit), width, color);
                 }
             }
         }

@@ -167,6 +167,15 @@ drawn, and the handle held).
   `translation` too), or scaled
   each in place by the active one's factor; on release a `moved` each,
   all but the last `more` (the extension writes them as one edit).
+  **Outlines** (`Editor::outline`, in `frame`, on top, 3 px:
+  `OUTLINE_WIDTH`, `DebugLayer::box_lines_width`): a box round each
+  selected entity, the active one brighter (`SELECTED_ACTIVE`, the
+  others `SELECTED`): one mesh's bounds (`Mesh::min`/`max`, from its
+  `MeshDraw`/`SkinnedDraw` once loaded) turned with it; several (a
+  group, a nested scene: `drawn_boxes` down its `Children`) one world
+  box round them all; nothing drawn (a light, the camera) a `MARKER`
+  0.3 box where it is, but not round the eye (the scene's camera seen
+  through or from Home: it would cross the whole view).
 - **Gizmo mode** (`gizmo { mode }`, `Editor::set_mode`; a drag in
   progress ends):
   - *translate*: the world point on the axis nearest the pointer's ray,

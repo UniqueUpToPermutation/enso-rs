@@ -1235,7 +1235,12 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   and that one selection change is ignored (`revealing`, cleared after
   500 ms) so the editor keeps the rest. Delete, Copy, Cut and Duplicate
   take the whole selection (an entity's menu outside it: that one);
-  a paste selects every top entity pasted. A drag of several says
+  a paste selects every top entity pasted. A new helper is always told
+  the Timeline's animation (`time`, even `main` at 0): told nothing it
+  would draw every animation's tracks, while a gizmo move is keyed only
+  into the Timeline's (else written as the entity's own value, which
+  another animation's track then puts back: the lights example's lamps,
+  each bobbing, wouldn't move). A drag of several says
   `moved` per entity, all but the last `more`: one edit. Commands: Add Entity (title
   bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
   taken or empty name, renames the `parent =` lines naming it), Delete

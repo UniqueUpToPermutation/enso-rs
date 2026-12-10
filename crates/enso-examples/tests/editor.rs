@@ -269,12 +269,40 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     session.editor.set_through(true);
     assert!(!session.editor.through());
 
+    selection_outlined(&mut session);
     several_move(&mut session);
     clicks_pick(&mut session);
     clicks_add_and_take_away(&mut session);
     drops_place(&mut session);
     default_material(&mut session);
     session.stop();
+}
+
+/// What's selected has a box drawn round it (on top): the active one's
+/// brighter; none when nothing is.
+fn selection_outlined(session: &mut Session) {
+    assert_eq!(session.editor.scene(SCENE), Ok(2));
+    session.editor.home();
+    session.editor.select(None);
+    let plain = render_until_drawn(session);
+    session.editor.select(Some(1));
+    let outlined = session.render().unwrap();
+    if let Ok(path) = std::env::var("ENSO_SAVE_OUTLINE") {
+        image::save_buffer(path, &outlined.pixels, outlined.width, outlined.height, image::ColorType::Rgba8).unwrap();
+    }
+    // The box's colour (255, 204, 64), not the gizmo's.
+    let boxed = |image: &Image| {
+        (0..image.height)
+            .flat_map(|y| (0..image.width).map(move |x| Vec2::new(x as f32, y as f32)))
+            .filter(|&at| {
+                let [r, g, b] = pixel(image, at);
+                r > 220 && (170..235).contains(&g) && b < 120
+            })
+            .count()
+    };
+    assert_eq!(boxed(&plain), 0, "nothing selected: no box");
+    assert!(boxed(&outlined) > 10, "a box round the cube (much of it under the gizmo, the frame small): {} pixels", boxed(&outlined));
+    session.editor.select(None);
 }
 
 /// Several selected: the gizmo on the active one, a drag moves them all
@@ -351,8 +379,12 @@ fn clicks_add_and_take_away(session: &mut Session) {
     assert_eq!(click(session, Vec2::new(4.0, 4.0)), [Some(1)], "nothing there: as it was");
     // With the camera selected too (the cube still the active one): on
     // the cube off its centre, where the gizmo's rings (edge on) aren't.
-    session.editor.select_many(Some(1), &[0, 1]);
+    // Where the cube is, from a frame with nothing selected (no gizmo or
+    // box over it; picking ignores those anyway).
+    session.editor.select(None);
     let image = session.render().unwrap();
+    session.editor.select_many(Some(1), &[0, 1]);
+    session.render().unwrap();
     let gizmo = session.editor.gizmo().expect("on the cube");
     let off = (-20..=20)
         .flat_map(|y| (-20..=20).map(move |x| centre + Vec2::new(x as f32, y as f32)))
