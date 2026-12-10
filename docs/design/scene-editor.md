@@ -117,8 +117,9 @@ enso-preview's, made generic over the commands (owner, 2026-12-05:
   editor's world (the renderer looks through the first it finds); the
   entities stay.
 - **The gizmo** is the helper's: it knows the camera and the world
-  transforms. It draws handles on the selected entity into the frame (on
-  the CPU, over the read-back pixels) and hit-tests the pointer events
+  transforms. It draws handles on the selected entity into the frame (as
+  the renderer's debug drawing, on top of everything: debug-draw.md;
+  until 2026-12-10 on the CPU, over the read-back pixels) and hit-tests the pointer events
   the viewport sends, in three modes (`gizmo { mode }`; the tab's Move,
   Rotate, Scale buttons, W/E/R): arrows along the world's axes to move,
   squares between them to move in two at once, a middle box to move in

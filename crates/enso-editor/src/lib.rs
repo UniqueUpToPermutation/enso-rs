@@ -51,11 +51,11 @@ use std::{
 use enso_block::{Engine, MailReceiver, MailSender};
 use enso_engine::{EngineConfig, ModuleConfig, Project, Registry, Runtime, Settings};
 use enso_preview::network::{ErrorLog, Threads};
-use enso_visual::{PICK, PICKED, PickRequest, Picked, RenderDelta, enso_asset::Asset, runtime::FRAME_DELTA};
+use enso_visual::{DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta, enso_asset::Asset, runtime::FRAME_DELTA};
 
-pub use blocks::{AwaitEditor, DrawGizmo, EditScene, EditorParallel};
+pub use blocks::{AwaitEditor, EditScene, EditorParallel, SendFrame};
 pub use camera::OrbitCamera;
-pub use editor::{Editor, Image, Overlay};
+pub use editor::{Editor, Image};
 pub use enso_ecs::propagate_transforms;
 pub use gizmo::{Gizmo, Handle};
 pub use module::{EditorIo, EditorModule, SIZE};
@@ -237,6 +237,8 @@ pub struct Session {
     render: enso_block::WorkstreamId,
     deltas: MailSender<RenderDelta>,
     pick: MailSender<PickRequest>,
+    /// The gizmo, to the renderer's debug drawing.
+    debug: MailSender<DebugDraw>,
     picked: MailReceiver<Picked>,
     /// What clicks picked, in order ([`Editor::picked`]'s answers): taken
     /// by the caller.
@@ -272,6 +274,7 @@ impl Session {
             let err = |err: enso_block::EngineError| err.to_string();
             let deltas = engine.sender_tag(FRAME_DELTA).map_err(err)?;
             let pick = engine.sender_tag(PICK).map_err(err)?;
+            let debug = engine.sender_tag(DEBUG_DRAW).map_err(err)?;
             let picked = engine.listen_tag(PICKED, delivery).map_err(err)?;
             let frames = engine.listen(readback, delivery).map_err(err)?;
             let scenes = engine.listen_tag(enso_ecs::Scene::LOADED, delivery).map_err(err)?;
@@ -281,10 +284,10 @@ impl Session {
             if let Some(content) = content {
                 threads.start(&mut engine, "enso-editor", content, true);
             }
-            Ok::<_, String>((editor, render, deltas, pick, picked, frames, scenes, released))
+            Ok::<_, String>((editor, render, deltas, pick, debug, picked, frames, scenes, released))
         })();
         match parts {
-            Ok((editor, render, deltas, pick, picked, frames, scenes, released)) => Ok(Self {
+            Ok((editor, render, deltas, pick, debug, picked, frames, scenes, released)) => Ok(Self {
                 project: name,
                 runtime,
                 engine,
@@ -292,6 +295,7 @@ impl Session {
                 render,
                 deltas,
                 pick,
+                debug,
                 picked,
                 picks: Vec::new(),
                 frames,
@@ -316,8 +320,8 @@ impl Session {
     /// A frame, as the helper's blocks make one: the scenes content loaded
     /// given to the editor, its delta drawn (one render step, here) with a
     /// click's pick request, if any (what it picked selected, and kept in
-    /// [`picks`](Self::picks)), the frame read back and the gizmo drawn
-    /// over it.
+    /// [`picks`](Self::picks)) with the gizmo's debug drawing, and the frame
+    /// read back.
     pub fn render(&mut self) -> Result<Image, String> {
         for loaded in self.scenes.drain() {
             self.editor.scene_loaded(loaded);
@@ -326,7 +330,9 @@ impl Session {
             self.editor.scene_released(release);
         }
         let mut delta = RenderDelta::default();
-        let overlay = self.editor.frame(&mut delta);
+        let mut draw = DebugDraw::default();
+        self.editor.frame(&mut delta, &mut draw);
+        self.debug.send(draw);
         if let Some(pick) = self.editor.take_pick() {
             self.pick.send(pick);
         }
@@ -340,9 +346,7 @@ impl Session {
             let entity = self.editor.picked(picked.entity);
             self.picks.push(entity);
         }
-        let mut frame = self.frames.drain().last().ok_or("no frame came back (see the log)")?;
-        overlay.draw(&mut frame);
-        Ok(frame)
+        self.frames.drain().last().ok_or_else(|| "no frame came back (see the log)".to_string())
     }
 
     /// Stop its threads and shut the engine down.

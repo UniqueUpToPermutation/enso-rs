@@ -3,14 +3,15 @@
 //! two for moving in their plane, and a box in the middle for moving in
 //! the plane facing the camera), **rotate** (rings around
 //! them) and **scale** (handles along the entity's own axes, and a box in
-//! the middle). Drawn into the frame after it's read back (over
-//! everything), the same size on screen however far away, and hit-tested
+//! the middle). Drawn by the renderer as debug drawing on top of
+//! everything ([`Gizmo::debug`]), the same size on screen however far
+//! away, and hit-tested
 //! against the pointer; the [`Editor`](crate::Editor) does the dragging.
 
 use enso_protocol::scene::GizmoMode;
 use enso_visual::{
-    Camera,
-    glam::{Mat4, Vec2, Vec3, Vec4Swizzles},
+    Camera, DebugLayer,
+    glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles},
 };
 
 /// X, Y, Z.
@@ -220,56 +221,85 @@ impl Gizmo {
         (direction.is_finite() && direction.length_squared() > 0.0).then_some((near, direction.normalize()))
     }
 
-    /// Draw it into `pixels` (RGBA8, rows top-down, the frame's size),
-    /// `active` highlighted (drawn last, so on top).
-    pub fn draw(&self, pixels: &mut [u8], active: Option<Handle>) {
-        let mut canvas = Canvas { pixels, width: self.size.x as i32, height: self.size.y as i32 };
+    /// Draw it as debug drawing (`layer`: the renderer's on-top layer, so
+    /// over everything), `active` highlighted (drawn last, so on top).
+    /// Lines, boxes and arrowheads are as many pixels across whatever the
+    /// distance; arrowheads, shaped on screen, are put back on the plane
+    /// facing the camera through the origin.
+    pub fn debug(&self, layer: &mut DebugLayer, active: Option<Handle>) {
         let on = |axis: usize| active == Some(Handle::Axis(axis));
-        let color = |axis: usize| if on(axis) { ACTIVE } else { COLORS[axis] };
-        let thickness = |axis: usize| if on(axis) { THICKNESS_ACTIVE } else { THICKNESS };
+        let color = |axis: usize| linear(if on(axis) { ACTIVE } else { COLORS[axis] }, 1.0);
+        let width = |axis: usize| (2 * if on(axis) { THICKNESS_ACTIVE } else { THICKNESS } + 1) as f32;
+        let length = LENGTH * self.unit;
         let mut order = [0, 1, 2];
         order.sort_by_key(|&axis| active == Some(Handle::Plane(axis)));
         for axis in order {
-            if let Some(corners) = self.plane(axis) {
-                let (fill, alpha) = match active == Some(Handle::Plane(axis)) {
-                    true => (ACTIVE, PLANE_ALPHA_ACTIVE),
-                    false => (COLORS[axis], PLANE_ALPHA),
-                };
-                canvas.polygon(&corners, fill, alpha);
+            if self.plane(axis).is_none() {
+                continue;
             }
+            let fill = match active == Some(Handle::Plane(axis)) {
+                true => linear(ACTIVE, PLANE_ALPHA_ACTIVE),
+                false => linear(COLORS[axis], PLANE_ALPHA),
+            };
+            let (u, v) = (self.axes[(axis + 1) % 3], self.axes[(axis + 2) % 3]);
+            let corner = |a: f32, b: f32| self.origin + (u * a + v * b) * length;
+            let (n, f) = (PLANE_NEAR, PLANE_FAR);
+            let [a, b, c, d] = [corner(n, n), corner(f, n), corner(f, f), corner(n, f)];
+            layer.triangle(a, b, c, fill).triangle(a, c, d, fill);
         }
         order.sort_by_key(|&axis| active == Some(Handle::Axis(axis)));
         for axis in order {
+            let tip = self.origin + self.axes[axis] * length;
             match self.mode {
                 GizmoMode::Translate => {
                     let Some((from, to)) = self.line(axis) else { continue };
                     let along = (to - from).normalize();
                     let base = to - along * HEAD_BEHIND;
                     let side = along.perp() * HEAD_HALF_WIDTH;
-                    canvas.line(from, base, thickness(axis), color(axis));
-                    canvas.polygon(&[to + along * HEAD_AHEAD, base + side, base - side], color(axis), 1.0);
+                    let head = [to + along * HEAD_AHEAD, base + side, base - side].map(|p| self.on_plane(self.forward, p));
+                    let (Some(base), [Some(a), Some(b), Some(c)]) = (self.on_plane(self.forward, base), head) else { continue };
+                    layer.line_width(self.origin, base, width(axis), color(axis));
+                    layer.triangle(a, b, c, color(axis));
                 }
                 GizmoMode::Scale => {
-                    let Some((from, to)) = self.line(axis) else { continue };
-                    canvas.line(from, to, thickness(axis), color(axis));
-                    canvas.square(to, TIP, color(axis));
+                    if self.line(axis).is_none() {
+                        continue;
+                    }
+                    layer.line_width(self.origin, tip, width(axis), color(axis));
+                    layer.square(tip, (2 * TIP + 1) as f32, color(axis));
                 }
                 GizmoMode::Rotate => {
-                    for pair in self.ring(axis).windows(2) {
-                        canvas.line(pair[0], pair[1], thickness(axis), color(axis));
+                    let (u, v) = (self.axes[(axis + 1) % 3], self.axes[(axis + 2) % 3]);
+                    let radius = RADIUS * self.unit;
+                    for i in 0..RING_POINTS {
+                        let at = |i: usize| {
+                            let t = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
+                            self.origin + (u * t.cos() + v * t.sin()) * radius
+                        };
+                        layer.line_width(at(i), at(i + 1), width(axis), color(axis));
                     }
                 }
             }
         }
-        if let Some(centre) = self.screen(self.origin) {
-            let fill = if active == Some(Handle::Centre) { ACTIVE } else { CENTRE };
-            match self.mode {
-                GizmoMode::Scale => canvas.square(centre, CENTRE_BOX, fill),
-                GizmoMode::Translate => canvas.square(centre, MOVE_BOX, fill),
-                GizmoMode::Rotate => canvas.square(centre, CENTRE_DOT, CENTRE),
-            }
-        }
+        let fill = linear(if active == Some(Handle::Centre) { ACTIVE } else { CENTRE }, 1.0);
+        let half = match self.mode {
+            GizmoMode::Scale => CENTRE_BOX,
+            GizmoMode::Translate => MOVE_BOX,
+            GizmoMode::Rotate => CENTRE_DOT,
+        };
+        let fill = if self.mode == GizmoMode::Rotate { linear(CENTRE, 1.0) } else { fill };
+        layer.square(self.origin, (2 * half + 1) as f32, fill);
     }
+}
+
+/// An sRGB colour (as the gizmo's are given) in linear RGBA, as debug
+/// drawing takes it.
+fn linear(color: [u8; 3], alpha: f32) -> Vec4 {
+    let channel = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    Vec4::new(channel(color[0]), channel(color[1]), channel(color[2]), alpha)
 }
 
 /// A polygon's area on screen (its corners in order, either way round).
@@ -299,60 +329,6 @@ fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 
 fn distance_to_polyline(p: Vec2, points: &[Vec2]) -> Option<f32> {
     points.windows(2).map(|pair| distance_to_segment(p, pair[0], pair[1])).min_by(f32::total_cmp)
-}
-
-struct Canvas<'a> {
-    pixels: &'a mut [u8],
-    width: i32,
-    height: i32,
-}
-
-impl Canvas<'_> {
-    /// A square `2·radius + 1` pixels across, centred on `at`.
-    fn square(&mut self, at: Vec2, radius: i32, color: [u8; 3]) {
-        let (cx, cy) = (at.x.round() as i32, at.y.round() as i32);
-        for y in (cy - radius).max(0)..=(cy + radius).min(self.height - 1) {
-            for x in (cx - radius).max(0)..=(cx + radius).min(self.width - 1) {
-                let i = ((y * self.width + x) * 4) as usize;
-                if let Some(pixel) = self.pixels.get_mut(i..i + 4) {
-                    pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
-                }
-            }
-        }
-    }
-
-    /// A filled convex polygon (the pixels whose centres are inside it),
-    /// `alpha` of `color` over what's there (1: covering it).
-    fn polygon(&mut self, corners: &[Vec2], color: [u8; 3], alpha: f32) {
-        if area(corners) < f32::EPSILON {
-            return;
-        }
-        let low = corners.iter().fold(Vec2::INFINITY, |m, &c| m.min(c)).floor().max(Vec2::ZERO);
-        let high = corners.iter().fold(Vec2::NEG_INFINITY, |m, &c| m.max(c)).ceil();
-        let high = high.min(Vec2::new((self.width - 1) as f32, (self.height - 1) as f32));
-        for y in low.y as i32..=high.y as i32 {
-            for x in low.x as i32..=high.x as i32 {
-                if !inside(Vec2::new(x as f32, y as f32), corners) {
-                    continue;
-                }
-                let i = ((y * self.width + x) * 4) as usize;
-                if let Some(pixel) = self.pixels.get_mut(i..i + 4) {
-                    for (channel, &c) in pixel.iter_mut().zip(&color) {
-                        *channel = (*channel as f32 + (c as f32 - *channel as f32) * alpha).round() as u8;
-                    }
-                    pixel[3] = 255;
-                }
-            }
-        }
-    }
-
-    /// A line `2·radius + 1` pixels thick.
-    fn line(&mut self, from: Vec2, to: Vec2, radius: i32, color: [u8; 3]) {
-        let steps = (from.distance(to) * 2.0).ceil().clamp(1.0, 8192.0) as i32;
-        for i in 0..=steps {
-            self.square(from.lerp(to, i as f32 / steps as f32), radius, color);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -437,20 +413,35 @@ mod tests {
     }
 
     #[test]
-    fn drawn_in_the_axes_colours() {
-        let at = |pixels: &[u8], p: Vec2| {
-            let i = ((p.y.round() as usize) * SIZE.x as usize + p.x.round() as usize) * 4;
-            [pixels[i], pixels[i + 1], pixels[i + 2]]
-        };
+    fn drawn_as_lines_triangles_and_boxes_where_it_is_taken() {
+        // Each arrow: a line and a head; three planes of two triangles; a box.
         let translate = gizmo(GizmoMode::Translate);
-        let mut pixels = vec![0; (SIZE.x * SIZE.y * 4.0) as usize];
-        translate.draw(&mut pixels, Some(Handle::Axis(1)));
-        assert_eq!(at(&pixels, translate.line(0).unwrap().1), COLORS[0]);
-        assert_eq!(at(&pixels, translate.line(1).unwrap().1), ACTIVE);
-        let rotate = gizmo(GizmoMode::Rotate);
-        let mut pixels = vec![0; (SIZE.x * SIZE.y * 4.0) as usize];
-        rotate.draw(&mut pixels, None);
-        let lit = pixels.chunks(4).filter(|p| p[..3] == COLORS[2]).count();
-        assert!(lit > 100, "the Z ring drawn: {lit} pixels");
+        let mut layer = DebugLayer::default();
+        translate.debug(&mut layer, Some(Handle::Axis(1)));
+        let (points, lines, triangles) = layer.counts();
+        assert_eq!((points, lines), (1, 3));
+        assert!(triangles >= 3, "the arrowheads at least: {triangles}");
+        // The active arrow last (on top), in the active colour.
+        let (_, _, width, color) = layer.line_segments().last().unwrap();
+        assert_eq!((width, color), ((2 * THICKNESS_ACTIVE + 1) as f32, linear(ACTIVE, 1.0)));
+        // Each arrowhead's tip where the arrow is taken, on screen.
+        for axis in 0..3 {
+            let tip = translate.line(axis).unwrap().1;
+            let near_tip = layer.triangle_corners().any(|p| translate.screen(p).is_some_and(|s| s.distance(tip) <= HEAD_AHEAD + 0.5));
+            assert!(near_tip, "axis {axis}'s head");
+        }
+        // A ring of segments per axis, and the dot.
+        let mut layer = DebugLayer::default();
+        gizmo(GizmoMode::Rotate).debug(&mut layer, None);
+        assert_eq!(layer.counts(), (1, 3 * RING_POINTS, 0));
+        // Scale: a handle per axis on its tip, and the box.
+        let scale = gizmo(GizmoMode::Scale);
+        let mut layer = DebugLayer::default();
+        scale.debug(&mut layer, None);
+        assert_eq!(layer.counts(), (4, 3, 0));
+        let tips: Vec<Vec2> = layer.point_positions().filter_map(|p| scale.screen(p)).collect();
+        for axis in 0..3 {
+            assert!(tips.iter().any(|t| t.distance(scale.line(axis).unwrap().1) < 0.01), "axis {axis}'s handle");
+        }
     }
 }

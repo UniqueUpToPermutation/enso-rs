@@ -1,5 +1,6 @@
 //! The **editor** workstream: the scene editor's commands applied to its
-//! scene, frames asked of the renderer when due, the gizmo put over each.
+//! scene, frames asked of the renderer when due (the gizmo drawn by the
+//! renderer, as debug drawing mailed with the frame's delta).
 //!
 //! ```text
 //!  network ──SceneCommand──▶ editor (Phased)
@@ -8,8 +9,9 @@
 //!                            ├─ parallel  EditorParallel
 //!                            │  ├─ edit scene  EditScene: the Editor (the world, camera, gizmo);
 //!                            │  │              events ──▶ network; RenderDelta ──FRAME_DELTA──▶ render;
+//!                            │  │              the gizmo's DebugDraw ──DEBUG_DRAW──▶ render (before the delta);
 //!                            │  │              a click's PickRequest ──PICK──▶ render (with the delta)
-//!                            │  └─ draw gizmo  DrawGizmo: the frame drawn + its overlay ──▶ encode
+//!                            │  └─ send frame  SendFrame: the frame drawn ──▶ encode
 //!                            └─ end       Repeat
 //!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene;
 //!                            IdPass ──PICKED──▶ EditScene (selects it, says `picked`)
@@ -18,7 +20,7 @@
 //!
 //! **One frame is drawn at a time:** a delta goes to the renderer only once
 //! the last frame came back, so each frame that comes back is the answer to
-//! the last delta, and the gizmo drawn over it is the one recorded with it.
+//! the last delta, and the gizmo in it is the one sent with that delta.
 //! (The renderer's first step draws a frame nobody asked for: dropped.)
 //! **Paced by change:** 60 frames a second for 2 s after any command (what
 //! a text names may still be loading), then 2 a second; never more than two
@@ -37,12 +39,12 @@ use enso_ecs::Scene;
 use enso_preview::network::NetworkMail;
 use enso_protocol::scene::{SceneCommand, SceneEvent};
 use enso_visual::{
-    PICK, PICKED, PickRequest, Picked, RenderDelta,
+    DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta,
     enso_asset::{Asset, Loaded, Release},
     runtime::{DRAWN, FRAME_DELTA},
 };
 
-use crate::{Image, editor::{Editor, Overlay}};
+use crate::{Image, editor::Editor};
 
 /// At most this many frames a second (and only while fewer than
 /// [`IN_FLIGHT`] wait to be shown).
@@ -61,8 +63,6 @@ const RENDER_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMANDS: Tag<Vec<SceneCommand>> = Tag::named("enso_editor::commands");
 const FRAME_DUE: Tag<bool> = Tag::named("enso_editor::frame_due");
 const DRAWN_FRAME: Tag<Option<Image>> = Tag::named("enso_editor::drawn_frame");
-/// [`EditScene`] → [`DrawGizmo`].
-const OVERLAY: Tag<Option<Overlay>> = Tag::named("enso_editor::overlay");
 
 /// Keeps the editor asleep until there's something to do: a command from
 /// the scene editor, a frame back from the renderer, or the next frame
@@ -90,7 +90,7 @@ pub struct AwaitEditor {
     /// Ask the renderer for a frame this step.
     #[output(provides = FRAME_DUE)]
     pub frame_due: Out<bool>,
-    /// The frame that came back, for [`DrawGizmo`].
+    /// The frame that came back, for [`SendFrame`].
     #[output(provides = DRAWN_FRAME)]
     pub drawn: Out<Option<Image>>,
     next_frame: Instant,
@@ -182,7 +182,8 @@ impl Block for AwaitEditor {
 /// the viewport's size, Home), says what came of them (`loaded`,
 /// `moving`, `moved`, errors; `ready` first), and when a frame is due,
 /// mails the renderer what changed (a `RenderDelta`, tagged
-/// `FRAME_DELTA`) and hands [`DrawGizmo`] what goes over that frame.
+/// `FRAME_DELTA`) with the gizmo as debug drawing (`DEBUG_DRAW`, mailed
+/// first, so the renderer's step for the delta draws it).
 ///
 /// The scenes content loads for it (nested ones: prefabs) come by mail;
 /// the deltas the renderer is done with come back here to be filled again.
@@ -216,8 +217,9 @@ pub struct EditScene {
     /// What it picked.
     #[inbox(capacity = 8, requests = PICKED)]
     pub picked: Inbox<Picked>,
-    #[output(provides = OVERLAY)]
-    pub overlay: Out<Option<Overlay>>,
+    /// The gizmo, drawn by the renderer over everything.
+    #[outbox(requests = DEBUG_DRAW)]
+    pub debug: Outbox<DebugDraw>,
 }
 
 impl EditScene {
@@ -236,7 +238,7 @@ impl EditScene {
             delta: Outbox::default(),
             pick: Outbox::default(),
             picked: Inbox::default(),
-            overlay: Out::default(),
+            debug: Outbox::default(),
         }
     }
 }
@@ -282,7 +284,9 @@ impl Block for EditScene {
         }
         if *io.read(self.frame_due) {
             let mut delta = self.pool.pop().unwrap_or_default();
-            let overlay = self.editor.frame(&mut delta);
+            let mut draw = DebugDraw::default();
+            self.editor.frame(&mut delta, &mut draw);
+            io.send(self.debug, draw);
             // Before the delta: the renderer's step this delta wakes takes it
             // if it came before that step began, else the next one does (a
             // waiting Begin raises only its own inbox's budget): a frame
@@ -291,7 +295,6 @@ impl Block for EditScene {
                 io.send(self.pick, pick);
             }
             io.send(self.delta, delta);
-            *io.write(self.overlay) = Some(overlay);
         }
         let camera = (self.editor.through(), self.editor.has_camera());
         if self.camera_said.replace(camera) != Some(camera) {
@@ -300,49 +303,36 @@ impl Block for EditScene {
     }
 }
 
-/// Puts the gizmo over each frame the renderer drew, as it was when that
-/// frame was asked for (so it sits where the frame shows the entity), and
-/// sends the frame to be encoded.
+/// Sends each frame the renderer drew (the gizmo in it) to be encoded.
 #[derive(Ports, Default)]
-pub struct DrawGizmo {
-    /// The overlay of the frame being drawn.
-    held: Option<Overlay>,
+pub struct SendFrame {
     #[input(take, requests = DRAWN_FRAME)]
     pub frame: In<Option<Image>>,
-    #[input(take, requests = OVERLAY)]
-    pub overlay: In<Option<Overlay>>,
     /// To the encoder.
     #[outbox]
     pub frames: Outbox<Image>,
 }
 
-impl Block for DrawGizmo {
+impl Block for SendFrame {
     fn process(&mut self, io: &Io) {
-        // The frame back is the last one asked for; this step may ask the next.
-        if let Some(mut frame) = io.take(self.frame) {
-            if let Some(overlay) = self.held.take() {
-                overlay.draw(&mut frame);
-            }
+        if let Some(frame) = io.take(self.frame) {
             io.send(self.frames, frame);
-        }
-        if let Some(overlay) = io.take(self.overlay) {
-            self.held = Some(overlay);
         }
     }
 }
 
-/// The editor workstream's Parallel phase: [`EditScene`], then
-/// [`DrawGizmo`].
+/// The editor workstream's Parallel phase: [`EditScene`] and
+/// [`SendFrame`].
 #[derive(enso_block::BlockDoc)]
 pub struct EditorParallel {
     editor: Option<Editor>,
     pub edit: enso_block::Child<EditScene>,
-    pub gizmo: enso_block::Child<DrawGizmo>,
+    pub send: enso_block::Child<SendFrame>,
 }
 
 impl EditorParallel {
     pub fn new(editor: Editor) -> Self {
-        Self { editor: Some(editor), edit: Default::default(), gizmo: Default::default() }
+        Self { editor: Some(editor), edit: Default::default(), send: Default::default() }
     }
 }
 
@@ -359,7 +349,7 @@ impl Block for EditorParallel {
         // Registered once per build (the editor moves into its block).
         let Some(editor) = self.editor.take() else { return };
         self.edit = r.child("edit scene", EditScene::new(editor));
-        self.gizmo = r.child("draw gizmo", DrawGizmo::default());
+        self.send = r.child("send frame", SendFrame::default());
     }
 }
 

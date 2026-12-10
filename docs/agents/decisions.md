@@ -2185,6 +2185,14 @@ Agent's choices:
 - **Fixed pipelines in the `DrawList`** (`Command::Fixed`): debug drawing
   isn't a material, so it has no coverage or ID variant; only the main
   pass draws it, and picking ignores it.
+- **The scene editor's gizmo is debug drawing** (owner, 2026-12-10:
+  "move the implementation of the widget to this immediate mode
+  renderer"): `Gizmo::debug` replaces the CPU canvas over the read-back
+  pixels, so `DrawGizmo` and `Overlay` are gone (`SendFrame` passes the
+  frame on). Its hit-testing stays on the CPU, in the same pixels; the
+  drawing is sent before the delta, so a frame and its gizmo match as
+  before. Boxes needed square points (`DebugLayer::square`, a negative
+  size to the shader, so the vertex layout didn't change).
 - **Screen-space sizes, linear interpolation:** lines and points are
   pixel-sized quads; the distance across is `@interpolate(linear)`, since
   perspective correction thinned a line running towards the camera.

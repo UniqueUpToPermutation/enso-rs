@@ -153,8 +153,25 @@ impl DebugLayer {
         self.points.iter().map(|p| Vec3::from(p.position))
     }
 
+    /// The lines: their ends, width (pixels) and colour.
+    pub fn line_segments(&self) -> impl Iterator<Item = (Vec3, Vec3, f32, Vec4)> + '_ {
+        self.lines.iter().map(|l| (Vec3::from(l.a), Vec3::from(l.b), l.width, Vec4::from(l.color)))
+    }
+
+    /// The triangles' corners, three per triangle.
+    pub fn triangle_corners(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.vertices.iter().map(|v| Vec3::from(v.position))
+    }
+
     pub fn point(&mut self, at: Vec3, size: f32, color: Vec4) -> &mut Self {
         self.points.push(PointRaw { position: at.to_array(), size: size.max(0.0), color: color.to_array() });
+        self
+    }
+
+    /// A square facing the camera, `size` pixels across: a point with
+    /// corners (the shader takes a negative size for one).
+    pub fn square(&mut self, at: Vec3, size: f32, color: Vec4) -> &mut Self {
+        self.points.push(PointRaw { position: at.to_array(), size: -size.max(0.0), color: color.to_array() });
         self
     }
 

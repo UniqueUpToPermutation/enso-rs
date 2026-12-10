@@ -103,8 +103,9 @@ struct PointIn {
 fn point_vs(@builtin(vertex_index) vertex: u32, point: PointIn) -> DebugOut {
     var out: DebugOut;
     out.color = point.color;
-    out.half = point.size * 0.5;
-    out.round = 1u;
+    // A negative size: a square (DebugLayer::square).
+    out.half = abs(point.size) * 0.5;
+    out.round = select(0u, 1u, point.size >= 0.0);
     let centre = globals.view_proj * vec4<f32>(point.position, 1.0);
     if centre.w < NEAR_W {
         out.clip = NOWHERE;
@@ -121,7 +122,8 @@ fn point_vs(@builtin(vertex_index) vertex: u32, point: PointIn) -> DebugOut {
 fn debug_fs(in: DebugOut) -> @location(0) vec4<f32> {
     var color = in.color;
     if in.half >= 0.0 {
-        let distance = select(abs(in.offset.x), length(in.offset), in.round == 1u);
+        // Round: from the centre; else the farther across (a line's y is 0).
+        let distance = select(max(abs(in.offset.x), abs(in.offset.y)), length(in.offset), in.round == 1u);
         color.a *= clamp(in.half + 0.5 - distance, 0.0, 1.0);
     }
     return color;

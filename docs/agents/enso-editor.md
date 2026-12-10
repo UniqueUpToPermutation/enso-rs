@@ -33,9 +33,9 @@ blocks?"):
 ```text
  stdin    ReadStdin: a line per step ──mail──▶ network   (started by the module, not joined)
  network  commands ──▶ AwaitEditor; events, frames, snapshots ──▶ stdout (enso-preview's)
- editor   AwaitEditor → EditScene + DrawGizmo → Repeat (blocks.rs)
+ editor   AwaitEditor → EditScene + SendFrame → Repeat (blocks.rs)
  render   the renderer (offscreen), its End Readback: the frame ──▶ AwaitEditor (enso_preview::viewport)
- encode   DrawGizmo's frames as JPEG ──▶ network; unsent ──▶ AwaitEditor (enso-preview's)
+ encode   SendFrame's frames as JPEG ──▶ network; unsent ──▶ AwaitEditor (enso-preview's)
  content  the project's
 ```
 
@@ -65,16 +65,18 @@ process or with stdin.
   (events mailed to the network), takes the scenes content loaded
   (`Loaded<Scene>`/`Release<Scene>` by tag: nested prefabs), and when a
   frame is due fills a returned delta (`DRAWN`) and mails it to render
-  (`FRAME_DELTA`), handing `DrawGizmo` the overlay recorded with it.
-- `DrawGizmo` (Parallel, after it) draws the overlay of the frame asked
-  for over the frame that came back, and mails it to the encoder.
+  (`FRAME_DELTA`), the gizmo mailed first as debug drawing
+  (`DebugDraw`'s `on_top`, to `DEBUG_DRAW`: the renderer's
+  `AwaitDebugDraw`; design/debug-draw.md), so the frame drawing the
+  delta draws the gizmo with it.
+- `SendFrame` (Parallel) mails the frame that came back to the encoder.
 
 **`Session`** is the same pieces **stepped by hand**, for tests:
 `Session::start` runs the editor project's modules (`Runtime::start`,
 not `startup`), adds the render workstream (`viewport::add_render`) and
 puts content on a thread; `render()` gives the editor the loaded scenes,
-makes its frame (`Editor::frame` → delta + `Overlay`), steps render
-once, takes the frame back and draws the overlay.
+makes its frame (`Editor::frame` → delta + the gizmo's `DebugDraw`,
+both mailed), steps render once and takes the frame back.
 
 ## Editor (`editor.rs`)
 
@@ -171,8 +173,11 @@ drawn, and the handle held).
 
 `Gizmo::new(mode, origin, axes, camera, size)`: the same size on screen
 whatever the distance (`unit`: world units per pixel at the origin's
-depth), drawn into the RGBA pixels on the CPU (over everything: no
-depth), lines 5 px wide (in the frame's device pixels; the translate
+depth), drawn by the renderer as debug drawing (`Gizmo::debug(layer,
+active)` into the on-top layer: over everything, no depth; colours
+given in sRGB, made linear; arrowheads shaped on screen and put back on
+the plane through the origin facing the camera, `on_plane(forward, ..)`;
+boxes are `DebugLayer::square`s), lines 5 px wide (in the frame's device pixels; the translate
 arrows end in filled triangles, 20 px long and 17 wide, straddling the
 arrow's end so it stays the point that's hit; the scale handles in
 squares 15 px across), the handle under the pointer or dragged in yellow, 7 px wide,

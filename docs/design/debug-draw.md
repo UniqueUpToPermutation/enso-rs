@@ -33,6 +33,8 @@ impl Block for ShowBounds {
   scene; `DebugDraw` derefs to it) and `on_top` (always seen).
 - **`DebugLayer`**: the primitives, like im3d's:
   - `point(at, size_px, color)`: a round point, its size in pixels;
+    `square(at, size_px, color)`: a square one (a negative size to the
+    shader);
   - `line(a, b, color)` (2 px), `line_width(a, b, width_px, color)`,
     `polyline`;
   - `triangle(a, b, c, color)`: filled, both sides;
@@ -105,6 +107,13 @@ never hits it.
 - Text labels (im3d's `Text`): needs the MSDF kind in screen space.
 - A per-drawing lifetime ("keep for 2 seconds"): the caller redraws
   instead.
-- Debug drawing from the editor's world (it has no sim step; the
-  editor would collect its own).
+- Game blocks' debug drawing in the scene editor (it has no sim step;
+  the editor would collect its own).
+
+## 5. Users
+
+- **The scene editor's gizmo** (2026-12-10; enso-editor `Gizmo::debug`):
+  `EditScene` mails it, on top, before each frame's delta, so the frame
+  and its gizmo are always the same step's. It was drawn on the CPU over
+  the read-back pixels before.
 - Thick lines with joins (a polyline's segments overlap at corners).

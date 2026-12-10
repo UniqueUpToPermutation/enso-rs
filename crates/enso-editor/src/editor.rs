@@ -13,7 +13,7 @@ use enso_block::Engine;
 use enso_ecs::{Animator, Entity, Parent, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use enso_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, Snap};
 use enso_visual::{
-    Camera, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
+    Camera, DebugDraw, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
     enso_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
@@ -36,26 +36,6 @@ const CLICK_SLOP: f32 = 4.0;
 /// How far around a click (pixels) a pick looks: thin things are hard to
 /// hit exactly.
 const PICK_RADIUS: u32 = 3;
-
-/// What goes over a frame: the gizmo as it was when the frame was asked
-/// for ([`Editor::frame`]), and its handle under the pointer or dragged.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Overlay {
-    pub gizmo: Option<Gizmo>,
-    pub active: Option<Handle>,
-}
-
-impl Overlay {
-    /// Draw it over `image` (unless the image is another size: drawn
-    /// before a resize).
-    pub fn draw(&self, image: &mut Image) {
-        if let Some(gizmo) = &self.gizmo
-            && gizmo.size() == Vec2::new(image.width as f32, image.height as f32)
-        {
-            gizmo.draw(&mut image.pixels, self.active);
-        }
-    }
-}
 
 /// A gizmo handle being dragged.
 #[derive(Debug, Clone, Copy)]
@@ -610,10 +590,12 @@ impl Editor {
         self.world.remove_asset::<SceneBackend>(release.key);
     }
 
-    /// The next frame: what changed since the last one into `delta` (for
-    /// the render workstream), and what goes over it once drawn. Call it
-    /// only while no frame is being drawn (the size may change here).
-    pub fn frame(&mut self, delta: &mut RenderDelta) -> Overlay {
+    /// The next frame: what changed since the last one into `delta`, and
+    /// the gizmo (its handle under the pointer or dragged highlighted) into
+    /// `draw`'s on-top layer, both for the render workstream (the drawing
+    /// mailed before the delta, so the same frame draws both). Call it only
+    /// while no frame is being drawn (the size may change here).
+    pub fn frame(&mut self, delta: &mut RenderDelta, draw: &mut DebugDraw) {
         if let Some((width, height)) = self.resize.take() {
             self.viewport.resize(width, height);
         }
@@ -629,7 +611,9 @@ impl Editor {
             self.world.insert(self.camera, camera);
         }
         self.world.collect(delta);
-        Overlay { gizmo: self.gizmo(), active: self.active_handle() }
+        if let Some(gizmo) = self.gizmo() {
+            gizmo.debug(&mut draw.on_top, self.active_handle());
+        }
     }
 
     /// The world as it should be drawn: nested scenes in, only the

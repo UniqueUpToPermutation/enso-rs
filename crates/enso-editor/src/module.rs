@@ -5,7 +5,7 @@
 //! ```text
 //!  stdin    ReadStdin: a line per step ──mail──▶ network            (not joined: see below)
 //!  network  commands in, events and snapshots out (enso-preview's)
-//!  editor   AwaitEditor → EditScene + DrawGizmo (crate::blocks)
+//!  editor   AwaitEditor → EditScene + SendFrame (crate::blocks)
 //!  render   the renderer, offscreen, ending in Readback (enso_preview::viewport)
 //!  encode   frames as JPEG ──mail──▶ network (enso-preview's)
 //! ```
@@ -113,9 +113,9 @@ impl Module for EditorModule {
         let begin = engine.get(root.begin)?;
         let (commands, frames, unsent) = (begin.commands, begin.frames, begin.unsent);
         let parallel = engine.get(root.parallel)?;
-        let (edit, gizmo) = (parallel.edit, parallel.gizmo);
+        let (edit, send) = (parallel.edit, parallel.send);
         let events = engine.get(edit)?.events;
-        let drawn = engine.get(gizmo)?.frames;
+        let drawn = engine.get(send)?.frames;
         engine.connect_mail(network.commands, commands)?;
         engine.connect_mail(readback, frames)?;
         engine.connect_mail(encoder.unsent, unsent)?;
