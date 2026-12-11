@@ -373,10 +373,15 @@ function attach(view, t) {
         properties.update(source, { ...message, source: key });
         return;
       case "picked":
-        // A tile (or the background) was clicked: follow this browser and
-        // show its settings (without taking focus).
+        // A tile (or the background) was clicked: the Properties view
+        // follows this browser, but isn't opened (only *Properties…* does).
         properties.follow(source);
-        if (vscode.workspace.getConfiguration("okami").get("properties.revealOnSelect", true)) properties.reveal();
+        return;
+      case "show_properties":
+        // *Properties…* in a tile's or the background's menu: open the view
+        // on this browser's selection (without taking focus).
+        properties.follow(source);
+        properties.reveal();
         return;
       case "read":
         post(content.readAsset(root, out, message.path));

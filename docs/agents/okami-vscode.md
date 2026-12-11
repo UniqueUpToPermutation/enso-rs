@@ -400,12 +400,16 @@ inspector's live preview):
 Previews (`preview.rs`, `Previews`: request once per mtime, decode one
 per frame) are shared by the browser's tiles and the view's header.
 `retainContextWhenHidden` keeps the view's state while it's hidden.
-**Revealing:** on a *pick*, i.e. a click: the browser posts `picked` (a
-tile, folder tile or the background; also when it was already
-selected), the graph's `selected` has `picked: true`
-(`GraphView::clicked`). The panel calls `propertiesView.reveal()`
-(setting `okami.properties.revealOnSelect`, default on): makes the tab,
-or `reveal(viewColumn, true)` if it's hidden; never takes focus.
+**Revealing:** the content browser posts `picked` on a click (a tile,
+folder tile or the background; also when it was already selected): the
+Properties view follows it but isn't opened (owner, 2026-12-11: only
+right click → *Properties…*). *Properties…* in a file tile's or the
+background's menu selects it (the background: the folder's settings) and
+posts `show_properties`, which follows and reveals. The graph's `selected`
+with `picked: true` (`GraphView::clicked`) reveals: the panel calls
+`propertiesView.reveal()` (setting `okami.properties.revealOnSelect`,
+default on): makes the tab, or `reveal(viewColumn, true)` if it's hidden;
+never takes focus.
 
 `okami-webview` turns off `okami-ui`'s default `winit` feature, which keeps
 winit and the engine out of the WebAssembly build.

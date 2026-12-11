@@ -22,7 +22,9 @@
 //!                                                 .scene.toml or a .function.toml; `file#gen.out`:
 //!                                                 that output)
 //!                    import_dialog { target, folders }  ·  build  ·  describe
-//!                    picked   (a tile or the background was clicked: open the Properties view)
+//!                    picked   (a tile or the background was clicked: the Properties view
+//!                              follows this browser, if it's open)
+//!                    show_properties   (*Properties…* in a menu: follow it and open the view)
 //!                    write { path, text }  ·  delete { path }   (settings files; delete is permanent)
 //!                    trash { paths, stash }  ·  stash { paths, stash }  ·  restore { paths, stash }
 //!                    rename { pairs: [[from, to], ...] }        (see `history`)
@@ -180,8 +182,11 @@ pub enum ContentRequest {
     /// Make a folder (its parent exists).
     CreateFolder { path: String },
     /// The user picked something (clicked a tile, or the background for
-    /// the folder's settings): the extension opens the Properties view.
+    /// the folder's settings): the Properties view, if it's open, shows it.
     Picked,
+    /// *Properties…* in a tile's or the background's menu: the extension
+    /// opens the Properties view on what's selected.
+    ShowProperties,
     /// Pick files (or, with `folders`, folders) with VS Code's dialog and
     /// copy them into `target`; answered by `imported`.
     ImportDialog { target: String, folders: bool },
@@ -1146,6 +1151,11 @@ fn assets(ui: &mut Ui, s: &mut State) {
                 let here = s.folder.clone();
                 s.start_new_folder(&here);
             }
+            if ui.button("Properties…").on_hover_text("this folder's import settings").clicked() {
+                s.selected = None;
+                s.post(&ContentRequest::Picked);
+                s.post(&ContentRequest::ShowProperties);
+            }
             ui.separator();
             ui.weak(DROP_HINT);
         });
@@ -1205,6 +1215,12 @@ fn assets(ui: &mut Ui, s: &mut State) {
                         s.post(&ContentRequest::Open { path: own });
                     }
                     item_menu(ui, s, file);
+                    ui.separator();
+                    if ui.button("Properties…").on_hover_text("its import settings").clicked() {
+                        s.selected = Some(file.clone());
+                        s.post(&ContentRequest::Picked);
+                        s.post(&ContentRequest::ShowProperties);
+                    }
                 });
             }
         });

@@ -2640,3 +2640,8 @@ Sponza's licence, the CRYENGINE agreement, isn't an open one).
 - **Not in git:** 43 MB; `cargo xtask models` downloads it (curl) into a
   git-ignored folder, credits beside it. Its golden test passes, saying it
   skipped, without it.
+- **The content browser doesn't open the Properties view on a click**
+  (owner, 2026-12-11: "only when I right click -> Properties..."). A click
+  still selects and the view, when open, follows; *Properties…* in a file
+  tile's or the folder background's menu opens it. Other views (graphs,
+  the inspector, the scene editor) keep `okami.properties.revealOnSelect`.
