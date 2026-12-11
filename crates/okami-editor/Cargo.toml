@@ -24,4 +24,5 @@ okami-preview.workspace = true
 okami-vscode.workspace = true
 glam.workspace = true
 log.workspace = true
+serde_json.workspace = true
 toml.workspace = true

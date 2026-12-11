@@ -375,9 +375,15 @@ inspector's live preview):
 - **project settings** (`projectSettings.js`, `project_settings.rs`): a
   project's **live settings** (owner, 2026-12-10: "project globals ...
   editable via the properties window"): `settings { title, sections,
-  text, source }`, the sections the project's scene editor helper
+  text, source, note? }`, the sections the project's scene editor helper
   described in its `ready` (kept per project in `globalState`, so they
-  show with no scene open) and `config/engine.toml`'s text. The view
+  show with no scene open) and `config/engine.toml`'s text. A project
+  with none kept (no scene ever opened) has its app asked when shown
+  (`describeSettings.js`: `helperRun` with `OKAMI_DESCRIBE=settings`,
+  which prints `{ type: "settings", settings }` and exits; `OKAMI_EDITOR`
+  set too, so an app from before that mode runs as the helper, its
+  `ready` taken and the helper stopped, never as the game); meanwhile, or
+  if it fails, `note` says so in place of the sections. The view
   reads each value at `[modules.<module>.<path>]` (unset: the schema's
   default) and an edit makes the file's new text with `toml_edit` (tables
   made as headers, comments kept; a reset removes the key), posted as

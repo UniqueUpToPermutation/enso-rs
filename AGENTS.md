@@ -55,6 +55,7 @@ cargo run -p okami-content --bin okami-content-builder -- --describe       # the
 cargo run -p okami-preview --bin okami-material-preview -- <content> <file.gen.toml[#gen.out]>   # the inspector's live preview (JSON lines)
 cargo run -p okami-preview --bin okami-thumbnails -- <content> <out>   # thumbnails of built content, into <out>/@thumbnails/
 OKAMI_EDITOR=scenes/main.scene.toml cargo run -p okami-examples --example static_mesh   # the scene editor's helper (JSON lines; a project: cargo run -p app)
+OKAMI_DESCRIBE=settings cargo run -p okami-examples --example lights   # the project's live settings as one JSON line (Project Settings without a scene)
 cargo xtask webview                                 # build the extension's WebAssembly graph viewer
 cargo run -p okami-webview --example screenshot -- material <inspection.json> <out.png>   # a graph view as a PNG (workflow.md)
 (cd tools/okami-vscode && npm test)                  # extension tests (Node, no dependencies)

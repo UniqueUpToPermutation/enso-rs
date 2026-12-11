@@ -126,6 +126,10 @@ pub enum PropertiesMessage {
         /// The project (the extension's name for it).
         #[serde(default)]
         source: String,
+        /// Said when there are no `sections` yet: they're being read, or
+        /// why they couldn't be.
+        #[serde(default)]
+        note: Option<String>,
     },
     /// The content folder of the scene editor followed.
     Assets {
@@ -273,11 +277,11 @@ impl PropertiesApp {
                 Shown::Entity(view, shown) if *shown == source => view.set_model(model),
                 _ => self.shown = Shown::Entity(Box::new(EntityView::new(model)), source),
             },
-            Ok(PropertiesMessage::Settings { title, sections, text, source }) => {
+            Ok(PropertiesMessage::Settings { title, sections, text, source, note }) => {
                 self.live = false;
                 match &mut self.shown {
-                    Shown::Settings(view, shown) if *shown == source => view.set(title, sections, text),
-                    _ => self.shown = Shown::Settings(Box::new(SettingsView::new(title, sections, text)), source),
+                    Shown::Settings(view, shown) if *shown == source => view.set(title, sections, text, note),
+                    _ => self.shown = Shown::Settings(Box::new(SettingsView::new(title, sections, text, note)), source),
                 }
             }
             Ok(PropertiesMessage::Assets { listing }) => {

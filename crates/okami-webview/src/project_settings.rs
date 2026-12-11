@@ -20,23 +20,26 @@ pub struct SettingsView {
     text: String,
     /// It doesn't read: shown, nothing editable.
     error: Option<String>,
+    /// Shown while there are no sections: they're being read, or why not.
+    note: Option<String>,
     doc: DocumentMut,
     /// New texts for the file, made by edits since last taken.
     edits: Vec<String>,
 }
 
 impl SettingsView {
-    pub fn new(title: String, sections: Vec<SettingsSection>, text: String) -> Self {
-        let mut view = Self { title, sections, text: String::new(), error: None, doc: DocumentMut::new(), edits: Vec::new() };
+    pub fn new(title: String, sections: Vec<SettingsSection>, text: String, note: Option<String>) -> Self {
+        let mut view = Self { title, sections, text: String::new(), error: None, note, doc: DocumentMut::new(), edits: Vec::new() };
         view.set_text(text);
         view
     }
 
     /// The same project's settings again (the file changed, or the schema
     /// came): what's typed in a field stays, being the inspector's.
-    pub fn set(&mut self, title: String, sections: Vec<SettingsSection>, text: String) {
+    pub fn set(&mut self, title: String, sections: Vec<SettingsSection>, text: String, note: Option<String>) {
         self.title = title;
         self.sections = sections;
+        self.note = note;
         self.set_text(text);
     }
 
@@ -64,7 +67,7 @@ impl SettingsView {
             return;
         }
         if self.sections.is_empty() {
-            ui.weak("Open a scene of this project to see its settings (its helper describes them).");
+            ui.weak(self.note.as_deref().unwrap_or("This project's settings haven't been read yet."));
             return;
         }
         ui.weak(format!("Click {} to modify a value. Shown at once in the scene editor; a running game gets them when restarted.", icons::EDIT));
@@ -278,7 +281,7 @@ mod tests {
     #[test]
     fn values_are_read_from_the_text_and_an_edit_posts_the_new_text() {
         let text = "[modules.render.shadows]\ndistance = 40\n";
-        let view = SettingsView::new("lights".into(), vec![shadows()], text.into());
+        let view = SettingsView::new("lights".into(), vec![shadows()], text.into(), None);
         let table = section_table(&view.doc, &view.sections[0]).unwrap();
         assert_eq!(table.get("distance").and_then(read_value), Some(PropertyValue::Int(40)));
         assert_eq!(table.get("cascades").and_then(read_value), None);
@@ -293,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_text_that_doesnt_read_is_shown_not_edited() {
-        let view = SettingsView::new("x".into(), vec![shadows()], "[modules\n".into());
+        let view = SettingsView::new("x".into(), vec![shadows()], "[modules\n".into(), None);
         assert!(view.error.is_some());
     }
 }
