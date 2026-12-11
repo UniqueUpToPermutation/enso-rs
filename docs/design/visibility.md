@@ -1,6 +1,6 @@
 # Design: visibility (a dynamic BVH, frustum culling per view)
 
-Status: **decided; step 1 built** (2026-12-11: `okami-geometry`). Owner: "create a new crate
+Status: **decided; steps 1–2 built** (2026-12-11: `okami-geometry`; `Changed<T>` in okami-ecs). Owner: "create a new crate
 okami-geometry where we build primitives for object–object intersection
 etc. We'll start with only boxes and create a dynamic BVH", following
 Erin Catto's *Dynamic Bounding Volume Hierarchies* (GDC 2019,

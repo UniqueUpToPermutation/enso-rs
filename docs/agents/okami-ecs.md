@@ -185,7 +185,16 @@ blocks, port marks, order edges and `MergeMode::Drain`
   not you change it) log; `collect(&mut DatabaseDelta<S>)` turns the logs into
   a delta (repeats removed, first-change order kept; values cloned as they
   are now) and empties them; a fresh watch's first collect holds every
-  value instead. **Mirroring**: `apply_delta(&mut DatabaseDelta<S>)` moves the
+  value instead. **Per type for blocks** (`Changed<T>`, visibility.md §3):
+  `track::<T>()` adds a `Track` (a log of `(entity, had one just
+  before)`; every `touch` passes `had`, so `insert` looks first);
+  `despawn` logs tracked types the entity had; `take_changes(&mut
+  Changed<T>)` keeps each entity's first entry (what it had at the last
+  take), puts it in `set` if it has a `T` now, else in `removed` if it
+  had one (added-and-gone: neither), and empties the log; a fresh track
+  (new, or reset by `track_only`, which database load calls at every
+  build) reports every entity with a `T` in `set` and logs nothing until
+  then. **Mirroring**: `apply_delta(&mut DatabaseDelta<S>)` moves the
   values in (emptying the delta) under the sender's ids: `adopt(e)`
   holds another world's entity here (`Entities::adopt`: `Yes`,
   `Replacing(old)` (a later generation: despawn the old, then hold),
@@ -213,6 +222,8 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `clear`, `is_empty`; `Clone`, so it can be mailed). `Merge` supports
   `Single`/`Drain` (drain = append). `Marked` carries `DeltaInfo { port,
   set, watch, collect, apply }`: one mark for both directions.
+- `changed.rs`: `Changed<T>` (`set()`, `removed()`; no values: read them
+  through a query); `Marked` carries `ChangedInfo { port, component, take }`.
 - `query.rs`: `Term` (a component `T` = required `&T`; `Option<T>`;
   `With<T>`/`Without<T>` filters; possible because `Component` is ours:
   the blanket impls don't overlap), `QueryData` (tuples of 1–8 terms;
@@ -233,7 +244,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
   `database load`, in that registration order; `r.order(load, store)`;
 ),
   `phased(ecs, begin, work, end)` = `Phased<B, EcsParallel<W>, E>`.
-- Tests: `tests/ecs.rs`, `tests/assets.rs`, `tests/hierarchy.rs`,
+- Tests: `tests/ecs.rs`, `tests/changed.rs`, `tests/assets.rs`, `tests/hierarchy.rs`,
   `tests/scenes.rs`; allocator reuse and `adopt` in `entity.rs`'s unit
   tests (on a private `Allocator`: tests running alongside share the
   global one, so integration tests can't count on an index coming back).
@@ -244,7 +255,9 @@ blocks, port marks, order edges and `MergeMode::Drain`
    (e.g. the render workstream joins the deltas it was mailed).
 2. **Database load** (Parallel, first of the blocks using the world): its
    `DatabaseDelta` inputs (`Drain`) take every writer's delta; it applies them
-   (world borrowed mutably), then `refresh`es each `Query<Q>` output
+   (world borrowed mutably), fills each `Changed<T>` output from the
+   world's log (`take_changes`: the previous step's store writes and the
+   deltas just applied), then `refresh`es each `Query<Q>` output
    (shared borrow). Every block with a query pin runs after it (a link).
 3. **Parallel** blocks (on the pool if pooled): read `io.read(query).view()`
    (many threads may hold shared borrows) and write their
@@ -270,6 +283,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
 | `In<Query<Q>>` | Parallel | load (output); store runs after its block |
 | `Out<Store<T>>`, `Out<Spawn>`, `Out<Despawn>` | Parallel | store (input, `Drain`) |
 | `Out<DatabaseDelta<S>>` | Begin, Parallel | load (input, `Drain`): applied before the queries |
+| `In<Changed<T>>` | Parallel | load (output): entities whose `T` changed since the previous step; load `track_only`s the types asked for at every build (the first step reports everything) |
 | `In<DatabaseDelta<S>>` | Parallel, End | store (output): what changed this step; store `watch`es `S` when built, and stops watching sets no pin asks for any more |
 
 ## Gotchas

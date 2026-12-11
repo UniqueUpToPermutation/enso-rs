@@ -9,6 +9,7 @@ use okami_block::{
 
 use crate::{
     Ecs,
+    changed::{ChangedInfo, ChangedKind, TakeFn},
     delta::{DeltaInfo, DeltaKind},
     query::{QueryInfo, QueryKind, RefreshFn},
     store::{ApplyFn, Resolve, Stage, StoreInfo, StoreKind},
@@ -24,7 +25,9 @@ use crate::{
 /// - `Out<DatabaseDelta<S>>` in Begin or Parallel: applied by database load, before it
 ///   refreshes the queries;
 /// - `In<DatabaseDelta<S>>` in Parallel or End: what changed in `S` this step,
-///   made by database store after it applies the step's writes.
+///   made by database store after it applies the step's writes;
+/// - `In<Changed<T>>` in Parallel: the entities whose `T` changed since the
+///   previous step (its writes and this step's deltas), from database load.
 ///
 /// The Parallel block is labelled after `work` (`SimParallel` → `sim
 /// parallel`), not after the wrapper; give it a better one with
@@ -102,7 +105,11 @@ type DeltaFn = fn(&mut dyn Any, &mut crate::World);
 /// 1. Applies incoming deltas: what another workstream's world changed
 ///    (the sim's scene, mailed to the renderer), one input per set of
 ///    components, every delta that came, in order.
-/// 2. Refreshes the queries: one output per query type that blocks in the
+/// 2. Hands out what changed: one output per component type that blocks
+///    in the Parallel phase ask about (`In<Changed<T>>`), the entities
+///    whose `T` changed since the previous step, whoever changed it (the
+///    previous step's writes, the deltas just applied).
+/// 3. Refreshes the queries: one output per query type that blocks in the
 ///    Parallel phase read (`In<Query<..>>`), so they all see the world as
 ///    it was at the start of the step.
 ///
@@ -112,12 +119,18 @@ type DeltaFn = fn(&mut dyn Any, &mut crate::World);
 pub struct DatabaseLoad {
     ecs: Ecs,
     incoming: Vec<(AnyPort, DeltaFn)>,
+    changed: Vec<(AnyPort, TakeFn)>,
     outputs: Vec<(AnyPort, RefreshFn)>,
 }
 
 impl DatabaseLoad {
     pub fn new(ecs: &Ecs) -> Self {
-        Self { ecs: ecs.clone(), incoming: Vec::new(), outputs: Vec::new() }
+        Self { ecs: ecs.clone(), incoming: Vec::new(), changed: Vec::new(), outputs: Vec::new() }
+    }
+
+    /// How many component types it tracks changes of.
+    pub fn changes(&self) -> usize {
+        self.changed.len()
     }
 
     /// How many query types it feeds.
@@ -150,9 +163,23 @@ impl Block for DatabaseLoad {
         self.incoming =
             made.into_iter().filter_map(|(port, info)| Some((port, info.downcast_ref::<DeltaInfo>()?.apply))).collect();
 
-        let queries = |pin: &Unlinked| pin.kind == InterfaceKind::In && in_work(pin);
+        let readers = |pin: &Unlinked| pin.kind == InterfaceKind::In && in_work(pin);
         let made =
-            per_type::<QueryKind, QueryInfo>(r, unlinked, queries, |r, spec, info| r.output_of(spec, &info.port));
+            per_type::<ChangedKind, ChangedInfo>(r, unlinked, readers, |r, spec, info| r.output_of(spec, &info.port));
+        let mut components = Vec::new();
+        self.changed = made
+            .into_iter()
+            .filter_map(|(port, info)| {
+                let info = info.downcast_ref::<ChangedInfo>()?;
+                components.push(info.component);
+                Some((port, info.take))
+            })
+            .collect();
+        // From scratch, built or rebuilt: the first step reports everything.
+        self.ecs.world_mut().track_only(&components);
+
+        let made =
+            per_type::<QueryKind, QueryInfo>(r, unlinked, readers, |r, spec, info| r.output_of(spec, &info.port));
         self.outputs = made
             .into_iter()
             .filter_map(|(port, info)| Some((port, info.downcast_ref::<QueryInfo>()?.refresh)))
@@ -160,10 +187,13 @@ impl Block for DatabaseLoad {
     }
 
     fn process(&mut self, io: &Io) {
-        if !self.incoming.is_empty() {
+        if !self.incoming.is_empty() || !self.changed.is_empty() {
             let mut world = self.ecs.world_mut();
             for &(port, apply) in &self.incoming {
                 apply(&mut *io.write_any(port), &mut world);
+            }
+            for &(port, take) in &self.changed {
+                take(&mut *io.write_any(port), &mut world);
             }
         }
         let world = self.ecs.world();

@@ -18,6 +18,12 @@
 //! draining every writer, and applies them: spawns, then sets and removes,
 //! then despawns. [`phased`] builds a workstream root with both.
 //!
+//! **What changed**: an input `In<Changed<T>>` left unlinked gets, from
+//! database load, the entities whose `T` changed since the previous step
+//! (set or removed, by anyone: the previous step's writes and this step's
+//! deltas), so a block can keep something derived from components up to date
+//! without going through every entity (the world tracks `T` while asked).
+//!
 //! **The asset section** keeps components by [`AssetKey`](okami_asset::AssetKey)
 //! (a path) instead of by entity: [`World::set_asset`], `In<Assets<T>>`
 //! (read, fed by database load like a query), `Out<AssetStore<T>>` (staged,
@@ -75,6 +81,7 @@
 //! ```
 
 mod blocks;
+mod changed;
 mod choices;
 mod delta;
 mod dynamic;
@@ -92,6 +99,7 @@ mod world;
 pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks, TriggerCommand};
 pub use behaviour::Behaviour;
 pub use blocks::{DatabaseLoad, DatabaseStore, EcsParallel, phased};
+pub use changed::Changed;
 pub use choices::field_choices;
 pub use delta::{Changes, ComponentSet, DatabaseDelta};
 pub use dynamic::DynamicDelta;

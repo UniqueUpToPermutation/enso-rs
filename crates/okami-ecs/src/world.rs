@@ -8,7 +8,8 @@ use std::{
 use okami_asset::AssetKey;
 
 use crate::{
-    AssetSet, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend, SparseSet,
+    AssetSet, Changed, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend,
+    SparseSet,
     delta::Logs,
     entity::{Adopted, Entities},
     hierarchy::{Unplaced, WorldTransform},
@@ -35,6 +36,22 @@ pub struct World {
     dropped: u64,
     /// Component sets whose changes are recorded, for [`DatabaseDelta`]s.
     watches: Vec<Watch>,
+    /// Component types whose changes are recorded, for [`Changed`]s.
+    tracks: Vec<Track>,
+}
+
+/// One tracked component type: the entities its changes were on since the
+/// last [`World::take_changes`].
+struct Track {
+    component: TypeId,
+    /// Not taken since tracking (re)started: the next take reports every
+    /// entity with one, and nothing is logged until then.
+    fresh: bool,
+    /// Per change, the entity and whether it had one just before (repeats
+    /// allowed: the first of an entity's says what it had at the start).
+    log: Vec<(Entity, bool)>,
+    /// Reused when removing repeats.
+    scratch: Vec<(Entity, u32, bool)>,
 }
 
 /// One watched [`ComponentSet`]: which entities each of its types was
@@ -111,6 +128,12 @@ impl World {
             self.unlink_child(parent, entity);
         }
         self.entities.despawn(entity);
+        for track in &mut self.tracks {
+            let had = self.storages.get(&track.component).is_some_and(|s| s.contains_entity(entity));
+            if had && !track.fresh {
+                track.log.push((entity, true));
+            }
+        }
         for watch in &mut self.watches {
             let had = watch.types.iter().any(|t| self.storages.get(t).is_some_and(|s| s.contains_entity(entity)));
             if had && !watch.fresh {
@@ -151,8 +174,9 @@ impl World {
             .is_some_and(|p| self.get::<Prefab>(entity).is_none_or(|old| old.scene != p.scene));
         // A transform on something not placed yet: placed by `place_new`.
         let unplaced = any.is::<okami_asset::Transform>() && self.get::<WorldTransform>(entity).is_none();
+        let had = self.get::<T>(entity).is_some();
         self.storage_mut::<T>().insert(entity, value);
-        self.touch::<T>(entity);
+        self.touch::<T>(entity, had);
         if unplaced {
             self.storage_mut::<Unplaced>().insert(entity, Unplaced);
         }
@@ -207,7 +231,7 @@ impl World {
         }
         let removed =
             self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.remove(entity)?;
-        self.touch::<T>(entity);
+        self.touch::<T>(entity, true);
         if let Some(parent) = (&removed as &dyn Any).downcast_ref::<Parent>() {
             self.unlink_child(parent.get(), entity);
         }
@@ -229,15 +253,16 @@ impl World {
             return true;
         }
         self.storage_mut::<Parent>().insert(entity, Parent::new(parent));
-        self.touch::<Parent>(entity);
+        self.touch::<Parent>(entity, old.is_some());
         if let Some(old) = old {
             self.unlink_child(old, entity);
         }
+        let had_children = self.get::<Children>(parent).is_some();
         match self.storage_mut::<Children>().get_mut(parent) {
             Some(children) => children.0.push(entity),
             None => self.storage_mut::<Children>().insert(parent, Children(vec![entity])),
         }
-        self.touch::<Children>(parent);
+        self.touch::<Children>(parent, had_children);
         true
     }
 
@@ -262,7 +287,7 @@ impl World {
         if children.0.is_empty() {
             self.storage_mut::<Children>().remove(parent);
         }
-        self.touch::<Children>(parent);
+        self.touch::<Children>(parent, true);
     }
 
     pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
@@ -274,7 +299,7 @@ impl World {
     /// as a change for watches, whether or not you change it.
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
         self.get::<T>(entity)?;
-        self.touch::<T>(entity);
+        self.touch::<T>(entity, true);
         self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.get_mut(entity)
     }
 
@@ -425,6 +450,77 @@ impl World {
         self.watches[index] = watch;
     }
 
+    // ---- change tracking --------------------------------------------------------------
+
+    /// Record changes to `T` from now on, for [`take_changes`](Self::take_changes).
+    /// Tracking a type already tracked changes nothing. Database load does
+    /// this for its `Changed` pins.
+    pub fn track<T: Component>(&mut self) {
+        self.track_type(TypeId::of::<T>());
+    }
+
+    fn track_type(&mut self, component: TypeId) {
+        if !self.tracks.iter().any(|t| t.component == component) {
+            self.tracks.push(Track { component, fresh: true, log: Vec::new(), scratch: Vec::new() });
+        }
+    }
+
+    /// Track exactly `components`, each from scratch: the next take of
+    /// each reports every entity with one (database load, built or
+    /// rebuilt: a block that's new, or kept its state, catches up).
+    pub(crate) fn track_only(&mut self, components: &[TypeId]) {
+        self.tracks.retain(|t| components.contains(&t.component));
+        for &component in components {
+            self.track_type(component);
+        }
+        for track in &mut self.tracks {
+            track.fresh = true;
+            track.log.clear();
+        }
+    }
+
+    /// Whether changes to `T` are recorded.
+    pub fn is_tracked<T: Component>(&self) -> bool {
+        self.tracks.iter().any(|t| t.component == TypeId::of::<T>())
+    }
+
+    /// Fill `changed` (emptied first) with the entities whose `T` changed
+    /// since the last take, and start again: in `set` those that have a
+    /// `T` now, in `removed` those that had one at the last take and
+    /// haven't now. The first take (tracked now if it wasn't) has every
+    /// entity with a `T` in `set`.
+    pub fn take_changes<T: Component>(&mut self, changed: &mut Changed<T>) {
+        changed.set.clear();
+        changed.removed.clear();
+        self.track::<T>();
+        let ty = TypeId::of::<T>();
+        let Some(index) = self.tracks.iter().position(|t| t.component == ty) else {
+            return;
+        };
+        let storage = self.storages.get(&ty).and_then(|s| s.as_any().downcast_ref::<SparseSet<T>>());
+        let track = &mut self.tracks[index];
+        if std::mem::replace(&mut track.fresh, false) {
+            changed.set.extend(storage.into_iter().flat_map(|s| s.iter().map(|(e, _)| e)));
+            track.log.clear();
+            return;
+        }
+        // The first change of each entity (what it had at the start), in
+        // the order they were first changed.
+        track.scratch.clear();
+        track.scratch.extend(track.log.iter().enumerate().map(|(i, &(e, had))| (e, i as u32, had)));
+        track.scratch.sort_unstable_by_key(|&(e, i, _)| (e, i));
+        track.scratch.dedup_by_key(|(e, _, _)| *e);
+        track.scratch.sort_unstable_by_key(|&(_, i, _)| i);
+        for &(entity, _, had) in &track.scratch {
+            if storage.is_some_and(|s| s.contains(entity)) {
+                changed.set.push(entity);
+            } else if had {
+                changed.removed.push(entity);
+            }
+        }
+        track.log.clear();
+    }
+
     /// Bring this world up to date with `delta`, the next of its sender's
     /// deltas of `S`, emptying it. Entities keep their ids (adopted when
     /// first mentioned, [`adopt`](Self::adopt)), and assets their keys:
@@ -449,8 +545,14 @@ impl World {
         }
     }
 
-    fn touch<T: Component>(&mut self, entity: Entity) {
+    /// `entity`'s `T` changed; `had`: it had one just before.
+    fn touch<T: Component>(&mut self, entity: Entity, had: bool) {
         let ty = TypeId::of::<T>();
+        for track in &mut self.tracks {
+            if track.component == ty && !track.fresh {
+                track.log.push((entity, had));
+            }
+        }
         for watch in &mut self.watches {
             if watch.fresh {
                 continue;
