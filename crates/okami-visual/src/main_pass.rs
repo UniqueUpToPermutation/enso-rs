@@ -1,6 +1,6 @@
-//! [`MainPass`]: the picture, into the target.
+//! [`MainPass`]: the picture, into the HDR image.
 
-use okami_block::{Block, In, Io, Ports};
+use okami_block::{Block, In, Io, Out, Ports, Tag};
 
 use crate::{
     Variant,
@@ -9,13 +9,29 @@ use crate::{
     target::{FrameTarget, TARGET},
 };
 
-/// Draws the picture and shows it: the last block of every frame.
+/// The tag of [`MainPass`]'s output: the frame drawn in HDR.
+pub const HDR: Tag<Option<HdrImage>> = Tag::named("okami_visual::render::hdr");
+
+/// The frame as the main pass drew it: linear light in
+/// [`HDR_FORMAT`](crate::HDR_FORMAT), the target's size. `None` when
+/// nothing was drawn.
+#[derive(Clone, Debug)]
+pub struct HdrImage {
+    pub(crate) view: wgpu::TextureView,
+    /// Changes whenever the image is made again (a new size), so a reader
+    /// knows to bind it again.
+    pub(crate) generation: u64,
+}
+
+/// Draws the picture: every kind's draws, in HDR.
 ///
-/// Last in Parallel: one render pass into the target, through the
-/// scene's camera (the frame's globals at group 0), drawing each kind's
-/// prepared draws in draw order (sky, meshes, skinned meshes, sprites,
-/// text: blended ones land on top; then debug drawing), then submits and, for a window,
-/// presents. Kinds not linked (an example testing one) draw nothing.
+/// In Parallel, once the prep blocks are done: one render pass into an HDR
+/// image of its own (the target's size), through the scene's camera (the
+/// frame's globals at group 0), drawing each kind's prepared draws in
+/// draw order (sky, meshes, skinned meshes, sprites, text: blended ones
+/// land on top; then debug drawing), and submits. Output `hdr` (tag
+/// [`HDR`]): [`TonemapPass`](crate::TonemapPass) brings it to the target.
+/// Kinds not linked (an example testing one) draw nothing.
 ///
 /// When the sky covers the target, its pixels replace whatever was there,
 /// so the target isn't cleared first (the fastest load op on every GPU).
@@ -38,32 +54,49 @@ pub struct MainPass {
     /// Debug drawing: last, over everything.
     #[input(requests = DEBUG_DRAWS)]
     pub debug: In<DrawList>,
+    #[output(provides = HDR)]
+    pub hdr: Out<Option<HdrImage>>,
     /// The shared depth buffer, remade when the target's size changes.
     #[state]
     depth: Option<((u32, u32), wgpu::TextureView)>,
+    /// The HDR image, remade with the depth buffer.
+    #[state]
+    image: Option<HdrImage>,
 }
 
 impl Block for MainPass {
     fn process(&mut self, io: &Io) {
         let (frame, target) = (io.read(self.frame), io.read(self.target));
-        let (Some(frame), Some(target)) = (&*frame, &*target) else { return };
+        let (Some(frame), Some(target)) = (&*frame, &*target) else {
+            *io.write(self.hdr) = None;
+            return;
+        };
         let gpu = frame.context.gpu();
 
         let size = (target.width.max(1), target.height.max(1));
         if self.depth.as_ref().is_none_or(|(s, _)| *s != size) {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("okami depth"),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: frame.context.depth_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            self.depth = Some((size, texture.create_view(&Default::default())));
+            let texture = |label, format, usage| {
+                gpu.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            let depth = texture("okami depth", frame.context.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            self.depth = Some((size, depth));
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let generation = self.image.as_ref().map_or(0, |image| image.generation + 1);
+            self.image = Some(HdrImage { view: texture("okami hdr", frame.context.color_format, usage), generation });
         }
         let depth = &self.depth.as_ref().expect("made above").1;
+        let image = self.image.as_ref().expect("made with the depth buffer");
 
         let lists = [self.sky, self.meshes, self.skinned, self.sprites, self.texts, self.debug].map(|list| io.read(list));
         let color_load = if lists[0].covers_target {
@@ -82,7 +115,7 @@ impl Block for MainPass {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("okami main pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
+                    view: &image.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: color_load, store: wgpu::StoreOp::Store },
@@ -102,9 +135,6 @@ impl Block for MainPass {
             }
         }
         gpu.queue.submit([encoder.finish()]);
-
-        if let Some(texture) = target.present.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            gpu.queue.present(texture);
-        }
+        *io.write(self.hdr) = Some(image.clone());
     }
 }

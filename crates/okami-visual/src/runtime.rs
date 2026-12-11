@@ -77,7 +77,7 @@ use okami_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Frame, GpuUploader, IdPass, MainPass,
+    Frame, GpuUploader, IdPass, MainPass, TonemapPass,
     debug::{AwaitDebugDraw, DebugPrep}, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
     target::{SURFACE, WindowSurface},
 };
@@ -286,8 +286,8 @@ impl Default for Passes {
 ///
 /// [`Frame`] works out what this frame needs (camera, lights), then one
 /// block per kind of thing (sky, meshes, skinned meshes, sprites, text)
-/// gets its draws ready, side by side, and [`MainPass`] draws them all
-/// into the target in one render pass. They're linked by tag, so each
+/// gets its draws ready, side by side, [`MainPass`] draws them all in
+/// HDR in one render pass, and [`TonemapPass`] brings that to the target. They're linked by tag, so each
 /// runs as soon as what it reads is ready.
 #[derive(okami_block::BlockDoc)]
 pub struct RenderParallel {
@@ -300,6 +300,8 @@ pub struct RenderParallel {
     pub texts: Option<Child<TextPrep>>,
     pub debug: Option<Child<DebugPrep>>,
     pub main: Child<MainPass>,
+    /// Brings the main pass's HDR picture to the target, and shows it.
+    pub tonemap: Child<TonemapPass>,
     /// Draws entity IDs when a `PickRequest` arrives (tag `PICK`).
     pub ids: Child<IdPass>,
 }
@@ -316,6 +318,7 @@ impl RenderParallel {
             texts: None,
             debug: None,
             main: Child::default(),
+            tonemap: Child::default(),
             ids: Child::default(),
         }
     }
@@ -346,6 +349,7 @@ impl Block for RenderParallel {
         self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
         self.debug = passes.debug.then(|| r.child("debug drawing", DebugPrep::default()));
         self.main = r.child("main pass", MainPass::default());
+        self.tonemap = r.child("tone mapping", TonemapPass::default());
         self.ids = r.child("id pass", IdPass::default());
     }
 }

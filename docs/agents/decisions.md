@@ -2494,3 +2494,20 @@ mesh header `OKAMIMSH`, the font metrics key `okami.font`, the
 `okami_cutoff` shader override), so the mesh, font, shader and generator
 importers' versions went up: old built content rebuilds instead of
 loading wrong (a stale font built under `enso.font` drew no text at all).
+
+## 2026-12-10: the scene is drawn in HDR, then tone mapped
+
+Owner: "Let's implement HDR plus tone mapping", the first step towards
+post-processing (a chain of `post` materials after it, SSAO before the
+main pass, later). `MainPass` draws into an `Rgba16Float` image of its own
+instead of the target; a new last block, `TonemapPass`, brings it to the
+target through the camera's `exposure` (stops) and `tonemap` (`none`,
+`reinhard`, `aces` (Narkowicz's fit), `agx` (Wrensch's minimal fit)).
+They're on `Camera`, plain data, so the scene file, the Timeline and
+behaviours reach them like any field; the editor's orbit view takes the
+scene camera's, so the viewport looks as the game does. `none` is the
+default, so scenes look as before, with one deliberate change: a blended
+draw brighter than 1.0 (the glows) now blends its real colour, where the
+8-bit target clipped it per channel first. Six golden images changed
+only there (checked by eye) and were accepted; `tonemap_pass` draws a
+ramp of light through each tone mapping.

@@ -33,6 +33,9 @@ pub struct FrameInfo {
     pub sky: Option<AssetKey>,
     /// Linear RGBA, where nothing is drawn.
     pub clear_color: Vec4,
+    /// The camera's exposure, in stops, and tone mapping.
+    pub exposure: f32,
+    pub tonemap: crate::Tonemap,
 }
 
 /// Prepares what every block of this frame shares: where the camera is, the
@@ -165,6 +168,8 @@ impl Block for Frame {
             height: target.height,
             sky,
             clear_color: scene.clear_color,
+            exposure: camera.exposure,
+            tonemap: camera.tonemap,
         });
     }
 }

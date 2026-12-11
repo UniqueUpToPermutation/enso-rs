@@ -70,6 +70,7 @@ pub mod sprite;
 pub mod static_mesh;
 mod target;
 pub mod text;
+mod tonemap;
 
 // Re-exports: the crate's public API, flattened so users write
 // `okami_visual::GpuUploader` instead of `okami_visual::uploader::GpuUploader`.
@@ -77,8 +78,8 @@ pub use backend::{
     BackendDelta, Backends, FontBackend, MaterialBackend, MeshBackend, ShaderBackend, SkeletonBackend, TextureBackend,
 };
 pub use uploader::GpuUploader;
-pub use camera::Camera;
-pub use context::{DEPTH_FORMAT, MAX_TEXTURES, RenderContext};
+pub use camera::{Camera, Tonemap};
+pub use context::{DEPTH_FORMAT, HDR_FORMAT, MAX_TEXTURES, RenderContext};
 pub use okami_asset::{BlendMode, Transform};
 pub use error::RenderError;
 pub use debug::{DEBUG_DRAW, DebugDraw, DebugLayer};
@@ -87,7 +88,8 @@ pub use frame::{FRAME, Frame, FrameInfo};
 pub use gpu::{Gpu, GpuError};
 pub use light::{Light, LightKind, MAX_LIGHTS};
 pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked};
-pub use main_pass::MainPass;
+pub use main_pass::{HDR, HdrImage, MainPass};
+pub use tonemap::TonemapPass;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{

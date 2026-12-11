@@ -64,7 +64,7 @@ pub struct FrameTarget {
     pub view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
-    /// Taken (and presented) by MainPass.
+    /// Taken (and presented) by TonemapPass.
     pub(crate) present: Mutex<Option<wgpu::SurfaceTexture>>,
 }
 

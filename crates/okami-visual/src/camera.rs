@@ -4,7 +4,12 @@ use glam::{Mat4, Vec3, camera};
 /// through the first entity's that has one (none: the default).
 ///
 /// In a scene file: `[entity.Camera]` with any of `eye`, `target`, `up`,
-/// `fov_y` (radians), `near`, `far`; the rest as the default.
+/// `fov_y` (radians), `near`, `far`, `exposure`, `tonemap`; the rest as
+/// the default.
+///
+/// The scene is drawn in HDR (light may go past 1.0); `exposure` scales it
+/// (in stops: +1 doubles it) and `tonemap` brings it into what the screen
+/// shows (the `Tonemap` block, after the main pass).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
@@ -15,6 +20,37 @@ pub struct Camera {
     pub fov_y: f32,
     pub near: f32,
     pub far: f32,
+    /// Brightness before tone mapping, in stops: the picture times
+    /// 2^exposure. 0 leaves it as drawn.
+    pub exposure: f32,
+    /// How HDR light becomes the screen's 0..1.
+    pub tonemap: Tonemap,
+}
+
+/// How the [`Camera`] turns the scene's HDR light into what the screen can
+/// show (0..1 per channel). In a scene file: `tonemap = "aces"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tonemap {
+    /// Clipped at 1: what's brighter turns flat white (as before HDR).
+    #[default]
+    None,
+    /// `x / (1 + x)`: never clips, but greys bright colours and flattens
+    /// contrast.
+    Reinhard,
+    /// The ACES filmic curve (Narkowicz's fit): contrasty, saturated, bright
+    /// colours bleach toward white.
+    Aces,
+    /// AgX (Blender's default): gentle, keeps bright colours' hue as they
+    /// go to white.
+    Agx,
+}
+
+impl Tonemap {
+    /// The number the tone mapping shader switches on.
+    pub(crate) fn index(self) -> u32 {
+        self as u32
+    }
 }
 
 impl Default for Camera {
@@ -26,6 +62,8 @@ impl Default for Camera {
             fov_y: 60f32.to_radians(),
             near: 0.1,
             far: 100.0,
+            exposure: 0.0,
+            tonemap: Tonemap::None,
         }
     }
 }

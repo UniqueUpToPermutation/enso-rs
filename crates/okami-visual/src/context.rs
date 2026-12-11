@@ -14,6 +14,10 @@ use crate::Gpu;
 /// The depth buffer's format (one depth buffer, shared by every pass).
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// The format the scene is drawn in: linear light, past 1.0 where it's
+/// bright. [`TonemapPass`](crate::TonemapPass) turns it into the target's.
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 /// Number of texture slots in a material (`texture0`..`texture3`).
 pub const MAX_TEXTURES: usize = 4;
 
@@ -34,9 +38,12 @@ pub struct RenderContext(Arc<Inner>);
 #[doc(hidden)]
 pub struct Inner {
     pub(crate) gpu: Gpu,
-    /// The target's colour format (the window surface's, or the offscreen
-    /// texture's): every pipeline is built for it.
+    /// The format the passes draw in ([`HDR_FORMAT`]): every material
+    /// pipeline is built for it.
     pub(crate) color_format: wgpu::TextureFormat,
+    /// The target's colour format (the window surface's, or the offscreen
+    /// texture's): only [`TonemapPass`](crate::TonemapPass) writes it.
+    pub(crate) output_format: wgpu::TextureFormat,
     pub(crate) depth_format: wgpu::TextureFormat,
     /// `@group(0)`: the frame's globals.
     pub(crate) globals_layout: wgpu::BindGroupLayout,
@@ -88,8 +95,8 @@ pub(crate) struct GlobalsUniform {
 }
 
 impl RenderContext {
-    /// Everything shared, for drawing into targets of `color_format`.
-    pub fn new(gpu: Gpu, color_format: wgpu::TextureFormat) -> Self {
+    /// Everything shared, for drawing into targets of `output_format`.
+    pub fn new(gpu: Gpu, output_format: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
         let uniform = |binding, visibility, size: Option<wgpu::BufferSize>| wgpu::BindGroupLayoutEntry {
             binding,
@@ -197,7 +204,8 @@ impl RenderContext {
 
         Self(Arc::new(Inner {
             gpu,
-            color_format,
+            color_format: HDR_FORMAT,
+            output_format,
             depth_format: DEPTH_FORMAT,
             globals_layout,
             material_layout,
@@ -216,8 +224,14 @@ impl RenderContext {
         &self.0.gpu
     }
 
+    /// The format the passes draw in ([`HDR_FORMAT`]).
     pub fn color_format(&self) -> wgpu::TextureFormat {
         self.0.color_format
+    }
+
+    /// The target's format, which [`TonemapPass`](crate::TonemapPass) writes.
+    pub fn output_format(&self) -> wgpu::TextureFormat {
+        self.0.output_format
     }
 
     /// The pipeline layout of shaders of `kind`.

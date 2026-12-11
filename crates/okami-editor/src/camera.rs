@@ -66,6 +66,7 @@ impl OrbitCamera {
             fov_y: self.fov_y,
             near: (self.distance * 0.01).clamp(0.001, 0.1),
             far: (self.distance * 20.0).max(100.0),
+            ..Camera::default()
         }
     }
 

@@ -48,11 +48,11 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
   `ShaderBackend` is at hand (render side). Unknown names are ignored.
 - **Crate root**: the blocks (`Target`, `GpuUploader`, `Frame`, `SkyPrep`,
   `MeshPrep`, `SkinnedPrep`, `SpritePrep`, `TextPrep`, `MainPass`,
-  `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
-  `TARGET`, `SURFACE`, `FRAME`, `*_DRAWS`), the backends
+  `TonemapPass`, `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
+  `TARGET`, `SURFACE`, `FRAME`, `*_DRAWS`, `HDR`), the backends
   (`TextureBackend`, ..., `Backends`, `BackendDelta`), `RenderContext`,
   `FrameInfo`, `DrawList`, `FrameTarget`, `OffscreenTarget`,
-  `WindowSurface`, `Camera`, the scene components, `RenderSet`,
+  `WindowSurface`, `Camera`, `Tonemap`, `HdrImage`, `HDR_FORMAT`, the scene components, `RenderSet`,
   `RenderDelta`, the query aliases, `Param`/`ParamType`/`ParamKind`/
   `ParamInfo`, `RenderError`, `Gpu`; `BlendMode` and `Transform` from
   okami-asset; `okami_asset`, `glam`, `wgpu` re-exported.
@@ -73,7 +73,8 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/debug/mod.rs` | Debug drawing (design/debug-draw.md): `DebugDraw` (layers `depth_tested`, `on_top`), `DebugLayer` (points, lines, triangles; aabb, box, axes, circle, sphere, grid), the raw GPU structs; `CollectDebugDraw` (the aggregator: a drained `In<DebugDraw>`, mailed to `DEBUG_DRAW` every step), `DebugDrawLinks` (late: links Parallel `Out<DebugDraw>`s to it), `AwaitDebugDraw` (render Begin: the newest drawing, tag `DEBUG_FRAME`) |
 | `src/debug/prep.rs`, `debug.wgsl` | `DebugPrep` (a prep block, `Passes::debug`): three growing vertex buffers, fixed pipelines (`DrawList::fixed_pipeline`: main variant only), per layer triangles → lines → points; the shader (screen-space line and point quads, antialiased) |
 | `src/id_pass.rs` | `IdPass` block (Parallel): only in a step with `PickRequest`s in its inbox (tag `PICK`): every kind but the sky with `Variant::Id`, through the frame's globals, into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
-| `src/main_pass.rs` | `MainPass` block (Parallel, last): one render pass through the frame's camera, each kind's list in draw order (globals bound at 0 before each; debug drawing last), depth buffer (state), submit, present |
+| `src/main_pass.rs` | `MainPass` block (Parallel): one render pass into its own HDR image (`Rgba16Float`, state, with the depth buffer) through the frame's camera, each kind's list in draw order (globals bound at 0 before each; debug drawing last), submit; output `hdr` (tag `HDR`) |
+| `src/tonemap.rs`, `src/tonemap.wgsl` | `TonemapPass` block (Parallel, last): a fullscreen triangle reading the HDR image a texel per pixel, times 2^`Camera.exposure`, through `Camera.tonemap` (`none` clips, `reinhard`, `aces`, `agx`), into the target; submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
 | `src/params.rs` | `Param<T>` (`new`, `checked`)/`ParamType`/`ParamKind`/`ParamInfo`; `ParamName` interning, `ParamValue`, `ParamLayout` (naga reflection, `pack`, `write`) + tests |
@@ -149,7 +150,8 @@ see [okami-sim.md](okami-sim.md)), like everything in the scene.
     pin: this frame includes them.
   - **Parallel, `RenderParallel`:** `Frame` → the kinds' prep blocks
     (side by side, each uploads its instances and lists its draws in a
-    `DrawList`) → `MainPass` (one render pass, submit, present), and
+    `DrawList`) → `MainPass` (one render pass into the HDR image) →
+    `TonemapPass` (into the target, submit, present), and
     `IdPass` beside it (draws only when a `PickRequest` waits). Linked
     by tags only. **The workstream steps only when a delta arrives**
     (`AwaitDeltas`): whoever sends a `PickRequest` mails a delta too (an
@@ -382,7 +384,16 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    pass replaying the lists in draw order, its globals bound at 0
    before each: **sky first** (depth
    `Always`, no depth write), meshes, skinned meshes, sprites, **text**
-   (blended, so last). Submit; present a window's texture.
+   (blended, so last), all into the HDR image (`HDR_FORMAT`, the
+   target's size: every material pipeline is built for it,
+   `RenderContext::color_format`). Submit.
+6. **`TonemapPass`:** exposure and the camera's tone mapping, the HDR
+   image into the target (`RenderContext::output_format`, sRGB-encoded
+   by the target if it's sRGB); `DontCare` load (the triangle writes
+   every pixel). Submit; present a window's texture. Light past 1.0
+   blends as itself: a glow brighter than white, half transparent, adds
+   its real colour (before HDR, the 8-bit target clipped it per channel
+   first, so warm glows turned yellow-white).
 
 ## Frame semantics
 

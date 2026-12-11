@@ -47,6 +47,10 @@ name = "sky_pass"
 test = true
 
 [[example]]
+name = "tonemap_pass"
+test = true
+
+[[example]]
 name = "mesh_pass"
 test = true
 
