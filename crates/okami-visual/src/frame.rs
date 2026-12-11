@@ -10,7 +10,7 @@ use glam::Vec4;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    CameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
+    CameraQuery, CullCameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
     shadow::{MAX_CASCADES, SHADOW_FORMAT, ShadowSettings, ShadowTarget, ShadowUniform, cascades, clear_shadow},
@@ -48,6 +48,10 @@ pub struct FrameInfo {
     /// passes), then one per shadow cascade
     /// ([`cascade_view`](crate::cascade_view)), when a light casts shadows.
     pub views: Vec<okami_geometry::Frustum>,
+    /// When the scene has a [`CullCamera`](crate::CullCamera): its
+    /// `view_proj`, which [`MAIN_VIEW`](crate::MAIN_VIEW)'s frustum is
+    /// instead of the camera's.
+    pub cull_camera: Option<glam::Mat4>,
 }
 
 /// Prepares what every block of this frame shares: where the camera is, the
@@ -70,6 +74,8 @@ pub struct Frame {
     pub globals: In<GlobalsQuery>,
     #[input]
     pub cameras: In<CameraQuery>,
+    #[input]
+    pub cull_cameras: In<CullCameraQuery>,
     #[input]
     pub skies: In<SkyQuery>,
     #[input]
@@ -263,7 +269,10 @@ impl Block for Frame {
         // The casting light's cameras, one per slice of the scene camera's
         // view: the shadow pass draws through them, shaders read the maps
         // through them. Each is a view, after the camera's.
-        let mut views = vec![okami_geometry::Frustum::from_view_proj(view_proj)];
+        // The camera's passes are culled through the scene's `CullCamera`,
+        // if it has one.
+        let cull_camera = io.read(self.cull_cameras).view().iter().next().map(|(_, (c,))| c.0.view_proj(aspect));
+        let mut views = vec![okami_geometry::Frustum::from_view_proj(cull_camera.unwrap_or(view_proj))];
         let shadow = caster.map(|(_, world)| {
             let settings = ShadowSettings { map_size: state.map_size, ..self.shadows };
             let cascades = cascades(&settings, world, &camera, aspect);
@@ -315,6 +324,7 @@ impl Block for Frame {
             shadow,
             visibility: self.visibility,
             views,
+            cull_camera,
         });
     }
 }

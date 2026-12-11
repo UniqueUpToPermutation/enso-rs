@@ -2675,3 +2675,15 @@ Design: [visibility](../design/visibility.md).
 - **The far cascades see a lot:** a cascade's box is fitted around a
   sphere of its slice, reaching back to the light, so it is culled only as
   tightly as the map is fitted. Tighter fitting is a shadows change.
+- **Sprites and text are culled too** (owner, 2026-12-11: "Can you add
+  bounding boxes for sprites and text?"). An entity's box is the union of
+  everything it draws. Billboards get boxes that hold every way they can
+  turn (an upright one a cylinder's box, a camera-facing one a sphere's),
+  not boxes recomputed for the camera: they'd change every time the
+  camera moved, and the tree is kept by what changes in the scene.
+- **Culling from another camera is a scene component, `CullCamera`**
+  (owner, 2026-12-11: "an example which uses a different camera from the
+  main one for the frustum culling"), not a setting: a game or example
+  moves it like any camera, and it travels in deltas. It replaces only the
+  main view's frustum; shadow cascades stay fitted to the `Camera`, since
+  the lit shaders pick a cascade by the drawing camera's depth.

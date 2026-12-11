@@ -90,6 +90,24 @@ impl<E: Example> Headless<E> {
         render.read(prep.list).expect("its output").instances(view)
     }
 
+    /// How many sprites the camera's passes drew in the last frame.
+    pub fn sprite_instances(&self) -> u32 {
+        let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");
+        let parallel = render.parallel::<RenderParallel>().expect("a render workstream");
+        let sprites = render.get(parallel.sprites.expect("a sprite kind")).expect("its sprite renderer");
+        let prep = render.get(sprites.prep).expect("its prep");
+        render.read(prep.list).expect("its output").instances(okami_visual::MAIN_VIEW)
+    }
+
+    /// How many glyphs the camera's passes drew in the last frame.
+    pub fn glyph_instances(&self) -> u32 {
+        let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");
+        let parallel = render.parallel::<RenderParallel>().expect("a render workstream");
+        let texts = render.get(parallel.texts.expect("a text kind")).expect("its text renderer");
+        let prep = render.get(texts.prep).expect("its prep");
+        render.read(prep.list).expect("its output").instances(okami_visual::MAIN_VIEW)
+    }
+
     /// How many entities have a box in the bounds tree.
     pub fn bounds_len(&self) -> usize {
         let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");

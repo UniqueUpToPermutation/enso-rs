@@ -1,6 +1,6 @@
 # Design: visibility (a dynamic BVH, frustum culling per view)
 
-Status: **built** (2026-12-11, steps 1–4: `okami-geometry`; `Changed<T>` in okami-ecs; `BoundsTree` and `Visibility` in the renderer; each pass drawing what its view sees; the `culling` example). Owner: "create a new crate
+Status: **built** (2026-12-11, steps 1–5: `okami-geometry`; `Changed<T>` in okami-ecs; `BoundsTree` and `Visibility` in the renderer; each pass drawing what its view sees; the `culling` example; sprites and text culled too). Owner: "create a new crate
 okami-geometry where we build primitives for object–object intersection
 etc. We'll start with only boxes and create a dynamic BVH", following
 Erin Catto's *Dynamic Bounding Volume Hierarchies* (GDC 2019,
@@ -236,32 +236,46 @@ view's `view_proj`.
 
 ### `BoundsTree`
 
-Keeps a `DynamicTree<Entity>` of the world boxes of the entities drawn as
-static or skinned meshes, and a map entity → `ProxyId`.
+Keeps a `DynamicTree<Entity>` of the world boxes of the entities that
+draw something, and a map entity → `ProxyId`.
 
-- **A world box** is the mesh's local box (`Mesh::min`/`max`, kept in
-  `MeshBackend`, which doesn't have them yet) through the entity's
-  `WorldTransform`. A skinned mesh uses its rest-pose box with a margin
-  (a pose can reach outside it).
+- **A world box** is the union of the boxes of everything the entity
+  draws (`Drawn`; usually one thing), each through its `WorldTransform`:
+  - **a mesh**: its local box (`Mesh::min`/`max`, kept in
+    `MeshBackend::bounds`). A skinned mesh uses its rest-pose box with a
+    margin (a pose can reach outside it).
+  - **a sprite** (`SpriteDraw::world_bounds`, the maths of the prelude's
+    `sprite_corner`): a fixed one's quad, in its transform's XY plane,
+    exactly. A billboard turns to the camera around its position, scaled
+    but not rotated by the transform: an upright one's height is exact
+    and its width a circle around world Y; a camera-facing one's box holds
+    the sphere through its farthest corner. Boxes don't depend on the
+    camera, so they don't change when it moves.
+  - **text**: its string laid out with its font (`FontLayout::bounds`,
+    the glyphs' rectangles without allocating), scaled by its `size`, in
+    its transform's XY plane. Waits for its font, as a mesh draw waits
+    for its mesh.
 - **Only what changed is touched:** entities whose `WorldTransform` or
   draw component changed, or were despawned, this step; and the entities
   drawing a mesh whose backend came or changed (a mesh loaded after its
   draw, a hot reload). An entity whose mesh has no backend yet isn't in
   the tree: it isn't drawn either.
 - **What changed comes from database load** (§3): `BoundsTree` reads
-  `In<Changed<WorldTransform>>`, `In<Changed<MeshDraw>>` and
-  `In<Changed<SkinnedDraw>>`, this step's changes, with the world already
-  up to date. It touches only those entities: no pass over every drawable
+  `In<Changed<T>>` for `WorldTransform`, `MeshDraw`, `SkinnedDraw`,
+  `SpriteDraw`, `TextDraw` and `TextString`, this step's changes, with
+  the world already up to date. It touches only those entities: no pass over every drawable
   entity per frame.
 - **The tree lives in its output** (`SceneBounds`, tag `BOUNDS`): an
   output keeps its value from step to step, and `Visibility` borrows it,
   so nothing is copied. A rebuild starts it afresh, and the first step's
   `Changed<T>`s (everything) fill it again.
-- **Meshes that come late or change** are found without asset change
-  tracking: each step it compares every mesh backend's bounds with what it
-  saw (a few hundred meshes at most); a new or different mesh redoes its
-  users, and entities whose mesh had no bounds wait in a list, tried
-  again every step.
+- **Meshes and fonts that come late or change** are found without asset
+  change tracking: each step it compares a fingerprint of every mesh
+  backend (its bounds) and font backend (its shared layout's address)
+  with what it saw (a few hundred at most); a new or different one redoes
+  the entities whose box used it (`Source`, at most a mesh and a font per
+  entity), and entities waiting for one wait in a list, tried again every
+  step.
 
 ### `Visibility`
 
@@ -273,8 +287,8 @@ walks the tree once per view (rayon, the views side by side) and outputs
 - **a mask per entity**: bit `v` set if view `v` sees it, in a `Vec<u8>`
   indexed by the entity's index (one id space for every workstream, so
   indices are dense), its memory kept between frames;
-- **an entity not in the tree is visible to every view** (sprites, text,
-  meshes without bounds), so a kind without bounds is never culled.
+- **an entity not in the tree is visible to every view** (one waiting
+  for its mesh or font), so a kind without bounds is never culled.
 
 A query takes a fully inside node's subtree whole (no more plane tests),
 skips an outside one, and tests the children of one that crosses a plane.
@@ -293,17 +307,18 @@ mask, and puts its instance into the section of every view that sees it:
   (`ViewRanges`, one range for every view for kinds that aren't culled);
   `replay` takes the view, and skips a draw with none in it.
 - **As built:** an instance no view sees isn't pushed at all (a culled
-  skinned mesh isn't skinned either). When every instance is seen by
-  every view, there's one section, shared: sprites and text (drawn by the
-  camera only) upload one view, so nothing is copied for them.
+  skinned mesh isn't skinned either; a culled text isn't laid out). When
+  every instance is seen by every view, there's one section, shared:
+  sprites and text (drawn by the camera only) upload one view, so nothing
+  is copied for them.
 - The colour and ID sub-blocks record view 0; the shadow sub-block
   records cascade `i` from view `1 + i`.
 - Blended draws keep their order within a view (storage order).
 
-### What isn't culled (first slice)
+### What isn't culled
 
-Sprites, billboards, text, the sky and debug drawing: always drawn, as
-now. They join when their prep blocks give them boxes.
+The sky (it covers everything) and debug drawing (made for one frame,
+not in the scene): always drawn.
 
 ## 5. Seeing it work
 
@@ -311,17 +326,27 @@ now. They join when their prep blocks give them boxes.
 Properties shows them as "Visibility"): `cull` (default on; off, every
 view draws everything, the same picture) and `show_bounds` (default off:
 the `ShowBounds` block draws the tree as debug drawing, inner boxes tinted
-by height, mesh boxes green; `DebugPrep` draws it with the sim's).
+by height, the entities' boxes green; `DebugPrep` draws it with the sim's).
 Culled boxes aren't drawn apart: what the camera culls is off its screen.
 
 - **The `culling` example** (okami-visual): 24 × 24 pillars on a floor,
   the camera in the middle looking to one side, 4 shadow cascades, every
-  fourth pillar turning. Its tests: the picture with culling on and off is
+  fourth pillar turning; above some, sprites (the three billboard modes,
+  the fixed ones spinning) and their numbers as text. Its tests: the picture with culling on and off is
   the same, pixel for pixel; the camera's pass draws exactly what
   `Visible` says it sees; a golden image of the tree (`culling.bounds`).
   Measured (the golden frame): the camera draws 153 of 577 meshes, the
-  cascades 11, 50, 234 and 563, so 1011 instances instead of 2885.
+  cascades 11, 50, 234 and 563, so 1011 instances instead of 2885; 24 of
+  96 sprites, and 30 of 96 numbers (83 glyphs instead of 271).
 - **Every other golden image is unchanged** with culling on.
+- **Culling from another camera** (`CullCamera`, a scene component):
+  the camera's view (`MAIN_VIEW`) is culled through it instead of the
+  scene's `Camera`, while the picture is still drawn through the
+  `Camera`; its frustum is drawn by `ShowBounds` (orange). The
+  `cull_camera` example: the field from high above, culled by a camera
+  standing in its middle and turning; only the wedge it sees is drawn.
+  Shadow cascades are still fitted and culled by the `Camera`, so the
+  shadows stay right where the picture is drawn.
 - **`DrawList::instances(view)`**: how many instances a view draws (the
   tests count with it; a frame statistic later).
 - **The block graph**: `BoundsTree` and `Visibility` appear in VS Code's
@@ -338,6 +363,8 @@ Culled boxes aren't drawn apart: what the camera culls is off its screen.
 4. A slice per view in `InstanceBatches` and `DrawList`, the passes
    drawing their view's; the counts test; the tree drawn as debug
    drawing; an example.
+5. Sprites and text in the tree (owner: "Can you add bounding boxes for
+   sprites and text?"); the example gains them.
 
 ## Open
 

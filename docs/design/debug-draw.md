@@ -40,7 +40,8 @@ impl Block for ShowBounds {
   - `triangle(a, b, c, color)`: filled, both sides;
   - shapes built from them: `aabb`, `box_lines(Mat4)` (a unit cube
     transformed: an entity's box), `axes(Mat4, length)` (red/green/blue),
-    `circle(center, normal, radius)`, `sphere` (three circles), `grid`.
+    `circle(center, normal, radius)`, `sphere` (three circles), `grid`,
+    `frustum(view_proj)` (a camera's: near and far rectangles, joined).
   - Colours are linear RGBA; alpha blends.
 - Sizes are **pixels**, whatever the distance (lines and points are
   screen-space quads, antialiased over a pixel's fringe).

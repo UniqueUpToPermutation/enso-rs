@@ -10,6 +10,7 @@ use crate::{
     MaterialBackend, SpriteQuery,
     draws::{DrawList, SPRITE_DRAWS},
     frame::{FRAME, FrameInfo},
+    visibility::{MAIN_VIEW, VISIBLE, Visible},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -83,6 +84,8 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 1] 
 pub struct SpritePrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
+    #[input(requests = VISIBLE)]
+    pub visible: In<Visible>,
     #[input]
     pub draws: In<SpriteQuery>,
     #[input]
@@ -106,7 +109,13 @@ impl Block for SpritePrep {
         instances.clear();
         let (draws, materials) = (io.read(self.draws), io.read(self.materials));
         let materials = materials.view();
+        let visible = io.read(self.visible);
         for (entity, (draw, transform, values)) in draws.view().iter() {
+            // Sprites are drawn by the camera's passes only.
+            let seen = visible.mask(entity) & (1 << MAIN_VIEW);
+            if seen == 0 {
+                continue;
+            }
             let material_key = draw.material.key();
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Sprite) else {
                 continue;
@@ -114,9 +123,9 @@ impl Block for SpritePrep {
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: () };
             let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()), crate::draws::entity_id(entity));
-            instances.push(key, instance, |out| material.pack_instance(values, out));
+            instances.push(key, instance, seen, |out| material.pack_instance(values, out));
         }
-        // Drawn by the camera only (not culled yet): one view.
+        // Drawn by the camera only: one view.
         instances.upload(context.gpu(), 1);
         if instances.batches().is_empty() {
             return;

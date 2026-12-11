@@ -97,3 +97,20 @@ impl Camera {
 }
 
 impl okami_ecs::Component for Camera {}
+
+/// Where the camera's passes are culled from, instead of the scene's
+/// [`Camera`]: the picture is still drawn through the `Camera`, but only
+/// what this one sees is drawn in it (docs/design/visibility.md). A way to
+/// look at culling from outside: its frustum is drawn as debug drawing
+/// ([`ShowBounds`](crate::ShowBounds)). Only its placement and lens count
+/// (`eye`, `target`, `up`, `fov_y`, `near`, `far`; the target's aspect).
+///
+/// Shadow cascades are fitted and culled as before, by the `Camera`: the
+/// shadows stay right where the picture is drawn.
+///
+/// In a scene file: `[entity.CullCamera]` with `Camera`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct CullCamera(pub Camera);
+
+impl okami_ecs::Component for CullCamera {}

@@ -38,6 +38,26 @@ impl FontLayout {
     /// Characters missing from the atlas use `?` if present, else are skipped.
     pub(crate) fn layout(&self, text: &str, align: TextAlign, out: &mut Vec<PlacedGlyph>) {
         out.clear();
+        self.place(text, align, |glyph| out.push(glyph));
+    }
+
+    /// The box around every glyph `text` draws, in ems (min.xy, max.xy), as
+    /// [`layout`](Self::layout) places them: `None` if it draws none.
+    pub(crate) fn bounds(&self, text: &str, align: TextAlign) -> Option<[f32; 4]> {
+        let mut bounds: Option<[f32; 4]> = None;
+        self.place(text, align, |glyph| {
+            let r = glyph.rect;
+            bounds = Some(match bounds {
+                None => r,
+                Some(b) => [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])],
+            });
+        });
+        bounds
+    }
+
+    /// Each glyph `text` draws, in order (`layout`'s and `bounds`' work,
+    /// without allocating).
+    fn place(&self, text: &str, align: TextAlign, mut out: impl FnMut(PlacedGlyph)) {
         let fallback = self.glyphs.get(&'?');
         let glyph = |c: char| self.glyphs.get(&c).or(fallback);
 
@@ -53,7 +73,7 @@ impl FontLayout {
             for c in line.chars() {
                 if let Some(g) = glyph(c) {
                     if let Some([x0, y0, x1, y1]) = g.plane {
-                        out.push(PlacedGlyph {
+                        out(PlacedGlyph {
                             rect: [pen + x0, baseline + y0, pen + x1, baseline + y1],
                             uv: g.uv,
                             index,
@@ -98,5 +118,8 @@ mod tests {
 
         font.layout("Ω", TextAlign::Left, &mut out);
         assert_eq!(out.len(), 1, "missing characters fall back to '?'");
+
+        assert_eq!(font.bounds("A\nA", TextAlign::Left), Some([0.0, -1.2, 0.6, 0.7]));
+        assert_eq!(font.bounds("  ", TextAlign::Left), None, "blanks draw nothing");
     }
 }

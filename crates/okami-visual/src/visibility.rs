@@ -2,19 +2,24 @@
 //! sees, so the passes draw only that.
 //!
 //! - [`BoundsTree`] keeps a bounding volume tree of the world boxes of the
-//!   entities drawn as meshes ([`SceneBounds`], output tag [`BOUNDS`]),
-//!   touching only the entities that changed (`Changed<T>`) and those whose
-//!   mesh just arrived or changed.
+//!   entities that draw meshes, sprites or text ([`SceneBounds`], output
+//!   tag [`BOUNDS`]), touching only the entities that changed
+//!   (`Changed<T>`) and those whose mesh or font just arrived or changed.
 //! - [`Visibility`] walks it once per view ([`FrameInfo::views`]: the
 //!   camera's, then each shadow cascade's) and outputs [`Visible`] (tag
 //!   [`VISIBLE`]): per entity, the views that see it.
 //!
-//! Only static and skinned meshes have boxes yet: anything else (sprites,
-//! text) isn't in the tree and counts as seen by every view.
+//! An entity with no box (one whose mesh or font isn't loaded yet, or
+//! that draws nothing culled: the sky, debug drawing) isn't in the tree
+//! and counts as seen by every view.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use okami_asset::AssetKey;
 use okami_block::{Block, In, Io, Out, Ports, Tag};
 use okami_ecs::{Assets, Changed, Entity, WorldTransform};
@@ -22,10 +27,12 @@ use okami_geometry::{Aabb, DynamicTree, Frustum, ProxyId, QueryStack};
 use rayon::prelude::*;
 
 use crate::{
-    DebugDraw, MeshBackend, MeshQuery, SkinnedQuery,
+    DebugDraw, FontBackend, MeshBackend, MeshQuery, SkinnedQuery, SpriteQuery, TextQuery, TextString,
     frame::{FRAME, FrameInfo},
     skinned_mesh::SkinnedDraw,
+    sprite::SpriteDraw,
     static_mesh::MeshDraw,
+    text::TextDraw,
 };
 
 /// The tag of [`BoundsTree`]'s output.
@@ -56,7 +63,7 @@ pub struct VisibilitySettings {
     /// everything (to compare: the picture is the same, only slower).
     pub cull: bool,
     /// Draw the bounding volume tree as debug drawing: its inner boxes
-    /// tinted by height, the meshes' boxes in green.
+    /// tinted by height, the entities' boxes in green.
     pub show_bounds: bool,
 }
 
@@ -78,36 +85,76 @@ pub const SKINNED_MARGIN: f32 = 0.5;
 
 // ---- the tree --------------------------------------------------------------------
 
-/// The world boxes of the entities drawn as meshes, in a bounding volume
-/// tree. Plain data: [`BoundsTree`] keeps it up to date.
+/// The world boxes of the entities that draw something (meshes, skinned
+/// meshes, sprites, text), in a bounding volume tree. Plain data:
+/// [`BoundsTree`] keeps it up to date.
 #[derive(Default)]
 pub struct SceneBounds {
     tree: DynamicTree<Entity>,
     entries: HashMap<Entity, Entry>,
-    /// Drawn, but their mesh has no bounds yet (not loaded): tried again
-    /// every step.
+    /// Drawn, but waiting for an asset its box needs (a mesh, a font):
+    /// tried again every step.
     pending: Vec<Entity>,
-    /// Every mesh's bounds as last seen, and the step it was last seen in.
-    meshes: HashMap<AssetKey, (Aabb, u64)>,
+    /// Every watched asset's fingerprint as last seen, and the step it was
+    /// last seen in.
+    assets: HashMap<Source, (u64, u64)>,
     step: u64,
     /// Reused each step.
     dirty: Vec<Entity>,
-    changed_meshes: Vec<AssetKey>,
+    changed_assets: Vec<Source>,
 }
 
 struct Entry {
     proxy: ProxyId,
-    mesh: AssetKey,
+    sources: Sources,
 }
 
-/// What an entity draws, as [`SceneBounds::update`] needs it.
+/// An asset an entity's box is made from: when it comes or changes (hot
+/// reload), the entities using it are redone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A mesh's bounds.
+    Mesh(AssetKey),
+    /// A font's glyph metrics (text's box is its laid-out glyphs).
+    Font(AssetKey),
+}
+
+/// The assets one entity's box is made from: at most a mesh and a font.
+pub type Sources = [Option<Source>; 2];
+
+/// What an entity draws, as [`SceneBounds::update`] needs it: built by
+/// adding the box of each thing it draws.
 #[derive(Clone, Copy, Debug)]
-pub struct DrawnMesh {
-    pub mesh: AssetKey,
-    /// Its world transform.
-    pub world: Mat4,
-    /// Skinned: its box gets [`SKINNED_MARGIN`].
-    pub skinned: bool,
+pub struct Drawn {
+    /// The world box around all of it ([`Aabb::EMPTY`]: nothing).
+    pub aabb: Aabb,
+    /// Something it draws needs an asset that isn't there yet: no box
+    /// until it is (and drawn by every view meanwhile, if at all).
+    pub waiting: bool,
+    pub sources: Sources,
+}
+
+impl Drawn {
+    /// Draws nothing.
+    pub const NOTHING: Self = Self { aabb: Aabb::EMPTY, waiting: false, sources: [None; 2] };
+
+    /// Add a box (made from `source`, if one).
+    pub fn add(&mut self, aabb: Aabb, source: Option<Source>) {
+        self.aabb = self.aabb.union(aabb);
+        self.watch(source);
+    }
+
+    /// Something it draws waits for `source`.
+    pub fn wait(&mut self, source: Source) {
+        self.waiting = true;
+        self.watch(Some(source));
+    }
+
+    fn watch(&mut self, source: Option<Source>) {
+        if let Some(free) = self.sources.iter_mut().find(|s| s.is_none() || **s == source) {
+            *free = source;
+        }
+    }
 }
 
 impl SceneBounds {
@@ -140,16 +187,17 @@ impl SceneBounds {
         self.tree.fat_aabb(self.entries.get(&entity)?.proxy)
     }
 
-    /// Bring the tree up to date: `changed` are the entities whose draw or
-    /// world transform changed (set or removed); `meshes` every mesh's
-    /// bounds now; `drawn` what an entity draws (`None`: nothing, or not a
-    /// mesh). Entities whose mesh's bounds changed, or came, are redone
-    /// too.
+    /// Bring the tree up to date: `changed` are the entities whose draws
+    /// or world transform changed (set or removed); `assets` every watched
+    /// asset now, with a fingerprint that changes when it does (a mesh's
+    /// bounds, a font's layout); `drawn` what an entity draws now.
+    /// Entities waiting for an asset, or whose assets came or changed, are
+    /// redone too.
     pub fn update(
         &mut self,
         changed: impl IntoIterator<Item = Entity>,
-        meshes: impl IntoIterator<Item = (AssetKey, Aabb)>,
-        drawn: impl Fn(Entity) -> Option<DrawnMesh>,
+        assets: impl IntoIterator<Item = (Source, u64)>,
+        mut drawn: impl FnMut(Entity) -> Drawn,
     ) {
         self.step += 1;
         let step = self.step;
@@ -157,49 +205,46 @@ impl SceneBounds {
         self.dirty.extend(changed);
         self.dirty.append(&mut self.pending);
 
-        // A mesh that's new or other than it was (hot reload): its users
-        // are redone. One that's gone is forgotten (its draws aren't drawn).
-        self.changed_meshes.clear();
-        for (key, bounds) in meshes {
-            match self.meshes.insert(key, (bounds, step)) {
-                Some((old, _)) if old == bounds => {}
-                _ => self.changed_meshes.push(key),
+        // An asset that's new or other than it was (hot reload): its users
+        // are redone. One that's gone is forgotten (its users aren't drawn).
+        self.changed_assets.clear();
+        for (source, fingerprint) in assets {
+            match self.assets.insert(source, (fingerprint, step)) {
+                Some((old, _)) if old == fingerprint => {}
+                _ => self.changed_assets.push(source),
             }
         }
-        self.meshes.retain(|_, (_, seen)| *seen == step);
-        if !self.changed_meshes.is_empty() {
-            let users = self.entries.iter().filter(|(_, e)| self.changed_meshes.contains(&e.mesh)).map(|(&k, _)| k);
-            self.dirty.extend(users);
+        self.assets.retain(|_, (_, seen)| *seen == step);
+        if !self.changed_assets.is_empty() {
+            let changed = &self.changed_assets;
+            let users = self.entries.iter().filter(|(_, e)| e.sources.iter().flatten().any(|s| changed.contains(s)));
+            self.dirty.extend(users.map(|(&entity, _)| entity));
         }
 
         self.dirty.sort_unstable();
         self.dirty.dedup();
         for i in 0..self.dirty.len() {
             let entity = self.dirty[i];
-            let Some(draw) = drawn(entity) else {
-                self.forget(entity);
-                continue;
-            };
-            let Some(&(local, _)) = self.meshes.get(&draw.mesh) else {
-                // Not loaded yet: not drawn either. Again next step.
+            let draw = drawn(entity);
+            if draw.waiting {
+                // Not loaded yet: not drawn either (or drawn by every view).
+                // Again next step.
                 self.forget(entity);
                 self.pending.push(entity);
                 continue;
-            };
-            let local = if draw.skinned {
-                local.expanded(glam::Vec3::splat(local.size().max_element() * SKINNED_MARGIN))
-            } else {
-                local
-            };
-            let world = local.transformed(draw.world);
+            }
+            if !draw.aabb.is_valid() {
+                self.forget(entity); // draws nothing
+                continue;
+            }
             match self.entries.get_mut(&entity) {
                 Some(entry) => {
-                    entry.mesh = draw.mesh;
-                    self.tree.move_proxy(entry.proxy, world);
+                    entry.sources = draw.sources;
+                    self.tree.move_proxy(entry.proxy, draw.aabb);
                 }
                 None => {
-                    let proxy = self.tree.insert(world, entity);
-                    self.entries.insert(entity, Entry { proxy, mesh: draw.mesh });
+                    let proxy = self.tree.insert(draw.aabb, entity);
+                    self.entries.insert(entity, Entry { proxy, sources: draw.sources });
                 }
             }
         }
@@ -212,15 +257,38 @@ impl SceneBounds {
     }
 }
 
-/// Keeps the [`SceneBounds`] of the scene's meshes up to date, in its
-/// output (tag [`BOUNDS`]): the world box of each [`MeshDraw`] and
-/// [`SkinnedDraw`] entity (its mesh's bounds through its
-/// [`WorldTransform`]) in a bounding volume tree.
+/// A mesh's world box: its `local` bounds placed by `world`; a skinned
+/// one's grown by [`SKINNED_MARGIN`] first (a pose can reach outside its
+/// rest box).
+pub fn mesh_bounds(local: Aabb, world: Mat4, skinned: bool) -> Aabb {
+    let local = if skinned { local.expanded(Vec3::splat(local.size().max_element() * SKINNED_MARGIN)) } else { local };
+    local.transformed(world)
+}
+
+/// A mesh's fingerprint: its bounds' bits (a mesh whose box doesn't change
+/// needn't redo its users).
+fn mesh_fingerprint(bounds: Aabb) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for v in bounds.min.to_array().into_iter().chain(bounds.max.to_array()) {
+        v.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Keeps the [`SceneBounds`] of everything the scene draws up to date, in
+/// its output (tag [`BOUNDS`]): a world box per entity in a bounding
+/// volume tree, around all it draws:
 ///
-/// Each step it touches only the entities whose draw or world transform
-/// changed since the last one (`Changed<T>`, from database load), and
-/// those whose mesh came or changed. A skinned mesh's box is its rest
-/// pose's, grown by [`SKINNED_MARGIN`].
+/// - a [`MeshDraw`]: its mesh's bounds through its [`WorldTransform`]; a
+///   [`SkinnedDraw`] likewise, grown by [`SKINNED_MARGIN`];
+/// - a [`SpriteDraw`]: its quad ([`SpriteDraw::world_bounds`], whichever
+///   way a billboard turns);
+/// - a [`TextDraw`] with its [`TextString`]: the string's glyphs laid out
+///   with its font, in its transform's XY plane.
+///
+/// Each step it touches only the entities whose draws or world transform
+/// changed since the last one (`Changed<T>`, from database load), and those
+/// whose mesh or font came or changed.
 #[derive(Ports, Default)]
 pub struct BoundsTree {
     #[input]
@@ -230,11 +298,23 @@ pub struct BoundsTree {
     #[input]
     pub skinned_draws: In<Changed<SkinnedDraw>>,
     #[input]
+    pub sprite_draws: In<Changed<SpriteDraw>>,
+    #[input]
+    pub text_draws: In<Changed<TextDraw>>,
+    #[input]
+    pub strings: In<Changed<TextString>>,
+    #[input]
     pub draws: In<MeshQuery>,
     #[input]
     pub skinned: In<SkinnedQuery>,
     #[input]
+    pub sprites: In<SpriteQuery>,
+    #[input]
+    pub texts: In<TextQuery>,
+    #[input]
     pub meshes: In<Assets<MeshBackend>>,
+    #[input]
+    pub fonts: In<Assets<FontBackend>>,
     /// The tree, kept here from step to step (not copied: readers borrow it).
     #[output(provides = BOUNDS)]
     pub bounds: Out<SceneBounds>,
@@ -244,22 +324,59 @@ impl Block for BoundsTree {
     fn process(&mut self, io: &Io) {
         let (moved, mesh_draws, skinned_draws) =
             (io.read(self.moved), io.read(self.mesh_draws), io.read(self.skinned_draws));
-        let (draws, skinned, meshes) = (io.read(self.draws), io.read(self.skinned), io.read(self.meshes));
-        let (draws, skinned, meshes) = (draws.view(), skinned.view(), meshes.view());
-        let changed = (moved.set().iter().chain(moved.removed()))
-            .chain(mesh_draws.set().iter().chain(mesh_draws.removed()))
-            .chain(skinned_draws.set().iter().chain(skinned_draws.removed()))
-            .copied();
+        let (sprite_draws, text_draws, strings) =
+            (io.read(self.sprite_draws), io.read(self.text_draws), io.read(self.strings));
+        let (draws, skinned, sprites, texts) =
+            (io.read(self.draws), io.read(self.skinned), io.read(self.sprites), io.read(self.texts));
+        let (draws, skinned, sprites, texts) = (draws.view(), skinned.view(), sprites.view(), texts.view());
+        let (meshes, fonts) = (io.read(self.meshes), io.read(self.fonts));
+        let (meshes, fonts) = (meshes.view(), fonts.view());
+
+        let changed = both(&moved).chain(both(&mesh_draws)).chain(both(&skinned_draws));
+        let changed = changed.chain(both(&sprite_draws)).chain(both(&text_draws)).chain(both(&strings));
+        let assets = (meshes.iter().map(|(key, mesh)| (Source::Mesh(key), mesh_fingerprint(mesh.bounds))))
+            // A font's layout is shared (an `Arc`): a new one, a new font.
+            .chain(fonts.iter().map(|(key, font)| (Source::Font(key), Arc::as_ptr(&font.layout) as u64)));
         let world = |t: Option<&WorldTransform>| t.map_or(Mat4::IDENTITY, |w| w.matrix());
-        io.write(self.bounds).update(changed, meshes.iter().map(|(key, mesh)| (key, mesh.bounds)), |entity| {
+
+        io.write(self.bounds).update(changed, assets, |entity| {
+            let mut drawn = Drawn::NOTHING;
+            let mut mesh = |key: AssetKey, transform, skinned| match meshes.get(key) {
+                Some(mesh) => drawn.add(mesh_bounds(mesh.bounds, world(transform), skinned), Some(Source::Mesh(key))),
+                None => drawn.wait(Source::Mesh(key)),
+            };
             if let Some((draw, transform, _)) = draws.get(entity) {
-                Some(DrawnMesh { mesh: draw.mesh.key(), world: world(transform), skinned: false })
-            } else {
-                let (draw, transform, _, _) = skinned.get(entity)?;
-                Some(DrawnMesh { mesh: draw.mesh.key(), world: world(transform), skinned: true })
+                mesh(draw.mesh.key(), transform, false);
             }
+            if let Some((draw, transform, _, _)) = skinned.get(entity) {
+                mesh(draw.mesh.key(), transform, true);
+            }
+            if let Some((draw, transform, _)) = sprites.get(entity) {
+                drawn.add(draw.world_bounds(world(transform)), None);
+            }
+            if let Some((draw, string, transform, _)) = texts.get(entity) {
+                let font = draw.font.key();
+                match fonts.get(font) {
+                    Some(backend) => {
+                        if let Some([x0, y0, x1, y1]) = backend.layout.bounds(string.as_str(), draw.align) {
+                            let local = Aabb::new(Vec3::new(x0, y0, 0.0), Vec3::new(x1, y1, 0.0));
+                            let em = Mat4::from_scale(Vec3::splat(draw.size));
+                            drawn.add(local.transformed(world(transform) * em), Some(Source::Font(font)));
+                        } else {
+                            drawn.add(Aabb::EMPTY, Some(Source::Font(font)));
+                        }
+                    }
+                    None => drawn.wait(Source::Font(font)),
+                }
+            }
+            drawn
         });
     }
+}
+
+/// Both lists of a `Changed<T>`: every entity whose `T` changed.
+fn both<T>(changed: &Changed<T>) -> impl Iterator<Item = Entity> + '_ {
+    changed.set().iter().chain(changed.removed()).copied()
 }
 
 // ---- what each view sees -----------------------------------------------------------
@@ -380,8 +497,10 @@ impl Block for Visibility {
 
 /// Draws the bounding volume tree, when the project asks
 /// ([`VisibilitySettings::show_bounds`]): every inner box, tinted by its
-/// height (blue low, magenta high), and every mesh's box in green, as
-/// debug drawing (output tag [`BOUNDS_DRAW`], drawn with the sim's).
+/// height (blue low, magenta high), and every entity's box in green; and,
+/// whenever the scene has a [`CullCamera`](crate::CullCamera), the
+/// frustum it culls with, in orange. As debug drawing (output tag
+/// [`BOUNDS_DRAW`], drawn with the sim's).
 #[derive(Ports, Default)]
 pub struct ShowBounds {
     #[input(requests = FRAME)]
@@ -397,7 +516,11 @@ impl Block for ShowBounds {
         let mut draw = io.write(self.draw);
         *draw = DebugDraw::default();
         let frame = io.read(self.frame);
-        if !frame.as_ref().is_some_and(|f| f.visibility.show_bounds) {
+        let Some(frame) = &*frame else { return };
+        if let Some(view_proj) = frame.cull_camera {
+            draw.frustum(view_proj, glam::Vec4::new(1.0, 0.55, 0.1, 1.0));
+        }
+        if !frame.visibility.show_bounds {
             return;
         }
         let bounds = io.read(self.bounds);
@@ -438,38 +561,71 @@ mod tests {
         Frustum::from_view_proj(proj * camera::rh::view::look_at_mat4(Vec3::Z * 10.0, Vec3::ZERO, Vec3::Y))
     }
 
+    /// A made-up scene: meshes' bounds by key, and which mesh each entity
+    /// draws where. `assets` and `drawn` give them to `update` as
+    /// `BoundsTree` does.
+    #[derive(Default)]
+    struct Scene {
+        meshes: HashMap<AssetKey, Aabb>,
+        placed: HashMap<Entity, (AssetKey, Mat4)>,
+    }
+
+    impl Scene {
+        fn assets(&self) -> Vec<(Source, u64)> {
+            self.meshes.iter().map(|(&key, &b)| (Source::Mesh(key), mesh_fingerprint(b))).collect()
+        }
+
+        fn drawn(&self, entity: Entity) -> Drawn {
+            let mut drawn = Drawn::NOTHING;
+            if let Some(&(key, world)) = self.placed.get(&entity) {
+                match self.meshes.get(&key) {
+                    Some(&local) => drawn.add(mesh_bounds(local, world, false), Some(Source::Mesh(key))),
+                    None => drawn.wait(Source::Mesh(key)),
+                }
+            }
+            drawn
+        }
+
+        fn update(&self, bounds: &mut SceneBounds, changed: impl IntoIterator<Item = Entity>) {
+            bounds.update(changed, self.assets(), |e| self.drawn(e));
+        }
+    }
+
     #[test]
     fn only_what_changed_is_touched_and_meshes_come_late() {
         let mut world = World::new();
         let (a, b, c) = (world.spawn(), world.spawn(), world.spawn());
-        let mut drawn: HashMap<Entity, DrawnMesh> = HashMap::new();
-        drawn.insert(a, DrawnMesh { mesh: key(1), world: at(0.0), skinned: false });
-        drawn.insert(b, DrawnMesh { mesh: key(2), world: at(20.0), skinned: false });
+        let mut scene = Scene::default();
+        scene.placed.insert(a, (key(1), at(0.0)));
+        scene.placed.insert(b, (key(2), at(20.0)));
+        scene.meshes.insert(key(1), unit());
         let mut bounds = SceneBounds::default();
 
         // Mesh 2 isn't loaded yet: b waits.
-        bounds.update([a, b, c], [(key(1), unit())], |e| drawn.get(&e).copied());
+        scene.update(&mut bounds, [a, b, c]);
         assert!(bounds.contains(a) && !bounds.contains(b) && !bounds.contains(c));
         // It loads: b gets its box without being "changed".
-        bounds.update([], [(key(1), unit()), (key(2), unit())], |e| drawn.get(&e).copied());
+        scene.meshes.insert(key(2), unit());
+        scene.update(&mut bounds, []);
         assert!(bounds.contains(b));
         assert!(bounds.fat_aabb(b).unwrap().contains_point(Vec3::new(20.0, 0.0, 0.0)));
 
         // a moves, but nobody says so: its box stays (only changes are read).
-        drawn.get_mut(&a).unwrap().world = at(50.0);
-        bounds.update([], [(key(1), unit()), (key(2), unit())], |e| drawn.get(&e).copied());
+        scene.placed.get_mut(&a).unwrap().1 = at(50.0);
+        scene.update(&mut bounds, []);
         assert!(bounds.fat_aabb(a).unwrap().contains_point(Vec3::ZERO));
-        bounds.update([a], [(key(1), unit()), (key(2), unit())], |e| drawn.get(&e).copied());
+        scene.update(&mut bounds, [a]);
         assert!(bounds.fat_aabb(a).unwrap().contains_point(Vec3::new(50.0, 0.0, 0.0)));
 
         // Mesh 1 reloads bigger: its user is redone.
         let big = Aabb::new(Vec3::splat(-5.0), Vec3::splat(5.0));
-        bounds.update([], [(key(1), big), (key(2), unit())], |e| drawn.get(&e).copied());
+        scene.meshes.insert(key(1), big);
+        scene.update(&mut bounds, []);
         assert!(bounds.fat_aabb(a).unwrap().contains(big.transformed(at(50.0))));
 
         // b's draw goes.
-        drawn.remove(&b);
-        bounds.update([b], [(key(1), big), (key(2), unit())], |e| drawn.get(&e).copied());
+        scene.placed.remove(&b);
+        scene.update(&mut bounds, [b]);
         assert!(!bounds.contains(b));
         assert_eq!(bounds.len(), 1);
         bounds.tree().validate().unwrap();
@@ -477,24 +633,67 @@ mod tests {
 
     #[test]
     fn skinned_boxes_are_grown() {
-        let mut world = World::new();
-        let e = world.spawn();
-        let mut bounds = SceneBounds::default();
-        let draw = DrawnMesh { mesh: key(1), world: Mat4::IDENTITY, skinned: true };
-        bounds.update([e], [(key(1), unit())], |_| Some(draw));
         // Half the longest side (1) on every side: out to 1.0.
-        assert!(bounds.fat_aabb(e).unwrap().contains(Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0))));
+        let grown = mesh_bounds(unit(), Mat4::IDENTITY, true);
+        assert!(grown.contains(Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0))));
+        assert_eq!(mesh_bounds(unit(), Mat4::IDENTITY, false), unit());
+    }
+
+    #[test]
+    fn an_entity_box_holds_all_it_draws_and_waits_for_its_assets() {
+        let mut world = World::new();
+        let (both, text) = (world.spawn(), world.spawn());
+        let font = Source::Font(key(7));
+        let mut font_there = false;
+        let mut bounds = SceneBounds::default();
+        let update = |bounds: &mut SceneBounds, changed: &[Entity], font_there: bool| {
+            let assets = font_there.then_some((font, 1));
+            bounds.update(changed.iter().copied(), assets, |e| {
+                let mut drawn = Drawn::NOTHING;
+                if e == both {
+                    // A mesh at the origin and a sprite-like box far off.
+                    drawn.add(unit(), Some(Source::Mesh(key(1))));
+                    drawn.add(unit().transformed(at(10.0)), None);
+                }
+                if e == text {
+                    match font_there {
+                        true => drawn.add(unit().transformed(at(-10.0)), Some(font)),
+                        false => drawn.wait(font),
+                    }
+                }
+                drawn
+            });
+        };
+        update(&mut bounds, &[both, text], font_there);
+        let fat = bounds.fat_aabb(both).unwrap();
+        assert!(fat.contains_point(Vec3::ZERO) && fat.contains_point(Vec3::new(10.0, 0.0, 0.0)));
+        assert!(!bounds.contains(text), "its font isn't there: no box yet");
+
+        font_there = true;
+        update(&mut bounds, &[], font_there);
+        assert!(bounds.fat_aabb(text).unwrap().contains_point(Vec3::new(-10.0, 0.0, 0.0)), "redone once it came");
+    }
+
+    #[test]
+    fn drawn_watches_each_source_once() {
+        let mut drawn = Drawn::NOTHING;
+        drawn.add(unit(), Some(Source::Mesh(key(1))));
+        drawn.add(unit(), Some(Source::Mesh(key(1))));
+        drawn.wait(Source::Font(key(2)));
+        assert_eq!(drawn.sources, [Some(Source::Mesh(key(1))), Some(Source::Font(key(2)))]);
+        assert!(drawn.waiting);
     }
 
     #[test]
     fn each_view_sees_what_is_in_its_frustum() {
         let mut world = World::new();
         let (seen, beside, behind, untracked) = (world.spawn(), world.spawn(), world.spawn(), world.spawn());
+        let mut scene = Scene::default();
+        scene.meshes.insert(key(1), unit());
         let places = [(seen, at(0.0)), (beside, at(30.0)), (behind, Mat4::from_translation(Vec3::Z * 20.0))];
+        scene.placed.extend(places.map(|(e, world)| (e, (key(1), world))));
         let mut bounds = SceneBounds::default();
-        bounds.update(places.map(|(e, _)| e), [(key(1), unit())], |e| {
-            places.iter().find(|(p, _)| *p == e).map(|&(_, world)| DrawnMesh { mesh: key(1), world, skinned: false })
-        });
+        scene.update(&mut bounds, places.map(|(e, _)| e));
 
         // View 1: a box around x = 30, like a cascade's.
         let ortho = camera::rh::proj::directx::orthographic(-2.0, 2.0, -2.0, 2.0, 0.0, 20.0);

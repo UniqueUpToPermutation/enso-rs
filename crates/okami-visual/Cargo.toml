@@ -68,6 +68,10 @@ name = "culling"
 test = true
 
 [[example]]
+name = "cull_camera"
+test = true
+
+[[example]]
 name = "mesh_pass"
 test = true
 

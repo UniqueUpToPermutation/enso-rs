@@ -124,7 +124,7 @@ impl Block for MeshPrep {
                 param_slot: 0, // assigned in upload
                 entity: crate::draws::entity_id(entity),
             };
-            instances.push_seen(key, instance, seen, |out| material.pack_instance(values, out));
+            instances.push(key, instance, seen, |out| material.pack_instance(values, out));
         }
         instances.upload(context.gpu(), views);
         if instances.batches().is_empty() {

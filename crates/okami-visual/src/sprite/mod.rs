@@ -14,7 +14,8 @@ mod prep;
 mod renderer;
 
 use okami_asset::{Material, Resource};
-use glam::{Vec2, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use okami_geometry::Aabb;
 
 pub(crate) use prep::VERTEX_BUFFERS;
 pub use prep::SpritePrep;
@@ -111,6 +112,19 @@ impl From<SpriteFile> for SpriteDraw {
 }
 
 impl SpriteDraw {
+    /// The box around everything this sprite can cover, placed by `world`
+    /// (its world transform), whichever way the camera looks: the maths of
+    /// `sprite_corner` in `prelude.wgsl`.
+    ///
+    /// A fixed sprite's quad is in the transform's XY plane: its box is
+    /// exact. A billboard turns to face the camera around its position
+    /// (scaled, not rotated): an upright one only around world Y (its
+    /// height is exact, its width a circle), a camera-facing one every way
+    /// (a sphere through its farthest corner).
+    pub fn world_bounds(&self, world: Mat4) -> Aabb {
+        quad_bounds(self.size, self.anchor, self.spin, self.billboard, world)
+    }
+
     pub fn new(material: Resource<Material>) -> Self {
         Self {
             material,
@@ -145,5 +159,75 @@ impl SpriteDraw {
     pub fn with_billboard(mut self, billboard: Billboard) -> Self {
         self.billboard = billboard;
         self
+    }
+}
+
+/// [`SpriteDraw::world_bounds`] from the fields it reads.
+fn quad_bounds(size: Vec2, anchor: Vec2, spin: f32, billboard: Billboard, world: Mat4) -> Aabb {
+    let (sin, cos) = spin.sin_cos();
+    let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y].map(|c| {
+        let local = (c - anchor) * size;
+        Vec2::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos)
+    });
+    let fixed = Aabb::from_points(corners.map(|c| c.extend(0.0)));
+    // Billboards: the transform's position and scale, not its rotation.
+    let center = world.w_axis.truncate();
+    let scale = Vec2::new(world.x_axis.truncate().length(), world.y_axis.truncate().length());
+    let corners = corners.map(|c| c * scale);
+    let bounds = match billboard {
+        Billboard::Fixed => fixed.transformed(world),
+        Billboard::Upright => {
+            let wide = corners.iter().fold(0.0f32, |m, c| m.max(c.x.abs()));
+            let (low, high) = corners.iter().fold((0.0f32, 0.0f32), |(l, h), c| (l.min(c.y), h.max(c.y)));
+            Aabb::new(center + Vec3::new(-wide, low, -wide), center + Vec3::new(wide, high, wide))
+        }
+        Billboard::Camera => {
+            let reach = corners.iter().fold(0.0f32, |m, c| m.max(c.length()));
+            Aabb::from_center_half(center, Vec3::splat(reach))
+        }
+    };
+    bounds.repaired()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sprite 2 wide and 1 high, anchored at its bottom middle.
+    fn bounds(spin: f32, billboard: Billboard, world: Mat4) -> Aabb {
+        quad_bounds(Vec2::new(2.0, 1.0), Vec2::new(0.5, 0.0), spin, billboard, world)
+    }
+
+    fn near(a: Aabb, b: Aabb) -> bool {
+        a.min.abs_diff_eq(b.min, 1e-5) && a.max.abs_diff_eq(b.max, 1e-5)
+    }
+
+    #[test]
+    fn a_fixed_sprite_box_is_its_quad() {
+        let world = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        // Turned to face +X: its width runs along -Z..Z.
+        let expected = Aabb::new(Vec3::new(5.0, 0.0, -1.0), Vec3::new(5.0, 1.0, 1.0));
+        assert!(near(bounds(0.0, Billboard::Fixed, world), expected));
+
+        // Spun a quarter turn in its plane: 1 wide, 2 high, hanging left.
+        let spun = bounds(std::f32::consts::FRAC_PI_2, Billboard::Fixed, Mat4::IDENTITY);
+        assert!(near(spun, Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(0.0, 1.0, 0.0))));
+    }
+
+    #[test]
+    fn billboards_hold_every_way_they_can_turn() {
+        // Scaled 2x, rotated: billboards ignore the rotation, keep the scale.
+        let world = Mat4::from_scale_rotation_translation(
+            Vec3::splat(2.0),
+            glam::Quat::from_rotation_z(1.0),
+            Vec3::new(0.0, 3.0, 0.0),
+        );
+        let upright = bounds(0.0, Billboard::Upright, world);
+        assert!(near(upright, Aabb::new(Vec3::new(-2.0, 3.0, -2.0), Vec3::new(2.0, 5.0, 2.0))), "{upright:?}");
+
+        // Facing the camera: a sphere through its farthest corners, (±1, 1) scaled 2x.
+        let reach = Vec2::new(2.0, 2.0).length();
+        let facing = bounds(0.0, Billboard::Camera, world);
+        assert!(near(facing, Aabb::from_center_half(Vec3::new(0.0, 3.0, 0.0), Vec3::splat(reach))), "{facing:?}");
     }
 }

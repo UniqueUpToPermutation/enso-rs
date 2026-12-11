@@ -10,6 +10,7 @@ use crate::{
     FontBackend, MaterialBackend, TextQuery,
     draws::{DrawList, TEXT_DRAWS},
     frame::{FRAME, FrameInfo},
+    visibility::{MAIN_VIEW, VISIBLE, Visible},
     instancing::{BatchKey, InstanceBatches, InstanceData},
 };
 
@@ -72,6 +73,8 @@ struct Buffers {
 pub struct TextPrep {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
+    #[input(requests = VISIBLE)]
+    pub visible: In<Visible>,
     #[input]
     pub draws: In<TextQuery>,
     #[input]
@@ -98,7 +101,13 @@ impl Block for TextPrep {
         b.instances.clear();
         let (draws, fonts, materials) = (io.read(self.draws), io.read(self.fonts), io.read(self.materials));
         let (fonts, materials) = (fonts.view(), materials.view());
+        let visible = io.read(self.visible);
         for (entity, (draw, string, transform, values)) in draws.view().iter() {
+            // Text is drawn by the camera's passes only.
+            let seen = visible.mask(entity) & (1 << MAIN_VIEW);
+            if seen == 0 {
+                continue;
+            }
             let (font_key, material_key) = (draw.font.key(), draw.material.key());
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Text) else {
                 continue;
@@ -121,10 +130,10 @@ impl Block for TextPrep {
                     entity: crate::draws::entity_id(entity),
                 };
                 // Every glyph of this draw gets the same Instance values.
-                b.instances.push(key, instance, |out| material.pack_instance(values, out));
+                b.instances.push(key, instance, seen, |out| material.pack_instance(values, out));
             }
         }
-        // Drawn by the camera only (not culled yet): one view.
+        // Drawn by the camera only: one view.
         b.instances.upload(context.gpu(), 1);
         if b.instances.batches().is_empty() {
             return;

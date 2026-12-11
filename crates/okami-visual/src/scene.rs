@@ -24,7 +24,7 @@ use okami_ecs::{Component, ComponentError, ComponentRegistry, DatabaseDelta, Que
 use glam::Vec4;
 
 use crate::{
-    Camera, Light, Param, ParamType, Transform,
+    Camera, CullCamera, Light, Param, ParamType, Transform,
     params::{ParamName, ParamValue},
     skinned_mesh::SkinnedDraw,
     sprite::SpriteDraw,
@@ -114,7 +114,7 @@ pub(crate) fn white() -> glam::Vec4 {
 
 /// Register the scene's components that scene files can hold
 /// (`MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`,
-/// `Pose`, `Camera`, `Sky`) in `registry`, under their type names. [`register`](crate::register)
+/// `Pose`, `Camera`, `CullCamera`, `Sky`) in `registry`, under their type names. [`register`](crate::register)
 /// does it for the global one.
 pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), ComponentError> {
     registry.add::<MeshDraw>("MeshDraw")?;
@@ -124,6 +124,7 @@ pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), Compo
     registry.add::<TextString>("TextString")?;
     registry.add::<Pose>("Pose")?;
     registry.add_with_defaults::<Camera>("Camera")?;
+    registry.add_with_defaults::<CullCamera>("CullCamera")?;
     registry.add::<Sky>("Sky")?;
     registry.add_with_defaults::<Light>("Light")?;
     // What editors show for fields a file leaves out (the asset fields
@@ -298,6 +299,7 @@ pub type RenderSet = (
     RenderSceneGlobals,
     MaterialValues,
     Camera,
+    CullCamera,
     Sky,
     Light,
 );
@@ -313,6 +315,8 @@ pub type RenderDelta = DatabaseDelta<RenderSet>;
 pub type GlobalsQuery = Query<(RenderSceneGlobals, Option<MaterialValues>)>;
 /// Cameras (the first is looked through).
 pub type CameraQuery = Query<(Camera,)>;
+/// Cameras culled from instead of the scene's (the first is used).
+pub type CullCameraQuery = Query<(CullCamera,)>;
 /// Skies (the first is drawn).
 pub type SkyQuery = Query<(Sky,)>;
 /// Lights, where their entities are.

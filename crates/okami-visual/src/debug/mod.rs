@@ -235,6 +235,25 @@ impl DebugLayer {
         self
     }
 
+    /// The edges of the frustum a camera with this `view_proj` sees
+    /// (wgpu's clip space: depth 0..1): its near and far rectangles and the
+    /// four edges joining them.
+    pub fn frustum(&mut self, view_proj: Mat4, color: Vec4) -> &mut Self {
+        let inverse = view_proj.inverse();
+        let corner = |i: usize| {
+            let clip = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, (i >> 2) as f32);
+            inverse.project_point3(clip)
+        };
+        for i in 0..8 {
+            for bit in [1, 2, 4] {
+                if i & bit == 0 {
+                    self.line(corner(i), corner(i | bit), color);
+                }
+            }
+        }
+        self
+    }
+
     /// `transform`'s axes, `length` long: X red, Y green, Z blue.
     pub fn axes(&mut self, transform: Mat4, length: f32) -> &mut Self {
         let origin = transform.transform_point3(Vec3::ZERO);

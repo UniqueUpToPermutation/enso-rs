@@ -87,7 +87,7 @@ pub use backend::{
     BackendDelta, Backends, FontBackend, MaterialBackend, MeshBackend, ShaderBackend, SkeletonBackend, TextureBackend,
 };
 pub use uploader::GpuUploader;
-pub use camera::{Camera, Tonemap};
+pub use camera::{Camera, CullCamera, Tonemap};
 pub use context::{DEPTH_FORMAT, HDR_FORMAT, MAX_TEXTURES, RenderContext};
 pub use okami_asset::{BlendMode, Transform};
 pub use error::RenderError;
@@ -102,13 +102,13 @@ pub use color_pass::{ColorPass, HDR, HdrImage};
 pub use shadow::{MAX_CASCADES, ShadowSettings, ShadowTarget};
 pub use tonemap::TonemapPass;
 pub use visibility::{
-    BOUNDS, BOUNDS_DRAW, BoundsTree, DrawnMesh, MAIN_VIEW, MAX_VIEWS, SKINNED_MARGIN, SceneBounds, ShowBounds, VISIBLE,
-    Visibility, VisibilityScratch, VisibilitySettings, Visible, cascade_view,
+    BOUNDS, BOUNDS_DRAW, BoundsTree, Drawn, MAIN_VIEW, MAX_VIEWS, SKINNED_MARGIN, SceneBounds, ShowBounds, Source,
+    Sources, VISIBLE, Visibility, VisibilityScratch, VisibilitySettings, Visible, cascade_view, mesh_bounds,
 };
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
-    CameraQuery, GlobalsQuery, InstanceValues, LightQuery, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
+    CameraQuery, CullCameraQuery, GlobalsQuery, InstanceValues, LightQuery, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::{GLOBALS_WGSL, ID_FORMAT, Variant, compose_shader};

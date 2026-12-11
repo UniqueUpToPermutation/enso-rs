@@ -47,9 +47,6 @@ impl From<Range<u32>> for ViewRanges {
     }
 }
 
-/// Every view's bit.
-pub(crate) const ALL_VIEWS: u8 = (1 << MAX_VIEWS) - 1;
-
 /// Draw order: opaque before blended (blended ones don't write depth), then
 /// grouped by shader -> material -> mesh to minimise GPU state changes.
 /// `derive(Ord)` compares fields top to bottom.
@@ -139,16 +136,10 @@ impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
         self.blocks.clear();
     }
 
-    /// Queue one instance, seen by every view. `write_block` appends its
-    /// parameter block (the shader's `struct Instance`, `size` bytes) to the
-    /// given buffer.
-    pub(crate) fn push(&mut self, key: BatchKey<S, M>, instance: I, write_block: impl FnOnce(&mut Vec<u8>)) {
-        self.push_seen(key, instance, ALL_VIEWS, write_block);
-    }
-
     /// Queue one instance seen by the views in `views` (a bit each; none:
-    /// it isn't queued).
-    pub(crate) fn push_seen(
+    /// it isn't queued). `write_block` appends its parameter block (the
+    /// shader's `struct Instance`, `size` bytes) to the given buffer.
+    pub(crate) fn push(
         &mut self,
         key: BatchKey<S, M>,
         instance: I,
