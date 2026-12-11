@@ -2709,3 +2709,33 @@ Design: [visibility](../design/visibility.md).
   and the project template. The `shadow_cascades` example's one-cascade
   test keeps 2048 (owner's pick): one 1024 map over 60 units loses contact
   shadows near the camera (a lit gap under the front pillar).
+
+## 2026-12-11: ambient light, through the environment BRDF table
+
+- **Ambient light is a scene component, `Ambient { color, intensity }`**
+  (owner: "Let's implement ambient, but we should do it correctly for
+  Cook Torrance"), not a `Light` kind (no direction, no shadows, not in
+  the lights' loop) and not a project setting (scenes differ). The first
+  is used; without one there is none. It lives in the lights uniform's
+  first 16 bytes, where the count's padding was.
+- **`cook_torrance` reflects it through the environment BRDF table**
+  (Karis's split sum, exact for light that's the same everywhere): `E =
+  F0·a + b` of it reflected, the diffuse weighed by `1 − E`
+  (Fdez-Agüera 2019); one table for both. `lambert` and `blinn_phong`
+  diffuse it. Each function takes `occlusion` (darkens the ambient only).
+- **The table is baked offline and checked in** (owner, option 3 of
+  three: not at startup, not as content): `cargo xtask env-brdf`,
+  128² `Rg16Float`, compiled in with `include_bytes!`. It's a constant
+  of the shading model, the same for every project; a test bakes texels
+  again so a changed bake without a new file fails. The bake is plain
+  `std` in okami-asset, included by xtask with `#[path]` (one copy of the
+  maths; xtask keeps no dependencies), and okami-asset because the
+  graph evaluator computes `env_brdf` too.
+- **Hard-coded ambient floors go where they were a stand-in for this**:
+  the glTF material's `0.2 · albedo` (the chess scene got an `Ambient`
+  instead; its golden image now shows the board's Fresnel sheen). The
+  examples' own fixed floors stay (their materials' choice).
+- **Previews light with the default `Ambient`** (white, 0.2): the
+  generator preview's stand-in scenes, and thumbnails of scenes without
+  lights (`VERSION` 3).
+

@@ -96,7 +96,7 @@ pub use draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, PassBundle, SKINNED_DRAWS, SK
 pub use debug::{DEBUG_COLOR, DebugColorPass, DebugRenderer};
 pub use frame::{FRAME, Frame, FrameInfo};
 pub use gpu::{Gpu, GpuError};
-pub use light::{Light, LightKind, MAX_LIGHTS};
+pub use light::{Ambient, Light, LightKind, MAX_LIGHTS};
 pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked, Picks};
 pub use color_pass::{ColorPass, HDR, HdrImage};
 pub use shadow::{MAX_CASCADES, ShadowSettings, ShadowTarget};
@@ -108,7 +108,7 @@ pub use visibility::{
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
-    CameraQuery, CullCameraQuery, GlobalsQuery, InstanceValues, LightQuery, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
+    AmbientQuery, CameraQuery, CullCameraQuery, GlobalsQuery, InstanceValues, LightQuery, MaterialValues, MeshQuery, Pose, RenderDelta, RenderSceneGlobals,
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::{GLOBALS_WGSL, ID_FORMAT, Variant, compose_shader};

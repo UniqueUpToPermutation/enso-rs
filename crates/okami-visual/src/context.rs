@@ -62,6 +62,10 @@ pub struct Inner {
     /// A 1×1 depth texture in the shadow map's place, for the shadow pass's
     /// own group 0 (a texture can't be drawn into and read in one pass).
     pub(crate) no_shadow_map: wgpu::TextureView,
+    /// The environment BRDF table (`okami_env_brdf`, group 0) and its
+    /// sampler (filtering, clamped).
+    pub(crate) env_brdf: wgpu::TextureView,
+    pub(crate) env_brdf_sampler: wgpu::Sampler,
     /// Fills a material's empty texture slots.
     pub(crate) white: wgpu::TextureView,
     /// Stands in for a texture that failed to load: magenta and black
@@ -167,6 +171,8 @@ impl RenderContext {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                texture(5, both),
+                sampler(6, both),
             ],
         );
         let material_layout = layout(
@@ -227,6 +233,32 @@ impl RenderContext {
             })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 
+        // Checked in, compiled in: uploaded once, here.
+        let size = okami_asset::env_brdf::SIZE as u32;
+        let env_brdf = device
+            .create_texture_with_data(
+                &gpu.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("environment BRDF table"),
+                    size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rg16Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                okami_asset::env_brdf::bytes(),
+            )
+            .create_view(&Default::default());
+        let env_brdf_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("environment BRDF sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default() // clamp to edge
+        });
+
         let white = solid_texture(&gpu, "white", 1, |_, _| [255, 255, 255, 255]);
         let checker = solid_texture(&gpu, "failed texture", 8, |x, y| {
             if (x / 4 + y / 4) % 2 == 0 { [255, 0, 255, 255] } else { [0, 0, 0, 255] }
@@ -261,6 +293,8 @@ impl RenderContext {
             font_sampler,
             shadow_sampler,
             no_shadow_map,
+            env_brdf,
+            env_brdf_sampler,
             white,
             checker,
             pipeline_layouts,

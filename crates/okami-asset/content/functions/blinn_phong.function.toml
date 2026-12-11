@@ -9,6 +9,7 @@ shininess  = { type = "f32", default = 32.0 }               # higher: a smaller,
 normal     = { type = "vec3", default = "world_normal" }
 position   = { type = "vec3", default = "world_position" }
 view       = { type = "vec3", default = "view_dir" }
+occlusion  = { type = "f32", default = 1.0 }    # 0..1: how much of the ambient light reaches (an occlusion map)
 
 [outputs]
 color = "vec3"
@@ -32,8 +33,10 @@ next     = { op = "add", a = "acc", b = { op = "mul", a = "lit", b = "radiance" 
 [nodes.light.output]
 acc = "next"
 
+# The scene's ambient light, diffused (no highlight: it comes from
+# everywhere).
 [output]
-color = "light"
+color = { op = "add", a = "light", b = { op = "mul", a = "base_color", b = { op = "mul", a = "ambient", b = "occlusion" } } }
 
 # Notes shown in the material inspector: on a node, or free.
 [comments]

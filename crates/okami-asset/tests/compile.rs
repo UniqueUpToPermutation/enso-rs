@@ -116,7 +116,7 @@ fn numbers_given_to_a_call_are_written_into_the_code() {
         r#"
 domain = "mesh"
 [output]
-color = { op = "engine:functions/lambert", base_color = [1.0, 1.0, 1.0], normal = "world_normal" }
+color = { op = "engine:functions/lambert", base_color = [1.0, 1.0, 1.0], normal = "world_normal", occlusion = 1.0 }
 "#,
     );
     assert!(m.uniforms.is_empty(), "the call's base_color and lambert's own numbers are code: {:?}", m.uniforms);
@@ -141,7 +141,7 @@ fn a_default_a_material_leaves_out_is_a_slot() {
     let blinn = compiled(
         "domain = \"mesh\"\n[output]\ncolor = { op = \"engine:functions/blinn_phong\", base_color = [1.0, 1.0, 1.0] }\n",
     );
-    assert_eq!(blinn.uniforms.len(), 2, "specular, shininess (base_color is given): {:?}", blinn.uniforms);
+    assert_eq!(blinn.uniforms.len(), 3, "specular, shininess, occlusion (base_color is given): {:?}", blinn.uniforms);
 }
 
 #[test]

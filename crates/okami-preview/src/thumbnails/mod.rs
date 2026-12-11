@@ -63,7 +63,7 @@ pub const SIZE: u32 = 128;
 /// Pixels on a side drawn (made small after: smoother edges).
 pub const DRAWN: u32 = 256;
 /// Bump when thumbnails would look different: every one is drawn again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What `index.json` holds: each asset's thumbnail, by its path
 /// (`textures/logo.png`, `scenes/main.scene.toml`,

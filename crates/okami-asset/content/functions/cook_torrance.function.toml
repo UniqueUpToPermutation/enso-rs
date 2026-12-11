@@ -4,6 +4,10 @@
 #
 # Scaled by pi, so a rough non-metal is about as bright as lambert under
 # the same light: switching models keeps the exposure.
+#
+# The scene's ambient light (from everywhere alike) is reflected through
+# the environment BRDF table (docs/design/ambient.md): the highlight's
+# share exactly, the rest diffused.
 
 [inputs]
 base_color = "vec3"
@@ -12,6 +16,7 @@ roughness  = { type = "f32", default = 0.5 }   # 0: mirror-smooth, 1: chalky
 normal     = { type = "vec3", default = "world_normal" }
 position   = { type = "vec3", default = "world_position" }
 view       = { type = "vec3", default = "view_dir" }
+occlusion  = { type = "f32", default = 1.0 }    # 0..1: how much of the ambient light reaches (an occlusion map)
 
 [outputs]
 color = "vec3"
@@ -25,6 +30,12 @@ k       = { op = "div", a = { op = "pow", a = { op = "add", a = "rough", b = 1.0
 n_dot_v = { op = "max", a = { op = "dot", a = "normal", b = "view" }, b = 0.0001 }
 g_view  = { op = "div", a = "n_dot_v", b = { op = "add", a = { op = "mul", a = "n_dot_v", b = { op = "sub", a = 1.0, b = "k" } }, b = "k" } }
 diffuse = { op = "mul", a = "base_color", b = { op = "sub", a = 1.0, b = "metallic" } }
+
+# Ambient light: what the highlight reflects of light from everywhere
+# (F0 x + y, from the table), and the rest diffused.
+brdf_table   = { op = "env_brdf", n_dot_v = "n_dot_v", roughness = "rough" }
+reflected    = { op = "add", a = { op = "mul", a = "f0", b = "brdf_table.x" }, b = "brdf_table.y" }
+from_ambient = { op = "mul", a = { op = "mul", a = "ambient", b = "occlusion" }, b = { op = "add", a = { op = "mul", a = "diffuse", b = { op = "sub", a = 1.0, b = "reflected" } }, b = "reflected" } }
 
 [nodes.light]
 op   = "for_each"
@@ -54,7 +65,7 @@ next    = { op = "add", a = "acc", b = { op = "mul", a = "brdf", b = { op = "mul
 acc = "next"
 
 [output]
-color = "light"
+color = { op = "add", a = "light", b = "from_ambient" }
 
 # Notes shown in the material inspector: on a node, or free.
 [comments]
@@ -64,3 +75,5 @@ never_zero = { text = "Roughness kept above 0.045: a perfect mirror would make t
 ggx = { text = "GGX: how many microfacets face the half vector.", node = "light/d" }
 smith = { text = "Smith: how many of those the light reaches (the eye's share is g_view, outside the loop).", node = "light/g_light" }
 energy = { text = "What isn't reflected is diffused; metals diffuse nothing.", node = "light/kd" }
+table = { text = "How much the highlight reflects of light arriving from everywhere: F0 times x, plus y. Baked once (cargo xtask env-brdf) by n·v and roughness.", node = "brdf_table" }
+ambient = { text = "The scene's ambient light: the highlight's share as the table says, the rest diffused, all darkened by occlusion.", node = "from_ambient" }

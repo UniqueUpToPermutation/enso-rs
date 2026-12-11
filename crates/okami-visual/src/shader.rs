@@ -76,6 +76,7 @@ struct OkamiLight {
     shadow: u32,           // 1: its shadows are in the shadow map
 };
 struct OkamiLights {
+    ambient: vec3<f32>,  // the scene's ambient light (`Ambient`): colour x intensity
     count: u32,
     lights: array<OkamiLight, 16>,
 };
@@ -87,6 +88,22 @@ fn okami_light_count() -> u32 {
 
 fn okami_light(i: u32) -> OkamiLight {
     return okami_lights.lights[i];
+}
+
+// The scene's ambient light: from every direction alike (black without one).
+fn okami_ambient() -> vec3<f32> {
+    return okami_lights.ambient;
+}
+
+// The environment BRDF table: how much a GGX surface reflects of light from
+// every direction alike, F0 * x + y, by n.v (across) and roughness (down);
+// baked by `cargo xtask env-brdf` (okami_asset::env_brdf).
+@group(0) @binding(5) var okami_env_brdf_table: texture_2d<f32>;
+@group(0) @binding(6) var okami_env_brdf_sampler: sampler;
+
+fn okami_env_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
+    let at = saturate(vec2<f32>(n_dot_v, roughness));
+    return textureSampleLevel(okami_env_brdf_table, okami_env_brdf_sampler, at, 0.0).xy;
 }
 
 // The shadow maps: depth seen from the light that casts shadows (the

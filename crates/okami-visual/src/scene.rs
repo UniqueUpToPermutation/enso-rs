@@ -24,7 +24,7 @@ use okami_ecs::{Component, ComponentError, ComponentRegistry, DatabaseDelta, Que
 use glam::Vec4;
 
 use crate::{
-    Camera, CullCamera, Light, Param, ParamType, Transform,
+    Ambient, Camera, CullCamera, Light, Param, ParamType, Transform,
     params::{ParamName, ParamValue},
     skinned_mesh::SkinnedDraw,
     sprite::SpriteDraw,
@@ -127,6 +127,7 @@ pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), Compo
     registry.add_with_defaults::<CullCamera>("CullCamera")?;
     registry.add::<Sky>("Sky")?;
     registry.add_with_defaults::<Light>("Light")?;
+    registry.add_with_defaults::<Ambient>("Ambient")?;
     // What editors show for fields a file leaves out (the asset fields
     // have none): as the types' `Deserialize` fills them in
     // (`defaults_are_what_files_get`).
@@ -302,6 +303,7 @@ pub type RenderSet = (
     CullCamera,
     Sky,
     Light,
+    Ambient,
 );
 
 /// What changed in the scene since the previous frame: the message from
@@ -319,6 +321,8 @@ pub type CameraQuery = Query<(Camera,)>;
 pub type CullCameraQuery = Query<(CullCamera,)>;
 /// Skies (the first is drawn).
 pub type SkyQuery = Query<(Sky,)>;
+/// Ambient lights (the first is used).
+pub type AmbientQuery = Query<(Ambient,)>;
 /// Lights, where their entities are.
 pub type LightQuery = Query<(Light, Option<WorldTransform>)>;
 /// Static meshes.

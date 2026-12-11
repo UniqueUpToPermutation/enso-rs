@@ -31,6 +31,14 @@ kind = "directional"
 color = [0.55, 0.65, 1.0]
 intensity = 0.6
 
+# Light from everywhere (the sky's, roughly): what neither light reaches
+# isn't black, and the pieces' polish reflects it.
+[[entity]]
+name = "ambient"
+[entity.Ambient]
+color = [0.8, 0.85, 1.0]
+intensity = 0.25
+
 # The game: the glTF file's scene, its 33 nodes made children of this one.
 [[entity]]
 name = "game"

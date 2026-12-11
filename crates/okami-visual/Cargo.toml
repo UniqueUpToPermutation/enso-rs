@@ -92,6 +92,11 @@ test = true
 name = "lights"
 test = true
 
+# Ambient light (ambient.md): balls by roughness and metalness, lit by it alone.
+[[example]]
+name = "ambient"
+test = true
+
 [[example]]
 name = "id_pass"
 test = true

@@ -47,6 +47,7 @@
 //! This crate is what content (which loads) and the renderer (which keeps
 //! backends) share; they find each other by the tags, not by name.
 
+pub mod env_brdf;
 mod font;
 pub mod graph;
 pub mod import;

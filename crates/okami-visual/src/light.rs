@@ -96,6 +96,41 @@ impl Light {
 
 impl Component for Light {}
 
+/// The scene's ambient light (docs/design/ambient.md): from every direction
+/// alike, casting no shadows. The scene's first is used; without one, there
+/// is none. The shading functions diffuse it, and `cook_torrance` reflects
+/// its share through the environment BRDF table.
+///
+/// In a scene file: `[entity.Ambient]` with any of `color` (linear RGB) and
+/// `intensity`. An intensity of 1 lights a white diffuse surface as
+/// brightly as a directional light of intensity 1 meeting it head-on.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ambient {
+    pub color: Vec3,
+    pub intensity: f32,
+}
+
+impl Default for Ambient {
+    /// A faint white: enough that what no light reaches isn't black.
+    fn default() -> Self {
+        Self { color: Vec3::ONE, intensity: 0.2 }
+    }
+}
+
+impl Ambient {
+    pub fn new(color: Vec3, intensity: f32) -> Self {
+        Self { color, intensity }
+    }
+
+    /// What shaders get (`okami_ambient()`): colour times intensity.
+    pub fn radiance(&self) -> Vec3 {
+        self.color * self.intensity
+    }
+}
+
+impl Component for Ambient {}
+
 /// CPU mirror of `OkamiLight` in [`GLOBALS_WGSL`](crate::GLOBALS_WGSL):
 /// 64 bytes, each `vec3` followed by a scalar that fills its 16 bytes, then
 /// the shadow flag (padded to 16, as WGSL rounds the struct).
@@ -113,13 +148,14 @@ pub(crate) struct GpuLight {
     pub _pad: [u32; 3],
 }
 
-/// CPU mirror of `OkamiLights`: the count (padded to 16 bytes), then a
-/// fixed array (a uniform buffer's size is fixed).
+/// CPU mirror of `OkamiLights`: the ambient light and the count (16
+/// bytes), then a fixed array (a uniform buffer's size is fixed).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct LightsUniform {
+    /// [`Ambient::radiance`] (zero: none).
+    pub ambient: [f32; 3],
     pub count: u32,
-    pub _pad: [u32; 3],
     pub lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -201,6 +237,13 @@ mod tests {
         assert_eq!(size("OkamiLights"), size_of::<LightsUniform>());
         assert_eq!(size("Globals"), size_of::<crate::context::GlobalsUniform>());
         assert_eq!(size("OkamiShadow"), size_of::<crate::shadow::ShadowUniform>());
+    }
+
+    #[test]
+    fn ambient_reads_from_a_scene_file() {
+        let ambient: Ambient = toml::from_str("color = [1.0, 0.5, 0.0]").unwrap();
+        assert_eq!(ambient, Ambient { color: Vec3::new(1.0, 0.5, 0.0), intensity: 0.2 });
+        assert_eq!(ambient.radiance(), Vec3::new(0.2, 0.1, 0.0));
     }
 
     #[test]

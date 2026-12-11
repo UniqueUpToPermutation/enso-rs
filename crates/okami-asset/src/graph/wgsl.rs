@@ -21,6 +21,10 @@
 //! shadows), and `okami_shadow(position) -> f32` (how much of that light
 //! reaches there), which the renderer declares beside the globals. Lights'
 //! attenuation multiplies the shadow in, so every lit graph has shadows.
+//! The ambient light (docs/design/ambient.md) is `okami_ambient() ->
+//! vec3<f32>`, and the environment BRDF table
+//! `okami_env_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32>`
+//! ([`crate::env_brdf`]), declared there too.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -82,6 +86,7 @@ fn stage_input(domain: ShaderKind, stage: Stage, name: &str) -> Option<String> {
         "time" => return s("globals.time"),
         "delta_time" => return s("globals.delta_time"),
         "camera_position" => return s("globals.camera_position.xyz"),
+        "ambient" => return s("okami_ambient()"),
         _ => {}
     }
     match (domain, stage, name) {
@@ -635,6 +640,7 @@ impl<'c> Writer<'c> {
                     Stage::Fragment => format!("textureSample({texture}, material_sampler, {uv})"),
                 }
             }
+            "env_brdf" => call("okami_env_brdf", raw().into_iter().map(|(e, _)| e).collect()),
             "light_direction" | "light_attenuation" => {
                 call(&format!("okami_{op}"), raw().into_iter().map(|(e, _)| e).collect())
             }

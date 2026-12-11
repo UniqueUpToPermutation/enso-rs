@@ -573,7 +573,11 @@ the content builder, the runtime and the inspector all share it:
   0: directional, 1: point), `okami_light_count() -> u32` and
   `okami_light(i: u32) -> OkamiLight`. The shader writes its own
   `okami_light_direction` and `okami_light_attenuation` from them.
-- **Shadows** and image-based lighting come later.
+- **Shadows** came later (render-passes.md); **ambient light** too
+  (ambient.md, 2026-12-11): a scene's `Ambient`, the `ambient` op
+  (`okami_ambient()`), and the environment BRDF table (`env_brdf`,
+  `okami_env_brdf`) through which `cook_torrance` reflects it. Light from
+  a sky's own material (image-based lighting) is still to come.
 
 ## 7. Built-in functions (M10)
 

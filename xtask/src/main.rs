@@ -3,6 +3,7 @@
 //! The "xtask" pattern: helper commands are an ordinary Rust binary in the
 //! workspace instead of shell scripts, so they work the same on every OS.
 
+mod env_brdf;
 mod golden;
 mod models;
 mod webview;
@@ -20,6 +21,8 @@ commands:
   golden clean           delete leftover .actual.png / .diff.png files
   webview                build the VS Code graph viewer (WebAssembly) into
                          tools/okami-vscode/media/webview
+  env-brdf               bake the environment BRDF table (ambient light's
+                         reflections) into okami-asset
   models                 download the example projects' models that aren't
                          in the repository (the chess set)
 ";
@@ -34,6 +37,7 @@ fn main() -> ExitCode {
         ["golden", "clean"] => golden::clean(),
         ["webview"] => webview::build(),
         ["models"] => models::fetch(),
+        ["env-brdf"] => env_brdf::write(),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;

@@ -134,6 +134,12 @@ pub static OPS: &[Op] = &[
         Rule::Light(Type::F32),
         "how much of the light reaches position (1 for a directional one)",
     ),
+    op(
+        "env_brdf",
+        &["n_dot_v", "roughness"],
+        Rule::Construct,
+        "how much a GGX surface reflects of light from everywhere: F0 × x + y (a table, by n·v and roughness)",
+    ),
     // a texture graph's: on whole textures (asset-graphs.md)
     op(
         "lookup",
@@ -194,6 +200,7 @@ pub static OPS: &[Op] = &[
     op("time", &[], Rule::Stage(Type::F32), "the scene's time, in seconds"),
     op("delta_time", &[], Rule::Stage(Type::F32), "the time since the last frame"),
     op("lights", &[], Rule::Stage(Type::Lights), "the scene's lights, for a for_each"),
+    op("ambient", &[], Rule::Stage(Type::Vec3), "the scene's ambient light: from everywhere alike (its `Ambient`)"),
     // one domain's own
     op("sky_dir", &[], Rule::Stage(Type::Vec3), "sky: the direction looked along, length 1"),
     op("text_coverage", &[], Rule::Stage(Type::F32), "text: how much of the pixel the glyph covers, 0 to 1"),

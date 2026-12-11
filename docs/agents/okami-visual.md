@@ -332,6 +332,12 @@ direction, range }`. Shaders read them with `okami_light_count()` and
 `okami_light(i)` (in `GLOBALS_WGSL`, so every shader can). A light's
 position and direction come from its `WorldTransform` (directional: its
 `-Z`). `light.rs` has a test that naga lays the WGSL out as the Rust.
+The scene's first `Ambient` (design/ambient.md) is in the same uniform's
+first 16 bytes (`ambient: vec3<f32>`, then `count`), read with
+`okami_ambient()`; none: zero. The environment BRDF table
+(`okami_asset::env_brdf`, `Rg16Float` 128², made once in
+`RenderContext::new`) is at binding 5 with a clamping linear sampler at
+6, read with `okami_env_brdf(n_dot_v, roughness) -> vec2<f32>`.
 
 Vertex inputs: `VertexIn` is position (0), normal (1), uv (2), tangent
 (3: `xyz` along u, `w` the bitangent's sign; see okami-asset

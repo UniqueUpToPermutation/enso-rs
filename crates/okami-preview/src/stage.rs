@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use okami_ecs::{Entity, World};
 use okami_visual::{
-    Camera, InstanceValues, Light, Pose, Sky, TextString, Transform,
+    Ambient, Camera, InstanceValues, Light, Pose, Sky, TextString, Transform,
     okami_asset::{
         Material, Resource, ShaderKind, Skeleton,
         graph::Domain,
@@ -179,6 +179,9 @@ impl Stage {
         // The backdrop and lights (a sky material is its own backdrop).
         if domain != ShaderKind::Sky {
             world.insert(scene, Sky::new(props.studio.clone()));
+            // A faint light from everywhere (the default `Ambient`): what a
+            // material does with it shows too (a smooth metal reflects it).
+            world.insert(scene, Ambient::default());
             // A warm key light from above and to the left, a cool fill
             // from the right: shading reads from every side.
             let key = spawn(world, Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, -0.6, -0.9, 0.0)));

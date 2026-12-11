@@ -216,6 +216,38 @@ fn shading_models_agree_on_a_surface_lit_head_on() {
     assert!(smooth > rough, "{smooth} vs {rough}");
 }
 
+/// Ambient light only (docs/design/ambient.md): lambert diffuses it; a
+/// smooth metal reflects all of it (a mirror of a world the same
+/// everywhere); a non-metal diffuses what its highlight doesn't reflect,
+/// as the environment BRDF table says; occlusion takes it away.
+#[test]
+fn ambient_light_is_diffused_and_reflected() {
+    let point = Point::default()
+        .with("world_normal", Value::vec3(Vec3::Y))
+        .with("view_dir", Value::vec3(Vec3::Y))
+        .with("ambient", Value::vec3(Vec3::splat(0.5)));
+    let model = |call: &str| color_at("", &format!("f = {{ {call} }}"), "\"f\"", &point).as_vec3();
+    let lambert = model("op = \"engine:functions/lambert\", base_color = [1.0, 0.5, 0.0]");
+    assert!(close3(lambert, Vec3::new(0.5, 0.25, 0.0)), "{lambert}");
+    let blinn = model("op = \"engine:functions/blinn_phong\", base_color = [1.0, 1.0, 1.0]");
+    assert!(close3(blinn, Vec3::splat(0.5)), "diffused, no highlight: {blinn}");
+
+    let mirror = model(
+        "op = \"engine:functions/cook_torrance\", base_color = [1.0, 1.0, 1.0], metallic = 1.0, roughness = 0.0",
+    );
+    assert!((mirror - Vec3::splat(0.5)).abs().max_element() < 0.01, "{mirror}");
+    let plastic = model("op = \"engine:functions/cook_torrance\", base_color = [1.0, 0.0, 0.0], roughness = 0.5");
+    let table = okami_asset::env_brdf::lookup(1.0, 0.5);
+    let reflected = 0.04 * table.x + table.y;
+    let expected = Vec3::new(1.0 - reflected + reflected, reflected, reflected) * 0.5;
+    assert!((plastic - expected).abs().max_element() < 1e-4, "{plastic} vs {expected}");
+
+    let hidden = model(
+        "op = \"engine:functions/cook_torrance\", base_color = [1.0, 1.0, 1.0], roughness = 0.5, occlusion = 0.0",
+    );
+    assert!(close3(hidden, Vec3::ZERO), "{hidden}");
+}
+
 #[test]
 fn shading_follows_the_lights() {
     let mut point = lit_from_above();

@@ -12,7 +12,7 @@ use std::{
 
 use okami_ecs::{Entity, Prefab, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use okami_visual::{
-    Camera, Light, RenderDelta, RenderSceneGlobals, Transform,
+    Ambient, Camera, Light, RenderDelta, RenderSceneGlobals, Transform,
     okami_asset::{
         ContentPort, Loaded, Registry,
         import::{
@@ -100,8 +100,13 @@ impl SceneView {
         }
         world.expand_prefabs();
         // Without lights of its own (a glTF file's scene): a warm key and a
-        // cool fill, from the material preview's directions.
+        // cool fill, from the material preview's directions, and a faint
+        // ambient (the default `Ambient`), so nothing is black.
         if world.storage::<Light>().is_none_or(|s| s.is_empty()) {
+            if world.storage::<Ambient>().is_none_or(|s| s.is_empty()) {
+                let ambient = world.spawn();
+                world.insert(ambient, Ambient::default());
+            }
             let lights = [(-0.6, -0.9, Vec3::new(1.0, 0.95, 0.88), 2.5), (2.2, -0.35, Vec3::new(0.55, 0.65, 0.9), 0.8)];
             for (yaw, pitch, color, intensity) in lights {
                 let light = world.spawn();

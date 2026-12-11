@@ -1,10 +1,12 @@
-# Diffuse lighting: every light, by the angle it meets the surface at.
+# Diffuse lighting: every light, by the angle it meets the surface at, and
+# the scene's ambient light.
 # `engine:functions/lambert`.
 
 [inputs]
 base_color = "vec3"
 normal     = { type = "vec3", default = "world_normal" }
 position   = { type = "vec3", default = "world_position" }
+occlusion  = { type = "f32", default = 1.0 }    # 0..1: how much of the ambient light reaches (an occlusion map)
 
 [outputs]
 color = "vec3"
@@ -24,8 +26,9 @@ next     = { op = "add", a = "acc", b = "added" }
 [nodes.light.output]
 acc = "next"
 
+# The scene's ambient light adds to the lights (darkened by occlusion).
 [output]
-color = { op = "mul", a = "base_color", b = "light" }
+color = { op = "mul", a = "base_color", b = { op = "add", a = "light", b = { op = "mul", a = "ambient", b = "occlusion" } } }
 
 # Notes shown in the material inspector: on a node, or free.
 [comments]

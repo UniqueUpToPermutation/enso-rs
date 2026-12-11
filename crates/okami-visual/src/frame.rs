@@ -10,7 +10,7 @@ use glam::Vec4;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    CameraQuery, CullCameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
+    AmbientQuery, CameraQuery, CullCameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
     shadow::{MAX_CASCADES, SHADOW_FORMAT, ShadowSettings, ShadowTarget, ShadowUniform, cascades, clear_shadow},
@@ -80,6 +80,8 @@ pub struct Frame {
     pub skies: In<SkyQuery>,
     #[input]
     pub lights: In<LightQuery>,
+    #[input]
+    pub ambients: In<AmbientQuery>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
     /// New settings, while running (tag [`RENDER_SETTINGS`]): the newest
@@ -194,6 +196,8 @@ impl FrameState {
                     wgpu::BindGroupEntry { binding: 2, resource: shadow.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(map) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&context.shadow_sampler) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&context.env_brdf) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&context.env_brdf_sampler) },
                 ],
             })
         };
@@ -261,9 +265,12 @@ impl Block for Frame {
         queue.write_buffer(&state.buffer, 0, bytemuck::bytes_of(&uniform));
         let lights = io.read(self.lights);
         let lights = lights.view();
-        let (packed, caster) = LightsUniform::pack(
+        let (mut packed, caster) = LightsUniform::pack(
             lights.iter().map(|(_, (light, world))| (light, world.map_or(glam::Mat4::IDENTITY, |w| w.matrix()))),
         );
+        if let Some((_, (ambient,))) = io.read(self.ambients).view().iter().next() {
+            packed.ambient = ambient.radiance().to_array();
+        }
         queue.write_buffer(&state.lights, 0, bytemuck::bytes_of(&packed));
 
         // The casting light's cameras, one per slice of the scene camera's

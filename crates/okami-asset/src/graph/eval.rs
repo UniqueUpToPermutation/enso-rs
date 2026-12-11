@@ -347,6 +347,7 @@ fn op_value(op: &str, args: &[Value], ty: Type, point: &Point<'_>) -> Value {
                     Value::f32(fade * fade / (d * d + 1.0))
                 }
             }
+            "env_brdf" => Value::vec2(crate::env_brdf::lookup(args[0].as_f32(), args[1].as_f32())),
             "value" | "interpolate" => widen_to(args[0], ty),
             other => panic!("eval: no op `{other}`"),
         }

@@ -29,17 +29,16 @@ bumps   = { op = "sample", texture = "normal_map", uv = "uv" }
 albedo  = { op = "mul", a = "base.rgb", b = "base_color.rgb" }
 alpha   = { op = "mul", a = "base.a", b = "base_color.a" }
 n       = { op = "engine:functions/normal_from_map", texel = "bumps.rgb", strength = "normal_strength" }
-lit     = { op = "engine:functions/cook_torrance", base_color = "albedo", metallic = { op = "mul", a = "orm.b", b = "metallic" }, roughness = { op = "mul", a = "orm.g", b = "roughness" }, normal = "n.normal" }
+lit     = { op = "engine:functions/cook_torrance", base_color = "albedo", metallic = { op = "mul", a = "orm.b", b = "metallic" }, roughness = { op = "mul", a = "orm.g", b = "roughness" }, normal = "n.normal", occlusion = "ao" }
 ao      = { op = "mix", a = 1.0, b = "ao_map.r", t = "occlusion" }
-ambient = { op = "mul", a = "albedo", b = { op = "mul", a = "ao", b = 0.2 } }
 
 [generators.pbr.comments]
 what = { text = "glTF's metallic-roughness material: Cook-Torrance over the scene's lights, its maps and factors set per material by the glTF importer." }
-ambient = { text = "Never quite dark: a fifth of its colour, darkened by the occlusion map.", node = "ambient" }
+occlusion = { text = "The occlusion map darkens the scene's ambient light only (the lights cast shadows of their own).", node = "ao" }
 
 [generators.pbr.outputs.material]
 kind = "material"
 domain = "mesh"
-color   = { op = "add", a = { op = "add", a = "lit.color", b = "ambient" }, b = "emissive" }
+color   = { op = "add", a = "lit.color", b = "emissive" }
 opacity = "alpha"
 discard = { op = "lt", a = "alpha", b = "alpha_cutoff" }

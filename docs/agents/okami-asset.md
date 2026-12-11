@@ -11,6 +11,13 @@ depend on this crate and find each other by its tags.
 ## Files
 
 - `lib.rs`: crate docs, re-exports.
+- `env_brdf/` (design/ambient.md): the environment BRDF table. `bake.rs`
+  (plain `std`: `cargo xtask env-brdf` includes it by `#[path]`; Karis's
+  importance-sampled integral, `k = alpha / 2`; `f16_bits`/`f16_value`),
+  `env_brdf.rg16f` (checked in, compiled in), `bytes`, `texel`, `lookup`
+  (bilinear like the GPU's sampler: the evaluator's `env_brdf`). A test
+  bakes texels again: change the bake (or `cook_torrance`'s D or G) and
+  run `cargo xtask env-brdf`.
 - `graph/` (docs/design/materials.md, step 1): material graphs.
   - `types.rs`: `Type` (f32, vec2..4, bool, texture, light, lights;
     `fits`: same, or an f32 widened to a vector), `Constant` (from TOML:
