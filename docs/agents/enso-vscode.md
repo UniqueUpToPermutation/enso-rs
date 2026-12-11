@@ -1546,9 +1546,7 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   below its top, under the exec wire coming in; a named value node (no
   exec wires) sits the same way by the action first reading it; nodes go
   in the order they run, depth first, so a fan-out's `1` row is above its
-  `2` and a chain is level). Exec wires are `CanvasWire::bend_early`: an
-  S-bend into the input's row just after the output, then straight, so a
-  fan-out's wires run clear of the value nodes between. Exec and data
+  `2` and a chain is level). Exec and data
   colours follow the theme (`exec_color`, `data_color`). A drag writes the
   dragged node's place **and every laid-out node's**, so laying out again
   can't shift the ones not moved.

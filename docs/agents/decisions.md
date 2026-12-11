@@ -2460,8 +2460,9 @@ editor's mail) and where its delta goes (the renderer, or the editor).
 Owner: the layout was "kinda ugly" (an exec wire ran across a value node),
 the wires' grey hard to see, too little room above a node's title, and
 `eq` should be `equals`. Value nodes now sit below the exec wire coming
-into their action (as Unreal's pure nodes do), exec wires turn into their
-row at once and run level (`CanvasWire::bend_early`), nodes are laid out
+into their action (as Unreal's pure nodes do), nodes are laid out
 in the order they run, wires are darker on a light theme, and every graph
 view's title has 3 px more above it (`TITLE_TOP`). `equals` is the op's
-name; `eq` is still read, so older files keep working.
+name; `eq` is still read, so older files keep working. Tried and
+dropped: exec wires turning into their row at once and running straight
+(owner: "looks terrible, don't flatten"); wires stay smooth curves.

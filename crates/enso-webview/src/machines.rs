@@ -861,7 +861,8 @@ impl CanvasViewer for Viewer<'_> {
         }
         let mut frame = NodeFrame::standard(visuals, stroke);
         if node >= self.states.len() {
-            frame.fill = visuals.faint_bg_color;
+            // A shade off, opaque: wires pass behind nodes.
+            frame.fill = frame.fill.lerp_to_gamma(visuals.text_color(), 0.03);
         }
         frame
     }

@@ -1084,9 +1084,6 @@ impl BehavioursApp {
                     {
                         let mut wire = CanvasWire::pins((i, k), (t, 0));
                         wire.stroke = Some(Stroke::new(2.2, exec_color));
-                        // Into its row at once, then level: clear of the
-                        // value nodes left of the actions it runs.
-                        wire.bend_early = true;
                         wires.push(wire);
                         if targets.len() > 1 {
                             numbers.push((t, order + 1, i));
@@ -1181,7 +1178,9 @@ impl CanvasViewer for Viewer<'_> {
     fn frame(&mut self, node: usize, state: NodeState, visuals: &egui::Visuals) -> NodeFrame {
         let mut frame = NodeFrame::standard(visuals, node_stroke(visuals, state.selected, state.hovered));
         if self.nodes[node].inline() {
-            frame.fill = visuals.faint_bg_color;
+            // A shade off the usual box, opaque: wires pass behind nodes
+            // (`faint_bg_color` is see-through).
+            frame.fill = frame.fill.lerp_to_gamma(visuals.text_color(), 0.03);
         }
         frame
     }
