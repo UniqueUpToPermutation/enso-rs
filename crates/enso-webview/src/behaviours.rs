@@ -1008,8 +1008,11 @@ impl BehavioursApp {
                     if field.lost_focus() && typed.trim() != value {
                         set = Some((name.clone(), typed.trim().to_owned()));
                     }
+                    // Asked first: `has_focus` takes the context's lock, which
+                    // `data_mut` holds (taken twice: a panic on WebAssembly).
+                    let focused = field.has_focus();
                     ui.data_mut(|d| {
-                        if field.has_focus() {
+                        if focused {
                             d.insert_temp(id, typed);
                         } else {
                             d.remove::<String>(id);
@@ -1688,6 +1691,50 @@ halt  = { op = "stop", animation = "spin" }
         // A named one too, by the action reading it, not under the event.
         assert!(at("mine").x < at("end").x && at("mine").x > at("beat").x);
         assert!(at("mine").y >= at("end").y + INLINE_DROP);
+    }
+
+    /// Where some text was drawn (a button's label), from a frame's shapes.
+    fn text_at(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(wanted) => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, wanted)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| find(&c.shape, wanted))
+    }
+
+    /// The Variables menu opened with a variable in it: its value field's
+    /// focus was asked inside `data_mut`, the context's lock taken twice
+    /// (a panic on WebAssembly, "Parking not supported").
+    #[test]
+    fn the_variables_menu_opens_with_variables_in_it() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        assert!(!app.shown.variables.is_empty(), "the fixture has a variable");
+        let mut time = 0.0;
+        let mut frame = |app: &mut BehavioursApp, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let shapes = frame(&mut app, vec![]);
+        let at = text_at(&shapes, "Variables (").expect("the bar's Variables button").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![button(true)]);
+        frame(&mut app, vec![button(false)]);
+        let shapes = frame(&mut app, vec![]);
+        let name = app.shown.variables[0].0.clone();
+        assert!(text_at(&shapes, "Get").is_some(), "the menu is open, its {name} row drawn");
     }
 
     #[test]

@@ -24,6 +24,12 @@ instead of guessing.
   `CentralPanel::default()`, each with `.show(ui, |ui| ..)` (`show_inside`
   is deprecated).
 - `ui.close()` closes the enclosing menu/popup.
+- **Never ask the context anything inside a context closure**
+  (`ui.data_mut(|d| ..)`, `ui.input(|i| ..)`, `ctx.memory(|m| ..)`): e.g.
+  `response.has_focus()` inside `data_mut` takes the context's lock twice.
+  Natively egui reports a deadlock after 10 s; on WebAssembly (the VS Code
+  views) it panics at once: "Parking not supported on this platform".
+  Read what you need into a local first.
 
 ## wgpu 30 API facts (verified)
 
