@@ -403,9 +403,12 @@ per frame) are shared by the browser's tiles and the view's header.
 **Revealing:** the content browser posts `picked` on a click (a tile,
 folder tile or the background; also when it was already selected): the
 Properties view follows it but isn't opened (owner, 2026-12-11: only
-right click → *Properties…*). *Properties…* in a file tile's or the
-background's menu selects it (the background: the folder's settings) and
-posts `show_properties`, which follows and reveals. The graph's `selected`
+right click → *Properties…*). *Properties…* in a file tile's, a folder
+tile's or the background's menu selects it and posts `show_properties`,
+which follows and reveals. A folder tile's shows that folder's settings
+without going into it (`State::settings_of`, the folder edited while no
+file is selected; anything else that picks what Properties shows clears
+it); the background's, the folder shown. The graph's `selected`
 with `picked: true` (`GraphView::clicked`) reveals: the panel calls
 `propertiesView.reveal()` (setting `okami.properties.revealOnSelect`,
 default on): makes the tab, or `reveal(viewColumn, true)` if it's hidden;
@@ -619,8 +622,9 @@ in a project. Builds go to `target/<rel>` of the okami folder
   with a `dragAndDropController`, `text/uri-list`; trees take drops
   directly) → `contentPanel.importInto`, through the open browser's `importers`
   entry when there is one (so it's undoable there), else a plain copy.
-  The browser shows the Shift hint (`DROP_HINT`) in the Import menu, the
-  background menu and empty folders.
+  The browser shows the Shift hint (`DROP_HINT`) only in the Import
+  button's tooltip (owner, 2026-12-11: too big in the menus and empty
+  folders).
 - **New folders:** "New Folder" in the Assets toolbar, or right-click the
   background or a folder in the tree → a name row (Enter creates, Escape
   cancels). `new_folder_path` refuses empty names, leading dots (hidden:

@@ -83,7 +83,8 @@ use crate::{
 };
 
 /// How to drop things in: VS Code opens files dropped on a webview unless
-/// Shift is held.
+/// Shift is held. Only in the Import button's tooltip (the owner found it
+/// too big in the menus).
 const DROP_HINT: &str = "To drag files in, hold Shift as you drop (otherwise VS Code opens them), \
 or drop them on a folder under the content folder in the Projects view.";
 
@@ -392,8 +393,13 @@ struct State {
     status: Option<String>,
     /// The folder shown.
     folder: String,
-    /// The file whose settings are edited; `None`: the folder's.
+    /// The file whose settings are edited; `None`: a folder's (see
+    /// `settings_of`).
     selected: Option<String>,
+    /// With nothing selected, the folder whose settings are edited, if not
+    /// the one shown: a folder tile's *Properties…*. Cleared by anything
+    /// else that picks what Properties shows.
+    settings_of: Option<String>,
     /// The scene or library gone into (its outputs and what it names
     /// shown instead of the folder).
     inside: Option<String>,
@@ -442,6 +448,7 @@ impl Default for ContentBrowser {
                 status: None,
                 folder: String::new(),
                 selected: None,
+                settings_of: None,
                 inside: None,
                 inside_selected: None,
                 thumbnails: BTreeMap::new(),
@@ -485,6 +492,9 @@ impl ContentBrowser {
                 }
                 if s.selected.as_ref().is_some_and(|p| !s.files.contains_key(p)) {
                     s.selected = None;
+                }
+                if s.settings_of.as_ref().is_some_and(|d| !s.dirs.contains(d)) {
+                    s.settings_of = None;
                 }
                 if s.inside.as_ref().is_some_and(|p| !s.files.contains_key(p)) {
                     s.inside = None;
@@ -579,6 +589,13 @@ impl ContentBrowser {
     /// Edit `path`'s settings; `None`: the folder's.
     pub fn select(&mut self, path: Option<&str>) {
         self.state.selected = path.map(str::to_owned);
+        self.state.settings_of = None;
+    }
+
+    /// Show folder `dir`'s settings in the Properties view, staying in the
+    /// folder shown (a folder tile's *Properties…*).
+    pub fn folder_properties(&mut self, dir: &str) {
+        self.state.folder_properties(dir);
     }
 
     /// Undo the last file operation (if any): the browser's history.
@@ -699,6 +716,7 @@ impl State {
     fn open_folder(&mut self, dir: &str) {
         self.folder = dir.to_owned();
         self.selected = None;
+        self.settings_of = None;
         self.inside = None;
         // Naming a folder somewhere else: give up on it.
         if self.new_folder.as_ref().is_some_and(|(parent, _, _)| parent != dir) {
@@ -747,11 +765,23 @@ impl State {
         }
     }
 
+    /// The folder whose settings are edited when no file is selected: a
+    /// folder tile's (*Properties…*), else the one shown.
+    fn settings_folder(&self) -> &str {
+        self.settings_of.as_deref().filter(|_| self.selected.is_none()).unwrap_or(&self.folder)
+    }
+
+    /// Show folder `dir`'s settings, staying where we are.
+    fn folder_properties(&mut self, dir: &str) {
+        self.selected = None;
+        self.settings_of = (dir != self.folder).then(|| dir.to_owned());
+    }
+
     /// The file a layer is stored in: the file's own, or the folder's.
     fn layer_file(&self, kind: &ContentKind, path: Option<&str>) -> String {
         match path {
             Some(path) => format!("{path}.toml"),
-            None => join(&self.folder, &kind.config),
+            None => join(self.settings_folder(), &kind.config),
         }
     }
 
@@ -763,7 +793,7 @@ impl State {
         // or to (not including) the current folder.
         let (dir, include_last) = match path {
             Some(path) => (parent(path), true),
-            None => (self.folder.as_str(), false),
+            None => (self.settings_folder(), false),
         };
         let mut folders = folders_down_to(dir);
         if !include_last {
@@ -872,6 +902,9 @@ impl State {
         if self.selected.as_ref().is_some_and(inside) {
             self.selected = None;
         }
+        if self.settings_of.as_ref().is_some_and(inside) {
+            self.settings_of = None;
+        }
         if inside(&self.folder) {
             self.folder = parent(path).to_owned();
         }
@@ -900,6 +933,9 @@ impl State {
         self.previews.retain(|p| moved(p).is_none());
         if let Some(new) = self.selected.as_deref().and_then(moved) {
             self.selected = Some(new);
+        }
+        if let Some(new) = self.settings_of.as_deref().and_then(moved) {
+            self.settings_of = Some(new);
         }
         if let Some(new) = moved(&self.folder) {
             self.folder = new;
@@ -1042,6 +1078,7 @@ impl State {
     fn go_inside(&mut self, path: &str) {
         self.folder = parent(path).to_owned();
         self.selected = Some(path.to_owned());
+        self.settings_of = None;
         self.inside = Some(path.to_owned());
         self.inside_selected = None;
     }
@@ -1106,8 +1143,6 @@ fn assets(ui: &mut Ui, s: &mut State) {
                             s.post(&ContentRequest::ImportDialog { target: s.folder.clone(), folders });
                         }
                     }
-                    ui.separator();
-                    ui.weak(DROP_HINT);
                 })
                 .response;
                 history::named(import, "Import", format!("copy files or folders in here.\n{DROP_HINT}"));
@@ -1144,6 +1179,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
         let background = ui.interact(ui.max_rect(), ui.scope_id().with("background"), Sense::click());
         if background.clicked() {
             s.selected = None;
+            s.settings_of = None;
             s.post(&ContentRequest::Picked);
         }
         background.context_menu(|ui| {
@@ -1153,16 +1189,14 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
             if ui.button("Properties…").on_hover_text("this folder's import settings").clicked() {
                 s.selected = None;
+                s.settings_of = None;
                 s.post(&ContentRequest::Picked);
                 s.post(&ContentRequest::ShowProperties);
             }
-            ui.separator();
-            ui.weak(DROP_HINT);
         });
         if dirs.is_empty() && files.is_empty() {
             if s.filter.is_empty() {
                 ui.weak("This folder is empty.");
-                ui.weak(DROP_HINT);
             } else {
                 ui.weak("Nothing matches the filter.");
             }
@@ -1181,6 +1215,12 @@ fn assets(ui: &mut Ui, s: &mut State) {
                         s.open_folder(dir);
                     }
                     item_menu(ui, s, dir);
+                    ui.separator();
+                    if ui.button("Properties…").on_hover_text("its import settings, for everything in it").clicked() {
+                        s.folder_properties(dir);
+                        s.post(&ContentRequest::Picked);
+                        s.post(&ContentRequest::ShowProperties);
+                    }
                 });
             }
             for file in &files {
@@ -1192,6 +1232,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     s.post(&ContentRequest::Open { path: file.clone() });
                 } else if response.clicked() {
                     s.selected = Some(file.clone());
+                    s.settings_of = None;
                     s.post(&ContentRequest::Picked);
                 }
                 response.context_menu(|ui| {
@@ -1218,6 +1259,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
                     ui.separator();
                     if ui.button("Properties…").on_hover_text("its import settings").clicked() {
                         s.selected = Some(file.clone());
+                        s.settings_of = None;
                         s.post(&ContentRequest::Picked);
                         s.post(&ContentRequest::ShowProperties);
                     }
@@ -1515,7 +1557,8 @@ impl State {
     /// The Properties view's content: the selected file's settings, or
     /// (nothing selected) the folder's, a section per kind.
     fn inspect_model(&self) -> InspectModel {
-        let folder_title = if self.folder.is_empty() { "content".to_owned() } else { format!("content/{}", self.folder) };
+        let folder = self.settings_folder();
+        let folder_title = if folder.is_empty() { "content".to_owned() } else { format!("content/{folder}") };
         let Some(schema) = &self.schema else {
             let notice = match (&self.schema_error, &self.status) {
                 (Some(err), _) => Notice { text: format!("Couldn't read the importers' settings:\n{err}"), error: true, busy: false },
@@ -1922,6 +1965,16 @@ mod tests {
             b.take_outgoing(),
             [r##"{"type":"settings","path":"ui/textures.toml","before":"# small things\nmips = false\n","after":"# small things\nmips = true\n"}"##]
         );
+        // A folder tile's Properties…: its settings, staying where we are.
+        b.folder_properties("ui");
+        let model = b.inspect_model();
+        assert_eq!(model.title, "content/ui");
+        assert_eq!(model.sections[0].file, "ui/textures.toml");
+        assert_eq!(b.state.folder, "", "still in the top folder");
+        // Clicking a file, then the background: back to the folder shown.
+        b.select(Some("ui/logo.png"));
+        b.select(None);
+        assert_eq!(b.inspect_model().title, "content");
         b.select(Some("README.md"));
         // A file no importer takes: a notice, no sections.
         b.select(Some("README.md"));
