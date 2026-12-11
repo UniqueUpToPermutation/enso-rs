@@ -12,11 +12,15 @@
 //
 // Shown by the Projects view's "Project Settings" item, the scene
 // editor's gear button, and selecting config/engine.toml in the Explorer.
+// With no scene open, nor ever opened, the project's app is asked for the
+// schema (describeSettings.js), building it first if need be.
 "use strict";
 
 const path = require("path");
 const vscode = require("vscode");
 const properties = require("./propertiesView");
+const { describeSettings } = require("./describeSettings");
+const { helperRun } = require("./sceneText");
 
 /** Where a project's live settings are. */
 const CONFIG = path.join("config", "engine.toml");
@@ -37,6 +41,10 @@ let log;
 const shown = new Map();
 /** @type {vscode.EventEmitter<{ dir: string, text: string }>} */
 const configChanged = new vscode.EventEmitter();
+/** Projects whose app is being asked for its settings, by folder. @type {Set<string>} */
+const describing = new Set();
+/** What Properties says while a project has no schema: being read, or why it couldn't be. @type {Map<string, string>} */
+const notes = new Map();
 
 /** @param {vscode.ExtensionContext} ctx @param {vscode.OutputChannel} output */
 function register(ctx, output) {
@@ -109,6 +117,32 @@ async function described(dir, sections) {
   if (project) await refresh(project);
 }
 
+/**
+ * Ask project `dir`'s app for its settings (unless it's being asked):
+ * what it says kept as a scene editor's would be.
+ * @param {string} dir
+ */
+function describe(dir) {
+  if (describing.has(dir)) return;
+  describing.add(dir);
+  notes.set(dir, "Reading this project's settings (building it first if needed: this can take a while)…");
+  log.appendLine(`project settings: asking ${path.basename(dir)}'s app for its settings`);
+  describeSettings(helperRun(dir), { log: (line) => log.appendLine(`project settings: ${line}`) })
+    .then(async (sections) => {
+      notes.delete(dir);
+      await described(dir, sections);
+    })
+    .catch((err) => {
+      log.appendLine(`project settings: ${err.message}`);
+      notes.set(dir, `This project's settings couldn't be read: ${err.message}\n\nShow Project Settings again to retry (the okami output has the details).`);
+    })
+    .finally(() => {
+      describing.delete(dir);
+      const project = shown.get(dir);
+      if (project) refresh(project).catch((err) => log.appendLine(`project settings: ${err}`));
+    });
+}
+
 /** @param {string} dir @returns {Project} */
 function projectFor(dir) {
   let project = shown.get(dir);
@@ -145,6 +179,7 @@ async function refresh(project) {
     sections: schemaOf(project.dir),
     text,
     source: project.source.key,
+    note: notes.get(project.dir),
   });
 }
 
@@ -154,6 +189,7 @@ async function refresh(project) {
  */
 async function show(dir, options = {}) {
   const project = projectFor(dir);
+  if (schemaOf(dir).length === 0) describe(dir);
   await refresh(project);
   properties.follow(project.source);
   if (options.reveal !== false) await properties.reveal();

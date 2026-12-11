@@ -66,29 +66,78 @@ pub use okami_protocol::scene::GizmoMode;
 /// helper, not the project.
 pub const EDITOR_VAR: &str = "OKAMI_EDITOR";
 
-/// A project app's `main`: the scene editor's helper if [`EDITOR_VAR`] is
-/// set, else the project, as `okami_engine::main` runs it.
+/// Set to `settings`: print the project's live settings ([`live_settings`])
+/// as one JSON line, `{"type":"settings","settings":[...]}`, and exit,
+/// running nothing. VS Code's Project Settings asks this when no scene
+/// editor has described them yet. Checked before [`EDITOR_VAR`]: the
+/// extension sets both, so an app built before this mode existed starts
+/// as the helper (whose `ready` carries the same list), never as the game.
+pub const DESCRIBE_VAR: &str = "OKAMI_DESCRIBE";
+
+/// A project app's `main`: the settings' description if [`DESCRIBE_VAR`]
+/// is set, the scene editor's helper if [`EDITOR_VAR`] is, else the
+/// project, as `okami_engine::main` runs it.
 pub fn main(registry: Registry) -> ExitCode {
+    let start = || {
+        std::env::args_os()
+            .nth(1)
+            .or_else(|| std::env::var_os(okami_engine::PROJECT_VAR))
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    if let Ok(what) = std::env::var(DESCRIBE_VAR) {
+        return describe(&start(), &what);
+    }
     match std::env::var(EDITOR_VAR) {
-        Ok(scene) => {
-            let start = std::env::args_os()
-                .nth(1)
-                .or_else(|| std::env::var_os(okami_engine::PROJECT_VAR))
-                .map(PathBuf::from)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| PathBuf::from("."));
-            run_editor(&start, registry, &scene)
-        }
+        Ok(scene) => run_editor(&start(), registry, &scene),
         Err(_) => okami_engine::main(registry),
     }
 }
 
 /// [`main`] for a program that knows its project (examples).
 pub fn run_project(start: &Path, registry: Registry) -> ExitCode {
+    if let Ok(what) = std::env::var(DESCRIBE_VAR) {
+        return describe(start, &what);
+    }
     match std::env::var(EDITOR_VAR) {
         Ok(scene) => run_editor(start, registry, &scene),
         Err(_) => okami_engine::run_project(start, registry),
     }
+}
+
+/// [`DESCRIBE_VAR`]'s mode: what `what` names, of the project containing
+/// `start`, as one JSON line on stdout.
+pub fn describe(start: &Path, what: &str) -> ExitCode {
+    if what != "settings" {
+        eprintln!("error: {DESCRIBE_VAR}={what}: only `settings` can be described");
+        return ExitCode::FAILURE;
+    }
+    let project = match Project::find(start) {
+        Ok(project) => project,
+        Err(err) => {
+            eprintln!("error: the project's settings couldn't be described: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let line = describe_settings(project.engine());
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// The settings description line for a project configured by `config`.
+fn describe_settings(config: &EngineConfig) -> String {
+    // `json!` builds a `serde_json::Value` from JSON-like syntax; the
+    // sections are `Serialize` (they go in `ready` too), so they nest as-is.
+    serde_json::json!({ "type": "settings", "settings": live_settings(&render_module_name(config)) }).to_string()
+}
+
+/// What the project's config calls its render module (`render` if it has none).
+fn render_module_name(config: &EngineConfig) -> String {
+    config.modules.iter().find(|m| m.kind == "render").map_or_else(|| RenderModule::default().name, |m| m.name.clone())
 }
 
 /// Errors logged (by the renderer) go to the editor.
@@ -440,5 +489,25 @@ pub struct RenderModule {
 impl Default for RenderModule {
     fn default() -> Self {
         Self { name: "render".to_owned(), settings: RenderSettings::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The description names the module as the config calls it, so an
+    /// edit in Properties lands in that module's table.
+    #[test]
+    fn settings_are_described_under_the_configs_render_module() {
+        let config = EngineConfig::parse("[engine]\nmodules = [\"view\"]\n[modules.view]\nkind = \"render\"").unwrap();
+        let line: serde_json::Value = serde_json::from_str(&describe_settings(&config)).unwrap();
+        assert_eq!(line["type"], "settings");
+        let sections = line["settings"].as_array().unwrap();
+        assert!(!sections.is_empty());
+        assert!(sections.iter().all(|s| s["module"] == "view"));
+
+        let none: serde_json::Value = serde_json::from_str(&describe_settings(&EngineConfig::parse("").unwrap())).unwrap();
+        assert_eq!(none["settings"][0]["module"], "render");
     }
 }

@@ -3228,6 +3228,7 @@ dependencies = [
  "okami-sim",
  "okami-visual",
  "okami-vscode",
+ "serde_json",
  "toml",
 ]
 
