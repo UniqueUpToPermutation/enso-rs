@@ -2518,3 +2518,12 @@ doubled, white at 11.2). Asked after the others looked washed out; they
 were checked first: every curve's pixels match its formula through one
 sRGB encode, so gamma is right, and the flatness is the curves putting
 1.0 below white (raise `exposure` for scenes lit for clipping).
+
+Then, owner: "add a gamma setting in the camera": `Camera.gamma`, after
+tone mapping, the picture to the power 1/gamma (1 changes nothing; above
+1 brightens the midtones; black and white stay). It's a look, not the
+display encoding: sRGB is still applied once, by an sRGB target. A window
+without an sRGB surface format used to get linear values (too dark); the
+tone mapper now encodes itself there (`encode` in its settings), tested
+by drawing into a plain `Rgba8Unorm` target and matching the sRGB
+golden. Examples may pick their test target's format (`TARGET_FORMAT`).

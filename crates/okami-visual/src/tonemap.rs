@@ -20,7 +20,10 @@ struct Settings {
     scale: f32,
     /// [`Tonemap::index`](crate::Tonemap).
     curve: u32,
-    _pad: [u32; 2],
+    /// 1 / the camera's gamma (worked out here: never 0).
+    inv_gamma: f32,
+    /// 1 when the target isn't sRGB, so the shader encodes itself.
+    encode: u32,
 }
 
 /// Brings the HDR picture to the target, and shows it: the last block of
@@ -28,8 +31,9 @@ struct Settings {
 ///
 /// Last in Parallel, after [`MainPass`](crate::MainPass): one fullscreen
 /// triangle reading the HDR image (tag [`HDR`]), scaled by the camera's
-/// exposure and tone mapped as its [`Tonemap`](crate::Tonemap) says, into
-/// the target (encoded to sRGB there if the target is sRGB); then submits
+/// exposure, tone mapped as its [`Tonemap`](crate::Tonemap) says and
+/// raised to 1 / its gamma, into the target (sRGB-encoded by the target if
+/// it's an sRGB format, else by the shader); then submits
 /// and, for a window, presents.
 #[derive(Ports, Default)]
 pub struct TonemapPass {
@@ -132,7 +136,14 @@ impl Block for TonemapPass {
         }
         let state = self.gpu.as_mut().expect("made above");
 
-        let settings = Settings { scale: frame.exposure.exp2(), curve: frame.tonemap.index(), _pad: [0; 2] };
+        // A gamma of 0 or less (or not a number) would blow up: treated as 1.
+        let gamma = if frame.gamma > 0.0 { frame.gamma } else { 1.0 };
+        let settings = Settings {
+            scale: frame.exposure.exp2(),
+            curve: frame.tonemap.index(),
+            inv_gamma: 1.0 / gamma,
+            encode: u32::from(!format.is_srgb()),
+        };
         if state.uploaded != Some(settings) {
             gpu.queue.write_buffer(&state.settings, 0, bytemuck::bytes_of(&settings));
             state.uploaded = Some(settings);

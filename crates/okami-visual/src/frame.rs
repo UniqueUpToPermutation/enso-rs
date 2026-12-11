@@ -36,6 +36,7 @@ pub struct FrameInfo {
     /// The camera's exposure, in stops, and tone mapping.
     pub exposure: f32,
     pub tonemap: crate::Tonemap,
+    pub gamma: f32,
 }
 
 /// Prepares what every block of this frame shares: where the camera is, the
@@ -170,6 +171,7 @@ impl Block for Frame {
             clear_color: scene.clear_color,
             exposure: camera.exposure,
             tonemap: camera.tonemap,
+            gamma: camera.gamma,
         });
     }
 }

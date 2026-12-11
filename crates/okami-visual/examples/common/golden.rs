@@ -8,7 +8,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use okami_block::{Delivery, MailReceiver, MailSender};
-use okami_visual::{Gpu, IdRegion, OffscreenTarget, PICK, PICKED, PickRequest, Picked, Target, wgpu};
+use okami_visual::{Gpu, IdRegion, OffscreenTarget, PICK, PICKED, PickRequest, Picked, Target};
 use image::{Rgba, RgbaImage};
 
 use super::{Example, GOLDEN_FPS, Simulation};
@@ -42,7 +42,7 @@ impl<E: Example> Headless<E> {
     pub fn new() -> Self {
         let gpu = Gpu::new_blocking(Gpu::create_instance(), None)
             .expect("golden-image tests need a GPU adapter, and none was found");
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let format = E::TARGET_FORMAT;
         let offscreen = Arc::new(OffscreenTarget::new(&gpu, WIDTH, HEIGHT, format));
         let mut sim = Simulation::<E>::new(Target::offscreen(gpu.clone(), offscreen.clone()));
         let pick = sim.engine.sender_tag(PICK).expect("the render workstream has an id pass");

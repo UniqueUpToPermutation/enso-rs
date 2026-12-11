@@ -7,7 +7,10 @@ struct Settings {
     scale: f32,
     // 0 none (clipped), 1 Reinhard, 2 ACES (fitted), 3 AgX, 4 Uncharted 2.
     curve: u32,
-    _pad: vec2<u32>,
+    // 1 / the camera's gamma: 1 leaves the picture as tone mapped.
+    inv_gamma: f32,
+    // 1: the target isn't sRGB, so encode here.
+    encode: u32,
 }
 
 @group(0) @binding(0) var hdr: texture_2d<f32>;
@@ -73,6 +76,13 @@ fn uncharted2(x: vec3<f32>) -> vec3<f32> {
     return hable(x * 2.0) / hable(vec3<f32>(white));
 }
 
+// Linear light to sRGB's encoding (for a target that doesn't do it).
+fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
+    let low = x * 12.92;
+    let high = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, x <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(hdr, vec2<i32>(position.xy), 0);
@@ -84,5 +94,9 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         case 4u: { rgb = uncharted2(rgb); }
         default: {}
     }
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(texel.a, 0.0, 1.0));
+    rgb = pow(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(settings.inv_gamma));
+    if settings.encode == 1u {
+        rgb = srgb_encode(rgb);
+    }
+    return vec4<f32>(rgb, clamp(texel.a, 0.0, 1.0));
 }

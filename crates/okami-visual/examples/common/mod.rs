@@ -62,6 +62,8 @@ pub trait Example: 'static {
     /// The passes its render workstream has: every one for a scene, one
     /// for an example testing a pass block on its own.
     const PASSES: Passes = Passes::ALL;
+    /// The headless target's format (tests): sRGB, as windows usually are.
+    const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
     /// Make the assets, and put in [`Setup::sim`] what the scene starts
     /// with. Called once.

@@ -346,12 +346,14 @@ impl Editor {
     }
 
     /// The camera drawn through: the scene's, or the orbit camera, which
-    /// takes the scene camera's exposure and tone mapping (the picture
+    /// takes the scene camera's exposure, tone mapping and gamma (the picture
     /// looks as the game's does from anywhere).
     pub fn view(&self) -> Camera {
         match self.scene_camera {
             Some((_, camera)) if self.through => camera,
-            Some((_, camera)) => Camera { exposure: camera.exposure, tonemap: camera.tonemap, ..self.orbit.camera() },
+            Some((_, camera)) => {
+                Camera { exposure: camera.exposure, tonemap: camera.tonemap, gamma: camera.gamma, ..self.orbit.camera() }
+            }
             None => self.orbit.camera(),
         }
     }

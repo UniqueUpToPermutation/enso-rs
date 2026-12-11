@@ -4,8 +4,8 @@ use glam::{Mat4, Vec3, camera};
 /// through the first entity's that has one (none: the default).
 ///
 /// In a scene file: `[entity.Camera]` with any of `eye`, `target`, `up`,
-/// `fov_y` (radians), `near`, `far`, `exposure`, `tonemap`; the rest as
-/// the default.
+/// `fov_y` (radians), `near`, `far`, `exposure`, `tonemap`, `gamma`; the
+/// rest as the default.
 ///
 /// The scene is drawn in HDR (light may go past 1.0); `exposure` scales it
 /// (in stops: +1 doubles it) and `tonemap` brings it into what the screen
@@ -25,6 +25,11 @@ pub struct Camera {
     pub exposure: f32,
     /// How HDR light becomes the screen's 0..1.
     pub tonemap: Tonemap,
+    /// After tone mapping, the picture to the power 1 / gamma: above 1
+    /// brightens the midtones, below 1 darkens them; black and white stay.
+    /// 1 leaves it as tone mapped (the screen's own sRGB encoding is
+    /// always applied as well).
+    pub gamma: f32,
 }
 
 /// How the [`Camera`] turns the scene's HDR light into what the screen can
@@ -68,6 +73,7 @@ impl Default for Camera {
             far: 100.0,
             exposure: 0.0,
             tonemap: Tonemap::None,
+            gamma: 1.0,
         }
     }
 }
