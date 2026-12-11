@@ -368,6 +368,22 @@ inspector's live preview):
   browser → `error` in the view. The browser refuses a change whose
   owner (the asset, or the folder) is gone, rather than make an orphan
   settings file. Undo/Redo here is the shared history (below).
+- **project settings** (`projectSettings.js`, `project_settings.rs`): a
+  project's **live settings** (owner, 2026-12-10: "project globals ...
+  editable via the properties window"): `settings { title, sections,
+  text, source }`, the sections the project's scene editor helper
+  described in its `ready` (kept per project in `globalState`, so they
+  show with no scene open) and `config/engine.toml`'s text. The view
+  reads each value at `[modules.<module>.<path>]` (unset: the schema's
+  default) and an edit makes the file's new text with `toml_edit` (tables
+  made as headers, comments kept; a reset removes the key), posted as
+  `settings_edit { text, source }`; the extension writes it as one edit,
+  saves it, and keeps its own Undo/Redo (texts before and after). Every
+  change of that file, however made, goes to the project's scene editors
+  as `config { text }` (also after their helper's `ready`), shown at
+  once. Shown by the Projects view's **Project Settings** item
+  (`okami.projectSettings`), the scene editor's gear button, and making
+  a project's `config/engine.toml` the active editor (the Explorer).
 - **graph:** `block { engine, block? }`; the view keeps a details-only
   `GraphView` (`set_selected` doesn't move the view) and calls
   `show_details`. Clicked types come out as `open_type { name }`, handled by

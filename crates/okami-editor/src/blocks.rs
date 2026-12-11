@@ -42,7 +42,7 @@ use okami_protocol::scene::{SceneCommand, SceneEvent};
 use okami_visual::{
     Camera, DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta,
     okami_asset::{Asset, Loaded, Release},
-    runtime::{DRAWN, FRAME_DELTA},
+    runtime::{DRAWN, FRAME_DELTA, LiveRenderSettings, RENDER_SETTINGS},
 };
 
 use crate::{Image, editor::Editor};
@@ -197,6 +197,9 @@ impl Block for AwaitEditor {
 #[derive(Ports)]
 pub struct EditScene {
     editor: Editor,
+    /// The render module's name in the project's config: where its live
+    /// settings are, in a `config` text.
+    render_module: String,
     /// Deltas back from the renderer, emptied.
     pool: Vec<RenderDelta>,
     greeted: bool,
@@ -235,6 +238,10 @@ pub struct EditScene {
     /// The gizmo, drawn by the renderer over everything.
     #[outbox(requests = DEBUG_DRAW)]
     pub debug: Outbox<DebugDraw>,
+    /// The project's live render settings, as `config/engine.toml` is
+    /// edited (a `config` command): to the renderer's `Frame`.
+    #[outbox(requests = RENDER_SETTINGS)]
+    pub render_settings: Outbox<LiveRenderSettings>,
     /// To the play workstream (the sim's, paused until Play): start, a
     /// step, stop.
     #[outbox(requests = PLAY)]
@@ -259,9 +266,10 @@ enum PlayState {
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl EditScene {
-    pub fn new(editor: Editor) -> Self {
+    pub fn new(editor: Editor, render_module: String) -> Self {
         Self {
             editor,
+            render_module,
             pool: Vec::new(),
             greeted: false,
             camera_said: None,
@@ -278,6 +286,7 @@ impl EditScene {
             pick: Outbox::default(),
             picked: Inbox::default(),
             debug: Outbox::default(),
+            render_settings: Outbox::default(),
             play: Outbox::default(),
             played: Inbox::default(),
         }
@@ -288,7 +297,12 @@ impl Block for EditScene {
     fn process(&mut self, io: &Io) {
         let say = |event: SceneEvent| io.send(self.events, NetworkMail::event(&event));
         if !std::mem::replace(&mut self.greeted, true) {
-            say(SceneEvent::Ready { components: crate::components(), choices: crate::choices(), defaults: crate::defaults() });
+            say(SceneEvent::Ready {
+                components: crate::components(),
+                choices: crate::choices(),
+                defaults: crate::defaults(),
+                settings: crate::live_settings(&self.render_module),
+            });
         }
         for loaded in io.receive(self.loaded) {
             self.editor.scene_loaded(loaded);
@@ -334,6 +348,11 @@ impl Block for EditScene {
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
                 SceneCommand::Through { on } => self.editor.set_through(on),
                 SceneCommand::Place { x, y } => self.editor.place(x, y),
+                // A text that doesn't read (half typed) changes nothing.
+                SceneCommand::Config { text } => match crate::live_render_settings(&text, &self.render_module) {
+                    Ok(settings) => io.send(self.render_settings, settings),
+                    Err(message) => say(SceneEvent::Error { message: format!("config/engine.toml: {message}") }),
+                },
                 SceneCommand::Play { on: true } if self.play_state == PlayState::Off => match self.editor.play() {
                     Ok(scene) => {
                         io.send(self.play, PlayMail::Start(scene));
@@ -436,14 +455,14 @@ impl Block for SendFrame {
 /// [`SendFrame`].
 #[derive(okami_block::BlockDoc)]
 pub struct EditorParallel {
-    editor: Option<Editor>,
+    editor: Option<(Editor, String)>,
     pub edit: okami_block::Child<EditScene>,
     pub send: okami_block::Child<SendFrame>,
 }
 
 impl EditorParallel {
-    pub fn new(editor: Editor) -> Self {
-        Self { editor: Some(editor), edit: Default::default(), send: Default::default() }
+    pub fn new(editor: Editor, render_module: String) -> Self {
+        Self { editor: Some((editor, render_module)), edit: Default::default(), send: Default::default() }
     }
 }
 
@@ -458,8 +477,8 @@ impl Ports for EditorParallel {
 impl Block for EditorParallel {
     fn register(&mut self, r: &mut Registrar) {
         // Registered once per build (the editor moves into its block).
-        let Some(editor) = self.editor.take() else { return };
-        self.edit = r.child("edit scene", EditScene::new(editor));
+        let Some((editor, render_module)) = self.editor.take() else { return };
+        self.edit = r.child("edit scene", EditScene::new(editor, render_module));
         self.send = r.child("send frame", SendFrame::default());
     }
 }

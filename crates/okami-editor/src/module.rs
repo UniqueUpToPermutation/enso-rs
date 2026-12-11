@@ -60,8 +60,9 @@ pub struct EditorIo {
     pub scene: String,
     /// The scenes' background (linear RGB): the sim's `clear_color`.
     pub clear_color: [f32; 3],
-    /// The project's render settings (`[modules.render]`: its shadows).
-    pub render: okami_visual::runtime::RenderSettings,
+    /// The project's render module (`[modules.render]`: its name, and its
+    /// settings, the shadows).
+    pub render: crate::RenderModule,
     /// Set when the scene editor says `quit` (or stdin closes).
     pub quit: Arc<AtomicBool>,
 }
@@ -96,7 +97,7 @@ impl Module for EditorModule {
         let io = self.io.take().ok_or("configured twice")?;
         let viewport = Viewport::new(SIZE)?;
         let mut engine = cx.engine();
-        let (render, readback) = add_render(&mut engine, &viewport, &io.render)?;
+        let (render, readback) = add_render(&mut engine, &viewport, &io.render.settings)?;
         let network = add_network::<SceneCommand>(&mut engine, io.output, io.app)?;
         let encoder = add_encoder(&mut engine, JPEG_QUALITY, network.inbox)?;
         if let Some(input) = io.input {
@@ -106,7 +107,7 @@ impl Module for EditorModule {
         // Content is configured already: the editor loads through it.
         let mut editor = Editor::new(&engine, viewport, io.clear_color);
         editor.set_path(&io.scene);
-        let root = Phased::new(AwaitEditor::new(io.quit), EditorParallel::new(editor), Repeat::default())
+        let root = Phased::new(AwaitEditor::new(io.quit), EditorParallel::new(editor, io.render.name.clone()), Repeat::default())
             .named(Phase::Begin, "await work")
             .named(Phase::Parallel, "edit");
         let id = engine.add("editor", Workstream::build(root)?);

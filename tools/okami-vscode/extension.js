@@ -42,6 +42,7 @@ async function activate(context) {
   properties.register(context, log);
   require("./contentPanel").register(context, log);
   require("./materialPanel").register(context, log);
+  require("./projectSettings").register(context, log);
   require("./sceneEditor").register(context, log);
   require("./sceneTree").register(context, log);
   require("./timelinePanel").register(context, log);

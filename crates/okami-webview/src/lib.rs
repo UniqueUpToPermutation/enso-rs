@@ -43,6 +43,7 @@ pub mod machine_form;
 pub mod machines;
 pub mod material;
 pub mod preview;
+pub mod project_settings;
 pub mod properties;
 pub mod timeline;
 #[cfg(target_arch = "wasm32")]

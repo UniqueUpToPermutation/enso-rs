@@ -155,12 +155,15 @@ pub fn run_helper(
 /// itself (the helper speaks through its pipes). And the sim's
 /// `clear_color` and the render module's settings (`[modules.render]`:
 /// its shadows), for the editor's view to draw as the game does.
-fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3], RenderSettings), String> {
+fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3], RenderModule), String> {
     let project = Project::find(start).map_err(|err| err.to_string())?;
     let mut config: EngineConfig = project.engine().clone();
     let render = match config.modules.iter().find(|m| m.kind == "render") {
-        Some(module) => module.settings.parse::<RenderSettings>().map_err(|err| format!("[modules.render]: {err}"))?,
-        None => RenderSettings::default(),
+        Some(module) => RenderModule {
+            name: module.name.clone(),
+            settings: module.settings.parse().map_err(|err| format!("[modules.{}]: {err}", module.name))?,
+        },
+        None => RenderModule::default(),
     };
     config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
     let mut clear_color = [0.0; 3];
@@ -279,7 +282,7 @@ impl Session {
         let parts = (|| {
             let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
             let viewport = Viewport::new(SIZE)?;
-            let (render, readback) = okami_preview::viewport::add_render(&mut engine, &viewport, &render_settings)?;
+            let (render, readback) = okami_preview::viewport::add_render(&mut engine, &viewport, &render_settings.settings)?;
             let delivery = okami_block::Delivery::default();
             let err = |err: okami_block::EngineError| err.to_string();
             let deltas = engine.sender_tag(FRAME_DELTA).map_err(err)?;
@@ -377,5 +380,54 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The project's settings that change while it runs (its "globals"):
+/// where each is in `config/engine.toml` (the render module is called
+/// `render_module` there), described for Properties. Sent in `ready`;
+/// edited there, the file's new text comes back as a `config` command
+/// ([`live_render_settings`]).
+pub fn live_settings(render_module: &str) -> Vec<okami_protocol::scene::SettingsSection> {
+    use okami_content::{PropertiesExt, infer_properties};
+    use okami_protocol::content::PropertyEditor;
+    let shadows = infer_properties(&okami_visual::ShadowSettings::default())
+        .doc("distance", "How far from the camera shadows reach, in world units. Beyond it things are lit (shadows fade out over the last tenth). Smaller is sharper.")
+        .doc("cascades", "How many shadow maps share that distance: each covers a slice of the view, near ones small and sharp, far ones large and coarse.")
+        .doc("map_size", "Each shadow map's size, in texels each way. Bigger is sharper and uses more memory (4 bytes a texel, per cascade).")
+        .editor("distance", PropertyEditor::Float { min: Some(1.0), max: Some(500.0) })
+        .editor("cascades", PropertyEditor::Int { min: Some(1), max: Some(okami_visual::MAX_CASCADES as i64) })
+        .editor("map_size", PropertyEditor::Int { min: Some(256), max: Some(8192) });
+    vec![okami_protocol::scene::SettingsSection {
+        module: render_module.to_owned(),
+        path: vec!["shadows".to_owned()],
+        title: "Shadows".to_owned(),
+        properties: shadows,
+    }]
+}
+
+/// The live render settings `config/engine.toml`'s `text` gives the
+/// module called `render_module` (its defaults if the file has none).
+pub fn live_render_settings(text: &str, render_module: &str) -> Result<okami_visual::runtime::LiveRenderSettings, String> {
+    let config = okami_engine::EngineConfig::parse(text)?;
+    let settings = match config.modules.iter().find(|m| m.name == render_module) {
+        Some(module) => module.settings.parse::<RenderSettings>().map_err(|err| format!("[modules.{render_module}]: {err}"))?,
+        None => RenderSettings::default(),
+    };
+    Ok(settings.live())
+}
+
+/// The project's render module, as its config has it: its name there
+/// (where its settings are written) and its settings (not run by the
+/// helper: they go to its own render workstream).
+#[derive(Debug, Clone)]
+pub struct RenderModule {
+    pub name: String,
+    pub settings: RenderSettings,
+}
+
+impl Default for RenderModule {
+    fn default() -> Self {
+        Self { name: "render".to_owned(), settings: RenderSettings::default() }
     }
 }

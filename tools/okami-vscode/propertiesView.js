@@ -16,6 +16,9 @@
 //   selected entity's components; changes (`entity_change`) go back to it,
 //   which writes them into the scene file. It has its own undo (the
 //   document's): the view's Ctrl/Cmd+Z goes to it while it's followed.
+// - a project's live settings (projectSettings.js) send
+//   `settings { title, sections, text, source }`; edits come back as
+//   `settings_edit { text, source }`, the file's new text.
 // Message formats: the doc comment at the top of properties.rs.
 "use strict";
 
@@ -101,6 +104,10 @@ function create() {
       const target = byKey.get(message.source);
       if (target) target.handle(message);
       else post({ type: "error", message: "That scene editor is closed, so its change can't be made." });
+    } else if (message.type === "settings_edit" && message.source !== undefined) {
+      // A project's config (projectSettings.js), followed or not.
+      const target = byKey.get(message.source);
+      if (target) target.handle(message);
     } else if (message.type === "inspect_change" && message.source !== undefined) {
       // To the browser it names (it may not be the one followed now).
       const target = byKey.get(message.source);

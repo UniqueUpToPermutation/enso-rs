@@ -113,7 +113,13 @@ Settings (`RenderSettings`): `vsync` (`AutoVsync` / `AutoNoVsync`) and
 `map_size`; given to `Frame` when the workstream is built, so every
 builder (`runtime::root`, `root_with_end`, okami-preview's `add_render`)
 takes the settings; the editor and the examples' headless harness parse
-the project's `[modules.render]` though they don't run the module). No `rate`: it draws
+the project's `[modules.render]` though they don't run the module).
+**Live settings** (`LiveRenderSettings`, `RenderSettings::live`: the
+shadows now) can change while it runs: `Frame`'s `settings` inbox
+provides `RENDER_SETTINGS`, and the last one mailed in a step is applied
+before the frame (a new `map_size` makes the maps again). The scene
+editor's helper mails them as `config/engine.toml` is edited (VS Code's
+Project Settings); nothing in a game sends them yet. No `rate`: it draws
 when a delta comes. No `clear_color`: that's the sim's (`[modules.sim]`,
 see [okami-sim.md](okami-sim.md)), like everything in the scene.
 

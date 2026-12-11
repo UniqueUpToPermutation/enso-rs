@@ -61,7 +61,13 @@ process or with stdin.
   last delta. The render workstream's first step draws a frame nobody
   asked for: dropped.
 - `EditScene` (Parallel) owns the `Editor`: says `ready { components,
-  choices, defaults }` on its first step (`choices`: per component, the words its
+  choices, defaults, settings }` on its first step (`settings`: the
+  project's **live settings**, `okami_editor::live_settings`: sections of
+  `PropertySchema`s at `[modules.<module>.<path>]`, render's `shadows`
+  now; a `config { text }` command, `config/engine.toml` as edited, is
+  read by `live_render_settings` and mailed to the renderer's `Frame` on
+  `RENDER_SETTINGS`; a text that doesn't read is an `error`, nothing
+  changed) (`choices`: per component, the words its
   enum fields take, `okami_ecs::field_choices`; `defaults`: per component
   its fields' defaults, `ComponentRegistry::defaults`, as TOML text,
   numbers as the `f32`s they are: `okami_editor::defaults`), applies the commands

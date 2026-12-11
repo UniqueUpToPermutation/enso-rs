@@ -655,9 +655,21 @@ class ProjectTree {
       return [...folders, ...files];
     }
     if (parent) {
-      // A project's content folders: click to browse, inline Build and New
-      // Folder; their folders below (collapsed to start with).
-      return projects.contentFolders(parent.project.path).map((rel) => {
+      // A project's settings (its live ones, in Properties), then its
+      // content folders: click to browse, inline Build and New Folder;
+      // their folders below (collapsed to start with).
+      /** @type {vscode.TreeItem[]} */
+      const settings = [];
+      if (!parent.project.engine) {
+        const item = new vscode.TreeItem("Project Settings", vscode.TreeItemCollapsibleState.None);
+        item.iconPath = new vscode.ThemeIcon("settings-gear");
+        item.tooltip = `${parent.project.path}/config/engine.toml\nIts settings that show at once (shadows, ...), in Properties.`;
+        item.contextValue = "projectSettings";
+        item.id = `${parent.project.path}::settings`;
+        item.command = { command: "okami.projectSettings", title: "Project Settings", arguments: [{ project: parent.project }] };
+        settings.push(Object.assign(item, { project: parent.project }));
+      }
+      const folders = projects.contentFolders(parent.project.path).map((rel) => {
         const item = new vscode.TreeItem(rel, collapsibleIf(path.join(parent.project.path, ...rel.split("/"))));
         item.iconPath = new vscode.ThemeIcon("file-media");
         item.tooltip = `${parent.project.path}/${rel}\nClick to browse it; drop files here to copy them in. Build compiles it into target/${rel}.`;
@@ -667,6 +679,7 @@ class ProjectTree {
         item.command = { command: "okami.openContent", title: "Browse Content", arguments: [arg] };
         return Object.assign(item, arg);
       });
+      return [...settings, ...folders];
     }
     return this.topLevel();
   }
@@ -690,11 +703,8 @@ class ProjectTree {
       .filter((p) => p.exists)
       .map((project) => {
         const inWorkspace = project.inWorkspace;
-        const hasContent = projects.contentFolders(project.path).length > 0;
-        const item = new vscode.TreeItem(
-          project.name,
-          hasContent ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
-        );
+        // Expanded: its Project Settings and content folders.
+        const item = new vscode.TreeItem(project.name, vscode.TreeItemCollapsibleState.Expanded);
         item.id = project.path;
         item.description = inWorkspace ? "in workspace" : project.modules.join(" · ");
         item.tooltip = `${project.path}\nmodules: ${project.modules.join(", ") || "none"}\nClick to ${inWorkspace ? "show it in the Explorer" : "add it to the workspace"}.`;

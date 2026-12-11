@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bytemuck::Zeroable as _;
 use okami_asset::AssetKey;
-use okami_block::{Block, In, Io, Out, Ports, Tag};
+use okami_block::{Block, In, Inbox, Io, Out, Ports, Tag};
 use okami_ecs::Assets;
 use glam::Vec4;
 use wgpu::util::DeviceExt;
@@ -14,6 +14,7 @@ use crate::{
     context::GlobalsUniform,
     light::LightsUniform,
     shadow::{MAX_CASCADES, SHADOW_FORMAT, ShadowSettings, ShadowTarget, ShadowUniform, cascades, clear_shadow},
+    runtime::{LiveRenderSettings, RENDER_SETTINGS},
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
@@ -68,6 +69,10 @@ pub struct Frame {
     pub lights: In<LightQuery>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
+    /// New settings, while running (tag [`RENDER_SETTINGS`]): the newest
+    /// is used from this step on.
+    #[inbox(provides = RENDER_SETTINGS)]
+    pub settings: Inbox<LiveRenderSettings>,
     #[output(provides = FRAME)]
     pub frame: Out<Option<FrameInfo>>,
     /// The project's shadow settings (`[modules.render.shadows]`).
@@ -197,6 +202,13 @@ impl Block for Frame {
             *io.write(self.frame) = None;
             return;
         };
+        if let Some(settings) = io.receive(self.settings).last() {
+            // A new map size: the maps (and what binds them) are made again.
+            if self.state.as_ref().is_some_and(|s| s.map_size != map_size(&settings.shadows, context)) {
+                self.state = None;
+            }
+            self.shadows = settings.shadows;
+        }
         let state = self.state.get_or_insert_with(|| FrameState::new(context, map_size(&self.shadows, context)));
 
         // Frame-wide values: the scene's one entity with globals.

@@ -2592,3 +2592,26 @@ the scene editor and the examples' golden harness read the project's
 `[modules.render]` (neither runs the module), so they draw shadows as the
 game does. The renderer's own examples set theirs with
 `Example::SHADOWS`. Every golden image unchanged.
+
+## 2026-12-10: Live project settings in Properties
+
+Owner: "there should be some config settings that are project globals
+... editable via the properties window during editing"; chose: only
+settings marked live (can change while running) are shown, opened from
+the Projects view, the scene editor's gear and `config/engine.toml` in
+the Explorer, shown at once in the editor's view (a running game later).
+
+- **Where they're described:** the scene editor's helper, in its `ready`
+  (`SettingsSection`s of `PropertySchema`s at
+  `[modules.<module>.<path>]`). It is the project's own program, so a
+  module's live settings are described by the code that reads them; the
+  extension keeps the last description per project so Properties works
+  with no scene open.
+- **The file stays the truth:** Properties edits `config/engine.toml`'s
+  text (`toml_edit`, comments kept) and the extension writes it as one
+  edit and saves it; the helper gets the text (`config { text }`) on
+  every change, whoever made it (typed, undone), and parses it as the
+  engine does. No second copy of the settings anywhere.
+- **Into the renderer by mail:** `Frame` takes `LiveRenderSettings` on
+  `RENDER_SETTINGS` (the last of a step wins; a new map size remakes the
+  maps). The same inbox is how a game block could change them later.

@@ -125,7 +125,12 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     });
 
     let shown = &mut Shown { commands, frames: 0 };
-    output.wait_for(shown, "ready", |l| is(l, "ready"));
+    let ready = output.wait_for(shown, "ready", |l| is(l, "ready"));
+    // The project's live settings, for Properties: render's shadows.
+    let shadows = &ready["settings"][0];
+    assert_eq!((shadows["module"].as_str(), shadows["path"][0].as_str()), (Some("render"), Some("shadows")), "{ready:#}");
+    let names: Vec<_> = shadows["properties"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(names, ["distance", "cascades", "map_size"]);
     shown.say(serde_json::json!({"type": "request_snapshot"}));
     shown.say(serde_json::json!({"type": "resize", "width": 160, "height": 120}));
     shown.say(serde_json::json!({"type": "scene", "text": SCENE}));
@@ -149,6 +154,18 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
     assert!(errors.is_empty(), "{errors:#?}");
 
+    // The project's config as edited: its shadows to the renderer (a new
+    // map size: the maps made again), frames still coming.
+    let config = "[engine]\nmodules = [\"content\", \"render\", \"sim\"]\n[modules.render.shadows]\ncascades = 2\nmap_size = 512\n";
+    shown.say(serde_json::json!({"type": "config", "text": config}));
+    shown.say(serde_json::json!({"type": "resize", "width": 128, "height": 96}));
+    output.wait_for(shown, "a frame after the config", |l| is(l, "frame") && l["width"] == 128);
+    let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    // A text that doesn't read: said, nothing else changes.
+    shown.say(serde_json::json!({"type": "config", "text": "[engine]\nmodules = [\"render\"]\n[modules.render.shadows]\ncascades = \"many\"\n"}));
+    output.wait_for(shown, "an error for a bad config", |l| is(l, "error"));
+
     // Play: the scene runs on its own (frames keep coming), then stops.
     shown.say(serde_json::json!({"type": "play", "on": true}));
     output.wait_for(shown, "playing", |l| is(l, "playing") && l["on"] == true);
@@ -163,7 +180,7 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     shown.say(serde_json::json!({"type": "play", "on": false}));
     output.wait_for(shown, "stopped", |l| is(l, "playing") && l["on"] == false);
     let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
-    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(errors.len(), 1, "only the bad config's: {errors:#?}");
 
     shown.say(serde_json::json!({"type": "quit"}));
     assert!(helper.join().expect("the helper doesn't panic"), "the helper failed");

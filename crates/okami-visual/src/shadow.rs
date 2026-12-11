@@ -26,7 +26,7 @@ pub const MAX_CASCADES: usize = 4;
 /// How shadows are drawn: `[modules.render.shadows]` in the project's
 /// `config/engine.toml`. Which light casts them is the scene's
 /// ([`Light::shadows`]).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ShadowSettings {
     /// How far from the camera shadows reach, in world units: beyond it,

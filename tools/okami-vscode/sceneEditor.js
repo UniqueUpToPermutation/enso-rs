@@ -24,6 +24,7 @@ const sceneText = require("./sceneText");
 const properties = require("./propertiesView");
 const content = require("./content");
 const assetDrag = require("./assetDrag");
+const projectSettings = require("./projectSettings");
 
 /** The custom editor's view type (package.json `customEditors`). */
 const VIEW_TYPE = "okami.sceneEditor";
@@ -361,6 +362,12 @@ function attach(context, panel, document, dir, rel, file, log) {
             choices = event.choices && typeof event.choices === "object" ? event.choices : {};
             defaults = event.defaults && typeof event.defaults === "object" ? event.defaults : {};
             loadError = null;
+            // The project's live settings: their schema kept for Properties,
+            // the config as it is now to the helper (it starts from disk's).
+            projectSettings.described(dir, event.settings || []).catch((err) => log.appendLine(`project settings: ${err}`));
+            projectSettings.configText(dir).then((text) => {
+              if (helper === handle) handle.send({ type: "config", text });
+            });
             showEntity();
             if (size) handle.send(size);
             if (gizmo) handle.send(gizmo);
@@ -605,7 +612,12 @@ function attach(context, panel, document, dir, rel, file, log) {
 
   // Assets dragged onto the viewport (assetDrag.js).
   const assetDrops = assetDrag.addTarget({ post, visible: () => panel.visible });
+  // The project's config as edited (Properties, typed, undone): shown at once.
+  const configWatch = projectSettings.onConfig((change) => {
+    if (change.dir === dir && helper) helper.send({ type: "config", text: change.text });
+  });
   panel.onDidDispose(() => {
+    configWatch.dispose();
     assetDrops.dispose();
     disposed = true;
     editors.delete(editor);
@@ -631,6 +643,10 @@ function attach(context, panel, document, dir, rel, file, log) {
       case "restart":
         stop();
         start();
+        return;
+      case "settings":
+        // The toolbar's gear: the project's live settings in Properties.
+        projectSettings.show(dir).catch((err) => log.appendLine(`project settings: ${err}`));
         return;
       case "clipboard": {
         // Ctrl/Cmd+C, X, V, D and Delete in the viewport: the Scene panel's commands
@@ -721,6 +737,8 @@ const CAMERA_ICON = `<svg viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="9" he
 const PLAY_ICON = `<svg viewBox="0 0 16 16"><path d="M4.5 2.5v11l9-5.5z"/></svg>`;
 const STOP_ICON = `<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9"/></svg>`;
 /** The Home button's icon: a house. */
+/** A gear (Project Settings). */
+const GEAR_ICON = `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/><circle cx="8" cy="8" r="4.3"/></svg>`;
 const HOME_ICON = `<svg viewBox="0 0 16 16"><path d="M1.5 7.5L8 1.8l6.5 5.7M3.5 6v8.5h3.5v-4h2v4h3.5V6"/></svg>`;
 
 /**
@@ -800,7 +818,7 @@ function pageHtml(webview, media) {
 </head>
 <body>
 <div id="viewport"><img id="view" alt=""></div>
-<div id="toolbar"><button id="play" title="Play the scene as the game would (its behaviours, animations and the game's blocks); edits wait until it stops" aria-label="Play" data-play="${encodeURIComponent(PLAY_ICON)}" data-stop="${encodeURIComponent(STOP_ICON)}">${PLAY_ICON}</button><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="through" title="Look through the scene's camera, at the playhead (turning the view leaves it)" aria-label="Look through the scene's camera" disabled>${CAMERA_ICON}</button><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button></div>
+<div id="toolbar"><button id="play" title="Play the scene as the game would (its behaviours, animations and the game's blocks); edits wait until it stops" aria-label="Play" data-play="${encodeURIComponent(PLAY_ICON)}" data-stop="${encodeURIComponent(STOP_ICON)}">${PLAY_ICON}</button><div id="modes">${ICONS.map(([mode, title, svg]) => `<button data-mode="${mode}" title="${title}" aria-label="${title}">${svg}</button>`).join("")}</div><div id="snap"><button id="snap-on" title="Snap the gizmo's drags to steps (Ctrl/Cmd held while dragging: the other way)" aria-label="Snap">${MAGNET_ICON}</button><input id="snap-translate" type="number" min="0" step="0.05" title="Move step" aria-label="Move step"><input id="snap-rotate" type="number" min="0" step="1" title="Turn step (degrees)" aria-label="Turn step in degrees"><input id="snap-scale" type="number" min="0" step="0.05" title="Scale step" aria-label="Scale step"></div><button id="through" title="Look through the scene's camera, at the playhead (turning the view leaves it)" aria-label="Look through the scene's camera" disabled>${CAMERA_ICON}</button><button id="home" title="The camera back where it started" aria-label="Home">${HOME_ICON}</button><button id="settings" title="Project settings (config/engine.toml): shadows and the other settings that show at once, in Properties" aria-label="Project settings">${GEAR_ICON}</button></div>
 <div id="status-box"><div id="status">Starting…</div><div style="position:absolute;left:0;right:0;top:60%;text-align:center"><button id="restart">Restart the helper</button></div></div>
 <div id="error"></div>
 <script type="module" nonce="${nonce}" src="${script}"></script>

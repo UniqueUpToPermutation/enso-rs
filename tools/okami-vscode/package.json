@@ -86,6 +86,12 @@
         "icon": "$(symbol-property)"
       },
       {
+        "command": "okami.projectSettings",
+        "title": "Project Settings",
+        "category": "okami",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "okami.openContent",
         "title": "Browse Content",
         "category": "okami",

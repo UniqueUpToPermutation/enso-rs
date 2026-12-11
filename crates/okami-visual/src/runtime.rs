@@ -130,6 +130,26 @@ impl Default for RenderSettings {
     }
 }
 
+impl RenderSettings {
+    /// The settings that can change while it runs.
+    pub fn live(&self) -> LiveRenderSettings {
+        LiveRenderSettings { shadows: self.shadows }
+    }
+}
+
+/// The tag of [`Frame`]'s inbox for [`LiveRenderSettings`]: a block (the
+/// scene editor's, as the project's settings are edited) sends new ones.
+pub const RENDER_SETTINGS: Tag<LiveRenderSettings> = Tag::named("okami_visual::render::settings");
+
+/// The part of `[modules.render]` that can change while the renderer runs
+/// (the project's "globals": the scene editor's Properties edits them):
+/// mailed to [`Frame`] (tag [`RENDER_SETTINGS`]), applied at its next step.
+/// The rest (`vsync`) is read once, at start.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LiveRenderSettings {
+    pub shadows: ShadowSettings,
+}
+
 /// Gets the graphics card ready, once, at startup: the `render` module's
 /// block in the `startup` workstream.
 ///

@@ -27,6 +27,10 @@
 //!                    machine { item? }               (the State Machines view's selected state
 //!                                                     or transition)
 //!                    behaviour { item? }             (the Behaviours view's selected node)
+//!                    settings { title, sections, text, source }  (a project's live settings:
+//!                                                     the helper's `SettingsSection`s and
+//!                                                     config/engine.toml's text; `source` names
+//!                                                     the project)
 //! page → view        asset_drop { zone, path, root } (a file from a content browser dropped
 //!                                                     on an asset field: media/main.js)
 //!                    clear                           (nothing to show)
@@ -36,6 +40,8 @@
 //!                    entity_change { entity, change, source }  (for the scene editor `source`)
 //!                    machine_edit { edit }           (for the State Machines view followed)
 //!                    behaviour_edit { edit }         (for the Behaviours view followed)
+//!                    settings_edit { text, source }  (config/engine.toml's new text, for the
+//!                                                     project `source`)
 //!                    undo  ·  redo
 //!                    preview { command }  ·  preview_start   (for the preview process: a
 //!                                                     frame shown, the camera, what to show;
@@ -64,6 +70,7 @@ use crate::{
     machine_form::MachineForm,
     machines::{MachineEdit, MachineItem},
     material::NodePreview,
+    project_settings::SettingsView,
     entity::{AssetsAt, EntityChange, EntityModel, EntityView},
     history::{self, HistoryRequest},
     inspect::{InspectChange, InspectModel, Section},
@@ -110,6 +117,16 @@ pub enum PropertiesMessage {
         #[serde(default)]
         item: Option<BehaviourItem>,
     },
+    /// A project's live settings ([`crate::project_settings`]).
+    Settings {
+        title: String,
+        #[serde(default)]
+        sections: Vec<okami_protocol::scene::SettingsSection>,
+        text: String,
+        /// The project (the extension's name for it).
+        #[serde(default)]
+        source: String,
+    },
     /// The content folder of the scene editor followed.
     Assets {
         listing: Listing,
@@ -150,6 +167,8 @@ pub enum PropertiesRequest {
     MachineEdit { edit: MachineEdit },
     /// For the Behaviours view followed: a change to a behaviour's node.
     BehaviourEdit { edit: BehaviourEdit },
+    /// For the project `source`: `config/engine.toml`'s new text.
+    SettingsEdit { text: String, source: String },
     Read { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
@@ -181,6 +200,8 @@ enum Shown {
     Machine(Box<MachineForm>),
     /// The Behaviours view's selected node.
     Behaviour(Box<BehaviourForm>),
+    /// A project's live settings, and that project's name.
+    Settings(Box<SettingsView>, String),
 }
 
 /// The Properties view's app: see the [module docs](self).
@@ -252,6 +273,13 @@ impl PropertiesApp {
                 Shown::Entity(view, shown) if *shown == source => view.set_model(model),
                 _ => self.shown = Shown::Entity(Box::new(EntityView::new(model)), source),
             },
+            Ok(PropertiesMessage::Settings { title, sections, text, source }) => {
+                self.live = false;
+                match &mut self.shown {
+                    Shown::Settings(view, shown) if *shown == source => view.set(title, sections, text),
+                    _ => self.shown = Shown::Settings(Box::new(SettingsView::new(title, sections, text)), source),
+                }
+            }
             Ok(PropertiesMessage::Assets { listing }) => {
                 if self.assets.as_ref().is_none_or(|a| a.root != listing.root) {
                     // Another folder: the same path is another file.
@@ -368,6 +396,7 @@ impl PropertiesApp {
                 Shown::Content(..) => self.content(ui),
                 Shown::Machine(form) => form.ui(ui),
                 Shown::Behaviour(form) => form.ui(ui),
+                Shown::Settings(view, _) => view.ui(ui),
                 Shown::Entity(view, _) => {
                     let mut assets =
                         AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new() };
@@ -394,6 +423,12 @@ impl PropertiesApp {
             if let Shown::Behaviour(form) = &mut self.shown {
                 for edit in form.take_edits() {
                     self.post(&PropertiesRequest::BehaviourEdit { edit });
+                }
+            }
+            if let Shown::Settings(view, source) = &mut self.shown {
+                let source = source.clone();
+                for text in view.take_edits() {
+                    self.post(&PropertiesRequest::SettingsEdit { text, source: source.clone() });
                 }
             }
             if let Some(block) = jump {
@@ -520,6 +555,21 @@ mod tests {
         app.receive(r#"{"type":"clear"}"#);
         frame(&ctx, &mut app);
         assert!(matches!(app.shown, Shown::Nothing));
+    }
+
+    /// A project's live settings: shown, the same project's again kept.
+    #[test]
+    fn shows_a_projects_settings() {
+        let ctx = egui::Context::default();
+        let mut app = PropertiesApp::new();
+        let message = r#"{"type":"settings","title":"lights","source":"/p","text":"[modules.render.shadows]\ncascades = 2\n",
+            "sections":[{"module":"render","path":["shadows"],"title":"Shadows",
+              "properties":[{"name":"cascades","default":4,"editor":"int","min":1,"max":4}]}]}"#;
+        app.receive(message);
+        frame(&ctx, &mut app);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(matches!(&app.shown, Shown::Settings(_, source) if source == "/p"));
+        assert!(app.take_outgoing().is_empty(), "nothing edited");
     }
 
     /// Undo/Redo ask the extension; its old history labels are ignored.

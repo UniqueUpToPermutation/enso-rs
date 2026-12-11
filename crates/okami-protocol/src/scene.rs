@@ -77,6 +77,10 @@ pub enum SceneCommand {
     /// Answered by [`SceneEvent::Placed`] once the renderer has picked
     /// there (a frame or so).
     Place { x: f32, y: f32 },
+    /// The project's `config/engine.toml` as it is now (saved or not): its
+    /// live settings ([`SceneEvent::Ready`]'s `settings`) take effect at
+    /// once. Sent when the helper is ready and whenever the text changes.
+    Config { text: String },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -174,6 +178,10 @@ pub enum SceneEvent {
         /// Properties shows for a field the file doesn't write.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         defaults: BTreeMap<String, Vec<FieldDefault>>,
+        /// The project's settings that change while it runs (its "globals",
+        /// edited in Properties): where each is in `config/engine.toml`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        settings: Vec<SettingsSection>,
     },
     /// A scene text was taken: it's what's drawn now.
     Loaded { entities: usize },
@@ -285,4 +293,20 @@ mod tests {
         let camera = SceneEvent::Camera { through: false, available: true };
         assert_eq!(serde_json::to_string(&camera).unwrap(), r#"{"type":"camera","through":false,"available":true}"#);
     }
+}
+
+/// A table of a module's settings that can change while the program runs
+/// (a project "global", edited in VS Code's Properties): in
+/// `config/engine.toml` at `[modules.<module>.<path...>]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsSection {
+    /// The module's name in the config (`render`).
+    pub module: String,
+    /// The table under the module's (`["shadows"]`); empty: the module's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+    /// A heading: `Shadows`.
+    pub title: String,
+    /// Its settings, with their defaults (what a key the file leaves out is).
+    pub properties: Vec<crate::content::PropertySchema>,
 }
