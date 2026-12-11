@@ -134,6 +134,12 @@ pub const SYMBOL_CONSTANT: char = '\u{EB5D}';
 pub const INFO: char = '\u{EA74}';
 /// A variable (`symbol-variable`).
 pub const SYMBOL_VARIABLE: char = '\u{EA88}';
+/// `play`.
+pub const PLAY: char = '\u{EB2C}';
+/// `primitive-square`: stop.
+pub const STOP: char = '\u{EA72}';
+/// `arrow-swap`: a change of state.
+pub const ARROW_SWAP: char = '\u{EBCB}';
 /// A parameter or an input (`symbol-parameter`).
 pub const SYMBOL_PARAMETER: char = '\u{EA92}';
 /// Open somewhere else (`link-external`).

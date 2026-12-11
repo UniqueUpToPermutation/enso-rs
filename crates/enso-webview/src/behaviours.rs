@@ -216,6 +216,11 @@ impl Node {
         }
     }
 
+    /// A variable's get or set node.
+    fn is_variable(&self) -> bool {
+        matches!(self.op.as_str(), "get_var" | "set_var")
+    }
+
     /// The author's note on it (`comment = "..."`), if any.
     fn comment(&self) -> Option<&str> {
         self.table.get("comment").and_then(|c| c.as_str()).filter(|c| !c.trim().is_empty())
@@ -1232,11 +1237,32 @@ struct Viewer<'a> {
 }
 
 /// An event's colour, an action's, a value's.
-fn tint(kind: NodeKind) -> Color32 {
-    match kind {
+/// A node's colour (the strip over it): events red, actions blue, values
+/// green; a variable's nodes, getting or setting, purple.
+fn tint(node: &Node) -> Color32 {
+    match node.kind() {
+        _ if node.is_variable() => Color32::from_rgb(160, 100, 200),
         NodeKind::Event => Color32::from_rgb(200, 80, 80),
         NodeKind::Action => Color32::from_rgb(80, 130, 210),
         NodeKind::Pure => Color32::from_rgb(90, 170, 110),
+    }
+}
+
+/// A node's icon: what it does (send, play, stop, change state…), else
+/// its kind's.
+fn icon(node: &Node) -> char {
+    match node.op.as_str() {
+        _ if node.is_variable() => icons::SYMBOL_VARIABLE,
+        "send" => icons::SEND,
+        "play" => icons::PLAY,
+        "stop" => icons::STOP,
+        "fire" => icons::ARROW_SWAP,
+        "set" => icons::EDIT,
+        _ => match node.kind() {
+            NodeKind::Event => icons::PULSE,
+            NodeKind::Action => icons::SYMBOL_METHOD,
+            NodeKind::Pure => icons::SYMBOL_CONSTANT,
+        },
     }
 }
 
@@ -1254,13 +1280,7 @@ impl CanvasViewer for Viewer<'_> {
     fn header(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
         let n = &self.nodes[node];
         let (title, subtitle, _) = n.title();
-        let icon = match n.kind() {
-            _ if n.op == "get_var" || n.op == "set_var" => icons::SYMBOL_VARIABLE,
-            NodeKind::Event => icons::PULSE,
-            NodeKind::Action => icons::SYMBOL_METHOD,
-            NodeKind::Pure => icons::SYMBOL_CONSTANT,
-        };
-        let header = NodeHeader { icon, title: &title, subtitle: &subtitle };
+        let header = NodeHeader { icon: icon(n), title: &title, subtitle: &subtitle };
         let (rect, _) = ui.allocate_exact_size(header.size(ui.painter()), Sense::hover());
         header.draw(words, rect.min, ui.visuals().text_color(), ui.visuals().weak_text_color());
     }
@@ -1308,7 +1328,7 @@ impl CanvasViewer for Viewer<'_> {
     fn decorate(&mut self, node: usize, rect: egui::Rect, ui: &mut Ui, words: &CanvasText) {
         // Its kind's colour, a strip across its top.
         let strip = egui::Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 3.0));
-        ui.painter().rect_filled(strip, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, tint(self.nodes[node].kind()));
+        ui.painter().rect_filled(strip, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, tint(&self.nodes[node]));
         // A `then`'s order, over its right corner (one label per owner).
         let orders: Vec<String> = self
             .numbers

@@ -1569,7 +1569,10 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   `[variables]`, and `prune_variables` drops a variable (and entities'
   values of it) once no node names it, after a pin edit or a delete.
   Nodes are titled by `Node::title` (what they do to what; the name pins
-  it shows aren't listed again in the body) and show `comment` over
+  it shows aren't listed again in the body), marked by `icon` (send,
+  play, stop, `fire` a state change (`ARROW_SWAP`), `set`, a variable,
+  else their kind's) and `tint` (events red, actions blue, values green,
+  a variable's nodes purple), and show `comment` over
   their left corner, a `then`'s order over the right.
 - **Properties:** `select { item }` (a `BehaviourItem`: the node, its op's
   doc, each pin's value or wire, and the names to suggest) goes to
