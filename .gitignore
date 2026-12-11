@@ -5,5 +5,5 @@
 *.diff.png
 
 # Built by `cargo xtask webview` (WebAssembly graph viewer)
-/tools/enso-vscode/media/webview/
-/tools/enso-vscode/*.vsix
+/tools/okami-vscode/media/webview/
+/tools/okami-vscode/*.vsix

@@ -1,0 +1,36 @@
+[package]
+name = "okami-content"
+description = "Content for okami: importers that compile source files (png, ...) into runtime formats (ktx2, ...) at build time, and load them in a running engine."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# One crate, two products: the library (importers, their blocks, the build)
+# and the `okami-content-builder` executable (src/bin/), which is a thin
+# command line around `okami_content::build`.
+
+[dependencies]
+okami-block.workspace = true
+# Front ends, Resource<T>, the registry, and the load/release messages.
+okami-asset.workspace = true
+# Scenes are a kind of content (SceneImporter): their data is an ECS
+# DynamicDelta, so the importer lives in okami-ecs, which content serves.
+okami-ecs.workspace = true
+okami-engine.workspace = true
+# The parameter schema (`--describe`) is a protocol type.
+okami-protocol.workspace = true
+# Shows the build graph in VS Code, like a running engine's.
+okami-vscode.workspace = true
+log.workspace = true
+md-5.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+# The tests time the paced workstream with a Clock.
+okami-core.workspace = true
+# Tests make their source images with the same crate the importer reads them with.
+image.workspace = true

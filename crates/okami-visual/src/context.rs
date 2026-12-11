@@ -1,0 +1,249 @@
+//! [`RenderContext`]: what every render block shares once the GPU is open:
+//! the GPU, the target's formats, and the bind group and pipeline layouts
+//! (GpuUploader builds pipelines with them, the passes bind against them, so
+//! they must be the same objects).
+
+use std::sync::Arc;
+
+use okami_asset::ShaderKind;
+use glam::Mat4;
+use wgpu::util::DeviceExt;
+
+use crate::Gpu;
+
+/// The depth buffer's format (one depth buffer, shared by every pass).
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Number of texture slots in a material (`texture0`..`texture3`).
+pub const MAX_TEXTURES: usize = 4;
+
+/// Bind groups by number, per kind (see each kind's `PRELUDE`):
+/// 0 globals, 1 material; then, for meshes and sprites, 2 instance params;
+/// for skinned meshes, 2 joints and 3 instance params; for text, 2 the
+/// font and 3 instance params. The sky has only 0 and 1.
+pub(crate) const MATERIAL_GROUP: u32 = 1;
+
+/// Shared by the render blocks (cheap to clone: an `Arc`). Made by the
+/// [`Target`](crate::Target) block when the GPU arrives, and handed to the
+/// others on its `context` output.
+#[derive(Clone)]
+pub struct RenderContext(Arc<Inner>);
+
+/// What a [`RenderContext`] holds. Public only so `RenderContext` can
+/// deref to it; its fields are the crate's.
+#[doc(hidden)]
+pub struct Inner {
+    pub(crate) gpu: Gpu,
+    /// The target's colour format (the window surface's, or the offscreen
+    /// texture's): every pipeline is built for it.
+    pub(crate) color_format: wgpu::TextureFormat,
+    pub(crate) depth_format: wgpu::TextureFormat,
+    /// `@group(0)`: the frame's globals.
+    pub(crate) globals_layout: wgpu::BindGroupLayout,
+    /// `@group(1)`: a material's uniform buffer, sampler and textures.
+    pub(crate) material_layout: wgpu::BindGroupLayout,
+    /// A storage buffer segment of `struct Instance` blocks.
+    pub(crate) instance_params_layout: wgpu::BindGroupLayout,
+    /// Skinning matrices (skinned meshes).
+    pub(crate) joints_layout: wgpu::BindGroupLayout,
+    /// A font's atlas, sampler and info (text).
+    pub(crate) font_layout: wgpu::BindGroupLayout,
+    pub(crate) material_sampler: wgpu::Sampler,
+    pub(crate) font_sampler: wgpu::Sampler,
+    /// Fills a material's empty texture slots.
+    pub(crate) white: wgpu::TextureView,
+    /// Stands in for a texture that failed to load: magenta and black
+    /// squares, impossible to miss (assets.md A14).
+    pub(crate) checker: wgpu::TextureView,
+    /// Per kind, in [`ShaderKind::ALL`] order.
+    pipeline_layouts: [wgpu::PipelineLayout; 5],
+}
+
+impl std::ops::Deref for RenderContext {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RenderContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderContext").field("color_format", &self.color_format).finish_non_exhaustive()
+    }
+}
+
+/// CPU mirror of `Globals` in [`GLOBALS_WGSL`](crate::GLOBALS_WGSL).
+/// `#[repr(C)]` + `Pod` lets bytemuck hand it to the GPU as raw bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GlobalsUniform {
+    pub view_proj: [[f32; 4]; 4],
+    pub inv_view_proj: [[f32; 4]; 4],
+    pub view: [[f32; 4]; 4],
+    pub camera_position: [f32; 4],
+    pub resolution: [f32; 2],
+    pub time: f32,
+    pub delta_time: f32,
+}
+
+impl RenderContext {
+    /// Everything shared, for drawing into targets of `color_format`.
+    pub fn new(gpu: Gpu, color_format: wgpu::TextureFormat) -> Self {
+        let device = &gpu.device;
+        let uniform = |binding, visibility, size: Option<wgpu::BufferSize>| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: size,
+            },
+            count: None,
+        };
+        let storage = |visibility, size: Option<wgpu::BufferSize>| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: size,
+            },
+            count: None,
+        };
+        let texture = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+        };
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+
+        let globals_layout = layout(
+            "okami globals layout",
+            &[
+                uniform(0, both, wgpu::BufferSize::new(size_of::<GlobalsUniform>() as u64)),
+                uniform(1, both, wgpu::BufferSize::new(size_of::<crate::light::LightsUniform>() as u64)),
+            ],
+        );
+        let material_layout = layout(
+            "material layout",
+            &[
+                // Sized by each shader's `struct Material`.
+                uniform(0, both, None),
+                sampler(1, both),
+                texture(2, both),
+                texture(3, both),
+                texture(4, both),
+                texture(5, both),
+            ],
+        );
+        // Differs per shader: sized by its `struct Instance`.
+        let instance_params_layout = layout("instance params layout", &[storage(both, None)]);
+        let joints_layout = layout(
+            "skinned joints layout",
+            &[storage(wgpu::ShaderStages::VERTEX, wgpu::BufferSize::new(size_of::<Mat4>() as u64))],
+        );
+        let font_layout = layout("font layout", &[texture(0, fragment), sampler(1, fragment), uniform(2, fragment, None)]);
+
+        let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let font_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("font sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default() // clamp to edge
+        });
+
+        let white = solid_texture(&gpu, "white", 1, |_, _| [255, 255, 255, 255]);
+        let checker = solid_texture(&gpu, "failed texture", 8, |x, y| {
+            if (x / 4 + y / 4) % 2 == 0 { [255, 0, 255, 255] } else { [0, 0, 0, 255] }
+        });
+
+        let pipeline_layouts = ShaderKind::ALL.map(|kind| {
+            let mut groups = vec![Some(&globals_layout), Some(&material_layout)];
+            match kind {
+                ShaderKind::Sky => {}
+                ShaderKind::Mesh | ShaderKind::Sprite => groups.push(Some(&instance_params_layout)),
+                ShaderKind::Skinned => groups.extend([Some(&joints_layout), Some(&instance_params_layout)]),
+                ShaderKind::Text => groups.extend([Some(&font_layout), Some(&instance_params_layout)]),
+            }
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(kind.name()),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            })
+        });
+
+        Self(Arc::new(Inner {
+            gpu,
+            color_format,
+            depth_format: DEPTH_FORMAT,
+            globals_layout,
+            material_layout,
+            instance_params_layout,
+            joints_layout,
+            font_layout,
+            material_sampler,
+            font_sampler,
+            white,
+            checker,
+            pipeline_layouts,
+        }))
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.0.gpu
+    }
+
+    pub fn color_format(&self) -> wgpu::TextureFormat {
+        self.0.color_format
+    }
+
+    /// The pipeline layout of shaders of `kind`.
+    pub(crate) fn pipeline_layout(&self, kind: ShaderKind) -> &wgpu::PipelineLayout {
+        let index = ShaderKind::ALL.iter().position(|k| *k == kind).expect("ALL lists every kind");
+        &self.0.pipeline_layouts[index]
+    }
+}
+
+/// A small sRGB texture, `size`×`size`, from a function of its texel.
+fn solid_texture(gpu: &Gpu, label: &str, size: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> wgpu::TextureView {
+    let pixels: Vec<u8> = (0..size * size).flat_map(|i| texel(i % size, i / size)).collect();
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &pixels,
+    );
+    texture.create_view(&Default::default())
+}

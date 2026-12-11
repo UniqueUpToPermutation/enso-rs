@@ -1,0 +1,231 @@
+//! Backends: the GPU side of each asset, kept in the render world's asset
+//! section by [`AssetKey`](okami_asset::AssetKey) (render-blocks.md §2).
+//! [`GpuUploader`](crate::GpuUploader) makes them from `Loaded<T>` and drops
+//! them on `Release<T>`, through a [`BackendDelta`]; the passes read them
+//! through `In<Assets<…Backend>>` pins. Every handle in them is a cheap,
+//! shared clone (wgpu handles are reference-counted).
+
+use std::sync::{Arc, OnceLock};
+
+use okami_asset::{AssetKey, BlendMode, ShaderKind};
+use okami_ecs::{Component, DatabaseDelta};
+
+use crate::{
+    ParamInfo, RenderContext, Variant,
+    params::{ParamLayout, ParamName, ParamValue},
+    skinned_mesh::Skeleton,
+    text::FontLayout,
+};
+
+/// A texture on the GPU. A texture that failed to load gets the shared
+/// magenta/black checker (`failed`), so it can't go unnoticed.
+#[derive(Debug, Clone)]
+pub struct TextureBackend {
+    pub view: wgpu::TextureView,
+    /// It failed to load: `view` is the checker.
+    pub failed: bool,
+}
+
+/// A font: its atlas on the GPU (bound with its info) and its glyphs, to
+/// lay text out.
+#[derive(Debug, Clone)]
+pub struct FontBackend {
+    pub(crate) layout: Arc<FontLayout>,
+    pub(crate) bind_group: wgpu::BindGroup,
+}
+
+/// A compiled shader: its module, what it is for, and its parameter
+/// structs. Pipelines are per material (blend and culling are the
+/// material's).
+#[derive(Debug, Clone)]
+pub struct ShaderBackend {
+    pub kind: ShaderKind,
+    pub(crate) label: Arc<str>,
+    pub(crate) module: wgpu::ShaderModule,
+    /// Its `struct Material`.
+    pub(crate) material_layout: Arc<ParamLayout>,
+    /// Its `struct Instance` (empty for the sky).
+    pub(crate) instance_layout: Arc<ParamLayout>,
+    /// Its fragment shader may `discard` (leaving pixels unwritten).
+    pub(crate) discards: bool,
+    /// It has the coverage and ID variants (`fs_coverage`, `fs_id`: the
+    /// material compiler's, but not the sky's).
+    pub(crate) variants: bool,
+}
+
+impl ShaderBackend {
+    /// The fields of its `struct Material` (what
+    /// [`MaterialValues::set`](crate::MaterialValues::set) can set).
+    pub fn material_params(&self) -> &[ParamInfo] {
+        self.material_layout.infos()
+    }
+
+    /// The fields of its `struct Instance` (what
+    /// [`InstanceValues::set`](crate::InstanceValues::set) can set).
+    pub fn instance_params(&self) -> &[ParamInfo] {
+        self.instance_layout.infos()
+    }
+}
+
+/// A mesh's vertices and indices on the GPU.
+#[derive(Debug, Clone)]
+pub struct MeshBackend {
+    pub(crate) vertex_buffer: wgpu::Buffer,
+    pub(crate) index_buffer: wgpu::Buffer,
+    pub(crate) index_count: u32,
+    /// Skinned vertices (for skinned draws), or static ones.
+    pub skinned: bool,
+}
+
+/// A skeleton, checked, with its inverse bind matrices (skinning is done
+/// on the CPU, per draw, by the skinned pass).
+#[derive(Debug, Clone)]
+pub struct SkeletonBackend {
+    pub(crate) skeleton: Arc<Skeleton>,
+}
+
+/// A material on the GPU: its pipeline (its shader with its blend and
+/// culling), its bind group (uniform buffer and textures), and what packing
+/// its `struct Material` needs. Made once its shader and textures have
+/// backends; remade when one of them changes.
+#[derive(Debug, Clone)]
+pub struct MaterialBackend {
+    pub kind: ShaderKind,
+    pub shader: AssetKey,
+    pub blend: BlendMode,
+    pub(crate) pipelines: Arc<Pipelines>,
+    pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) layout: Arc<ParamLayout>,
+    pub(crate) instance_layout: Arc<ParamLayout>,
+    /// Its `struct Material` with only the defaults set.
+    pub(crate) default_bytes: Arc<Vec<u8>>,
+    /// Its `struct Instance` with only the material's per-instance
+    /// defaults set.
+    pub(crate) instance_default_bytes: Arc<Vec<u8>>,
+    /// Parameter name → the shader's field (a graph material's `tint` →
+    /// `s0`): a value set by name goes to its field.
+    pub(crate) names: Arc<Vec<(ParamName, ParamName)>>,
+    /// The same as written (`tint`, `s0`), for [`params`](Self::params).
+    pub(crate) parameters: Arc<Vec<(String, String)>>,
+    /// Its shader may `discard` (the sky then can't skip the clear).
+    pub(crate) discards: bool,
+}
+
+impl MaterialBackend {
+    /// Opaque draws go first and write depth; blended ones after.
+    pub fn blended(&self) -> bool {
+        self.blend != BlendMode::Opaque
+    }
+
+    /// The shader's field a value named `name` goes to: a parameter's, or
+    /// the field of that name.
+    pub(crate) fn field(&self, name: ParamName) -> ParamName {
+        field(&self.names, name)
+    }
+
+    /// This frame's `struct Material` bytes: the defaults, overwritten by
+    /// `values` (unknown names and other types are skipped).
+    pub(crate) fn pack<'a>(&self, values: impl Iterator<Item = (ParamName, &'a ParamValue)>, out: &mut Vec<u8>) {
+        out.clone_from(&self.default_bytes);
+        for (name, value) in values {
+            self.layout.write(out, self.field(name), value);
+        }
+    }
+
+    /// Append one draw's `struct Instance` block to `out`: the material's
+    /// per-instance defaults, overwritten by `values` (by name, as
+    /// [`pack`](Self::pack)).
+    pub(crate) fn pack_instance(&self, values: &[(ParamName, ParamValue)], out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&self.instance_default_bytes);
+        let block = &mut out[start..];
+        for (name, value) in values {
+            self.instance_layout.write(block, self.field(*name), value);
+        }
+    }
+}
+
+/// A material's pipelines: the main one (made with the backend), and the
+/// other [`Variant`]s, made the first time a pass asks for one (the ID
+/// variant only once someone picks). A material made again (its shader or
+/// a texture changed) gets new ones.
+#[derive(Debug)]
+pub struct Pipelines {
+    main: wgpu::RenderPipeline,
+    context: RenderContext,
+    shader: ShaderBackend,
+    blend: BlendMode,
+    double_sided: bool,
+    /// Coverage, ID: `None` if it failed (said once).
+    variants: [OnceLock<Option<wgpu::RenderPipeline>>; 2],
+}
+
+impl Pipelines {
+    pub(crate) fn new(
+        main: wgpu::RenderPipeline,
+        context: RenderContext,
+        shader: ShaderBackend,
+        blend: BlendMode,
+        double_sided: bool,
+    ) -> Self {
+        Self { main, context, shader, blend, double_sided, variants: Default::default() }
+    }
+
+    /// The pipeline drawing as `variant`, if the shader has it.
+    pub(crate) fn get(&self, variant: Variant) -> Option<&wgpu::RenderPipeline> {
+        let slot = match variant {
+            Variant::Main => return Some(&self.main),
+            Variant::Coverage => 0,
+            Variant::Id => 1,
+        };
+        if !self.shader.variants {
+            return None;
+        }
+        self.variants[slot]
+            .get_or_init(|| {
+                crate::shader::pipeline(&self.context, &self.shader, self.blend, self.double_sided, variant)
+                    .inspect_err(|e| log::error!("render: {e}"))
+                    .ok()
+            })
+            .as_ref()
+    }
+}
+
+/// The field `name` goes to in `names` (parameter → field), or `name`.
+pub(crate) fn field(names: &[(ParamName, ParamName)], name: ParamName) -> ParamName {
+    names.iter().find(|(n, _)| *n == name).map_or(name, |(_, f)| *f)
+}
+
+impl MaterialBackend {
+    /// Its parameters by name: a graph material's names (for its slots),
+    /// then the fields no name stands for. What
+    /// [`MaterialValues::set`](crate::MaterialValues::set) and
+    /// [`InstanceValues::set`](crate::InstanceValues::set) can set.
+    pub fn params(&self) -> Vec<ParamInfo> {
+        let mut out = Vec::new();
+        for layout in [&self.layout, &self.instance_layout] {
+            for info in layout.infos() {
+                match self.parameters.iter().find(|(_, field)| *field == info.name) {
+                    Some((name, _)) => out.push(ParamInfo { name: name.clone(), kind: info.kind }),
+                    None => out.push(info.clone()),
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Component for TextureBackend {}
+impl Component for FontBackend {}
+impl Component for ShaderBackend {}
+impl Component for MeshBackend {}
+impl Component for SkeletonBackend {}
+impl Component for MaterialBackend {}
+
+/// Every backend: what GpuUploader's delta carries.
+pub type Backends = (TextureBackend, FontBackend, ShaderBackend, MeshBackend, SkeletonBackend, MaterialBackend);
+
+/// Backends made and dropped this frame, by asset key: from GpuUploader to
+/// database load (applied before the scene's delta's queries are refreshed).
+pub type BackendDelta = DatabaseDelta<Backends>;

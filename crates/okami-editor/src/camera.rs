@@ -1,0 +1,124 @@
+//! The editor's camera: it turns around a point, moves closer or further,
+//! and slides sideways; the scene's own cameras aren't looked through.
+
+use okami_visual::{
+    Camera,
+    glam::{Mat4, Vec2, Vec3},
+};
+
+/// A camera turning around `target`, `distance` away, from `yaw` (around
+/// the vertical, radians, 0 looking along −Z) and `pitch` (up, radians).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitCamera {
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov_y: f32,
+}
+
+/// Turning: radians per pixel dragged.
+const TURN: f32 = 0.008;
+/// Zooming: the distance times this per wheel line.
+const ZOOM: f32 = 1.12;
+/// Not straight up or down (where "up" stops making sense).
+const MAX_PITCH: f32 = 1.55;
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self::looking(&Camera::default())
+    }
+}
+
+impl OrbitCamera {
+    /// Where `camera` is, looking where it looks.
+    pub fn looking(camera: &Camera) -> Self {
+        let offset = camera.eye - camera.target;
+        let distance = offset.length().max(0.01);
+        Self {
+            target: camera.target,
+            yaw: offset.x.atan2(offset.z),
+            pitch: (offset.y / distance).clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH),
+            distance,
+            fov_y: camera.fov_y,
+        }
+    }
+
+    /// The scene around `center`, `radius` across each way, in view.
+    pub fn framing(center: Vec3, radius: f32) -> Self {
+        let mut camera = Self { target: center, yaw: 0.6, pitch: 0.45, ..Self::default() };
+        camera.distance = (radius.max(0.5) / (camera.fov_y / 2.0).tan()) * 1.2;
+        camera
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        self.target + self.distance * Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw)
+    }
+
+    /// As the renderer's camera (near and far follow the distance).
+    pub fn camera(&self) -> Camera {
+        Camera {
+            eye: self.eye(),
+            target: self.target,
+            up: Vec3::Y,
+            fov_y: self.fov_y,
+            near: (self.distance * 0.01).clamp(0.001, 0.1),
+            far: (self.distance * 20.0).max(100.0),
+        }
+    }
+
+    /// World → clip space, for a frame `size` pixels.
+    pub fn view_proj(&self, size: Vec2) -> Mat4 {
+        self.camera().view_proj(size.x / size.y.max(1.0))
+    }
+
+    /// Dragged by `delta` pixels: turned.
+    pub fn turn(&mut self, delta: Vec2) {
+        self.yaw -= delta.x * TURN;
+        self.pitch = (self.pitch + delta.y * TURN).clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// Dragged by `delta` pixels in a frame `height` pixels tall: the
+    /// target slid with the pointer.
+    pub fn pan(&mut self, delta: Vec2, height: f32) {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward);
+        // World units per pixel at the target's distance.
+        let scale = 2.0 * self.distance * (self.fov_y / 2.0).tan() / height.max(1.0);
+        self.target += (-right * delta.x + up * delta.y) * scale;
+    }
+
+    /// The wheel turned `lines` (positive: out).
+    pub fn zoom(&mut self, lines: f32) {
+        self.distance = (self.distance * ZOOM.powf(lines)).clamp(0.01, 10_000.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looking_through_a_camera_keeps_where_it_is() {
+        let camera = Camera { eye: Vec3::new(3.0, 2.0, 5.0), target: Vec3::new(0.0, 0.5, 0.0), ..Camera::default() };
+        let orbit = OrbitCamera::looking(&camera);
+        assert!(orbit.eye().distance(camera.eye) < 1e-4, "{:?}", orbit.eye());
+        assert_eq!(orbit.camera().target, camera.target);
+    }
+
+    #[test]
+    fn turning_keeps_the_distance_and_zooming_changes_it() {
+        let mut orbit = OrbitCamera::default();
+        let distance = orbit.eye().distance(orbit.target);
+        orbit.turn(Vec2::new(40.0, -25.0));
+        assert!((orbit.eye().distance(orbit.target) - distance).abs() < 1e-4);
+        orbit.zoom(1.0);
+        assert!(orbit.distance > distance);
+        let target = orbit.target;
+        orbit.pan(Vec2::new(10.0, 0.0), 100.0);
+        assert_ne!(orbit.target, target);
+    }
+}

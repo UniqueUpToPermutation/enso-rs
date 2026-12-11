@@ -1,0 +1,17 @@
+# A ring of textured cubes around a breathing sphere.
+# cargo run -p okami-examples --example static_mesh
+
+[engine]
+modules = ["winit", "content", "render", "sim"]
+
+[modules.winit]
+title = "static mesh"
+width = 1280
+height = 720
+
+[modules.content]
+out = "target/content"
+
+[modules.sim]
+clear_color = [0.01, 0.01, 0.02]
+scene = "scenes/main.scene.toml"

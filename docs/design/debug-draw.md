@@ -112,7 +112,7 @@ never hits it.
 
 ## 5. Users
 
-- **The scene editor's gizmo** (2026-12-10; enso-editor `Gizmo::debug`):
+- **The scene editor's gizmo** (2026-12-10; okami-editor `Gizmo::debug`):
   `EditScene` mails it, on top, before each frame's delta, so the frame
   and its gizmo are always the same step's. It was drawn on the CPU over
   the read-back pixels before.

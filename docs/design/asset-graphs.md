@@ -144,12 +144,12 @@ How it's built (agent's choices):
 - **Baked on the CPU**, not the GPU: the same graph gives the same bytes
   on every machine, which is what lets one file serve every graph that
   makes it, and the content builder needs no GPU. ~0.6 s for 512² of four
-  octaves of noise (enso-asset is `opt-level = 3` in dev builds).
+  octaves of noise (okami-asset is `opt-level = 3` in dev builds).
 - **Colours are linear**, as a material's: an sRGB texture stores them
   encoded, so a shader sampling it gets the value back.
 - **No duplicates:** each output's texels go to `@textures/<key>.ktx2`;
   the graph's own output is a **redirect**, a line per output
-  (`enso-redirect @textures/<key>.ktx2 #normal`, and one without a part
+  (`okami-redirect @textures/<key>.ktx2 #normal`, and one without a part
   for what its own name loads), which every loader follows; a path's
   part (`#normal`) picks the line. The build's shared outputs (materials.md
   M14–M16) do the rest: written once, deleted when nothing names them. A
@@ -167,8 +167,8 @@ How it's built (agent's choices):
 
 ### Built-in functions (shared with materials)
 
-In `crates/enso-asset/content/functions/`, tested by value
-(`tests/builtins.rs`) and as WGSL (enso-visual `tests/material_wgsl.rs`):
+In `crates/okami-asset/content/functions/`, tested by value
+(`tests/builtins.rs`) and as WGSL (okami-visual `tests/material_wgsl.rs`):
 `checker`, `tile` (each tile's uv and cell), `bricks` (brick/mortar,
 cell, uv), `disc`, `hash2`, `fbm` (five octaves of `noise`, `gain`,
 `lacunarity`), `voronoi` (distance, edge, id per cell; `jitter`), and the

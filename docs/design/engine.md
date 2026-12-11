@@ -1,7 +1,7 @@
 # Design: the engine, modules and projects
 
-**Status:** first slice implemented in `crates/enso-engine` (see
-[enso-engine.md](../agents/enso-engine.md)). Builds on
+**Status:** first slice implemented in `crates/okami-engine` (see
+[okami-engine.md](../agents/okami-engine.md)). Builds on
 [blocks.md](blocks.md): the engine described here *hosts* the block
 platform's `Engine` and its workstreams.
 
@@ -11,33 +11,33 @@ configure the engine's workstreams as they want. Every workstream
 generally runs on its own thread; for now those threads run the compute
 graphs, later a thread pool does and the workstream threads (except
 audio) only control. *(2026-12-01: the pool runs every Parallel phase;
-blocks.md decision 33.)* An enso **project** is a folder with `config/`
+blocks.md decision 33.)* An okami **project** is a folder with `config/`
 (TOML configuring the engine, e.g. which modules to create), `content/`
 (textures, sounds, ...) and `crates/` (crates unique to the project). The
-VS Code extension becomes `enso-vscode`, with a projects page to see
+VS Code extension becomes `okami-vscode`, with a projects page to see
 existing projects and create new ones.
 
 **Owner's choices (2026-11-28):** a project is a **Cargo workspace** (its
-binary links enso and the project's crates and registers their modules);
-the projects page lists a **projects folder** (`enso.projectsFolder`,
-default `~/source/repos/enso-projects` if `~/source/repos` exists, else
-`~/enso-projects`) **plus recently opened projects**; the
-extension **and** the app-side crate are renamed `enso-vscode`.
+binary links okami and the project's crates and registers their modules);
+the projects page lists a **projects folder** (`okami.projectsFolder`,
+default `~/source/repos/okami-projects` if `~/source/repos` exists, else
+`~/okami-projects`) **plus recently opened projects**; the
+extension **and** the app-side crate are renamed `okami-vscode`.
 
 ## 1. Projects
 
 ```
 my-show/
-├── enso.toml          [project] name = "My Show"   (marks the folder)
-├── Cargo.toml         [workspace] members = ["crates/*"], exclude = [".enso"];
-│                      enso as path = ".enso/crates/..." (relative)
-├── Cargo.lock         copied from enso at creation (same versions)
-├── .enso              link to this machine's enso source (git-ignored)
-├── enso.code-workspace  the project + .enso, for VS Code
+├── okami.toml          [project] name = "My Show"   (marks the folder)
+├── Cargo.toml         [workspace] members = ["crates/*"], exclude = [".okami"];
+│                      okami as path = ".okami/crates/..." (relative)
+├── Cargo.lock         copied from okami at creation (same versions)
+├── .okami              link to this machine's okami source (git-ignored)
+├── okami.code-workspace  the project + .okami, for VS Code
 ├── config/engine.toml which modules, in order, and their settings
 ├── content/           assets, found by modules via cx.content_dir()
 └── crates/
-    └── app/           main() { enso_engine::main(registry) }; a project's own
+    └── app/           main() { okami_engine::main(registry) }; a project's own
                        modules go next to it
 ```
 
@@ -46,16 +46,16 @@ my-show/
   normal Rust: the compiler checks everything, and running a project is
   `cargo run -p app`. Hot-reloading project code is a later question.
 - **No project file names a path on the machine** (owner, 2026-11-29).
-  enso isn't published, so a project depends on it by path, but only by
-  the relative path `.enso/...`. `.enso` is a git-ignored link (symlink, or
-  a junction on Windows) to the machine's enso checkout, made by
-  `enso-project link` or the extension. A clone on another machine, or a
-  moved checkout, just needs relinking. Where enso is gets found at run
-  time (`--enso`, `ENSO_SOURCE`, the tool's own location), never compiled
+  okami isn't published, so a project depends on it by path, but only by
+  the relative path `.okami/...`. `.okami` is a git-ignored link (symlink, or
+  a junction on Windows) to the machine's okami checkout, made by
+  `okami-project link` or the extension. A clone on another machine, or a
+  moved checkout, just needs relinking. Where okami is gets found at run
+  time (`--okami`, `OKAMI_SOURCE`, the tool's own location), never compiled
   in.
-- **The template lives in Rust** (`crates/enso-engine/template/`,
+- **The template lives in Rust** (`crates/okami-engine/template/`,
   compiled in), and the extension creates projects by running
-  `enso-project new`, so the format is defined in one place. enso's
+  `okami-project new`, so the format is defined in one place. okami's
   tests create a project and run it.
 
 ## 2. `config/engine.toml`
@@ -70,7 +70,7 @@ kind = "audio"                 # optional: the kind defaults to the name
 device = "default"
 
 [vscode]
-address = "127.0.0.1:7878"     # "off" to not connect; ENSO_VSCODE overrides
+address = "127.0.0.1:7878"     # "off" to not connect; OKAMI_VSCODE overrides
 ```
 
 - The **list gives the order**, because modules may connect to earlier
@@ -145,48 +145,48 @@ renderer needs the window's native handle to open the GPU) say so with
   itself (audio, from the sound card's callback) takes the runner out of
   the engine instead.
 - **Registry:** kinds by name; `Registry::builtin()` has `audio`;
-  `enso_ui::register` adds `winit`; `enso_visual::register` adds `render`;
-  `enso_sim::register` adds `sim`; a project's `app` adds its own
+  `okami_ui::register` adds `winit`; `okami_visual::register` adds `render`;
+  `okami_sim::register` adds `sim`; a project's `app` adds its own
   (`my_module::register(&mut registry)`).
-- **The window: `winit`** (enso-ui; owner, 2026-11-29). Runs winit's
+- **The window: `winit`** (okami-ui; owner, 2026-11-29). Runs winit's
   event loop on the host thread (`Module::host_loop`: on some platforms
   it must be the main thread) and forwards keyboard, mouse and window
-  events, as `enso_core::input` types (never winit's), through the
+  events, as `okami_core::input` types (never winit's), through the
   outboxes of the **`ui` workstream**, which it steps as soon as input
   arrives. Listed first in the template so later modules can connect
-  (`enso_ui::winit::find`). Closing the window stops the engine.
+  (`okami_ui::winit::find`). Closing the window stops the engine.
 - **Failures stop the start** (owner, 2026-12-01; was "contained"): any
   module failure is logged and listed by `Runtime::failed()`, and the
   engine goes straight to shutdown (see above).
 - ~~Services~~ (2026-11-30) were replaced by startup blocks and tags
   (2026-12-01).
-- **Visual: `render`** (enso-visual, 2026-11-30). A `render`
+- **Visual: `render`** (okami-visual, 2026-11-30). A `render`
   workstream on its own thread draws into the window. Its startup block
   requests the `winit` module's `WINDOW` tag, opens the GPU and the
   surface on the entry thread, and mails them to the render workstream.
-- **Simulation: `sim`** (enso-sim, 2026-12-01). The `sim` workstream
+- **Simulation: `sim`** (okami-sim, 2026-12-01). The `sim` workstream
   mails the renderer a `RenderDelta` (what changed in its ECS's scene,
   made by database store) at the end of each step and runs its next step while that one renders, without
   interpolation (blocks.md decision 27, [render-delta.md](render-delta.md)).
   `deltas` (default 2) deltas circulate, so it runs at most one step
   ahead. Nothing moves yet: Parallel only sets the scene's time
-  ([enso-sim.md](../agents/enso-sim.md)).
+  ([okami-sim.md](../agents/okami-sim.md)).
 
 ## 4. Threads
 
 ```
 host thread (main): module start/update, engine.collect_garbage, VS Code snapshots;
 │                    with `winit`: its event loop, which also steps the `ui` workstream
-├── enso:render/render Begin: AwaitDeltas parks until a delta comes, joins every one;
+├── okami:render/render Begin: AwaitDeltas parks until a delta comes, joins every one;
 │                      Parallel: database load applies them to the render ECS, Render queries and
 │                      draws; End: Repeat
-├── enso:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
+├── okami:sim/sim       Begin: after the first n steps, parks until an applied delta comes back,
 │                      provides SIM_CLOCK { index, dt, time }; Parallel: database load, SceneClock
 │                      (the clock: SIM_STEP, the scene's time), SceneUploader (scenes),
 │                      DefaultScene, PropagateTransforms, the game's blocks, database store (makes the
 │                      delta, expands new prefabs);
 │                      End: Publish mails the delta (FRAME_DELTA), Repeat
-├── enso:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase
+├── okami:parallel#0..N rayon's pool (`[engine] workers`): every workstream's Parallel phase
 └── sound card thread  steps the audio workstream (not a runtime thread)
 ```
 
@@ -221,12 +221,12 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
   the halt. Ctrl-C ends the process without that for now (no signal
   handling yet).
 
-## 5. The VS Code extension (`tools/enso-vscode`)
+## 5. The VS Code extension (`tools/okami-vscode`)
 
-- **Projects page** (*enso: Show Projects*): a new-project form (name,
+- **Projects page** (*okami: Show Projects*): a new-project form (name,
   folder, defaulting to the projects folder) and the projects found (open,
-  open in new window, run, reveal, forget). **Projects view** in the enso
-  sidebar; *enso: New Project…* also in **File → New File…**.
+  open in new window, run, reveal, forget). **Projects view** in the okami
+  sidebar; *okami: New Project…* also in **File → New File…**.
 - **Inspection** as before: running engines connect and show their
   workstreams and graphs (a project's app connects under the project's
   name).
@@ -239,12 +239,12 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
    mailboxes between modules (by path), or do modules find each other in
    code?
 3. **Content:** ~~a content-server workstream reading `content/`~~
-   First slice done (`enso-content`, owner 2026-11-30): importers compile
+   First slice done (`okami-content`, owner 2026-11-30): importers compile
    `content/` into `target/content/` at build time (a block graph:
    defaults → TOML overrides → compile, culled by MD5 to what changed),
    and the `content` workstream loads on request. Open: hot reload
    (watch `content/`, rebuild, tell listeners).
-4. **Shipping a project:** a release build bundling `content/`; enso from
+4. **Shipping a project:** a release build bundling `content/`; okami from
    crates.io or git instead of a path.
-5. ~~**The `enso` app**~~: removed with its patch editor (2026-12-05,
-   owner); projects are the way to run enso.
+5. ~~**The `okami` app**~~: removed with its patch editor (2026-12-05,
+   owner); projects are the way to run okami.

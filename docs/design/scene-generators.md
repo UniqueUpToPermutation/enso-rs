@@ -274,22 +274,22 @@ One graph, three ways a value is computed:
 
 ## 7. What changes, crate by crate (Proposal)
 
-- **enso-asset:** **built (step 1):** `graph::GeneratorFile` reads a
+- **okami-asset:** **built (step 1):** `graph::GeneratorFile` reads a
   `.gen.toml` (typed outputs with per-kind settings, `scene.<name>`
   references, `#part` references to outputs: `Ref::parse_part`, `Part`)
   and `split`s it: each output the graph that makes it (`Split`: a
   texture graph of one output, a material, a `MeshSource`), checked, in
   build order. Next: a generator importer whose steps are today's
   texture, material and mesh importers.
-- **enso-ecs:** `SceneImporter` replaces parts with built paths and
+- **okami-ecs:** `SceneImporter` replaces parts with built paths and
   writes the compiled scene; `Prefab` gains `parameters` (later).
-- **enso-content:** the build graph orders generator files and scenes by
+- **okami-content:** the build graph orders generator files and scenes by
   what they name of each other; the manifest's keys cover generator
   outputs.
-- **enso-preview:** previews an asset or node of a generator, as it does
+- **okami-preview:** previews an asset or node of a generator, as it does
   a material's or texture graph's today. Its own stand-in scenes become
   scenes with generators (its card and label materials too).
-- **enso-editor:** builds generators from the scene's text, caching
+- **okami-editor:** builds generators from the scene's text, caching
   outputs by key.
 - **Extension:** the Scene panel's groups; the graph editor opened on a
   scene's generator; Properties previews of assets.
@@ -301,7 +301,7 @@ One graph, three ways a value is computed:
   library, the rest into the scene that uses them. Keys come from
   content, not names, so **the golden images must not change**: that's
   the migration's test.
-- **The engine's own content** (enso-preview's card and label materials,
+- **The engine's own content** (okami-preview's card and label materials,
   the sky) moves the same way, into libraries.
 - **Function files, pictures and fonts** stay as they are.
 - The old file kinds are refused once the examples have moved, with a
@@ -323,16 +323,16 @@ One graph, three ways a value is computed:
    `[generators]`), typed outputs, `#part` and `scene.` references, read
    and checked (kinds, cycles, the texture-to-shader rule) and split per
    output, with errors naming generator and node
-   (`enso_asset::graph::GeneratorFile`, `tests/generators.rs`).
+   (`okami_asset::graph::GeneratorFile`, `tests/generators.rs`).
 2. **Built** (owner, 2026-12-07: "convert everything to a generator? No
    more standalone materials or generated textures"): the generator
-   importer (`enso_asset::import::GeneratorImporter`) builds each output
+   importer (`okami_asset::import::GeneratorImporter`) builds each output
    into `@textures/`, `@materials/`, `@meshes/` by what it computes; the
    file's own output is a redirect a part per output, and a `#part` in
    what a file loads resolves against it. Every
    example converted (each project's `scenes/main.scene.toml`'s generators, moved
    there from a companion `main.gen.toml` on 2026-12-07 (G13); static_mesh's
-   `textures.gen.toml` library, enso-visual's `examples/materials.gen.toml`),
+   `textures.gen.toml` library, okami-visual's `examples/materials.gen.toml`),
    golden images unchanged; the material, texture-graph and mesh source
    kinds are gone (a leftover one is warned about).
 3. **Mixed generators:** one generator of several kinds (**built**: any
@@ -348,9 +348,9 @@ One graph, three ways a value is computed:
    in its header (the graph making it, its blocks, bindings, shader), its
    places and comments saved into that generator's tables; the preview
    in Properties draws the output (a material on its stand-in scene, a
-   texture on a card, a mesh in clay; `enso_asset::import::GeneratorBuild`
+   texture on a card, a mesh in clay; `okami_asset::import::GeneratorBuild`
    builds one output on demand); a scene's generators are inspected the
-   same way (*Inspect Generators* on a scene, the editor `enso.sceneInspector`).
+   same way (*Inspect Generators* on a scene, the editor `okami.sceneInspector`).
    Still to come: the helper builds generators from the scene's text, as
    edited (cached); the Scene panel's
    groups; editing a whole generator (every output) as one graph.

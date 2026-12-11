@@ -18,7 +18,7 @@ commands:
   golden accept --all    accept every failing example
   golden clean           delete leftover .actual.png / .diff.png files
   webview                build the VS Code graph viewer (WebAssembly) into
-                         tools/enso-vscode/media/webview
+                         tools/okami-vscode/media/webview
 ";
 
 fn main() -> ExitCode {

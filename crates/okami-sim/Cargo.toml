@@ -1,0 +1,27 @@
+[package]
+name = "okami-sim"
+description = "The simulation workstream for okami: steps the world (an ECS) and mails what changed in its scene to the renderer each frame."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# The sim is a workstream of blocks (Begin, Work, End).
+okami-block.workspace = true
+# The sim's world; database store makes the deltas it sends.
+okami-ecs.workspace = true
+okami-engine.workspace = true
+# The scene's components (RenderSet) and the render workstream's tags (FRAME_DELTA, DRAWN). okami-engine
+# can't host this module: okami-visual already depends on it.
+okami-visual.workspace = true
+glam.workspace = true
+serde.workspace = true
+# Behaviours: their graphs and interpreter (RunBehaviours runs them).
+okami-behaviour.workspace = true
+# RunBehaviours runs a wave's entities in parallel, on the engine's pool.
+rayon.workspace = true
+# A behaviour's `set` of a component other than Transform is made from TOML.
+toml.workspace = true
+# Saying once that behaviours ran out of waves.
+log.workspace = true
+

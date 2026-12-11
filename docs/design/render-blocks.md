@@ -9,10 +9,10 @@ the renderer's side, becomes this document) and replaces the
 `Renderer`-trait parts of [render-delta.md](render-delta.md) §5.
 
 **Owner's brief (2026-12-03):** the renderer and its subrenderers become
-**blocks**, and enso-visual's examples test each block **in isolation**.
-The code that decodes and compiles content moves into **enso-asset**;
-enso-content keeps only the blocks around it. enso-visual depends on
-enso-asset, so its examples load textures, shaders and the rest
+**blocks**, and okami-visual's examples test each block **in isolation**.
+The code that decodes and compiles content moves into **okami-asset**;
+okami-content keeps only the blocks around it. okami-visual depends on
+okami-asset, so its examples load textures, shaders and the rest
 directly, without the content machinery. Today's example scenes become
 **engine examples** in a new crate.
 
@@ -20,20 +20,20 @@ directly, without the content machinery. Today's example scenes become
 
 V1. **The renderer and its subrenderers are blocks** in the render
     workstream.
-V2. **enso-visual's examples test one block each**, in isolation (no
+V2. **okami-visual's examples test one block each**, in isolation (no
     engine, sim or content workstream): their scenes trimmed to that
     block, new golden images.
-V3. **Today's example scenes move to `enso-examples`**, a new crate, as
+V3. **Today's example scenes move to `okami-examples`**, a new crate, as
     **engine examples**: the same scenes, run by the real engine (sim,
     render, content modules), each a **golden-image test** too.
 V4. **The `Renderer` trait retires**, with its GPU-free fake,
     `create_*`/`destroy_*` and the typed IDs (`TextureId`, `MeshId`, ...).
     The blocks and their ports are the API.
-V5. **Loading code moves to enso-asset:** the importers (decoding,
-    compiling, KTX2, MSDF font atlases). enso-content keeps the blocks
+V5. **Loading code moves to okami-asset:** the importers (decoding,
+    compiling, KTX2, MSDF font atlases). okami-content keeps the blocks
     around it: the build graph, the manifest, `Load`/`Releases`, the
     module, the builder binary.
-V6. **enso-visual depends on enso-asset**, and its examples load assets
+V6. **okami-visual depends on okami-asset**, and its examples load assets
     directly.
 V7. **Every kind the renderer draws with is an asset** (follows from V4:
     no IDs left): textures and fonts (done), and now shaders, meshes,
@@ -41,20 +41,20 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
 
 ## Built so far
 
-- **Step 1 (2026-12-03): importers in enso-asset** (`enso_asset::import`):
+- **Step 1 (2026-12-03): importers in okami-asset** (`okami_asset::import`):
   `Importer`, `ContentError`, `ktx`, the texture and font importers, and
-  `import::<I>()` (compile and load in memory). enso-content re-exports
+  `import::<I>()` (compile and load in memory). okami-content re-exports
   them and keeps `ImporterProperties` (editor descriptions) and its
   blocks.
 - **Step 2 (2026-12-03): the new kinds** (§3, §4): `Shader` (+
   `ShaderImporter`, kind from TOML), `Mesh`, `Skeleton`, `Material` in
-  enso-asset, with `Transform`, the vertex types and primitives, and
-  `BlendMode` moved there from enso-visual (which re-exports them under
+  okami-asset, with `Transform`, the vertex types and primitives, and
+  `BlendMode` moved there from okami-visual (which re-exports them under
   their old names until step 3). `ContentPort::direct` and
   `made_in_code`; `import::params_for` (the TOML chain in one call). In
   content: the shader importer is built in, and the made-in-code kinds get
   an `Inserts<T>` loader and a `Releases<T>` block.
-- **Step 3 (2026-12-03): enso-visual as blocks** (§1, §2): `Target`,
+- **Step 3 (2026-12-03): okami-visual as blocks** (§1, §2): `Target`,
   `GpuUploader` and the backends, `Frame`, `SkyPass`, `MeshPass`,
   `SkinnedPass`, `SpritePass`, `TextPass`, `Compose`; `RenderBegin` and
   `RenderParallel` (with `Passes`, to leave passes out); the render
@@ -71,12 +71,12 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
 - **Step 4 (2026-12-03): one example per pass** (§5): `sky_pass`,
   `mesh_pass`, `skinned_pass`, `sprite_pass`, `text_pass`, each in a
   render workstream with only its pass (`Example::PASSES`). Named after
-  their blocks, beside today's scenes, which move to enso-examples in
+  their blocks, beside today's scenes, which move to okami-examples in
   step 5. New golden images, reviewed by the owner.
-- **Step 5 (2026-12-03): enso-examples** (§5, scenes.md step 5): the six
+- **Step 5 (2026-12-03): okami-examples** (§5, scenes.md step 5): the six
   scenes as engine projects (`projects/<name>`: a scene file, materials,
   meshes, a skeleton, textures as PNGs, fonts, shaders) with game blocks
-  in the sim; `cargo run -p enso-examples --example <name>`. Golden-tested
+  in the sim; `cargo run -p okami-examples --example <name>`. Golden-tested
   headless: the project's content and sim modules, a render workstream
   drawing offscreen, stepped by hand on one thread at `fixed_dt` 1/60.
   Their images match the old ones (within the tolerance; `sprites` is
@@ -85,10 +85,10 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
   owner to review). On the way:
   `Camera` and `Sky` became components, draw components read from scene
   files, `SkeletonImporter`, `World::place_new`. Not ported: `notes`'
-  live MIDI input, and shader hot reload in the window. enso-visual's six
+  live MIDI input, and shader hot reload in the window. okami-visual's six
   scene examples are gone.
-- **Step 6 (2026-12-03): docs.** enso-visual.md, enso-asset.md and
-  enso-content.md checked against the code (paths, types, the
+- **Step 6 (2026-12-03): docs.** okami-visual.md, okami-asset.md and
+  okami-content.md checked against the code (paths, types, the
   `GpuUploader` rename); AGENTS.md's rules already describe the blocks
   (the `Renderer`-trait and private-subrenderer rules went in step 3);
   this document and assets.md marked built; decisions.
@@ -128,7 +128,7 @@ render  (phased, with an ECS)
 - **Each pass is a block of its own**, usable alone: an example wires
   `Frame`, one pass and `Compose` (V2).
 - **The target:** `Compose` draws into a window surface (as now) or a
-  texture (headless, for golden images: enso-visual's examples and the
+  texture (headless, for golden images: okami-visual's examples and the
   engine examples alike).
 - **The GPU** (device, queue) comes by mail (`OpenGpu`, tag `GPU`) to
   whoever needs it: `GpuUploader`, the passes, `Compose`. *(As built:
@@ -160,7 +160,7 @@ world's asset section, assets.md §6) and `Release<T>` into its removal:
 
 ## 3. New asset kinds (V7, Proposal)
 
-In enso-asset, beside `Texture` and `Font`:
+In okami-asset, beside `Texture` and `Font`:
 
 - **`Shader`**: front end = its `ShaderKind` (`mesh`, `skinned`, `sky`,
   `sprite`, `text`); data = the WGSL source. Importer: `.wgsl` files
@@ -183,19 +183,19 @@ In enso-asset, beside `Texture` and `Font`:
 - Meshes, skeletons and materials have **no importer**: the content
   workstream gives each an `Inserts<T>` loader (passes inserts on; a load
   from a file fails) and a `Releases<T>` block.
-- **`Transform`** moved to enso-asset (a skeleton's rest pose is made of
-  them); enso-ecs implements `Component` for it (the orphan rule allows
-  only enso-ecs or enso-asset to, and enso-asset can't depend on
-  enso-ecs).
+- **`Transform`** moved to okami-asset (a skeleton's rest pose is made of
+  them); okami-ecs implements `Component` for it (the orphan rule allows
+  only okami-ecs or okami-asset to, and okami-asset can't depend on
+  okami-ecs).
 
 ## 4. Loading without content (V5, V6, Proposal)
 
-- **enso-asset gets the importers:** `Importer` (`Params`, `compile`,
+- **okami-asset gets the importers:** `Importer` (`Params`, `compile`,
   `load`), `TextureImporter`, `FontImporter`, the new `ShaderImporter`,
-  `ktx`, `build_atlas`. enso-content re-uses them through the same trait;
+  `ktx`, `build_atlas`. okami-content re-uses them through the same trait;
   its blocks (`Defaults`, `Override`, `Compile`, `Load`, `Releases`) stay
   generic over it. Editor descriptions (`properties()`, which name
-  `enso_protocol` types) stay in enso-content, as an extension trait.
+  `okami_protocol` types) stay in okami-content, as an extension trait.
 - **A direct port:** `ContentPort::direct::<I>(root, loaded)` loads on the
   caller's thread, inside `registry.load`: the source file at
   `root/<path>`, with its TOML settings (`import::params_for`: the
@@ -209,15 +209,15 @@ In enso-asset, beside `Texture` and `Font`:
 
 ## 5. Examples (V2, V3, Proposal)
 
-- **enso-visual:** one example per pass block: `sky`, `static_mesh`,
+- **okami-visual:** one example per pass block: `sky`, `static_mesh`,
   `skinned_mesh`, `sprites`, `text`. Each builds a small workstream
   (`GpuUploader`, `Frame`, its pass, `Compose`), loads its assets
   directly, and is golden-tested headless. **New golden images**, to be
   reviewed by the owner.
-- **enso-examples:** today's six scenes (`notes`, `sky`, `sprites`,
-  `static_mesh`, `tentacles`, `text`), each a small project (`enso.toml`,
+- **okami-examples:** today's six scenes (`notes`, `sky`, `sprites`,
+  `static_mesh`, `tentacles`, `text`), each a small project (`okami.toml`,
   `config/`, `content/` with its textures, fonts, shaders) plus a module
-  that fills its sim. Run with `cargo run -p enso-examples --example
+  that fills its sim. Run with `cargo run -p okami-examples --example
   sprites`; golden-tested with the real runtime, a headless render
   target and a **fixed sim step** (a sim setting, so frames are
   reproducible). Their images should match today's examples' images
@@ -231,15 +231,15 @@ In enso-asset, beside `Texture` and `Font`:
 
 ## 7. Build order
 
-1. **Importers into enso-asset** (V5): a move, behaviour unchanged;
-   enso-content's blocks use them. Tests unchanged.
+1. **Importers into okami-asset** (V5): a move, behaviour unchanged;
+   okami-content's blocks use them. Tests unchanged.
 2. **New asset kinds** (V7): `Shader` (+ importer), `Mesh`, `Skeleton`,
    `Material`; `ContentPort::direct`.
-3. **enso-visual as blocks** (V1, V4): backends and `GpuUploader`, `Frame`,
+3. **okami-visual as blocks** (V1, V4): backends and `GpuUploader`, `Frame`,
    the five passes, `Compose` (window and headless targets), the render
    workstream rebuilt on them; `Renderer`, IDs and `create_*` removed.
-4. **enso-visual's examples** (V2): one per pass, new golden images.
-5. **enso-examples** (V3): the six scenes on the engine, golden.
-6. Docs: enso-visual.md, enso-asset.md, enso-content.md, AGENTS.md (the
+4. **okami-visual's examples** (V2): one per pass, new golden images.
+5. **okami-examples** (V3): the six scenes on the engine, golden.
+6. Docs: okami-visual.md, okami-asset.md, okami-content.md, AGENTS.md (the
    `Renderer`-trait and private-subrenderer rules rewritten), decisions.
    *(All six done, 2026-12-03.)*

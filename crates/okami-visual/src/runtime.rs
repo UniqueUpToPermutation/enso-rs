@@ -1,0 +1,410 @@
+//! Rendering in a running engine: the **`render` workstream** (a thread of
+//! its own) and the `render` engine module that adds it. Register it with
+//! [`register`](crate::register).
+//!
+//! ```toml
+//! [modules.render]
+//! vsync = true                 # wait for the display (no tearing; may add up to a frame of latency)
+//! ```
+//!
+//! ```text
+//!  startup workstream (entry thread, once)          render thread
+//!  ───────────────────────────────────────          ─────────────
+//!  winit: OpenWindow ── WINDOW ──▶ render: OpenGpu
+//!                                  surface, GPU ── mail, tag SURFACE ──▶ Begin: Target
+//!
+//!  the sim (okami-sim) ── RenderDelta, FRAME_DELTA ──▶ Begin (RenderBegin), in order:
+//!                                                       AwaitDeltas: parks until a delta comes (not on
+//!                         ◀── the previous delta, emptied, DRAWN ──  its first step); joins every one
+//!                                                                    that came, for database load
+//!  content ── Loaded<T>, Release<T> ─────────────────▶  Target: the RenderContext; this frame's target
+//!                                                       GpuUploader: backends made and dropped (a delta)
+//!                                                     Parallel (RenderParallel): database load applies
+//!                                                       both deltas and refreshes the pins; then
+//!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPrep
+//!                                                       (side by side, each lists its draws)
+//!                                                       ─▶ MainPass: one render pass, submit, present
+//!                                                     End: Repeat
+//! ```
+//!
+//! - **The window comes from another module** (okami-ui's `winit`): this
+//!   module's startup block ([`OpenGpu`]) requests the
+//!   [`okami_engine::window::WINDOW`] tag. No window (no window module, or
+//!   it couldn't open one): the block fails, and the engine doesn't run.
+//! - **The surface and the GPU are made in the startup workstream**, on
+//!   the program's entry thread, which runs the window's event loop (on
+//!   macOS, surfaces must be made on the main thread). No usable GPU is a
+//!   startup failure too. They reach the render thread by mail, tagged
+//!   [`SURFACE`]; the render thread starts only after startup.
+//! - **It draws only when a delta arrives** (blocks.md decision 27; owner:
+//!   no redrawing unchanged frames): a sim mails a [`RenderDelta`] (what
+//!   changed in its scene since its previous one, made by its database store)
+//!   through an outbox requesting [`FRAME_DELTA`], and runs its next step
+//!   while this one draws. The Begin phase ([`AwaitDeltas`], no timeout)
+//!   **parks the render thread** until one comes, then joins **every**
+//!   delta that came, in order, into the one it hands to database load: none may
+//!   be skipped, or its changes would be lost. **Its first step doesn't
+//!   wait**, so the window gets one (black) frame even without a sim. The
+//!   clear colour is the sim's to set, like everything in the
+//!   scene (`[modules.sim] clear_color`).
+//! - **The scene lives in the workstream's ECS**, a mirror of the sim's
+//!   (with entities of its own), **and so do the GPU backends** (its asset
+//!   section, by asset key). **Database load applies the deltas, in
+//!   Parallel** (on the pool, not on the render thread's Begin), before it
+//!   refreshes the pins, so the frame drawn includes them; the passes read
+//!   the scene and the backends through query and asset pins. Other
+//!   Parallel blocks may read them too.
+//! - **Assets arrive by mail** ([`GpuUploader`](crate::GpuUploader)): content
+//!   (or a game making them in code) announces each `Loaded<T>` and
+//!   `Release<T>`; the uploader turns them into backends. A draw whose
+//!   assets have no backend yet isn't drawn.
+//! - **Deltas circulate** (the sim's are reused, nothing allocates per
+//!   frame once warm, but for components owning memory): Begin keeps the
+//!   newest delta it received (emptied) and mails the one it held before
+//!   back to whoever provides [`DRAWN`]. Holding one keeps the sim's
+//!   pacing: with n deltas, it runs at most n − 1 frames ahead. The inbox
+//!   never drops one (mailboxes are lossless), however many are on their way.
+//! - **Not redrawn on its own:** a resize (or an uncovered window) shows
+//!   the last frame until the next delta comes.
+//! - GPU errors are logged, never a panic (wgpu's default is to panic).
+
+use okami_block::{Block, Child, In, Inbox, Io, Out, Outbox, Phase, Phased, Ports, Registrar, Repeat, Tag, Waited, Workstream};
+use okami_ecs::{Ecs, EcsParallel};
+use okami_engine::{
+    Configure, Module, ModuleError, Registry, Schedule,
+    window::{WINDOW, WindowPort},
+};
+use serde::Deserialize;
+
+use crate::{
+    Frame, GpuUploader, IdPass, MainPass,
+    debug::{AwaitDebugDraw, DebugPrep}, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
+    target::{SURFACE, WindowSurface},
+};
+
+/// The label of the workstream the `render` module adds.
+pub const WORKSTREAM: &str = "render";
+
+/// The tag of the render workstream's inbox for frame deltas: a sim's
+/// outbox requests it.
+pub const FRAME_DELTA: Tag<RenderDelta> = Tag::named("okami_visual::render::frame_delta");
+
+/// The tag a sim's inbox provides to get applied deltas back (emptied), to
+/// refill.
+pub const DRAWN: Tag<RenderDelta> = Tag::named("okami_visual::render::drawn");
+
+/// The render inbox's capacity. It never drops a delta (a dropped delta
+/// would lose its changes): the render workstream isn't real-time, so its
+/// mailboxes grow as needed and this is only their size if one were fixed.
+pub const DELTA_CAPACITY: usize = 64;
+
+/// Make the `render` module available to `config/engine.toml`.
+pub fn register(registry: &mut Registry) {
+    registry.add("render", |settings| Ok(Box::new(RenderModule::new(settings.parse()?))));
+}
+
+/// `[modules.render]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RenderSettings {
+    /// Wait for the display's refresh: no tearing, but up to a frame more
+    /// latency. Off: present at once.
+    pub vsync: bool,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self { vsync: true }
+    }
+}
+
+/// Gets the graphics card ready, once, at startup: the `render` module's
+/// block in the `startup` workstream.
+///
+/// Takes the window the `winit` module opened (tag [`WINDOW`]), makes a
+/// surface to draw into it, opens a GPU that can show that surface and
+/// configures it (size, format, vsync), then mails it all to the render
+/// workstream (tag [`SURFACE`]). Without a window or a usable GPU it fails,
+/// and the engine says why instead of running.
+#[derive(Ports)]
+pub struct OpenGpu {
+    vsync: bool,
+    #[input(requests = WINDOW)]
+    pub window: In<WindowPort>,
+    #[outbox(requests = SURFACE)]
+    pub surface: Outbox<WindowSurface>,
+}
+
+impl OpenGpu {
+    pub fn new(settings: &RenderSettings) -> Self {
+        Self { vsync: settings.vsync, window: In::default(), surface: Outbox::default() }
+    }
+}
+
+impl Block for OpenGpu {
+    fn process(&mut self, io: &Io) {
+        let Some(window) = io.read(self.window).clone() else {
+            io.fail("no window to draw into: add a window module (winit) to engine.modules");
+            return;
+        };
+        match WindowSurface::open(window, self.vsync) {
+            Ok(surface) => io.send(self.surface, surface),
+            Err(err) => io.fail(err),
+        }
+    }
+}
+
+/// Waits for the sim: the render workstream draws a frame each time the
+/// sim sends what changed in the scene, and sleeps in between.
+///
+/// First in the `render` workstream's Begin phase: parks until a delta
+/// comes (but not on its first step, so the window gets a frame even
+/// without a sim), then joins every delta that came, in order, into its
+/// `delta` output, which database load applies to the scene (the
+/// workstream's ECS) in Parallel. None is ever skipped: each carries only
+/// what changed. Keeps the newest delta (emptied) and mails the one it held
+/// before back to the sim ([`DRAWN`]) to be refilled.
+#[derive(Ports, Default)]
+pub struct AwaitDeltas {
+    /// Deltas mailed by the sim. Shown as `delta`, like the output it
+    /// joins them into.
+    #[inbox(name = "delta", capacity = DELTA_CAPACITY, provides = FRAME_DELTA)]
+    pub deltas: Inbox<RenderDelta>,
+    #[outbox(requests = DRAWN)]
+    pub drawn: Outbox<RenderDelta>,
+    /// This step's changes. Unlinked: database load applies (and empties) it.
+    #[output]
+    pub delta: Out<RenderDelta>,
+    /// The newest delta received, emptied, until the next one comes. Kept
+    /// across rebuilds: a delta lost would never come back to the sim.
+    #[state]
+    held: Option<RenderDelta>,
+    /// Has stepped once (a rebuild doesn't draw an extra frame).
+    #[state]
+    started: bool,
+}
+
+impl Block for AwaitDeltas {
+    fn process(&mut self, io: &Io) {
+        // The first step draws whatever there is (nothing: the clear colour).
+        if std::mem::replace(&mut self.started, true) && io.wait(self.deltas, None) == Waited::Interrupted {
+            return; // shutting down
+        }
+        let mut delta = io.write(self.delta);
+        for mut received in io.receive(self.deltas) {
+            // Moves the changes (no copy); the delta keeps its memory.
+            delta.append(&mut received);
+            if let Some(previous) = self.held.replace(received) {
+                io.send(self.drawn, previous);
+            }
+        }
+    }
+}
+
+/// The render workstream's Begin phase: gets everything a frame needs, on
+/// the workstream's own thread, in this order:
+///
+/// 1. [`AwaitDeltas`]: waits for the sim's changes, then
+///    [`AwaitDebugDraw`] takes the debug drawing of the same step;
+/// 2. [`Target`]: what to draw into (the window's next image, acquired just
+///    before it's drawn into);
+/// 3. [`GpuUploader`]: puts newly loaded assets (meshes, textures,
+///    materials) on the GPU, and frees released ones.
+#[derive(okami_block::BlockDoc)]
+pub struct RenderBegin {
+    parts: Option<Target>,
+    pub deltas: Child<AwaitDeltas>,
+    /// The newest debug drawing (design/debug-draw.md).
+    pub debug: Child<AwaitDebugDraw>,
+    pub target: Child<Target>,
+    pub uploader: Child<GpuUploader>,
+}
+
+impl RenderBegin {
+    pub fn new(target: Target) -> Self {
+        Self {
+            parts: Some(target),
+            deltas: Child::default(),
+            debug: Child::default(),
+            target: Child::default(),
+            uploader: Child::default(),
+        }
+    }
+}
+
+impl Ports for RenderBegin {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
+}
+
+impl Block for RenderBegin {
+    fn register(&mut self, r: &mut Registrar) {
+        // Registered once per build; a rebuild brings a fresh one.
+        let Some(target) = self.parts.take() else { return };
+        self.deltas = r.child("await deltas", AwaitDeltas::default());
+        self.debug = r.child("await debug drawing", AwaitDebugDraw::default());
+        self.target = r.child("target", target);
+        self.uploader = r.child("gpu uploader", GpuUploader::default());
+        r.order(self.deltas, self.target);
+        // After the delta wakes the renderer: the sim mails its drawing first.
+        r.order(self.deltas, self.debug);
+    }
+}
+
+/// Which kinds a [`RenderParallel`] prepares (and so draws). A kind left
+/// out draws nothing (the passes' requests for its draws stay unresolved:
+/// a warning, not an error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passes {
+    pub sky: bool,
+    pub meshes: bool,
+    pub skinned: bool,
+    pub sprites: bool,
+    pub texts: bool,
+    /// Debug drawing (design/debug-draw.md).
+    pub debug: bool,
+}
+
+impl Passes {
+    /// Every pass.
+    pub const ALL: Self = Self { sky: true, meshes: true, skinned: true, sprites: true, texts: true, debug: true };
+    /// None (add the ones wanted: `Passes { sky: true, ..Passes::NONE }`).
+    pub const NONE: Self = Self { sky: false, meshes: false, skinned: false, sprites: false, texts: false, debug: false };
+}
+
+impl Default for Passes {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// The render workstream's Parallel phase: draws the frame, on the shared
+/// thread pool.
+///
+/// [`Frame`] works out what this frame needs (camera, lights), then one
+/// block per kind of thing (sky, meshes, skinned meshes, sprites, text)
+/// gets its draws ready, side by side, and [`MainPass`] draws them all
+/// into the target in one render pass. They're linked by tag, so each
+/// runs as soon as what it reads is ready.
+#[derive(okami_block::BlockDoc)]
+pub struct RenderParallel {
+    passes: Option<Passes>,
+    pub frame: Child<Frame>,
+    pub sky: Option<Child<SkyPrep>>,
+    pub meshes: Option<Child<MeshPrep>>,
+    pub skinned: Option<Child<SkinnedPrep>>,
+    pub sprites: Option<Child<SpritePrep>>,
+    pub texts: Option<Child<TextPrep>>,
+    pub debug: Option<Child<DebugPrep>>,
+    pub main: Child<MainPass>,
+    /// Draws entity IDs when a `PickRequest` arrives (tag `PICK`).
+    pub ids: Child<IdPass>,
+}
+
+impl RenderParallel {
+    pub fn new(passes: Passes) -> Self {
+        Self {
+            passes: Some(passes),
+            frame: Child::default(),
+            sky: None,
+            meshes: None,
+            skinned: None,
+            sprites: None,
+            texts: None,
+            debug: None,
+            main: Child::default(),
+            ids: Child::default(),
+        }
+    }
+}
+
+impl Default for RenderParallel {
+    fn default() -> Self {
+        Self::new(Passes::ALL)
+    }
+}
+
+impl Ports for RenderParallel {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
+}
+
+impl Block for RenderParallel {
+    fn register(&mut self, r: &mut Registrar) {
+        let Some(passes) = self.passes.take() else { return };
+        self.frame = r.child("frame", Frame::default());
+        self.sky = passes.sky.then(|| r.child("sky", SkyPrep::default()));
+        self.meshes = passes.meshes.then(|| r.child("meshes", MeshPrep::default()));
+        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPrep::default()));
+        self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
+        self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
+        self.debug = passes.debug.then(|| r.child("debug drawing", DebugPrep::default()));
+        self.main = r.child("main pass", MainPass::default());
+        self.ids = r.child("id pass", IdPass::default());
+    }
+}
+
+/// The render workstream, with a scene (an ECS) of its own, drawing into
+/// the window mailed to it: Begin parks until a delta arrives, Parallel
+/// applies it and draws, End keeps it looping (until the engine shuts
+/// down, which wakes it).
+pub fn workstream() -> Result<Workstream, ModuleError> {
+    workstream_with(&Ecs::new())
+}
+
+/// The render workstream on `scene`, which becomes the workstream's ECS.
+/// Rebuilding with the same ECS keeps what the deltas so far described.
+pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
+    Ok(Workstream::build(root(scene, Target::window(), Passes::ALL))?)
+}
+
+/// A render workstream's root: its blocks are reached from it by handle
+/// (`root.begin` → [`RenderBegin::uploader`], ...).
+pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
+
+/// A render workstream's root, on `scene`, drawing into `target` with
+/// `passes`: for examples and tests (an offscreen target, one pass).
+pub fn root(scene: &Ecs, target: Target, passes: Passes) -> RenderRoot {
+    root_with_end(scene, target, passes, Repeat::default())
+}
+
+/// [`root`] with an End phase of the caller's: a block that runs on the
+/// render thread once each frame has been submitted (the scene editor's
+/// helper reads the frame back there). It must keep the workstream
+/// looping, as [`Repeat`] does (`SHOULD_LOOP`).
+pub fn root_with_end<E: Block>(
+    scene: &Ecs,
+    target: Target,
+    passes: Passes,
+    end: E,
+) -> Phased<RenderBegin, EcsParallel<RenderParallel>, E> {
+    okami_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), end)
+        .named(Phase::Begin, "prepare frame")
+        .named(Phase::Parallel, "draw frame")
+}
+
+/// The `render` module: see the [module docs](self).
+pub struct RenderModule {
+    settings: RenderSettings,
+}
+
+impl RenderModule {
+    pub fn new(settings: RenderSettings) -> Self {
+        Self { settings }
+    }
+}
+
+impl Module for RenderModule {
+    fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        let id = cx.add_workstream(WORKSTREAM, workstream()?, Schedule::Thread)?;
+        cx.engine().set_icon(id, "device-camera-video")?;
+        cx.add_startup(OpenGpu::new(&self.settings));
+        Ok(())
+    }
+}

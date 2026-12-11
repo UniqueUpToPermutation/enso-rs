@@ -1,0 +1,1617 @@
+# okami-vscode, okami-protocol, okami-webview, the VS Code extension
+
+The VS Code extension (`tools/okami-vscode`) does two things:
+
+- **Projects:** the projects page (*okami: Show Projects*: new-project form
+  plus the projects in `okami.projectsFolder` and recently opened ones),
+  the Projects view, *okami: New/Open/Run Project*, *okami: Build Content*
+  (a terminal in the project running `projects.buildContentCommand()`:
+  `cargo run --manifest-path .okami/Cargo.toml -p okami-content --bin
+  okami-content-builder`; unlinked → offers *Link*). `projects.js` (no
+  `vscode` import, tested) finds and describes projects (reading
+  `okami.toml`/`engine.toml` loosely, display only) and creates them by
+  running `okami-project new` in the okami source folder (`okami.sourceFolder`,
+  else an open workspace folder that is okami, else it asks). Recents live
+  in `globalState`. See [design/engine.md](../design/engine.md).
+  **Opening adds the project to the current workspace**
+  (`updateWorkspaceFolders`, appended: changing the *first* folder would
+  restart the extension host); already there → `revealInExplorer`. "Open
+  in New Window" (opens the project's `okami.code-workspace`) and "Remove
+  from Workspace" also exist.
+- **No machine paths in projects (owner's rule).** A project reaches okami
+  through `.okami`, a git-ignored link (symlink; junction on Windows,
+  `fs.symlinkSync(.., "junction")`) to this machine's okami source.
+  `projects.okamiSourceOf(dir)` resolves it; `linkOkami` makes it (never
+  replacing a real folder). When a project is in or *added* to the
+  workspace (not on every change, so removing okami sticks), an unlinked
+  project is linked (`okami.sourceFolder` / an open okami folder / ask) and
+  its okami is appended as a folder named `okami` (setting
+  `okami.addSourceToWorkspace`). Command *okami: Link Project to okami on
+  This Machine…*; the page shows unlinked projects with a Link button.
+- **Installing per folder:** VS Code has no per-folder installs; a profile
+  (`okami`) associated with the repository does it. `code --profile okami
+  --install-extension <vsix>` installs into that profile only, but the
+  profile must already exist (the CLI answers "Profile 'okami' not found"
+  rather than creating it). Task: *okami: install extension (okami
+  profile)*.
+- **Inspection**, below.
+
+Renamed 2026-11-28 (owner): extension `vscode-okami` → `okami-vscode`,
+crate `okami-remote` → `okami-vscode`, `OKAMI_REMOTE` → `OKAMI_VSCODE`; then the viewer crate `okami-inspector` → `okami-webview` (`cargo xtask webview`, JS class `OkamiView`), the Rust UI shown in VS Code webviews.
+
+Inspecting a running okami from VS Code. Four pieces:
+
+| Piece | Where | Role |
+|---|---|---|
+| `okami-protocol` | `crates/okami-protocol` | The wire types (serde only, so it builds for WebAssembly) |
+| `okami-vscode` | `crates/okami-vscode` | `Inspection`: the connection to the host as two workstreams (`vscode-writer` writes, `vscode-reader` connects and reads), sends snapshots; `graph()` converts `EngineSnapshot` → `EngineGraph` |
+| `okami-webview` | `crates/okami-webview` | The graph viewer for the webview: `okami_ui::GraphView` in an eframe web app (WebAssembly) |
+| extension | `tools/okami-vscode` | Plain JS: socket server, sidebar tree, webview hosting `okami-webview` |
+
+```
+okami engine                     VS Code extension host (Node)          webview (Chromium)
+───────────                     ─────────────────────────────          ──────────────────
+Engine::snapshot ─▶ Inspection ─▶ vscode ──TCP──▶ sessions.js ──postMessage──▶ main.js ─▶ OkamiView (wasm)
+   (on revision change)        vscode-reader ◀──      extension.js  ◀─postMessage── request_snapshot
+```
+
+## Who listens
+
+The **extension listens** (`127.0.0.1:7878`, setting `okami.port`) and
+**okami connects** (`OKAMI_VSCODE`: unset = default address, `off` = never).
+So okami can start before or after VS Code and either can restart; the
+client retries every 2 s. Several okami processes can connect at once
+(sessions). Loopback by default: the engine's structure isn't offered to
+the network.
+
+**Piped sessions** (owner, 2026-12-05: "Could we do stuff through
+stdin/stdout?"). The processes a panel starts, the material preview and
+the scene editor's helper, don't connect: they speak the same protocol
+on the pipes the panel already has. `materialPreview.startPreview` asks
+`inspection.pipe(write)` (inspection.js: the window's current server,
+set by extension.js, again on restart) for a session:
+`SessionServer.pipe` makes one whose link writes to the process's stdin
+and sends `request_snapshot` at once; stdout lines of type `hello` and
+`snapshot` go to it (`line`), not to the panel; the process ending ends
+it (`end`), and it's removed, not kept as disconnected (its panel starts
+a new one); `changed` names it, so a graph open on it says
+`disconnected` rather than waiting. A server restart carries piped sessions over (`adopt`).
+`startPreview` removes `OKAMI_VSCODE` from the child's environment, and
+the helper's project is `without_vscode()`, so neither process's
+runtime connects as well (before, the helper had a second
+`vscode-reader` and a `vscode-writer` that way).
+
+## Protocol (version 1)
+
+Newline-delimited JSON over TCP: one UTF-8 object per line, each with a
+`type`. **Unknown types and unknown fields are ignored** by both sides, so
+either can add messages without breaking the other; only an incompatible
+change bumps `PROTOCOL_VERSION` (`okami-protocol`).
+
+okami → host:
+
+```json
+{"type":"hello","protocol":1,"app":"okami","pid":4242}
+{"type":"snapshot","engine":{ "revision": 7, "workstreams": [...], "mail_links": [...] }}
+```
+
+- **A workstream is shown as its root block**: the root's `label` is the
+  workstream's (`audio`, `sim`, `ui`; set by `Engine::add`), so the
+  graph view's tree and the sidebar show one row per workstream, not a
+  workstream row over a "(root)" row. Roots from older engines have an
+  empty label; the view then shows the type.
+- `hello` first on every connection; then the latest `snapshot` (if any),
+  then a snapshot whenever the engine's revision changes or the host asks.
+- `engine` is `EngineGraph`: `workstreams[]` each with `id`, `label`,
+  `icon` (optional: a Codicon name the module chose; missing from older
+  engines), `realtime`, `root`, `blocks[]` (root first, parents before children;
+  `id`, `label`, `path`, `type_name`, `parent`, `children`, `order` =
+  position in execution order, `interfaces[]`), `links[]` (port links,
+  `{from, to}` interface IDs) and `mail_links[]` (in-tree mailbox links);
+  plus top-level `mail_links[]` made by the engine (`to: null` = a listener
+  outside any block). Any link may carry `by_tag: true` (made by a tag;
+  omitted when false), and `unresolved_tags[]` lists warning messages for
+  tag requests nothing answers (omitted when empty).
+  The extension's own JS doesn't show these yet; the WebAssembly graph
+  view shows `provides`/`requests` in a block's interface rows.
+- Interfaces: `id`, `label`, `path`, `kind` (`in`/`out`/`inbox`/`outbox`),
+  `type_name`, `merge` (`single`/`append`/`sum`), `exposed`, `knob`,
+  `provides`/`requests` (tag names, omitted when none), and `schema` if
+  the type implements `Describe` (omitted otherwise, and from older
+  engines): `{name, kind: value|struct|enum|list|unknown,
+  fields?: [{name, type}], variants?: [{name, fields?}], item?}`, empty
+  parts left out. Converted from `okami_core::describe::TypeDesc` by
+  `okami_vscode::schema`.
+- **IDs are strings.** Blocks: UUIDs. Interfaces: `"<uuid>:<key as 16 hex
+  digits>"`. Keys are 64-bit, which JavaScript numbers would round.
+
+host → okami:
+
+```json
+{"type":"request_snapshot"}
+```
+
+The webview speaks the same messages (the extension forwards `hello` and
+`snapshot` unchanged), plus view-only ones: `disconnected`, `select`
+(`{"block": id}`, from the sidebar), `show_workstream` (`{"id": n}`: open
+that lane and frame it; a workstream clicked in the sidebar sends it, then
+`select`s its root), and from the view `ready` and `error`.
+
+**The graph doesn't open on connect** (owner, 2026-12-01):
+`okami.openGraphOnConnect` defaults to `false`. Clicking a workstream in
+the Workstreams view runs `okami.showWorkstream(session, wsId, rootId)`,
+which opens (or reveals) the graph tab and sends `show_workstream`
+(queued as `pendingWorkstream` until the tab is `ready`).
+
+## The client (`okami-vscode/src/client.rs`)
+
+Blocks, in the engine they publish (owner, 2026-12-05: "It is fine if
+main is not part of the blocks system, but everything else should be").
+`RemoteClient` and its two threads are gone.
+
+```text
+ vscode-writer  Phased: AwaitVsCode (waits for ToVsCode mail) → WriteVsCode (writes) → Repeat
+ vscode-reader  ReadVsCode<M>: one step = one connect attempt or one line read ──mail──▶ vscode-writer
+```
+
+- **`Inspection::add(engine, address, options)`** adds both, linked
+  (`connect_mail`), icons `vscode` and `plug`; `run(engine)` takes them
+  out onto `WorkstreamThread`s; dropping it halts both, then joins.
+  `publish(snapshot)` mails `ToVsCode::Publish(Published { snapshot,
+  generation })`: the caller never touches the socket. Callers check
+  `Engine::revision()` (a counter) every frame and build a snapshot only
+  when it moved.
+- **Why two workstreams:** a read blocks until the host speaks, and a
+  thread blocked there can't be woken by mail (a snapshot to write). The
+  link reads under `Io::blocking`, whose cancel shuts the socket, so
+  stopping ends a blocked read at once. Connecting can't be cancelled
+  (`connect_timeout`, 1 s; the builder uses 300 ms); the retry wait is
+  `Io::sleep`, which an interrupt wakes.
+- **`WriteVsCode`** (inputs by tag: `SNAPSHOT`, `HOST`): `hello` on
+  `Host::Connected`, then the newest snapshot; again on a new snapshot or
+  `request_snapshot`. Write timeout 2 s: a write that fails shuts the
+  socket, so the reader reads an error, mails `Host::Lost` and reconnects.
+- **`ReadVsCode<M: From<Host>>`** is generic over what it mails (a
+  program could put `WriteVsCode` in a workstream of its own and link
+  the reader to it). The processes a panel starts don't use either: they
+  talk on their pipes (Piped sessions, below).
+- **Status:** `Watch` (shared by both blocks): `Status`, the newest
+  generation published and the newest written, under a mutex + condvar.
+  `flush(timeout)`: for short-lived programs (the content builder): waits
+  until `sent` catches up with `published`, or the last connect attempt
+  failed (`Connecting(Some(_))`: no host, return at once), or the timeout.
+- Logs only on connect/disconnect (`info`), failures at `debug`.
+- **Who connects:** a project's app (the `Runtime`, session = project
+  name; the workstreams run from `Runtime::start` until it's dropped),
+  the material preview (its own arrangement, above) and
+  `okami-content-builder` (session = `<project> · content`; its graph is
+  `vscode-writer`, `vscode-reader` and the `build` workstream it ran, or no build
+  if nothing changed).
+  Both find the address with `Project::vscode_address()` (`OKAMI_VSCODE`,
+  else `[vscode] address`). A finished build stays in the sidebar
+  (disconnected) until the next build with the same name replaces it.
+
+## The snapshot (`okami-block/src/snapshot.rs`)
+
+`Engine::snapshot()` is built from each workstream's control-side
+`Layout`, which now also keeps the tree (`parent`, `children`, labels,
+type names), `links`, `mail_links` and execution order. So it works while
+the runner is on the audio thread. Engine-made links are recovered from
+`Control::external` by matching mailbox pointers to inboxes
+(`Arc::as_ptr`; inboxes keep their mailbox for life). Block type names
+are recorded at registration (`type_name::<B>()`; the root's is passed
+through `build_with`/`rebuild`, which are generic over `R: Block`).
+
+`BlockAudioEngine::snapshot()` / `revision()` expose it (re-exported as
+`okami_audio::EngineSnapshot`, plain data). Deliberately not on the
+`AudioEngine` trait.
+
+## The graph view (`okami-ui/src/graph_view.rs`)
+
+`GraphView::set_graph`, `show` (canvas), `show_details`, `set_selected`.
+Read-only. Drawn on okami-ui's graph canvas (`canvas::GraphCanvas`, shared
+with the material graph; see [okami-ui.md](okami-ui.md)): the layout below
+gives each box's place and size, the canvas draws it. Layout is pure (unit-tested): one lane per workstream, **closed
+by default** (just its title bar, with a chevron; clicking it opens or
+closes the lane: `set_expanded`, `is_expanded`; `show_workstream(id)` opens
+and frames one, `select(block)` opens the block's). Links with a hidden
+end are drawn to the closed lane's title bar (inputs left, outputs
+right); links inside one closed lane aren't drawn. A workstream with
+phases (`BlockNode::phase`) is laid out in three bands, **Begin**,
+**Parallel**, **End**, left to right (each phase starts right of the previous
+one's columns; an empty phase gets a narrow band of its own). Blocks
+drawn are those with interfaces of their own or leaves (pure composites
+appear only in the tree); column = depth along port links (one pass in
+execution order); rows by execution order. Drawing in an `egui::Scene`
+(pan/zoom). **Canvas text is kept sharp** (`CanvasText`): the Scene zooms
+by scaling its layer's finished shapes, which stretches glyphs laid out
+at zoom 1 (blurry). So text is laid out at its zoomed size (rounded to
+whole points, halves below 8, so the font atlas doesn't fill with sizes;
+below 6 px it's drawn the old way, laid out at zoom 1 on the scene's
+layer and shrunk with it, so nothing disappears zoomed out and its
+proportions stay exact) and placed through the Scene's transform on its own
+untransformed layer, registered as the next sublayer after the Scene's,
+so it's drawn on top. Tests: `canvas_text_is_laid_out_at_the_zoomed_size`,
+`zoomed_far_out_every_text_is_still_drawn`. Edge colours hash the type name, so equal types look alike.
+**Icons** are VS Code's own (Codicons, `okami_ui::icons`, font vendored in
+`third_party/codicons`, CC BY 4.0): a workstream's own icon (`icon`,
+looked up by name with `icons::by_name` in the font's `codicon.csv`,
+vendored with it), else `server-process` / `pulse` (real-time), the same
+in the sidebar (`ThemeIcon(ws.icon || ...)`). okami's own: audio `unmute`,
+render `device-camera-video`, sim `globe`, ui `record-keys`, content
+`library`, startup `rocket`, shutdown `debug-stop`, the content builder's
+graph `tools`. Composite `symbol-namespace`, leaf `symbol-class` (as the
+sidebar), ports `sign-in` / `sign-out`, mailboxes `mail` / `send`. The
+font is a lowest-priority fallback of the normal families (its glyphs are
+in the private use area), installed by every `show*` call (egui skips a
+font it has), so icons are just characters in strings.
+`show_details`: identity grid, then **Input** and **Output** (the
+block's interfaces, split by `is_input`). Each interface's links are
+listed right under it (`link_rows`; owner, 2026-12-01), one row per link
+showing only the **other end**, as boxes (blocks › **interface**, led by
+the workstream only when it's another one; "host listener" for a
+listener outside any block). A drawn arrow joins each row to the
+interface's icon: for an input it runs **up** from the source into the
+icon, for an output it comes **down** from the icon to the target (a
+trunk hanging from the middle of the interface's icon, measured from the
+glyph, a branch per link; solid = port,
+dashed = mailbox; colour as on the canvas: type for ports, weak for
+mail, accent between workstreams; hover says which). A link from the
+block to itself shows under both its ends. **Clicking the other end's
+bold box goes to its block** (owner, 2026-12-01): the view selects it
+and brings it into view (`select`), and `take_jump()` hands it out once.
+Last comes the block's **Description**, when it has one
+(`BlockNode::doc`: the block type's doc comment, see
+[okami-block.md](okami-block.md#deriveports-crate-okami-block-derive);
+omitted from the JSON when empty), drawn by `okami-ui/src/doc_text.rs`:
+the Markdown subset doc comments use (paragraphs rewrapped to the view,
+lists, fenced code kept as written, `code`, bold, italics; links reduced
+to their text, since their targets are Rust paths). It wraps to the
+**visible** width (the clip rect), laying each galley out itself: a
+`Label` given a `LayoutJob` doesn't wrap in a horizontal layout (list
+items), and wide content above (an ID, a table) stretches
+`available_width` past the view's edge (test
+`text_wraps_to_the_visible_width`).
+The Properties view (a details-only copy) posts `select { block }`; the
+extension's graph source forwards it to the graph tab as `select`, which
+reports `selected` back, so the Properties view follows. With a schema open, the
+links come first and the opened type after them (the row is drawn by
+hand with `CollapsingState` rather than a `CollapsingHeader`, whose body
+always follows its line straight away), so the arrow stays short and
+never crosses the fields. Clicking the line opens and closes it, as a
+header would. Test: `links_come_before_an_opened_type` (okami-webview).
+**Long generic types are folded** (owner, 2026-12-02): `fold_params`
+shows `Query<…>`, `DatabaseDelta<…>` and `Store<…>` (list `FOLDED`, whole words only, at
+any depth: `Option<DatabaseDelta>`) without their parameters, on the canvas
+(pin labels, node widths, block types) and in the details (labels, types,
+link ends). The hover tooltip keeps the full type. In the details, a
+chevron button after a folded type toggles a list of its parameters
+under the interface's line (a single tuple parameter split into its
+elements: a query's or delta's components), indented past the links'
+arrow (state in egui temp memory, per interface). **Clicking a type's
+name opens its source** (owner, 2026-12-02): the block's type, an
+interface's type and each listed parameter are links (`type_link`,
+underlined on hover; only names with something to open). `source_type`
+picks the path to open: the outermost type that isn't the standard
+library's (`core::`, `alloc::`, `std::`: `Option`, `Arc`, `Box`, `Vec`
+are looked past, as are `dyn` and `&`, which aren't paths; owner,
+2026-12-02, clicking `Option<T>` used to fail), and for a listed
+parameter, past `With`/`Without` too. The asset section's wrappers are
+always looked past (`Assets<SceneBackend>` opens `SceneBackend`, as does
+`AssetStore<T>` its `T`; owner, 2026-12-03). Nothing left (`Option<f32>`,
+`String`): not a link. `take_open_type()` hands it out once; the
+Properties view posts `open_type { name }` and `propertiesView.js` calls
+`typeSource.openType`: VS Code's workspace symbols (rust-analyzer) for
+the last segment, struct/enum/trait/alias kinds, else a text search of
+the workspace's `.rs` files (`definitionsIn`); the file matching most of
+the path's crate and modules wins (`rank`: `okami_visual` ↔
+`okami-visual/`, `scene` ↔ `scene.rs` / `scene/`), opened in the column
+that isn't the Properties tab's. Not found (a library type, say): an
+information message. Tests: `queries_and_deltas_are_shown_without_their_parameters`,
+`a_clicked_type_opens_its_outermost_path_or_past_wrappers` (okami-ui),
+the end of `links_come_before_an_opened_type` (okami-webview),
+`test/typeSource.test.js`. An interface with a `schema` that has parts is a
+collapsible row (closed by default): struct fields as `name Type`, list
+items as `each`, enum variants (`Key(KeyEvent)` opens straight into the
+type; all-unit enums, like `Key`, are one wrapped line), each opening
+further. `Type ?` marks a field type without `Describe`. To click headers
+open in a preview window from a script, set `animation_time = 0` and
+leave ~1 s between clicks, or the clicks land mid-animation. To
+look at it without VS Code, a throwaway eframe example that calls
+`show_details` on `okami_vscode::graph(audio.snapshot())`
+works (in eframe 0.37 it's `run_ui_native`, which paints no panel:
+wrap it in `Frame::central_panel` or the colours mislead).
+
+**The graph tab is just the graph** (toolbar + `GraphView::show`): the
+block tree is VS Code's Workstreams view (the egui tree, `show_tree`,
+is gone), and the selected block's details are in the **Properties
+view** (below). `Inspector::report_selection` posts `selected { block }`
+when the selection changes or a block is clicked (`picked`);
+`extension.js` intercepts it (it isn't for okami), gives the Properties
+view `block { engine, block }` (again on every snapshot, and when the
+tab is ready), opens the view on a pick, and **selects the block's row in
+the Workstreams view** (`revealInTree`: `createTreeView` + `getParent`;
+items come from factories with stable ids, `session/<id>`,
+`<session>/<ws>/<revision>`, `…/<block>`, so `reveal` finds one it
+didn't hand out; only while that view is visible, without focus). The
+graph area is filled with `panel_fill`: with `Frame::NONE` the web
+canvas shows black. The docking (`egui_dock`)
+that held tree | graph | details, and later the content browser's
+panes, was removed with them: one pane each needs none.
+
+## The Properties tab (`okami-webview/src/properties.rs`, `propertiesView.js`)
+
+A webview **panel** in the editor area (`okami.properties`, "Properties";
+owner's choice), made on demand by `reveal()` beside the active editor
+(`ViewColumn.Beside`, `preserveFocus: true`, so it never takes focus),
+or with *okami: Show Properties*; running `PropertiesApp` (`<body data-app="properties">`). It follows the
+okami tab that was **active last**, its *source* (`propertiesView.follow`
+on creation and on `onDidChangeViewState` → active; `forget` on dispose
+→ `clear`). Each source keeps its latest message for the view (`state`)
+and handles the view's messages (a source with `shown` is told when the
+view starts or stops showing it, for what it `stream`s: a material
+inspector's live preview):
+
+- **content browser:** the browser sends `inspect { model }`
+  (`inspect.rs` `InspectModel`: title, facts, preview path + mtime, a
+  notice or sections of `Row`s = what `okami_ui::Property` needs) when the
+  model's JSON changes (`send_inspect_model`, compared each frame). The
+  view's edits come back as `inspect_change { change: InspectChange {
+  kind, target, name, value? } }`, forwarded to the browser, which
+  applies them as its own inspector did (pending writes, undo). The
+  view's `read` (its preview) is answered from that browser's folder,
+  `describe` re-asks the schema. Changes name their settings **file**
+  (`InspectChange { kind, file, name, value? }`, not "the selection"),
+  and the extension tags each browser's `inspect` with its `source` key
+  (the content folder's `pathKey`) and routes `inspect_change { change,
+  source }` to that browser (`propertiesView` `track`/`byKey`); a closed
+  browser → `error` in the view. The browser refuses a change whose
+  owner (the asset, or the folder) is gone, rather than make an orphan
+  settings file. Undo/Redo here is the shared history (below).
+- **graph:** `block { engine, block? }`; the view keeps a details-only
+  `GraphView` (`set_selected` doesn't move the view) and calls
+  `show_details`. Clicked types come out as `open_type { name }`, handled by
+  `propertiesView.js` itself (any source), opening the source
+  (`typeSource.js`).
+- **scene editor:** `entity { model?, source }` (`entity.rs`
+  `EntityModel`: the selected entity's file index, name, parent,
+  components with their fields (`key`, `value` as JSON when the editors
+  hold it, `text` as written), the helper's component names
+  (`available`) and its last load `error`; no model: nothing selected).
+  See "The entity's properties" under the scene editor below. Its source
+  has its own `undo`/`redo` (the document's), so the view's Ctrl/Cmd+Z
+  goes there while it's followed.
+Previews (`preview.rs`, `Previews`: request once per mtime, decode one
+per frame) are shared by the browser's tiles and the view's header.
+`retainContextWhenHidden` keeps the view's state while it's hidden.
+**Revealing:** on a *pick*, i.e. a click: the browser posts `picked` (a
+tile, folder tile or the background; also when it was already
+selected), the graph's `selected` has `picked: true`
+(`GraphView::clicked`). The panel calls `propertiesView.reveal()`
+(setting `okami.properties.revealOnSelect`, default on): makes the tab,
+or `reveal(viewColumn, true)` if it's hidden; never takes focus.
+
+`okami-webview` turns off `okami-ui`'s default `winit` feature, which keeps
+winit and the engine out of the WebAssembly build.
+
+## The content browser (`okami-webview/src/content.rs`, `contentPanel.js`)
+
+The **Content view** in VS Code's bottom panel (`okami.content`, a webview
+*view* in its own panel container "Content"; owner's choice), showing one
+content folder at a time: `showContent` points it at a folder (if it's a
+different one: the current folder's `flush`, then `attach`, which
+reloads the app with `webview.html` and wires that folder's listing,
+watcher, undo subscription, flusher and Properties source, all undone by
+the attachment's `dispose`); `okami.content.focus` makes the view the
+first time (`resolveWebviewView` then attaches). The view's description
+names the project/folder, so the app's top line is just the path and
+icon buttons (each tooltip starts with the button's name;
+`history::named` also sets `on_disabled_hover_text`, since egui shows
+`on_hover_text` only on enabled widgets). It becomes the Properties
+source on a pick and when it becomes visible. The Projects view lists each project's
+content folders as its children (`projects.contentFolders`: `content/`,
+then every folder named `content` inside a crate = a folder under
+`crates/`, up to two levels deep, with a `Cargo.toml`; searched to depth
+6, skipping hidden, `target`, `node_modules` and the inside of content
+folders; a `**/content` watcher refreshes the tree, workspace only).
+Click → `okami.openContent` (hidden from the palette) →
+`contentPanel.showContent(ctx, project, log, rel, folder, file)`; inline **Build** →
+`okami.buildContent` with `{ project, content: rel }` →
+`buildContentCommand(rel)`: `content` runs the builder with no folders
+(→ `target/content`), others pass `"<rel>" "target/<rel>"` (owner's
+choice, 2026-11-30: output mirrors the source path), except a content
+folder directly in a project of its own inside this one (`okami.toml`
+beside it: okami's example projects, listed under the okami source folder)
+→ that project's `target/content`, where its app, scene editor and tests
+build it (`projects.outputRel`, used by the build, the browser, the
+inspector and the thumbnails alike). Its thumbnails are
+drawn by the content browser, below. Crate content isn't
+loaded by the `content` module yet. The schema is cached per project,
+panels per folder. Same wasm module, `<body data-app="content">` →
+`OkamiView.start(canvas, post, "content")` → `okami_webview::app`). One
+pane, **Assets**; the selection's settings are in the **Properties
+view** (see above). The folder tree is in the **Projects view** instead (owner's choice), under
+each content folder: `contentFolder` items (collapsed if they have
+folders or files, else leaves) with `contentSubfolder` children
+(`content.subfolders`, hidden left out) and then `contentFile` children
+(`content.contentFiles`: not hidden, Markdown or settings (a one-part
+`textures.toml`, or `<file>.toml` beside its file): sources written in
+TOML, `main.gen.toml`, `lambert.function.toml`, are listed; icons from the
+file icon theme via `resourceUri`), all carrying `{ project, content,
+folder, file? }` (`folder` `""` for the content folder, a file's own
+folder for a file). Click → `showContent(…, folder, file)`, which sends
+the browser `navigate { folder, select?, inside? }` (on `ready` for a new panel).
+A scene editor calls it too (owner, 2026-12-10: a scene selected in the
+Explorer opens in the content browser): `inside` its scene when it opens
+(shown, then focus handed back to the editor: the view's first show
+focuses it) and when its tab comes forward again (`show: false`: pointed
+there only, so the bottom panel stays on the Timeline or State
+Machines). `inside` doesn't select by click, so Properties keeps
+following the scene editor (only `picked` follows the browser).
+Context menu: New Folder… (folders; also inline on the content folder),
+Rename… and Delete (folders and files; a file's `.toml` goes along); names checked by `content.nameProblem` (the
+browser's rules, in JS). With the browser open these go to it
+(`tellBrowser`: `tree_new_folder` / `tree_rename` / `tree_delete`), which
+shows them at once; otherwise the extension does them (`direct`). Either
+way they're steps in the shared undo history, so Delete doesn't ask.
+Drops on any of these items:
+`importInto(…, folder)`. The tree refreshes on `contentPanel.onDidChangeFiles`
+(fired after every browser file operation) and on `**/content` /
+`**/content/**` create/delete (workspace only, 200 ms debounce).
+
+**The *okami* entry** (owner's request, 2026-12-04): first in the
+Projects view when the okami source folder is known (`okami.sourceFolder`,
+or an open workspace folder that is okami; never asks), item
+`contextValue == "engine"` with `{ project: { path, name: "okami", engine:
+true } }`. Its children are its content folders, found like a project's:
+`crates/okami-asset/content` (the engine's own: the `engine:` functions,
+`engine:functions/x` = `content/functions/x.function.toml`) and each
+example project's `crates/okami-examples/projects/<name>/content`.
+Everything a project's content folder does works there, because the
+okami source folder is **its own okami**: `okamiSourceOf(source)` is
+`source`, and `cargoManifest(dir)` (used by `buildContentCommand`,
+`describeArgs`, `inspectArgs`) is `Cargo.toml` there, `.okami/Cargo.toml`
+in a project. Builds go to `target/<rel>` of the okami folder
+(`projects.outputFolder`, which the material inspector also reads its
+*shared with* from).
+
+- **Files stay on the extension side** (webviews can't read them).
+  `content.js` (plain Node, tested): `scanContent` (like the build's scan:
+  sorted, `/` paths, hidden skipped; Markdown (`.md`, `.markdown`) left
+  out: notes, not content (owner's choice); `.toml` files carry their `text`),
+  `readPreview` (base64, ≤ 32 MB), `resolveInside` (refuses `..`,
+  absolute, backslash, hidden parts; writes must be `.toml`), `describe`.
+  `contentPanel.js` sends `content` on open and on every change (a
+  `FileSystemWatcher` on `content/**`, 150 ms debounce), answers `read`,
+  does `write`/`delete`/`create_folder`/`trash`/`stash`/`restore`/
+  `rename`/`import`/`open`/`reveal`/`build`/`describe` (file operations:
+  `content.js` `fileOps(root, stashDir, trashFn)`, tested in Node with a
+  fake trash). Message list:
+  the doc comment at the top of `content.rs`.
+- **The schema comes from Rust:** `okami-content-builder --describe`
+  prints `okami_protocol::content::ContentSchema` (kinds, config file
+  names, extensions, properties with docs, defaults and editors), run
+  through the project's `.okami` link (first time: compiles the builder;
+  cached per project for the session, "Try again" re-runs it). Not linked
+  → a `schema_error` saying so. A file's kind is found by **name
+  suffix** (`kind_for_file`: `main.gen.toml` is a generator file, not a
+  stray settings file), as the build does; `kind_for_extension` is for
+  single-part extensions only.
+- **Layers** as the build's plan: defaults → `<kind config>` in each
+  folder from the top down → `<file>.toml`. A selected file edits its own
+  TOML; nothing selected (click the background) edits the current
+  folder's, one collapsible section per kind. `resolve` gives inherited
+  values + their source file per property; a file above that won't parse
+  is skipped with a warning; the edited file not parsing disables the
+  editor (writing would lose it).
+- **Read-only until modified** (owner's choice): each row has a pencil
+  toggle; "modified" == "key present in this layer's TOML". On →
+  `Set` with the inherited value (writes the key, creating the file);
+  off → `Reset` (removes the key). Unmodified editors are disabled and
+  show the inherited value. No separate reset button.
+- **Writing:** `edit_toml` with `toml_edit` (keeps comments, layout, a
+  value's trailing comment; a removed key's leading comment moves to the
+  next key or the end). Floats are rounded to 4 decimals. Edits wait in
+  `pending` until 0.4 s without changes, then `write`, or `delete` once
+  the file has **no keys** left (comments alone don't keep it); the UI
+  reads through `pending` so it never jumps back.
+- **Undo/redo: one history shared by all okami panels** (owner's choice):
+  content browsers, the Properties view and the Projects view's folder
+  commands. It lives in the extension (`undo.js` `History`, plain Node,
+  tested; `undoHub.js` holds the session's one, registers *okami: Undo /
+  Redo*, Ctrl/Cmd+Z in the Projects view) and the extension undoes and
+  redoes by itself, so steps outlive their panels. Panels send changes
+  (`okami-webview/src/history.rs` `FileRequest`: `settings { path,
+  before, after }`, `trash { paths }`, `rename { pairs }`, plus
+  `create_folder` and drops), the extension makes each and pushes a step
+  (`undo.contentSteps(root, stashDir, trashFn, id)`: `settings`,
+  `trash`, `rename`, `newFolder`, `created`); panels send `undo` / `redo`
+  (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, `history::shortcuts`; **no
+  buttons** anywhere, owner 2026-12-07: "get rid of the undo and redo
+  buttons everywhere", so the hub's labels aren't sent to them). A
+  settings step is the whole file's text before and after: the browser
+  records a run of edits when it writes it (`Pending.before` = text when
+  the run began; a run ending where it began writes nothing), so a
+  slider drag is one step and comments survive. Before every undo/redo
+  the hub asks each browser to `flush` and waits for `flushed` (≤ 0.5 s).
+  Deleted things are copied into the session's stash first (one temp
+  folder, removed on deactivate; VS Code can't restore from the OS
+  trash); undoing a creation moves it into the stash (not the trash). A
+  step that fails is dropped and reported. The browser applies its own
+  requests to its view at once (`apply_locally`); undo/redo results come
+  with the listing the hub's change triggers. Browser shortcuts (not while
+  a text box has focus): Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, Delete or
+  Cmd+Backspace, F2.
+- **Delete / rename** (context menus on tiles, and on folders in the Projects view; not the
+  top folder): a file takes its `<file>.toml` along (deleted together,
+  renamed together). Rename uses the new-folder name rules (case-only
+  changes allowed), selects the stem, and moves the view's paths
+  (`move_locally`), so the current folder and selection follow.
+- **Drag and drop** (page JS, `media/main.js` `acceptDrops`, capture
+  listeners so eframe's own canvas handlers don't run): `drag_hover(x, y)`
+  / `drag_end()` tell the app where the pointer is (CSS px from the
+  canvas = egui points); `drop_target(x, y)` = first of last frame's
+  `drop_zones` containing it: folder tiles, then the assets
+  pane (→ the folder shown). Explorer drags carry
+  `application/vnd.code.uri-list` / `text/uri-list` → `import { target,
+  uris }` (the extension copies with `fs.cp`); OS drags are read with
+  `webkitGetAsEntry` (folders recursively, hidden skipped, ≤ 512 MB) →
+  `import { target, files: [{path, data | dir}] }`. Taken top-level names
+  get ` (2)` (`uniqueName`, before the extension). The extension answers
+  `imported { paths }`, which the view records as `Created`.
+- **Keys inside a scene or library:** Delete, Cmd/Ctrl+Backspace and F2
+  do nothing there (`shortcuts`): the tiles are its outputs and the
+  assets it names, not files, while the selected file is still the scene
+  itself, so Delete sent the whole scene to the trash. Undo and redo
+  still work.
+- **Dragging a tile out** (to the scene editor's viewport or an asset
+  field in the Properties view; `media/main.js` `offerDrags`, the
+  extension's `assetDrag.js`, `media/screenPoints.js`): **not a native
+  drag**: Chromium won't deliver drag events between cross-site frames
+  on one page, and every webview is its own site (the owner's native
+  drag into the scene editor never arrived). Instead a press on a tile
+  (`drag_source(x, y)`/`drag_kind`: last frame's tile rects,
+  `drag_sources`) that moves 6 px becomes a drag: the canvas captures
+  the pointer (the press's frame keeps getting its events wherever it
+  goes), egui gets a `pointerup`/`mouseleave` far off the canvas (no
+  click), moves are hidden from it, a label follows the pointer, and
+  `asset_drag { phase: move|drop|end, x, y (screen), root, path, kind }`
+  goes to the extension (moves once a frame; Escape, a cancel or losing
+  focus: `end`). `root` is the browser's key, told to the page by
+  `drag_root { root }` on `ready`. `assetDrag.relay` passes it to every
+  **visible** target (`addTarget`: each scene editor, the Properties
+  tab). A target turns the screen point into its own with
+  `ScreenPoints`: learnt from any pointer event over it (`screenX -
+  clientX`; the zoom from two far points), so it needs the pointer to
+  have passed over it once since its layout last changed; unknown, it
+  ignores the drag.
+- **Tiles are shared** (`assets.rs`): `assets::tile` (a `TileLook`:
+  side, folder, kind, selected, the drag's position for a folder's drop
+  highlight, the settings dot) and `art` (the preview square),
+  `entries` (a folder's listing, filtered) and `breadcrumb` (Up, Top,
+  the folders down) are the browser's and the asset picker's.
+  **VS Code opens files dropped on any editor tab, webviews included,
+  unless Shift is held**, and webviews can't opt out. So there are two
+  Shift-free ways in: the **Import** menu (Files… / Folders…:
+  `import_dialog { target, folders }` → `showOpenDialog`; Windows and
+  Linux pickers can't take both at once) and **dropping on a content
+  folder (or a folder in it) in the Projects view** (`createTreeView`
+  with a `dragAndDropController`, `text/uri-list`; trees take drops
+  directly) → `contentPanel.importInto`, through the open browser's `importers`
+  entry when there is one (so it's undoable there), else a plain copy.
+  The browser shows the Shift hint (`DROP_HINT`) in the Import menu, the
+  background menu and empty folders.
+- **New folders:** "New Folder" in the Assets toolbar, or right-click the
+  background or a folder in the tree → a name row (Enter creates, Escape
+  cancels). `new_folder_path` refuses empty names, leading dots (hidden:
+  the build skips them), a trailing dot, `/ \ < > : " | ? *` and control
+  characters (what Windows forbids, so projects stay portable) and names
+  taken by a folder or file *ignoring case* (Windows and macOS). The view
+  adds it at once and sends `create_folder`; the extension `mkdir`s it
+  (not recursive) and resends the listing.
+- **Previews:** requested per visible tile (again when `mtime` changes),
+  decoded one per frame: png/jpg via `image` (thumbnail ≤ 256 px, size
+  kept for the facts line); ttf/otf added as an egui font family of their
+  own (`content:<path>@<mtime>`, after a magic-number check; egui skips a
+  font it can't parse) and drawn as "Aa". Settings files aren't tiles: a
+  dot on a tile means it has its own `.toml`. **Thumbnails** (okami-preview's
+  `okami-thumbnails`): `contentPanel.js` draws them itself, as a child
+  process (`content.drawThumbnails`: `cargo run -p okami-preview --bin
+  okami-thumbnails -- <rel> target/<rel>` in the project, through its
+  `.okami` link), whenever the folder is built and they're missing or
+  older than the build (`content.thumbnailsStale`: the index against
+  `content-manifest.toml`), checked when the browser opens, when it
+  becomes visible and when the manifest changes (sent to it when a run
+  finishes, not left to the index's watcher), so a build by any route (the Build command, the
+  app's startup, the tests) gets them; one run per output folder at a
+  time (`drawing`), another after it if it was built again meanwhile;
+  what it says goes to the okami output channel. It sends
+  `thumbnails { items }` (`content.readThumbnails(out)`, again when
+  `target/<rel>/@thumbnails/index.json` changes) and answers `read` of
+  `@thumbnails/<file>` from the output folder (`content.readAsset`); a tile
+  with no preview of its own (not a picture or font) shows its asset's, a
+  library its first output's, each asked for once (named by what it's
+  drawn from). **Going inside** (owner, 2026-12-07, "Go inside"):
+  the arrow in the corner of a scene's or library's tile (`is_generator`;
+  `inside_arrow`, `assets::corner_button`: an `interact` made after the
+  tile, so it's on top), or *Go Inside* in
+  its menu, shows its generators' outputs and the other assets it names
+  (`okami_webview::inside`, read from the file's text: files of the
+  content folder and `file#gen.out` strings), as tiles with thumbnails;
+  a scene's **parts** too (owner, 2026-12-10: timelines, state machines
+  and behaviours in the content browser): its animations (`[[animation]]`
+  names, then those only tracks name), machines and behaviours
+  (`inside::PartKind`), each a section of tiles with its icon
+  (`assets::part_glyph`; a tile's path `file#behaviour:door`,
+  `inside::part_path`, never written into a file). Double-clicking one
+  sends `open_part { file, kind, name }`: contentPanel.js asks
+  `sceneParts.ask` (pending, so the scene editor opening for it doesn't
+  bring the Content tab forward, `sceneParts.waiting`), opens the scene,
+  focuses the tab (`okami.timeline` / `okami.machines` / `okami.behaviours`);
+  that tab, sending the scene, `take`s the ask and posts its view
+  `show { name }` (each view's `pick`). **Fields naming parts** in
+  Properties are `assets::part_field`s (a tile and a picker of the scene's
+  parts of that kind, `none` when it may be unset; in the pickers and the
+  content browser a part is a flat row, `assets::part_row`, icon and name,
+  no preview): **an entity's behaviours** (`EntityView::behaviours`: the
+  `Behaviour` component as a list, from `entityModel`'s `runs`
+  (`sceneText.behaviourRuns`, either form) and `behaviours`
+  (`sceneText.behaviourInfo`: each graph's variables, the text as
+  edited); each run's graph, ✕, its variables (own values, ↺; the graph's
+  dimmed), one to add; a change is `behaviours { runs }`, written by
+  `sceneText.setBehaviours` as one `run = [...]` (numbers like the
+  graph's); *Add component* offers `Behaviour` when the scene has some;
+  the Behaviours tab's renames, deletes and variable changes reach every
+  `run` item, `each_run`), a behaviour node's
+  `animation`/`machine` pins (`BehaviourItem::animations`/`machines`), a
+  state's animations (one field each, ✕, and one to add) and a
+  transition's animation (`MachineForm`).
+  the breadcrumb ends in the file, Up is Back. Double-click an output:
+  `inspect_material { path: "file#gen.out" }`, the inspector opened on
+  that output (materialPanel.js `inspect` splits the part: `wanted` for
+  one opening, `show` for one open); a named file opens (a scene or
+  library has the arrow too). Double-clicking a scene or library opens it
+  in VS Code, as any file (owner, 2026-12-08: "Just double clicking should
+  just open it in vscode").
+  Otherwise double-click opens a file,
+  right-click: Open / Reveal / *Inspect Generators* (`.gen.toml` or
+  `.scene.toml`, `is_generator`: `inspect_material { path }`, below) / *Inspect Function* / open its
+  settings file.
+- Tests: `cargo test -p okami-webview` (layers, edits and comments,
+  debounce, listing filter, previews incl. broken input, drawing headless),
+  `npm test` (`test/content.test.js`).
+
+## The inspector (`okami-webview/src/material.rs`, `materialPanel.js`)
+
+One editor tab per generator file or function (docs/design/materials.md
+§9, docs/design/scene-generators.md), read-only but for where the nodes
+are (saved into `layout`, below). **It is their default editor** (owner,
+2026-12-04): a custom editor, `customEditors` view type `okami.inspector`,
+`priority: "default"` for `*.gen.toml` and `*.function.toml`. A scene's
+generators (G13: a scene holds them, beside its entities) open in the
+same inspector under a second view type, `okami.sceneInspector`,
+`priority: "option"` for `*.scene.toml` (the scene editor stays a
+scene's default; `inspect()` picks the view type by the file's name;
+keybindings' `when` matches both, `activeCustomEditorId =~
+/^okami\.(scene)?[iI]nspector$/`). **A
+generator file shows one output at a time** (owner, 2026-12-07: "convert
+everything to a generator … a unified single viewer"): its header's
+dropdown lists every output of the file with its kind (`rock.albedo ·
+texture`, `rock.material · material`, `rock.mesh · mesh`; the
+inspection's `outputs`), the file's first by default; picking one posts
+`output { output }`, and the panel inspects `file#output` again and
+tells the preview `show { output }`. The graph shown is the one making
+that output (only the nodes it reads, split out of its generator); a
+texture's header shows no blend, the Shader tab says it's baked, not a
+shader, Blocks is the bake's workstream (`--inspect` plans it: a block
+per node, under `bake/`); a mesh's likewise (domain `geometry`: its
+values typed `mesh`, purple square pins with a box icon, an input left to
+its default noted `default 16.0`, no stages; the Shader tab says it's
+built; Blocks is the build's workstream, a block per node under
+`build/`; the mode bar's root says the output's kind). Bindings list only
+the parameters the shown graph reads (not the material beside it's). Places and comments go into **that generator's tables**
+(`[generators.<name>.layout]`, `[generators.<name>.comments]`;
+`material.rs`'s `Tables`: the output's box is saved as
+`output.<output>`, other outputs' entries left alone). An output's graph
+shows the generator's free comments and those on its own nodes or
+`output.<output>`; a comment on a node only another output reads isn't
+shown (`inspect_generator`'s `comments_on`, and `places` filtering the
+file's comments by the graph's nodes), nor one on a bare `output` (which
+output isn't said). Language
+`okami-material` ("okami Generators"), *Inspect Generators* in the
+Projects view and on a content browser tile;
+so clicking one in VS Code's
+Explorer (or `vscode.open`, a content browser double-click) opens the
+inspector; *Reopen Editor With… → Text Editor* (or the inspector's *Open
+file*, `vscode.openWith(uri, "default")`) shows the TOML. Every way in goes
+through it (`inspect()` = `vscode.openWith(uri, "okami.inspector")`, so VS
+Code keeps one per file and reveals it). `resolveCustomTextEditor` finds
+the file's project and content folder with `projects.locateContent` (the
+nearest folder up that is a project or the okami source, then its
+innermost content folder holding the file); outside any → a page saying
+so. **Icons:** three languages, `okami-material`, `okami-function` and
+`okami-scene` (`*.scene.toml`: a cube and a ball on the ground, green;
+asked 2026-12-05) (`filenamePatterns`), each with an `icon` (`media/icons/*.svg`), which
+file icon themes show for a language they don't know. Their grammars
+(`syntaxes/`) just include `source.toml`, so a TOML extension's colours
+still apply, but TOML extensions' checking and formatting no longer do
+(they work on language `toml`): the owner chose real icons over badges
+knowing this. The Projects view uses the same icons, and a click there
+inspects too. **Functions** (owner, 2026-12-04): *Inspect Function* on a
+`.function.toml` (same menus; command `okami.inspectFunction`, the same
+handler), or *Inspect* above a function's graph opened from a material
+(`open { path: "<fn>.function.toml" }`). `--inspect` on a function fills
+`MaterialInspection::function` (path, inputs, outputs); `parameters` are
+its inputs (`per = "input"`, defaults: a value, a stage input, or empty =
+required); no `compiled`. The app then shows the signature in the header,
+an *Inputs and outputs* tab instead of Bindings and Shader (each type with
+its graph icon, `okami_ui::type_icon`, as the Bindings tab's), and no stage
+colours (a function's stages are its caller's).
+Opened by *Inspect Generators* on a `.gen.toml` or `.scene.toml`: the
+Projects view's file menu (`viewItem == contentFile` and
+`resourceFilename` ending `.gen.toml` or `.scene.toml`) or a content browser tile's (`inspect_material`, which
+`contentPanel.js` turns into the command). Command `okami.inspectMaterial`,
+argument `{ project: { path }, content, file }`; hidden from the palette
+(it needs a file). The same file again reveals its tab.
+
+- **Data from Rust:** `content.inspectMaterial(project, file, contentRoot,
+  out)` runs `okami-content-builder --inspect <file[#output]> <content> <out>`
+  through `.okami` (like `describe`; both go through `runBuilder`, which
+  takes the last stdout line as JSON, cargo's noise before it) and gets an
+  `okami_protocol::material::MaterialInspection`
+  (`okami_content::inspect_generator`: `output`, `kind`, `outputs`; the
+  output's graph as split out of its generator, typed, with the
+  generator's layout and comments; another generator's errors aren't
+  this one's): the authored graph (each node's
+  outputs with their types, the stages it runs in, its `[layout]`
+  position, a built-in op's doc; each input's type, source text, and
+  `from`, a `PortSource`: a node's output (+ swizzle or field path), a
+  constant (`InspectedValue`: type and numbers), a parameter, a stage
+  input (with its own type, so `uv` read only as `uv.x` is still a
+  `vec2` node), or in a body a node around it; a function call's inputs left to
+  their defaults too, `from: None`), every function it
+  calls (transitively) with its graph, the compiled stages as graphs
+  (`v3` nodes), slots, textures, key, canonical text, WGSL, the materials
+  sharing the shader (from the output folder's manifest: **as of the last
+  build**), and every error with its node and input. It never fails: a
+  broken material still shows what parsed.
+- **Again on change:** a `FileSystemWatcher` on
+  `**/*.{gen,function}.toml` in the content folder; the file itself, any
+  function file or another generator file (which ones it reads is the
+  build's to know) → inspect again after 300 ms. One run at a time; a change during
+  one queues one more. `busy` shows a spinner; a failed run
+  (`error { message }`, cargo's last lines) keeps the last inspection.
+- **The live preview** (owner, 2026-12-04; `materialPreview.js`,
+  `okami-webview/src/live_preview.rs`, the process: docs/agents/okami-preview.md)
+  is in the **Properties tab** (owner, 2026-12-07: "move the preview
+  window into the properties panel"; it had been a movable, resizable
+  `egui::Window` over the graph, then a second process previewed the
+  selected node in the Properties tab: one process again, there).
+  materialPanel.js runs it for a generator file (a function has none)
+  from the view's `ready` until the panel closes: `cargo run --quiet
+  --manifest-path <.okami's> -p okami-preview --bin okami-material-preview
+  -- <content folder> <file[#output]>` in the project; its
+  engine shows under Workstreams as `material preview · <file>` through
+  its pipes (a piped session, below) (`startPreview`: JSON lines each
+  way, `Lines` splitting chunks). The inspector is a Properties source
+  (`block { engine, block?, live: true, preview? }`, an empty engine
+  until the first inspection; the tab revealed beside when it opens,
+  `okami.properties.revealOnSelect`). Its events (plus the panel's own
+  `starting` and `stopped { message? }`, the last stderr lines: cargo's
+  build error; a replaced process's dropped) go to the tab as `preview {
+  event }` through `propertiesView.stream`, only while the tab follows
+  this inspector. Otherwise **it's paused, not stopped** (`HeldFrames`:
+  its frames held, not shown nor acknowledged, so it stops drawing after
+  the two in flight; stopping it had ended its session, so a workstream's
+  graph opened over the inspector lost it, owner 2026-12-05). Followed
+  again (`shown(true)`), the tab is told `starting` (its `LivePreview`
+  may have shown another inspector's: it says again what to show), then
+  the last `loaded`, an error or stop, the newest held frame (the rest
+  acknowledged). The tab's `preview { command }` (`frame`, `orbit`,
+  `home`, `show`) and `preview_start` (*Start again*) go to the process;
+  the inspector's `preview { command }` is Bindings' `set` / `reset`,
+  kept by the panel (given again to a restarted process).
+  `PropertiesApp` draws `LivePreview` as a square as wide as the tab (up
+  to 320 points), centred across the tab, untitled (owner, 2026-12-07:
+  "remove the title from the preview window": the inspector's header
+  names the output), over the selected block's details. While the process bakes or compiles (`working` …
+  `done`, `loaded` or `error`; owner, 2026-12-07: "a spinning loading
+  circle while it is computing something") the frame is dimmed under a
+  spinner (`LivePreview::working`; replayed to a tab that comes back).
+  Starting, stopped (with *Start again*) and errors are
+  drawn over the frame in a child `Ui` that takes no room (`new_child`,
+  clipped). It decodes the newest JPEG into one texture each frame and
+  then acknowledges it (`frame`), so the process draws only as fast as
+  frames are shown (not drawn, `begin_update`/`drawn`: nothing is
+  acknowledged, so it waits); dragging the image sends `orbit`, a
+  double-click `home`. Which output is shown (`loaded`'s `output`) is
+  the inspector header's choice (the preview's own output
+  dropdown went with texture graphs, 2026-12-07: one picker). **The
+  selected node is shown instead** (owner: "view the outputs of individual nodes in the
+  preview", "also do this for materials", "show this in the properties
+  window when I select a node"): on the Graph tab, the one node selected
+  (`GraphContext::previews`; an op, and a texture graph's outputs, each a
+  node; `MaterialGraphView::selected_preview`, `okami_ui::Previewed`)
+  goes with the block as
+  `preview { node? }`, and `LivePreview::pin` shows it until
+  deselected (the output's own box: the output): a material drawn with
+  the node's value as its colour, a texture's node baked then (`show {
+  node? }`, told when it changes, again to a restarted process; a node
+  only another output of its generator reads is shown as that one reads
+  it). A
+  node inside a function (owner: "I can't preview things in functions")
+  is previewed as the call computes it: one expanded in place by its key's
+  path (`lit/scaled`), one opened from its call node by the crumbs' calls
+  before its id (`Crumb::Function(path, call)`,
+  `MaterialInspector::preview_prefix`: `lit/`, `lit/inner/`). Not in a
+  `for_each` body (one of its rounds), a compiled stage, or a function
+  file inspected on its own (no call to compute it). A block picked in
+  Blocks, or a node with nothing to preview (a parameter, a constant),
+  shows the whole.
+  The graph's old hint line (what the chevron and open icons do) is gone
+  (owner: "get rid of this"). A
+  texture's graph shows its output as a node of its own
+  (`GraphContext::split_outputs`; owner: "I don't want to hardcode
+  specific texture types"), and its nodes' blocks are under `bake/`. In
+  **Bindings** each `f32`/`vec2`/`vec3`/`vec4` parameter gets an editor
+  while the preview is on (`DragValue`s; a colour button for a vec3 or
+  vec4, linear), a ↺ back to the file's value, and *Reset values*; the
+  values are the preview's only and are sent again to a restarted
+  process (`starting`); a new inspection drops those whose parameter is
+  gone or changed type (`keep_parameters`, a `reset` each).
+- **The blocks** (docs/design/material-blocks.md step 3): the inspection
+  carries the compile workstream the file builds (`blocks`: an
+  `EngineGraph` of one engine holding just it, labelled by the file's
+  name, from `okami_asset::graph::material_blocks`/`function_blocks`,
+  stepped once), and each authored node its block's id (`block`). A
+  node's block path is its id (`base`; in a body `light/next`; inside an
+  expanded call `lit/scaled`); parameters and stage inputs are blocks by
+  name, the outputs `output`, a body's item and acc its head (`light/for
+  each`), its acc out its tail (`light/next run`). The view knows each
+  node's (`GraphContext::blocks`: the graph's prefix, `""` the file's own,
+  `light/` a body's, `None` a compiled stage or a function opened from it,
+  whose blocks are per call), and `MaterialGraphView::selected_block`
+  gives the one selected node's. The app keeps a `GraphView` of the
+  blocks: a **Blocks** tab drawing the workstream (its lane open) on the
+  same canvas. The selected block (the selected node's on the Graph tab,
+  the one selected in Blocks there) is shown in the **Properties tab**
+  (owner, 2026-12-07: "move the properties window out into the properties
+  window in its own vscode tab"), not in a panel of the inspector: the
+  view posts `block { block? }` when it changes (`tell_block`), and
+  materialPanel.js is a Properties source, giving it `block { engine:
+  inspection.blocks, block }` (again after each inspection; opened
+  beside without focus, as for a compute graph); a link's other end
+  clicked there comes back as `select_block`, selected in the Blocks
+  tab; the live preview is over them (above).
+  Constants, swizzles and defaults have no block the view names. An
+  older builder's inspection, without blocks: nothing to show, an empty
+  Blocks tab.
+- **The app** (`MaterialInspector`): tabs Graph / Blocks / Bindings /
+  Shader / Errors, drawn as Codicons (owner, 2026-12-07:
+  `type-hierarchy-sub`, `extensions`, `symbol-parameter` (a function's
+  Inputs and outputs: `arrow-swap`), `code`, `pass` or `error` and the
+  count), each named on hover; the header's *Open file* (`go-to-file`)
+  and *Refresh* (`refresh`) and the graph bar's *Reset layout*
+  (`discard`), *Fit* (`screen-full`) and a function crumb's *Inspect*
+  (`inspect`) are frameless icon buttons (`icon_button`, the glyph by
+  name: `okami_ui::icons::by_name`). *Authored* or a *Compiled: <stage>*
+  is picked in one dropdown. The graph is okami-ui's `MaterialGraphView`
+  (`okami-ui/src/material_graph.rs`; owner, 2026-12-04: "very close to the
+  workstream viewer"; since 2026-12-05 drawn on the same canvas,
+  `okami_ui::canvas::GraphCanvas`, in its material configuration):
+  - **Every pin shows its type**: an icon (one to four dots for
+    `f32`..`vec4`, a toggle for `bool`, Codicons `file-media` for
+    `texture`, `symbol-structure` for a light, `symbol-array` for
+    `lights`) and the type's colour on the pin and its wires; textures
+    and lights have square pins. Hover: the type and what it is.
+  - **Nodes look like the workstream viewer's** (owner: the same
+    design; shared code in `okami_ui::canvas`): one box with no shadow, an
+    icon and the **op on top** (`mul`, `glow`), the stage it runs in under
+    it (`per pixel`; stages as written; none inside a function, whose
+    stages are its caller's; no empty line without one), pins on the box's
+    edge, each label as far from its pin as in the workstream viewer and
+    the type icon inward of it. Icons: `symbol-method` built-in op,
+    `symbol-namespace` function call or `for_each`, `symbol-constant`,
+    `symbol-parameter`, `sign-out` the outputs. **Names go above the
+    box** (owner, 2026-12-04: "put the names above all of the nodes and
+    make them bigger … just for materials … with the exception of inputs
+    and outputs"): every named node's and parameter's (`ViewNode::name`),
+    centred, at `NAME_SIZE` (16 px; the subtitle was 11), drawn in
+    the viewer's `decorate`; stage inputs (whose title is their name) and the
+    outputs node have none. The workstream viewer is unchanged.
+  - **Small nodes** (owner, 2026-12-04): a **primitive op** (arithmetic
+    as `+ − × ÷`, comparisons as `< ≤ = …`, one- or two-input math by
+    name: `exp`, `cos`, `pow`, `dot`, `normalize`, `max`, …;
+    `compact_title`) is drawn small: its symbol in the middle of the box
+    (drawn in `decorate`, once the canvas has sized it), its name above
+    the box like every node's, no pin labels or type icons (the
+    tooltips say them). A **symbol** (`+ − × ÷`, comparisons; `is_symbol`)
+    is drawn big in a **circle** (owner, 2026-12-04; the frame's corner
+    radius maxed and its margins making it as tall as wide,
+    `circle_diameter`: a little less than its pin rows, at least 26 px;
+    owner asked for smaller circles); a **name** (`cos`, `normalize`) has the op icon
+    (`symbol-method`) next to it, both centred. `clamp`, `mix`, `smoothstep`, `select`,
+    `sample`, the `vec` constructors and the light ops keep their labels.
+    A **constant** is one line: its colour (a `vec3`/`vec4`, the numbers
+    taken as linear and clamped; an `f32` from 0 to 1 as that grey) or
+    value, with the `symbol-constant` icon before it and its type's icon
+    after (owner: "put icons back on constants and inputs"). A
+    **stage input** is one line: an icon of its own (owner, 2026-12-04:
+    "an icon for things like world_tangent, vertex_color";
+    `stage_icon_name`: `watch` for `time`, `device-camera` for
+    `camera_position`, `symbol-color` for `vertex_color`, arrows for the
+    normal and tangents, `symbol-field` for the rest), its name, its
+    type's icon. A node read around a body has `sign-in`. A **function's input** (`bumps` in `ridged`; a parameter
+    of kind `input`) is one line too: `sign-in`, its name, its type's
+    icon, its default in the tooltip; a material's parameter stays a box
+    (its default or texture shown).
+  - **Inline nodes have no name** (owner: "we don't name intermediate
+    values like this"): a node written inline (`slope.a.x`) shows only
+    its op (and stage); its id is in the tooltip, for errors naming it.
+  - **A swizzle or field is a small node** (owner: "`a.rgb` … done with
+    an rgb block"): `texel.rgb`, `uv.x`, `item.intensity` go source →
+    `rgb` / `r` / `intensity` → reader, one such node per source and
+    path (as a source is per reader, one per reader too). Components are titled as colour channels
+    (`xyzw` → `rgba`, `swizzle_title`; owner: `x` read as a
+    multiplication); a field as written.
+  - **Every source is a node**, so every input is a wire: a constant gets
+    a node of its own per use, and so does a parameter or input
+    (owner, 2026-12-04: "inputs appear multiple times … easier to
+    organize the materials like trees"; key `param:tint@node:base.a`), so
+    the graph is a tree: each copy sits by its reader (its default: a swatch and value, or **the texture itself**, a 72 px
+    thumbnail), a stage input (`uv`, `time`), a body's `item`/`acc`, a
+    node around a body: one node each. An input left to a function's
+    default has no wire and says its default.
+  - **A node has every output it has** (a function's each, named).
+  - **A body's reads are wires** (owner: `ridged`'s `normal` "doesn't
+    seem to go anywhere"; its readers were inside the lights'
+    `for_each`): a node with a body gets an input pin per node around it
+    that the body reads (`ports_of`; nested bodies' reads too), wired
+    from it, so nothing only a body uses looks unused.
+  - Layout: backwards from the end (owner, 2026-12-04): the outputs
+    node last, every node one column left of the leftmost node reading
+    it (so as far right as it can be: what's late in the graph sits near
+    the end, not with the sources). A column is ordered by where its
+    wires land (the input pins they go to, `pin_offset`; owner: "avoid
+    trivially uncrossable connections"), then neighbours swapped while
+    that crosses fewer wires. Each node wants its output level with its
+    pins (a flat wire); a column is then placed as near that as it can
+    be without overlaps, up as well as down (`settle`: isotonic
+    regression, so a crowd spreads around where it wants to be instead of
+    pushing everything after it down; owner: the sky's "large blocks
+    aren't laid out properly"). A box sits against the right of its
+    column, next to what it feeds, a wider comment ending where it does.
+    Sizes are estimated (`estimated_size`) only until drawn: once a
+    graph's nodes have been drawn, `lay_out_as_drawn` keeps each one's
+    drawn size (`measured`, by key, kept across re-inspections) and lays
+    out again by them, moving only what's still where the layout put it,
+    not reported as a move (owner, 2026-12-04: the sky's wide `horizon`
+    boxes over their neighbours; a parameter's monospace value draws far
+    wider than counting characters guesses). A node nothing reads keeps its depth (one
+    right of the deepest node it reads); in an expanded call, which has
+    no outputs node, it ends the box. Nothing laid out overlaps (owner,
+    2026-12-04): each node takes a band of its column, its name and the
+    comments on it (stacked, the first lowest) over its box
+    (`room_above`), and a column is as wide as its comments too; by the
+    estimated sizes, so a box much bigger than its estimate can still
+    reach a neighbour. `[layout]` wins. Nodes can be dragged (kept while
+    the same graph is shown, by node key, across re-inspections); wiring
+    does nothing yet (`connect`/`disconnect` are no-ops). *Fit* (or a
+    double-click on the background) shows it all again. *Reset layout*
+    (owner, 2026-12-04) lays the graph shown out afresh
+    (`MaterialGraphView::reset_layout`: its `[layout]`, each node's
+    `position` and moves forgotten, so every box moves at once; until
+    2026-12-05 nodes with a `position` stayed until the saved file was
+    inspected again, a second later) and takes its places out of the
+    file's text (`FileChange::ResetLayout`, `without_layout_under`: only
+    that graph's, so a body's stay; free comments go under the graph;
+    unsaved until Ctrl+S, below).
+  - **Comments** (owner, 2026-12-04: "comment nodes … attached to a node
+    or … free floating"; the file's `[comments]`, materials.md §2.1): a
+    tinted note box (`comment` icon, its text wrapped at 220 px), drawn
+    above the box it's on (`Kind::Comment { on }`, kept there each frame
+    by `keep_comments_on_their_boxes`, so it moves with it) or free (its
+    layout name `#<id>`, saved when moved; unplaced ones go under the
+    graph, `place_comments`). Where the graph is saved somewhere
+    (`GraphContext::editable`: the file's own graph, a body, a function
+    file's), right-click the background → *Add comment* (free, there), a
+    box → *Add comment* (on it), a comment → *Edit…*, *Detach from its
+    box*, *Delete*. Writing happens in a small window (`comment_window`);
+    a new comment's id comes from its first words (`how_many_ridges`,
+    `new_comment_id`). The view changes at once and reports
+    `GraphEvent::SetComment { id, text, node, at }` /
+    `RemoveComment { id }`; the app saves them as moves are saved
+    (`FileChange`, `change_file`: the same file and prefix,
+    `with_comment` an inline table in `[comments]`, multi-line text as a
+    `"""` string; the table goes with its last comment). A body shows
+    only its own comments (`comments_under`).
+  - **Selecting:** dragging the background draws a selection rectangle
+    (owner, 2026-12-04; the canvas's `with_drag_select`); shift adds to the
+    selection, command takes away, a click on the background clears it,
+    a click on a node selects it (shift adds); dragging a selected node
+    moves them all. The **right or middle button**, or
+    scrolling (two fingers on a trackpad), pans; pinch or ctrl+scroll
+    zooms.
+  - **Positions are saved** into the file's `[layout]` (owner,
+    2026-12-04: "so that next time I load it, all of the nodes are in the
+    same place"). Every box the file can name has a layout name
+    (`ViewNode::save`): a node its id, the outputs `output`, a constant
+    `<node>.<input>` (`output.<name>` for an output's), a parameter or
+    stage input `<name>@<node>.<input>` (`tint@base.a`; its plain name,
+    saved before copies, places the first copy, and `with_layout` drops
+    it when a copy is saved; a comment on it goes on the first copy,
+    `names`), a swizzle `<source>.<part>` as written (`uv.x`;
+    `<node>.<output>.<part>` of a node with more outputs); not what's
+    inside an expanded call, nor its `default` nodes. Letting go of a
+    move (no button down, a named box not where it was built or last
+    reported, `report_moves`) gives `GraphEvent::Moved` with **every**
+    named box's place, rounded. The app, in the file's own graph or a
+    body in it (authored; owner, 2026-12-04: moves inside a `for_each`
+    weren't kept), writes them into `[layout]` with `toml_edit`, a body's
+    under its node's id (`"light/diffuse"`, `"light/item"`;
+    read back with `layout_under`), and in a function's graph opened from
+    it into **the function's own file** (owner, 2026-12-04: "moves to
+    functions also to be saved"; `layout_target`: the last function crumb
+    names the file, bodies after it the prefix). Its text is read first
+    (`read { path }` → `bytes`, kept until the next inspection; moves
+    made meanwhile wait in `pending`), and the edit names it: `edit { path,
+    before, after }`, which `materialPanel.js` applies to that file's
+    document (`openTextDocument`; `read` of a function file answers with
+    that document's text, so its unsaved changes are kept). Not kept: compiled stages,
+    and engine functions (`engine:…`, not a file in the content folder).
+    `with_layout`: other entries and the rest of the file kept, dotted
+    names quoted) over the text the extension sent with the inspection
+    (`inspection { inspection, text }`, the editor document's), and posts
+    `edit { before, after }`. `materialPanel.js` applies it to the custom
+    editor's `TextDocument` as one `WorkspaceEdit`, only if the document is
+    still `before` (else it inspects again); VS Code's undo for the
+    document covers it.
+  - **Saved only with Ctrl+S** (owner, 2026-12-05: "make it so that it
+    doesn't save automatically. Just if the user uses control+S"). Edits
+    (moves, resets, comments) leave the documents dirty (the tab's dot;
+    the header's *● not saved*, from `unsaved { unsaved }`, which the
+    panel sends after every change and save). Ctrl+S (Cmd+S) in an
+    inspector is the command `okami.saveInspector` (keybinding `when
+    activeCustomEditorId == 'okami.inspector'`): it saves the inspected
+    file and the function files this inspector changed (`touched`), as
+    does saving the file any other way (`onDidSaveTextDocument`). The
+    builder reads files from disk, so until then the inspection is of the
+    saved file: the app draws places and comments from **the text as
+    edited** (`places`, `places_in`: `[layout]` and `[comments]` parsed
+    with `toml_edit`, each node's inspected `position` dropped for its
+    name in `[layout]`), and the panel sends `text { path?, text }` on
+    every change of those documents (an undo, the text editor), so the
+    graph follows. The save re-inspects; the inspection's layout then
+    matches.
+  - **Undo and redo** (owner, 2026-12-05: "implement undo and redo for
+    the material editor"). The app keeps its own history of the changes
+    made in it (`Change { file, before, after }`, a whole file's text
+    each: a move, a reset, a comment; in this file or a function's).
+    Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (Cmd on a Mac) in an inspector are the
+    commands `okami.undoInspector` / `okami.redoInspector` (keybindings
+    `when activeCustomEditorId == 'okami.inspector'`, over VS Code's own
+    undo, which would miss the function files), which post `undo` /
+    `redo` to the active inspector's view (no buttons). Each is an `edit` back to the other text (only if
+    the file is still as held here, else the history is forgotten), and
+    the view drops its moves (`MaterialGraphView::forget_moves`) so every
+    box goes where the text puts it. Ignored while a text field has the
+    keyboard (a comment being written: egui's own undo). A new change
+    empties redo; a change from elsewhere (`text`, or an inspection whose
+    text isn't the one held) or another file empties both. The function
+    texts held here now outlive inspections (kept current by `text`), so
+    a save keeps the history.
+    **What the panel sends back:** texts with `\n` line ends (`textOf`;
+    an edit's `\n`s become the document's CRLF on Windows, and a text
+    differing only in that read as changed elsewhere and dropped the
+    history), and not the changes its own edits make (`echoes`: the texts
+    each edit makes, awaited per document; an old one sent back after the
+    view's next edit would take that edit back in the view). An edit over
+    a text that isn't `before` sends the document's real text and
+    re-inspects. The view reports what it did to the log (`log {
+    message }`: nothing to undo, a history forgotten), in okami's output
+    channel. **Shortcuts reach VS Code from a view** (2026-12-05: Ctrl+Z
+    did nothing in the inspector): eframe stops every key at the canvas by
+    default (`WebOptions::should_stop_propagation`), and VS Code sees a
+    webview's keys only through a listener on its page, so no keybinding
+    fired over a view. `web.rs` lets keys held with Ctrl or Cmd through
+    (`host_shortcut`); the rest stay the view's. **After changing `materialPanel.js` or `package.json`,
+    reload the window** (*Developer: Reload Window*): the webview's
+    WebAssembly loads fresh with each inspector, the extension's
+    JavaScript and keybindings only on reload.
+  - **A function call expands in place** (owner, 2026-12-04: "expandable
+    so I can see inside them"): its **›** replaces the node with its
+    function's nodes in a frame titled `⌄ glow  lit`, wired straight
+    through (what fed the call's input `x` feeds the nodes reading `x`; an
+    input left to its default becomes a `default` node; whatever read the
+    call's output `y` reads the node making it). Calls inside expand too.
+    Clicking the frame's title collapses it. A built-in op's title has
+    its doc as tooltip.
+  - The open button (`link-external`, on a call or `for_each`, or
+    compiled `branch`, of the graph shown; and on an expanded call's
+    frame) opens its graph or body on its own (`GraphEvent::Open`);
+    breadcrumbs lead back. A toggle switches to the
+    compiled stages, whose parameter nodes are slots, drawn as parameters:
+    their parameter's name on top (`tint`; `lit.power (default)`;
+    `ParamInfo::label`), `slot` or `instance slot` as the title, values
+    parsed from the slot's text; textures the same (`albedo`). Owner,
+    2026-12-04: `v0`, `s0` "are not useful": the fields (`s0`,
+    `texture0`) and the compiled values' numbers (`v3`,
+    `GraphContext::numbered`) are only in tooltips; the Bindings tab's
+    slots are listed by name too (field on hover). Only the Shader tab's
+    WGSL keeps them, annotated with the names. `neg` is drawn by name,
+    as `dot` and `max`.
+  - **Textures** are read through the extension, as the Properties view
+    reads previews: `read { path }` → `bytes`, decoded by
+    `preview::Previews` (one per frame), once per path; *Refresh* reads
+    them again. A path outside the content folder (`engine:`), or not a
+    png/jpg, shows a placeholder.
+  - Text is drawn with okami-ui's `canvas::CanvasText` (sharp at any zoom,
+    as in the graph view), which the canvas hands every viewer call.
+  Errors outline their node (and colour the input) in the material's own
+  graph; clicking one in the Errors tab shows it there. The Shader tab
+  shows the WGSL with this material's names in comments
+  (`annotate_wgsl`: each `struct Material`/`struct Instance` field with
+  its parameter and value, each `material.sN`, `inst.iN` and `textureN`
+  read with its name; a slot standing for a call's input left to its
+  default reads `lit.power (default)`, from `InspectedSlot::default_of`):
+  the shared shader's own text is numbered (M8). The Shader tab's
+  *Shared with* links post `open { path }` (another inspector);
+  *Open file* posts `open_file { path }`.
+- Stage placement shown is **as written**: what feeds `interpolate` or a
+  vertex output (`offset`, `normal`) runs per vertex, what feeds anything
+  else per pixel, possibly both.
+- Tests: `cargo test -p okami-content --test inspect` (the inspection),
+  `-p okami-webview material` (messages, places, parameters per graph,
+  textures read once and decoded, headless frames), `-p okami-ui
+  material_graph` (sources become nodes and wires, multiple outputs,
+  layout, errors, colours, dragged nodes kept), `npm test` (`inspectArgs`,
+  `runBuilder` with a fake cargo). Not automated: how it looks (nothing
+  renders egui to an image here).
+
+## The scene editor (`sceneEditor.js`, `sceneText.js`, `media/sceneView.js`)
+
+Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
+[okami-editor.md](okami-editor.md).
+
+- **The default editor of `*.scene.toml`** (custom text editor
+  `okami.sceneEditor`; *Reopen Editor With… → Text Editor* for the TOML).
+  `projects.locateContent` finds the project (an example project inside
+  the okami source counts as one).
+- **The helper** runs per tab, from opening to closing (kept while
+  hidden, like the tab's state: `retainContextWhenHidden`), through
+  `materialPreview.startPreview` (`label`: its name in the log):
+  `sceneText.helperRun(dir)` is `cargo run --quiet -p app` in the project,
+  or for `crates/okami-examples/projects/<name>` that example
+  (`--manifest-path` to the okami workspace); env `OKAMI_EDITOR=<the
+  scene's content path>` (it shows under Workstreams through its pipes:
+  a piped session). On `ready` the extension sends
+  the last viewport size, the document's text and the selection; after
+  that the text whenever the document changes (40 ms after the last
+  change). It dies with the tab (stdin closed; killed 2 s later if stuck).
+- **The page is plain HTML** (no WebAssembly: the tree and properties
+  are VS Code views): the frame in an `<img>` filling the tab, acknowledged
+  on arrival (`frame`); a `ResizeObserver` sends the size in device
+  pixels; pointer events in frame pixels (moves coalesced per animation
+  frame, pointer capture during a drag, the wheel in lines: pixels / 100);
+  Move / Rotate / Scale and Home as icon buttons (inline SVG in
+  `currentColor`, so no font in the page's CSP; tooltips name them; also
+  W / E / R with no modifier; the mode kept in
+  the webview's state and sent as `gizmo { mode }` again when a helper is
+  `ready`, and remembered by the extension for a restart); Home; **look
+  through the scene's camera** (`#through`: sends `through { on }`; lit
+  and enabled by the helper's `camera { through, available }`, so it
+  goes out when the view is turned; not kept across a restart);
+  **snapping** (`#snap`: a magnet button and the translate / rotate° /
+  scale increments, in the webview's state as `snap`, sent as `snap {
+  on, translate, rotate_degrees, scale }` on change and on `ready`; a
+  pointer event carries `ctrl` (Ctrl or Cmd), which inverts it while
+  dragging; W / E / R ignore keys typed in the inputs); a status while the helper builds and starts, and *Restart the
+  helper* if it stops (cargo's last stderr lines shown); a load error as
+  a banner until the next good text.
+- **Undo and save are VS Code's own:** the document is the one file the
+  editor changes, so a gizmo drag (`moved`) is one `WorkspaceEdit` of the
+  document (`sceneText.setTransform`: whichever of `translation`,
+  `rotation_degrees` and `scale` it carries, the line replaced (an array
+  over several lines too), its comment kept, or added to its
+  `[entity.Transform]`, or that table added at the entity's end; a
+  rotation replaces a quaternion `rotation =`, since a file may give only
+  one; an even scale is written as one number), unsaved until Ctrl+S, one
+  Ctrl+Z.
+  The page doesn't stop key events, so VS Code's keys work in it.
+- **Dropping assets** (`media/sceneView.js` → `sceneEditor.js` →
+  `sceneText.dropAsset`): a content browser tile dragged onto the
+  viewport (relayed `asset_drag`, above: outlined, its name by the
+  pointer) posts `asset_drop` with the frame pixel; no helper running
+  yet, or one that doesn't answer `place` in 5 s (older), says so; one from
+  another project's content is refused. The editor queues `{kind, path}`
+  (`drops`, emptied when a helper starts) and sends `place`; the
+  helper's `placed { point, entity }` takes the oldest and edits the
+  text in one change (undoable): a **scene** a new entity named by its
+  stem at `point` with `Prefab.scene` (not the scene itself); a **mesh**
+  a new entity with `MeshDraw.mesh` and no material (the engine's
+  default checker); a **material** on `entity`'s `MeshDraw` or
+  `SkinnedDraw` (nothing there: a message). This scene's own outputs are
+  written `#gen.out`. A new entity is selected. Textures and fonts
+  aren't droppable yet.
+- **The Scene panel** (`sceneTree.js`, view `okami.scene` in the okami
+  sidebar): the entities of the scene editor last active (`sceneEditor`'s
+  hub: `currentEditor()`, `onDidChange` on a switch or a text change,
+  `onDidPick` when a click in the viewport picked an entity: the helper's
+  `picked` event, which `editor.select`s it like a click here; the panel
+  reveals it, selected, unfocused; a click on nothing deselects in the
+  editor and Properties, while the panel's highlight stays: a tree view
+  can't be told to select nothing),
+  **parsed from the document's text** in JS (`sceneText.entities`: name,
+  parent, component tables, in file order; `hierarchy` by parent name,
+  an unknown parent shown at the top), so it is right before any helper
+  is up and can't drift from the file. An entity's lines
+  (`entityRanges`) end at the next table header that isn't one of its
+  components (`TABLE`, not an array's `[1.0, 0.0],` line), the comments
+  just above it going with it: a scene's generators (G13), wherever the
+  inspector's edits put their tables, are never taken for the last
+  entity's and survive its deletion. Items show names only, not their
+  components (owner, 2026-12-05: those are in the Properties tab). Elements are file indices (adds go
+  at the end, so indices hold but for deletes); item ids are
+  `index:label`. Selecting one is `editor.select(index)`: the helper's
+  `select` (sent again when it's ready). A rename from elsewhere (the
+  Properties tab, the text) replaces the selected item, and VS Code then
+  reports an empty selection: while the entity is still there it stays
+  selected (its new item revealed with `select`, no focus), so the
+  Properties tab keeps showing it; only a delete deselects. **Several
+  at once** (`canSelectMany`; the editor's `selection` and `selected`,
+  the active one: the gizmo's, Properties shows it; `selectMany` sends
+  `select { entity, entities }`): the tree's Shift/Ctrl/Cmd-clicks, or
+  Ctrl/Cmd-clicks in the viewport (`picked { entity, entities }`). The
+  active one is the one just added, else the one that was. The tree
+  can't be told to select several: an entity the panel reveals itself
+  (`show`, after a viewport click or a paste) is selected there alone,
+  and that one selection change is ignored (`revealing`, cleared after
+  500 ms) so the editor keeps the rest. Delete, Copy, Cut and Duplicate
+  take the whole selection (an entity's menu outside it: that one);
+  a paste selects every top entity pasted. A new helper is always told
+  the Timeline's animation (`time`, even `main` at 0): told nothing it
+  would draw every animation's tracks, while a gizmo move is keyed only
+  into the Timeline's (else written as the entity's own value, which
+  another animation's track then puts back: the lights example's lamps,
+  each bobbing, wouldn't move). A drag of several says
+  `moved` per entity, all but the last `more`: one edit. Commands: Add Entity (title
+  bar), Add Child (inline, menu), Rename… (F2, Enter on macOS: refuses a
+  taken or empty name, renames the `parent =` lines naming it), Delete
+  (inline, Delete / Cmd+Backspace; asks when it has children, which go
+  with it; in the viewport too: Delete, or Cmd/Ctrl+Backspace, posted
+  as `clipboard { action: "delete" }`; the panel takes Delete and
+  Cmd/Ctrl+Backspace on every platform); Copy, Cut, Paste, Duplicate (menu; Ctrl/Cmd+C, X, V, D with
+  the panel focused, or in the viewport: VS Code runs C/X/V there as the
+  page's copy/cut/paste events, `sceneView.js` posts `clipboard`, once
+  within 150 ms as one can come twice; D is its keydown; the extension
+  runs the same commands and gives the tab the keyboard back): the
+  entity and everything under it as its own text on VS Code's clipboard
+  (`sceneText.copyEntities`, the copied one keeping its `parent`), so it
+  pastes into another scene or a text file; `pasteEntities` adds them at
+  the end, a taken name made free (`lamp` → `lamp 2`, `lamp 2` →
+  `lamp 3`) with their `parent`s following, the top ones beside the
+  selected entity (its parent), or with nothing selected under the
+  parent they name if this scene has it, else at the top; the first
+  selected. Duplicate pastes beside the original, the clipboard
+  untouched. Tracks and state machines naming them aren't copied;
+  anything but `[[entity]]` tables on the clipboard is refused;
+  dragging onto an entity reparents, onto the empty space
+  below: to the top (never under itself). A parent without a name is
+  given one. Each is one whole-text `WorkspaceEdit` of the document
+  (`editor.edit`): Ctrl+Z in the scene editor tab undoes it (the tree,
+  focused, has no undo of its own).
+- Tests: `test/sceneText.test.js` (translations written, the helper's
+  command for a project and an example; entities parsed, the hierarchy,
+  add, delete with descendants, rename with children following, reparent
+  refusing cycles; transforms written; an entity's model, TOML values read
+  and written, component values set, components added and removed).
+  `sceneTree.js` and the Properties source were exercised against a
+  stand-in `vscode` module (not kept: no harness for it in the repo yet).
+- **The entity's properties** (the Properties tab, while a scene editor
+  is the source followed: `sceneEditor.js`'s `source`, `showEntity`;
+  the view `crates/okami-webview/src/entity.rs`): on every selection,
+  text change, `ready` (the helper's component names), `error` or
+  `loaded`, the selected entity is read from the text
+  (`sceneText.entityModel`: each `[entity.X]` table's `key = value`
+  lines, arrays over several lines too; `parseValue` reads strings,
+  numbers, booleans and arrays of them; anything else, an inline table
+  or a date, has no `value` and is shown as written, read-only) and sent.
+  With the helper's `ready { defaults }`, the fields the file leaves out
+  are there too (`default: true`, the default's text and value; in the
+  component's order after the written fields that have none, a mesh's
+  paths; no `rotation_degrees` beside a written quaternion `rotation`),
+  their labels dimmed; editing or keying one writes it as any other
+  (owner 2026-12-09: an animated `Camera.eye` the file didn't write
+  wasn't shown).
+  Selecting reveals the tab (`okami.properties.revealOnSelect`) and makes
+  it follow this scene editor (`properties.follow`): picking in the Scene
+  panel doesn't make the editor's tab active, so Properties kept showing
+  what it followed before (a content browser's selection).
+  - A field the helper gave words for (`ready { choices }`: an enum's,
+    found by `okami_ecs::field_choices`) is a drop-down
+    (`sceneEditor.js` `withChoices` puts them on the field; a word not
+    in the list is shown marked; owner 2026-12-05: a sprite's
+    `billboard`). Otherwise the view picks an editor by value: a checkbox, a whole number
+    (written whole: `index = 3`), a float, a text box, 1–4 numbers in a
+    row (a colour swatch first when the key has `color`/`colour` and 3 or
+    4 values; its numbers are 0 to 1: an edit clamps, a value out of
+    range in the file is shown as it is until edited, owner 2026-12-05). It applies a
+    change to its own copy at once and sends `entity_change { entity,
+    change: { kind: set | rename | add_component | remove_component, … },
+    source }`; consecutive sets of one value send only the latest.
+  - `set`: the text with the value (`formatValue`: written as the old
+    text was, floats keeping a decimal point, `sceneText.setComponentKey`
+    keeping its comment) goes to the helper at once (`pending`), and into
+    the document after 400 ms without changes: one undo step per drag. A
+    gizmo `moved` writes what's pending first; an edit from elsewhere
+    meanwhile drops it. Rename (`renameEntity`: a taken or empty name is
+    refused with a warning), add (an empty `[entity.X]` at the entity's
+    end: the helper then says what it lacks, shown in the view) and
+    remove (the table) are written at once.
+  - Undo/Redo in the Properties tab: what's pending is written, the
+    scene editor tab is shown (VS Code's `undo` acts on the active
+    editor) and `undo`/`redo` run there.
+  - **Asset fields** (owner, 2026-12-05): the source's `context` (sent
+    before its state whenever it's followed: `propertiesView.setContext`)
+    is `assets { listing: { root, dirs, files, thumbnails } }`, the
+    scene's content folder (`content.scanContent`; the texts of scenes
+    and libraries only, this scene's as the editor has it; `thumbnails`
+    the built folder's `@thumbnails/index.json` items), sent again 300 ms
+    after a change there or to the thumbnails' index (file watchers); its
+    `read { path }` is answered with `content.readAsset` (`@thumbnails/`
+    from the build folder). The view finds every output of those texts
+    (`Listing::index_outputs`, with `inside::inside`, as the content
+    browser goes inside). **Every value naming an asset is a tile, never
+    text** (owner, 2026-12-09) (`assets::AssetRef::of`): a file in the
+    folder, or anything like a path (a folder and an extension, no
+    spaces: missing → a warning), or a generator's output (`#gen.out`,
+    the scene's own: the model's `scene` path; `file#gen.out`). Drawn as
+    `assets::asset_field`: a 40 px tile (preview: a picture's or font's
+    own, else its thumbnail (`Listing::preview`); name; kind · folder,
+    or · this scene / its file; a chevron). Clicked, an egui `Popup`
+    drops down an `AssetPicker` (its folder and filter kept in egui's
+    memory per field; opened at the current asset's folder): the
+    breadcrumb, a filter, the folders that hold assets of the field's
+    kind (a file's by name, `assets::kind_of`; an output's as its
+    generator says), those files and the outputs of that kind of the
+    scenes and libraries there (this scene's first) as tiles; a click
+    sets the value (`set`; this scene's own output written `#gen.out`). Each field is a drop zone (`zone`:
+    component and key); the page (`acceptAssetDrops`) takes relayed
+    `asset_drag`s (`drag_hover` while moving), over a zone, and hands the drop to
+    the app as `asset_drop { zone, path, root }`: set if the root is the
+    scene's content folder and the asset (a file, or an output dragged
+    from inside a scene or library) is of the field's kind, else an error
+    shown above.
+
+## The Timeline (`okami-webview/src/timeline.rs`, `timelinePanel.js`)
+
+Design: [design/timeline.md](../design/timeline.md) §5.
+
+- **A webview view** (`okami.timeline`) in a panel container of its own,
+  `okami-timeline` (a tab of the bottom panel after Content, icon
+  `media/timeline.svg`; owner: "a separate tab", so it isn't stacked
+  under the content browser); `webviewHtml(…, "timeline")` runs
+  `TimelineApp`. It follows `sceneEditor.currentEditor()` (its
+  `onDidChange`: another editor, or its text changed) and posts
+  `scene { file, text, time, animation }` or `clear`.
+- **Reads only.** `read` parses the text as a `toml::Table`, each `track`
+  item into an okami-animation `Track` (then `check`), keeping its
+  animation, entity and field even when it fails, so a broken track is a
+  row with its error; the `[[animation]]`s and `[timeline]` are checked as
+  `Tracks`, and the view's `Clip`s built over every row (a broken track's
+  animation still listed). Text that isn't TOML (mid-typing) keeps the last
+  rows.
+- **One animation at a time** (`animation`): rows of others are hidden. On
+  a scene newly shown it takes the message's `animation` if the file has
+  it; after that the view is the one that picks (a `scene` message in
+  flight with the old name would otherwise flip it back), unless its
+  animation is gone (renamed in the text, deleted): then the first, posted
+  as `time`. `pick` starts it from 0 and fits the window to its length.
+- **Snap** (`snap`, on): `snap(t, fps, frames)`; Shift inverts it while
+  dragging a key, scrubbing or double-clicking. The length field is drawn
+  with its value raised into its range (a `DragValue` clamps a 0 shown and
+  reports a change otherwise). Numbers that change while playing or
+  dragging (the playhead, the frame, a key's time and values) are drawn
+  at a fixed width (`steady`: their widest text), so the bar doesn't
+  jump. The names column is `names_width`, dragged
+  by an edge hit-box over the ruler and rows.
+- **Asks by kind:** `time { seconds, animation }` (the editor's
+  `setTime`: sent to the helper as `time`, again when it restarts; a
+  switch redraws Properties, whose `animated` marks are per animation),
+  `track_edit { edit: { kind: set_key | delete_key | delete_track, track,
+  entity, field, … } }` (`sceneText.editTrack`), `key { animation, entity,
+  field, time, value }` (`sceneText.keyTrack`), `animation_edit { edit:
+  { kind: add | set | rename | delete, name, … } }`
+  (`sceneText.editAnimation`), `fps { fps }` (`sceneText.setFps`), `undo`
+  / `redo` (the scene editor's `history`). The panel applies them through the editor's `change(make)`
+  (Properties' waiting values written first, then one whole-text edit);
+  refused (null): the scene is sent again, undoing the view's own copy.
+- **Selection survives a move:** `reselect` (track, time) finds the key
+  again in the next text; another file clears the selection and fits.
+- **Playing** is the view's: each frame adds `stable_dt` and posts
+  `time`; at the animation's length it wraps (looping) or stops there
+  (played again at the end: from 0). A hidden
+  view stops repainting, so playing pauses.
+- **sceneText.js's animations:** `tableRanges(lines, header)` (a table to
+  the next; `entityRanges` already stop there) and `tableEntries`, `tracks`
+  (`parseValue(…, true)` reads inline tables; `animation` default `main`),
+  `animations` (declared, then those only tracks name), `fps`, `keyTrack(text,
+  animation, …)` (into the first track of that animation, entity and field,
+  replacing a key within 0.1 ms, else a new track at the end, `animation =`
+  written unless `main`; a number on a track of lists is spread, and back),
+  `editTrack` (keys re-sorted, one moved onto another replaces it, the last
+  deleted takes the track), `editAnimation` (`add` after the last
+  `[[animation]]` or before the first track; `set` makes the table for one
+  only tracks name, `length: null` removes it, `loop`/`autoplay` written
+  only when not the default; `rename` its tracks too, `main` written as no
+  line; `delete` its tracks too), `setFps` (`[timeline]` made before the
+  animations). `setTableLine` finds its table's end again each call: an
+  earlier one may have moved it.
+  Keys are written one inline table a line. `renameEntity` renames its
+  tracks' `entity`; `deleteEntity` and `removeComponent` delete their
+  tracks (with the comments just above them).
+- **A `Transform` is one track** (`field = "Transform"`, keys of
+  `translation` / `rotation_degrees` / `scale`): `isKey` takes a value key
+  or a key of parts; `trackFields` lists it as `Transform.<part>` for
+  each part a key has (so Properties marks them); `keyTrack` sends a
+  `Transform.<part>` to `keyPose` (the part set on the key at that time,
+  else a key of only that part; a rotation written near the nearest
+  rotation key by `nearDegrees`, as `okami_animation::degrees_near` does,
+  so slerp's 180° rule holds; a scale fitted to the track's shape);
+  `editTrack`'s `set_key` takes `part` with `value` (null removes the
+  part; a key left with none goes). The view's key bar shows a Transform
+  key's parts (*Move*, *Turn °*, *Scale*), each removable (×), the
+  missing ones added (*+ Move* …). Every key is a diamond; a linear
+  segment is a line, a constant one a bar.
+- **Keying from Properties:** `entityModel(text, index, animation)` marks
+  fields a track of that animation animates (`animated`); `entity.rs` draws a key button (a diamond, filled when
+  animated) before every number or 1–4-number value, sending
+  `entity_change { kind: key }`. In the scene editor, `key` and a `set` of
+  an animated field go to `keyTrack` at the playhead, in `editor.animation` (a `set` still waits
+  `COMMIT_MS`), and a gizmo `moved` keys the animated `Transform` parts
+  and writes the rest. Properties shows the base values.
+- **Screenshot:** `cargo run -p okami-webview --example screenshot --
+  timeline <file.scene.toml> <out.png> [x,y …]` (playhead at 0.5 s).
+
+## The State Machines view (`okami-webview/src/machines.rs`, `machinesPanel.js`)
+
+Design: [design/state-machines.md](../design/state-machines.md) §6.
+
+- **A webview view** (`okami.machines`) in a panel container of its own,
+  `okami-machines` (a bottom-panel tab after the Timeline, icon
+  `media/machines.svg`); `webviewHtml(…, "machines")` runs `MachinesApp`.
+  It follows `sceneEditor.currentEditor()` like the Timeline: `scene
+  { file, text, time, animation }` or `clear`.
+- **The graph is `GraphCanvas`**, its viewer `Viewer`: a node per state
+  (★ initial, its animations the subtitle), one input pin (entered), an
+  output row per transition leaving it (a selectable label: ⚡ trigger or
+  *on finish*, the blend, ▸ its animation), wired to the target's input; an
+  *any state* node for `from = "*"`, when there are any. Places are the
+  file's `place` (a state without one is laid out); a drag is reported as
+  one `places` edit.
+- **Reads only.** `read` parses the text (`toml::Table`) into okami-animation
+  `Machines` and builds them over the Timeline's clips (`timeline::read`,
+  shared); an error is shown above the graph, the last good machines kept.
+- **Asks by kind:** `machine_edit { edit }` (`MachineEdit`, made by
+  `sceneText.editMachine`; a transition is named by its index among its
+  machine's, file order), `layers { layers }` (the editor's `showLayers`),
+  `time { seconds, animation }` (when a preview stops: the playhead
+  again; `setTime` resends it after layers even if unchanged), `select
+  { item? }`, `undo` / `redo`.
+- **Preview** is the view's: a `MachinePlayer` advanced by `stable_dt` each
+  frame, its `layers()` posted. **Transitions are taken in the graph**
+  (owner, 2026-12-10): each row has a ▶ left of its label (`TAKE_WIDTH`,
+  drawn by hand so it's exactly that size, its room kept when not
+  previewing, so nodes don't resize), live when `MachinePlayer::take` on
+  a copy would start it (that transition, not its trigger by name: one
+  name may be on a state's own and an any-state transition; on-finish
+  ones too). The bar keeps ▶ / ■ / ⟲ and the status, at a fixed width
+  (its widest).
+- **Properties:** `select` makes the panel's Properties source (`{ type:
+  "machine", item }`) and follows it; Properties draws `MachineForm`
+  (machine_form.rs: a state's name, initial, animations, delete; a
+  transition's from, to, trigger or on finish, blend, animation, delete),
+  whose `machine_edit`s come back to the panel. Undo/redo there go to the
+  scene editor.
+- **sceneText.js's machines:** `machineTables` (each table's keys and
+  lines), `editMachine` (every `MachineEdit`; a state renamed is renamed in
+  its transitions and `initial`; deleted, its transitions go; a machine
+  renamed or deleted takes its tables along), and `editAnimation`'s rename
+  and delete reach states' `animations` and transitions' `animation`
+  (`renameInMachines`). An edit that changes a line count re-reads the
+  tables before removing more (ranges move).
+
+## The Behaviours view (`okami-webview/src/behaviours.rs`, `behavioursPanel.js`)
+
+Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
+
+- **A webview view** (`okami.behaviours`) in a panel container of its own,
+  `okami-behaviours` (a bottom-panel tab after State Machines, icon
+  `media/behaviours.svg`); `webviewHtml(…, "behaviours")` runs
+  `BehavioursApp`. It follows `sceneEditor.currentEditor()`: `scene
+  { file, text }` or `clear`.
+- **The graph is `GraphCanvas` with wiring**, its viewer `Viewer`: a node
+  per named node and per inline pure node (path `owner.pin`, nested ones
+  `owner.pin.pin`; a variable read by name in a pin, `x = "open"`, is
+  an inline `get_var` node there: `add_node` makes it, `node_mut` writes
+  it out as `{ op = "get_var", var = "open" }` before editing it, and
+  hoisting writes it so), an action's first input its exec input, the
+  catalogue's data pins after it, text pins (component, field, signal,
+  animation, …) in the body; exec outputs then data outputs on the right.
+  Each kind has its icon and a strip of colour across the top. A `then`
+  list's order is drawn over the targets. Places are `[behaviours.<name>
+  .places]` (`name = [x, y]`); a node without one is laid out (`lay_out`:
+  columns by exec depth from the events, each column wide enough for its
+  nodes' inline ones, which stack left of their owner and `INLINE_DROP`
+  below its top, under the exec wire coming in; a named value node (no
+  exec wires) sits the same way by the action first reading it; nodes go
+  in the order they run, depth first, so a fan-out's `1` row is above its
+  `2` and a chain is level). Exec and data
+  colours follow the theme (`exec_color`, `data_color`). A drag writes the
+  dragged node's place **and every laid-out node's**, so laying out again
+  can't shift the ones not moved.
+- **It edits the text itself** (`toml_edit::DocumentMut`, then
+  `change()`): `text { base, text }`, which `behavioursPanel.js` writes
+  through `editor.change` only if the document still equals `base`
+  (`sceneText.textIfStill`), else it sends the scene again. Edits: add,
+  rename (entities' `Behaviour.graph` follow) and delete a behaviour; add
+  a node (`OpInfo::new_table`, placed where the menu opened); wire (exec:
+  appended to `then`; data: `"name.pin"` or `"name"`, an inline source
+  first hoisted to a named node); unwire; moves; variables' nodes (the
+  background menu's Variables: *New variable*, `new_variable`, a
+  variable and its get node in one change; each variable's Get/Set,
+  `add_variable_node`); and the Properties form's `BehaviourEdit`s
+  (`set_pin`, `delete_node`, which rewrite every reference;
+  `rename_variable` (starting value, `var`s, value pins naming it,
+  entities' values), `set_variable`, `set_comment`; `rename_node` is
+  still read but the form no longer names nodes). A variable is its
+  nodes: `build` lists those `get_var`/`set_var` nodes name as well as
+  `[variables]`, and `prune_variables` drops a variable (and entities'
+  values of it) once no node names it, after a pin edit or a delete.
+  Nodes are titled by `Node::title` (what they do to what; the name pins
+  it shows aren't listed again in the body), marked by `icon` (send,
+  play, stop, `fire` a state change (`ARROW_SWAP`), `set`, a variable,
+  else their kind's) and `tint` (events red, actions blue, values green,
+  a variable's nodes purple), and show `comment` over
+  their left corner, a `then`'s order over the right.
+- **Properties:** `select { item }` (a `BehaviourItem`: the node, its op's
+  doc, each pin's value or wire, and the names to suggest) goes to
+  Properties as `behaviour`; its `BehaviourForm` asks `behaviour_edit
+  { edit }`, forwarded to the view as `apply { edit }`. `undo`/`redo` from
+  the view run VS Code's on the scene document.
+- **Seeing it:** `cargo run -p okami-webview --example screenshot --
+  behaviours <a .scene.toml> <out.png>`.
+
+## The WebAssembly build
+
+`cargo xtask webview`:
+1. `cargo build -p okami-webview --lib --target wasm32-unknown-unknown --profile wasm`
+   (profile `wasm`: release, no debug info, `opt-level = "s"`, LTO);
+2. `wasm-bindgen --target web` into `tools/okami-vscode/media/webview/`
+   (git-ignored).
+
+- `wasm-bindgen` (crate) is pinned with `=` in the workspace: the CLI
+  must be **exactly** the same version. The xtask checks and prints the
+  install command.
+- eframe on the web renders with **glow (WebGL2)**: `okami-webview` adds
+  the `glow` feature for wasm32 and picks `Renderer::Glow`. wgpu 30 here
+  has no WebGL fallback and webviews may lack WebGPU. eframe's default
+  `wgpu` feature is still compiled in (workspace default features); turning
+  workspace eframe defaults off would shrink the bundle.
+- The webview CSP allows `'wasm-unsafe-eval'` (compiling WebAssembly) and
+  `connect-src` to the extension's resources (the loader fetches the
+  `.wasm`), nothing more. `retainContextWhenHidden` keeps the view's state
+  across tab switches.
+- Messages cross into Rust as JSON strings (`OkamiView::receive`) and
+  out through a JS callback (`post`), so the only schema is the protocol's.
+
+## Testing
+
+- `cargo test -p okami-block` (`tests/snapshot.rs`), `-p okami-protocol`
+  (wire shape), `-p okami-vscode` (the workstreams on their threads vs. a
+  fake host: hello, snapshots, garbage input, reconnecting, flush,
+  stopping during a blocked read), `-p okami-ui` (layout), `-p okami-webview`
+  (messages; draws headless).
+- `npm test` in `tools/okami-vscode` (session server vs. a fake okami).
+- Not automated: the webview itself. Run the extension (F5 in
+  `tools/okami-vscode`) with `cargo run -p okami-vscode --example demo`.

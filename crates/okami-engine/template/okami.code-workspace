@@ -1,0 +1,9 @@
+{
+  // Opens this project together with okami, through the project's .okami
+  // link (double-click it, or "Open in New Window" on the okami projects page).
+  "folders": [
+    { "path": "." },
+    { "path": ".okami", "name": "okami" }
+  ],
+  "settings": {}
+}

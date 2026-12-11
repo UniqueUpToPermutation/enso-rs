@@ -7,7 +7,7 @@
       "type": "shell",
       "command": "cargo",
       // ${fileBasenameNoExtension} = the example file open in the editor.
-      "args": ["build", "-p", "enso-visual", "--example", "${fileBasenameNoExtension}"],
+      "args": ["build", "-p", "okami-visual", "--example", "${fileBasenameNoExtension}"],
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
@@ -15,7 +15,7 @@
       "label": "cargo build: current example (release)",
       "type": "shell",
       "command": "cargo",
-      "args": ["build", "--release", "-p", "enso-visual", "--example", "${fileBasenameNoExtension}"],
+      "args": ["build", "--release", "-p", "okami-visual", "--example", "${fileBasenameNoExtension}"],
       "problemMatcher": ["$rustc"],
       "group": "build"
     },
@@ -23,15 +23,15 @@
       "label": "cargo build: static_mesh",
       "type": "shell",
       "command": "cargo",
-      "args": ["build", "-p", "enso-visual", "--example", "static_mesh"],
+      "args": ["build", "-p", "okami-visual", "--example", "static_mesh"],
       "problemMatcher": ["$rustc"],
       "group": { "kind": "build", "isDefault": true }
     },
 
-    // ---- the VS Code extension (tools/enso-vscode) ----
+    // ---- the VS Code extension (tools/okami-vscode) ----
     {
       // The WebAssembly graph viewer the extension's webview runs.
-      "label": "enso: build webview (wasm)",
+      "label": "okami: build webview (wasm)",
       "type": "shell",
       "command": "cargo",
       "args": ["xtask", "webview"],
@@ -39,28 +39,28 @@
       "group": "build"
     },
     {
-      "label": "enso: package extension (.vsix)",
-      "dependsOn": "enso: build webview (wasm)",
+      "label": "okami: package extension (.vsix)",
+      "dependsOn": "okami: build webview (wasm)",
       "type": "shell",
       "command": "npm",
       "args": ["run", "package"],
-      "options": { "cwd": "${workspaceFolder}/tools/enso-vscode" },
+      "options": { "cwd": "${workspaceFolder}/tools/okami-vscode" },
       "problemMatcher": [],
       "group": "build"
     },
     {
-      // Builds, packages and installs into the VS Code profile "enso" only,
+      // Builds, packages and installs into the VS Code profile "okami" only,
       // so the extension is there in windows using that profile (this
       // folder, once associated) and nowhere else. The profile must exist:
-      // "Profiles: New Profile…", name it enso, copy from Default (to keep
+      // "Profiles: New Profile…", name it okami, copy from Default (to keep
       // your other extensions), use it for this window. Then run
       // "Developer: Reload Window".
-      "label": "enso: install extension (enso profile)",
-      "dependsOn": "enso: package extension (.vsix)",
+      "label": "okami: install extension (okami profile)",
+      "dependsOn": "okami: package extension (.vsix)",
       "type": "shell",
       // A script, so a missing profile gets instructions, not just an error.
       "command": "node",
-      "args": ["${workspaceFolder}/tools/enso-vscode/scripts/install.js", "enso"],
+      "args": ["${workspaceFolder}/tools/okami-vscode/scripts/install.js", "okami"],
       "problemMatcher": []
     },
     {
@@ -68,9 +68,9 @@
       // new build. The reload is a `${command:…}` variable, which VS Code
       // resolves only when this task's own command starts: after the
       // install (its dependency) succeeded. A failed install stops here,
-      // without reloading. The window must be using the enso profile.
-      "label": "enso: install extension (enso profile) and reload window",
-      "dependsOn": "enso: install extension (enso profile)",
+      // without reloading. The window must be using the okami profile.
+      "label": "okami: install extension (okami profile) and reload window",
+      "dependsOn": "okami: install extension (okami profile)",
       "type": "shell",
       "command": "echo",
       "args": ["${command:workbench.action.reloadWindow}"],
@@ -78,26 +78,26 @@
     },
     {
       // Everywhere (the Default profile), if you'd rather have it in every window.
-      "label": "enso: install extension (all windows)",
-      "dependsOn": "enso: package extension (.vsix)",
+      "label": "okami: install extension (all windows)",
+      "dependsOn": "okami: package extension (.vsix)",
       "type": "shell",
       "command": "code",
-      "args": ["--install-extension", "${workspaceFolder}/tools/enso-vscode/enso-vscode.vsix", "--force"],
+      "args": ["--install-extension", "${workspaceFolder}/tools/okami-vscode/okami-vscode.vsix", "--force"],
       "problemMatcher": []
     },
     {
       // A small engine that connects to the extension and rebuilds every 3 s.
-      "label": "enso: run remote demo",
+      "label": "okami: run remote demo",
       "type": "shell",
       "command": "cargo",
-      "args": ["run", "-p", "enso-vscode", "--example", "demo"],
+      "args": ["run", "-p", "okami-vscode", "--example", "demo"],
       "problemMatcher": ["$rustc"]
     },
     {
-      "label": "enso: run app",
+      "label": "okami: run app",
       "type": "shell",
       "command": "cargo",
-      "args": ["run", "-p", "enso"],
+      "args": ["run", "-p", "okami"],
       "problemMatcher": ["$rustc"]
     }
   ]

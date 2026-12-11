@@ -1,0 +1,366 @@
+//! The scene as the renderer reads it: components in an ECS, and the
+//! queries it's drawn from.
+//!
+//! A scene is any ECS world holding these components: [`WorldTransform`]
+//! (where a thing is; the sim computes it from the `Transform`s of the
+//! hierarchy),
+//! [`MeshDraw`], [`SkinnedDraw`] + [`Pose`], [`SpriteDraw`], [`TextDraw`] +
+//! [`TextString`], [`InstanceValues`]; and, on one entity, what belongs to
+//! the whole scene: [`RenderSceneGlobals`] (time, camera, clear colour, sky) and
+//! [`MaterialValues`]. [`Light`]s are on entities of their own. Nothing in them is a GPU handle.
+//!
+//! **The sim keeps the scene in its ECS** and sends what changed in it, an
+//! [`DatabaseDelta`] of [`RenderSet`] ([`RenderDelta`]), made by its database store.
+//! The render workstream's database load applies each delta to the render ECS,
+//! so the render ECS mirrors the sim's (with entities of its own).
+//!
+//! The passes read the scene through **queries**, one per kind of thing
+//! drawn ([`MeshQuery`], ..): their query pins, fed by database load.
+
+use std::collections::HashMap;
+
+use okami_asset::{AssetKey, Material, Resource};
+use okami_ecs::{Component, ComponentError, ComponentRegistry, DatabaseDelta, Query, WorldTransform};
+use glam::Vec4;
+
+use crate::{
+    Camera, Light, Param, ParamType, Transform,
+    params::{ParamName, ParamValue},
+    skinned_mesh::SkinnedDraw,
+    sprite::SpriteDraw,
+    static_mesh::MeshDraw,
+    text::TextDraw,
+};
+
+// ---- components ------------------------------------------------------------------
+
+impl Component for MeshDraw {}
+impl Component for SkinnedDraw {}
+impl Component for SpriteDraw {}
+impl Component for TextDraw {}
+
+/// A skinned mesh's pose: the *local* transform of each joint, in skeleton
+/// order (start from the skeleton's
+/// [`rest_pose`](crate::skinned_mesh::SkeletonDesc::rest_pose) and change
+/// what moves). Missing trailing joints use the rest pose; without a pose,
+/// the rest pose is drawn.
+///
+/// In a scene file: `[entity.Pose]`, empty (the game fills it) or with
+/// `joints = [{ translation = [..] }, ..]`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(from = "PoseFile")]
+pub struct Pose(Vec<Transform>);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoseFile {
+    #[serde(default)]
+    joints: Vec<Transform>,
+}
+
+impl From<PoseFile> for Pose {
+    fn from(file: PoseFile) -> Self {
+        Self(file.joints)
+    }
+}
+
+impl Pose {
+    pub fn new(joints: Vec<Transform>) -> Self {
+        Self(joints)
+    }
+
+    pub fn joints(&self) -> &[Transform] {
+        &self.0
+    }
+
+    /// To change in place (keeps its memory).
+    pub fn joints_mut(&mut self) -> &mut Vec<Transform> {
+        &mut self.0
+    }
+}
+
+impl From<&[Transform]> for Pose {
+    fn from(joints: &[Transform]) -> Self {
+        Self(joints.to_vec())
+    }
+}
+
+impl Component for Pose {}
+
+/// What a text says ([`TextDraw`] says how it looks): drawn once an entity
+/// has both.
+///
+/// In a scene file: `[entity.TextString]` with `text = "..."`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(from = "TextFile")]
+pub struct TextString(String);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextFile {
+    text: String,
+}
+
+impl From<TextFile> for TextString {
+    fn from(file: TextFile) -> Self {
+        Self(file.text)
+    }
+}
+
+/// Colours' default in scene files.
+pub(crate) fn white() -> glam::Vec4 {
+    glam::Vec4::ONE
+}
+
+/// Register the scene's components that scene files can hold
+/// (`MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`,
+/// `Pose`, `Camera`, `Sky`) in `registry`, under their type names. [`register`](crate::register)
+/// does it for the global one.
+pub fn register_components(registry: &mut ComponentRegistry) -> Result<(), ComponentError> {
+    registry.add::<MeshDraw>("MeshDraw")?;
+    registry.add::<SkinnedDraw>("SkinnedDraw")?;
+    registry.add::<SpriteDraw>("SpriteDraw")?;
+    registry.add::<TextDraw>("TextDraw")?;
+    registry.add::<TextString>("TextString")?;
+    registry.add::<Pose>("Pose")?;
+    registry.add_with_defaults::<Camera>("Camera")?;
+    registry.add::<Sky>("Sky")?;
+    registry.add_with_defaults::<Light>("Light")?;
+    // What editors show for fields a file leaves out (the asset fields
+    // have none): as the types' `Deserialize` fills them in
+    // (`defaults_are_what_files_get`).
+    for (name, defaults) in DRAW_DEFAULTS {
+        let table = toml::from_str(defaults).map_err(|e| ComponentError::Invalid { name: (*name).into(), message: e.to_string() })?;
+        registry.set_defaults(name, table)?;
+    }
+    Ok(())
+}
+
+/// The draw components' defaults, but for the assets they name.
+const DRAW_DEFAULTS: &[(&str, &str)] = &[
+    ("MeshDraw", "color = [1.0, 1.0, 1.0, 1.0]"),
+    ("SkinnedDraw", "color = [1.0, 1.0, 1.0, 1.0]"),
+    (
+        "SpriteDraw",
+        "size = [1.0, 1.0]\nanchor = [0.5, 0.5]\nspin = 0.0\nuv_rect = [0.0, 0.0, 1.0, 1.0]\ncolor = [1.0, 1.0, 1.0, 1.0]\nbillboard = \"fixed\"",
+    ),
+    ("TextDraw", "color = [1.0, 1.0, 1.0, 1.0]\nsize = 1.0\nalign = \"left\""),
+];
+
+impl TextString {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Say something else, keeping the memory.
+    pub fn set(&mut self, text: &str) {
+        self.0.clear();
+        self.0.push_str(text);
+    }
+}
+
+impl Component for TextString {}
+
+/// An object's `struct Instance` field values, set by name. Fields never
+/// set are 0.
+///
+/// ```ignore
+/// world.insert(key, InstanceValues::new().with(velocity, 0.8).with(age, 0.1));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InstanceValues(pub(crate) Vec<(ParamName, ParamValue)>);
+
+impl InstanceValues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// With one field set.
+    pub fn with<T: ParamType>(mut self, param: Param<T>, value: T) -> Self {
+        self.set(param, value);
+        self
+    }
+
+    /// Set one field, keeping the others.
+    pub fn set<T: ParamType>(&mut self, param: Param<T>, value: T) {
+        let (name, value) = param.value(value);
+        match self.0.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, old)) => *old = value,
+            None => self.0.push((name, value)),
+        }
+    }
+
+    /// How many fields are set.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Every field back to 0.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Component for InstanceValues {}
+
+/// What belongs to the whole scene, kept by the sim: one entity has it (a
+/// scene without one draws with the defaults). The camera and the sky are
+/// components of their own ([`Camera`], [`Sky`]), so a game sets them
+/// without touching the time the sim sets each step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderSceneGlobals {
+    /// Simulation time, in seconds (`globals.time` in shaders).
+    pub time: f64,
+    /// Linear RGBA, visible wherever nothing is drawn. Unused while a sky
+    /// covers the screen.
+    pub clear_color: Vec4,
+}
+
+impl Default for RenderSceneGlobals {
+    fn default() -> Self {
+        Self { time: 0.0, clear_color: Vec4::new(0.0, 0.0, 0.0, 1.0) }
+    }
+}
+
+impl Component for RenderSceneGlobals {}
+
+/// The sky: a material whose shader is of kind `sky`, drawn behind
+/// everything (once it has a backend). The first entity's with one.
+///
+/// In a scene file: `[entity.Sky]` with `material = "..."`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sky {
+    pub material: Resource<Material>,
+}
+
+impl Sky {
+    pub fn new(material: Resource<Material>) -> Self {
+        Self { material }
+    }
+}
+
+impl Component for Sky {}
+
+/// Values set for materials' `struct Material` fields, by name (the rest
+/// use the materials' defaults). On the entity with [`RenderSceneGlobals`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MaterialValues(pub(crate) HashMap<(AssetKey, ParamName), ParamValue>);
+
+impl MaterialValues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set a field of `material`'s `struct Material`, until changed again.
+    pub fn set<T: ParamType>(&mut self, material: &Resource<Material>, param: Param<T>, value: T) {
+        let (name, value) = param.value(value);
+        self.0.insert((material.key(), name), value);
+    }
+
+    /// Back to the material's default.
+    pub fn reset<T: ParamType>(&mut self, material: &Resource<Material>, param: Param<T>) {
+        self.0.remove(&(material.key(), param.name));
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Component for MaterialValues {}
+
+// ---- what the sim sends ----------------------------------------------------------
+
+/// Every component the renderer reads: what a sim watches and sends
+/// ([`RenderDelta`]). Applied in this order, despawns last.
+pub type RenderSet = (
+    WorldTransform,
+    MeshDraw,
+    SkinnedDraw,
+    Pose,
+    SpriteDraw,
+    TextDraw,
+    TextString,
+    InstanceValues,
+    RenderSceneGlobals,
+    MaterialValues,
+    Camera,
+    Sky,
+    Light,
+);
+
+/// What changed in the scene since the previous frame: the message from
+/// the sim to the renderer (tag [`FRAME_DELTA`](crate::runtime::FRAME_DELTA)).
+/// A generic [`DatabaseDelta`]: see it for how deltas are made and applied.
+pub type RenderDelta = DatabaseDelta<RenderSet>;
+
+// ---- what the renderer reads ----------------------------------------------------
+
+/// The scene-wide values (one match: the entity with them).
+pub type GlobalsQuery = Query<(RenderSceneGlobals, Option<MaterialValues>)>;
+/// Cameras (the first is looked through).
+pub type CameraQuery = Query<(Camera,)>;
+/// Skies (the first is drawn).
+pub type SkyQuery = Query<(Sky,)>;
+/// Lights, where their entities are.
+pub type LightQuery = Query<(Light, Option<WorldTransform>)>;
+/// Static meshes.
+pub type MeshQuery = Query<(MeshDraw, Option<WorldTransform>, Option<InstanceValues>)>;
+/// Skinned meshes.
+pub type SkinnedQuery = Query<(SkinnedDraw, Option<WorldTransform>, Option<Pose>, Option<InstanceValues>)>;
+/// Sprites.
+pub type SpriteQuery = Query<(SpriteDraw, Option<WorldTransform>, Option<InstanceValues>)>;
+/// Texts (those that have a string).
+pub type TextQuery = Query<(TextDraw, TextString, Option<WorldTransform>, Option<InstanceValues>)>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each draw's defaults, with its assets named, read as its own
+    /// `Deserialize` reads a file that leaves them out.
+    #[test]
+    fn defaults_are_what_files_get() {
+        let mut registry = ComponentRegistry::new();
+        register_components(&mut registry).unwrap();
+        let with = |name: &str, assets: &str| -> toml::Value {
+            let mut table: toml::Table = toml::from_str(assets).unwrap();
+            table.extend(registry.defaults(name));
+            toml::Value::Table(table)
+        };
+        let bare = |assets: &str| -> toml::Value { toml::from_str::<toml::Table>(assets).unwrap().into() };
+        // Asset paths read only inside a context, through a port (these
+        // load nothing).
+        let cx = okami_asset::import::LoadContext::new(okami_asset::Registry::new());
+        cx.set_port(okami_asset::ContentPort::<okami_asset::Mesh>::made_in_code(|_| {}));
+        cx.set_port(okami_asset::ContentPort::<Material>::made_in_code(|_| {}));
+        cx.set_port(okami_asset::ContentPort::<okami_asset::Font>::made_in_code(|_| {}));
+        cx.enter(|| {
+            let mesh = "mesh = \"a.mesh\"\nmaterial = \"a.material\"";
+            assert_eq!(with("MeshDraw", mesh).try_into::<MeshDraw>().unwrap(), bare(mesh).try_into::<MeshDraw>().unwrap());
+            let sprite = "material = \"a.material\"";
+            assert_eq!(with("SpriteDraw", sprite).try_into::<SpriteDraw>().unwrap(), bare(sprite).try_into::<SpriteDraw>().unwrap());
+            let text = "font = \"a.font\"\nmaterial = \"a.material\"";
+            assert_eq!(with("TextDraw", text).try_into::<TextDraw>().unwrap(), bare(text).try_into::<TextDraw>().unwrap());
+        });
+        let camera: Camera = toml::Value::Table(registry.defaults("Camera").into_iter().collect()).try_into().unwrap();
+        assert_eq!(camera, Camera::default());
+        let light: Light = toml::Value::Table(registry.defaults("Light").into_iter().collect()).try_into().unwrap();
+        assert_eq!(light, Light::default());
+        let names: Vec<String> = registry.defaults("Camera").into_iter().map(|(f, _)| f).collect();
+        assert_eq!(names, ["eye", "target", "up", "fov_y", "near", "far"]);
+    }
+}

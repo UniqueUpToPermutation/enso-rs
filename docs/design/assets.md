@@ -68,16 +68,16 @@ speaks paths (`LoadRequest { path }`).
 
 ## Built so far
 
-- **Step 1 (2026-12-03): `enso-asset`** (see
-  [enso-asset.md](../agents/enso-asset.md)): `Asset`, `Resource<T>`,
+- **Step 1 (2026-12-03): `okami-asset`** (see
+  [okami-asset.md](../agents/okami-asset.md)): `Asset`, `Resource<T>`,
   `WeakResource<T>`, `AssetKey`, `LoadState`, the registry (`load`,
   `insert`, `get`, `is_alive`, `take_released`), `ContentPort`, the
   messages and their tags, `Texture`/`Font` front ends with their data.
-  `ContentPort::from_engine` replaces §4's `enso_content::port`. Load
+  `ContentPort::from_engine` replaces §4's `okami_content::port`. Load
   requests carry a `WeakResource`. Not wired to content or the renderer
   yet.
-- **Step 2 (2026-12-03): the asset section in enso-ecs** (see
-  [enso-ecs.md](../agents/enso-ecs.md)): `AssetSet<T>`,
+- **Step 2 (2026-12-03): the asset section in okami-ecs** (see
+  [okami-ecs.md](../agents/okami-ecs.md)): `AssetSet<T>`,
   `World::set_asset`/`asset`/`asset_mut`/`remove_asset`, change tracking
   and delta lists by key, `DatabaseDelta::set_asset`/`remove_asset`, pins
   `In<Assets<T>>` (one type per pin, read by key: §7's
@@ -86,12 +86,12 @@ speaks paths (`LoadRequest { path }`).
   `Out<DatabaseDelta<S>>` with asset changes is applied before the step reads
   them (tested: GpuUploader's pattern).
 - **Step 3 (2026-12-03): content** (see
-  [enso-content.md](../agents/enso-content.md)): `Importer::Asset` is the
-  front end (`enso_asset::Texture`, `Font`) and `load` gives `(front,
+  [okami-content.md](../agents/okami-content.md)): `Importer::Asset` is the
+  front end (`okami_asset::Texture`, `Font`) and `load` gives `(front,
   data)`; the `Load<I>` block fills resources and mails `Loaded<T>`
   (failures included, A14); a `Releases<I>` block per kind mails
   `Release<T>`. Loaders are found by tag (`ContentPort::from_engine`), so
-  §4's `enso_content::port` and the old `runtime::find` are gone. Load
+  §4's `okami_content::port` and the old `runtime::find` are gone. Load
   requests can't be lost: mailboxes are lossless (decisions.md,
   2026-12-03).
 - **Step 4 (2026-12-03): the renderer's side**, grown into
@@ -122,8 +122,8 @@ speaks paths (`LoadRequest { path }`).
 
 ## 2. Crates (Proposal)
 
-`enso-visual` doesn't depend on `enso-content` and shouldn't need to.
-A small new crate, **`enso-asset`** (depends on enso-block for
+`okami-visual` doesn't depend on `okami-content` and shouldn't need to.
+A small new crate, **`okami-asset`** (depends on okami-block for
 `MailSender` and `Tag`), holds what both sides share:
 
 - `Resource<T>`, `AssetKey`, the `Asset` trait, `LoadState`;
@@ -131,7 +131,7 @@ A small new crate, **`enso-asset`** (depends on enso-block for
 - the front-end structs (`Texture`, `Font`) and their data types;
 - the messages (`LoadRequest`, `Loaded<T>`, `Release<T>`) and their tags.
 
-`enso-content` (importers, `Load`, `Release`) and `enso-visual`
+`okami-content` (importers, `Load`, `Release`) and `okami-visual`
 (`GpuUploader`, backends) both depend on it. They connect **by tag**:
 content's outboxes `provide` `LOADED_TEXTURE`, `RELEASE_TEXTURE`, ...;
 `GpuUploader`'s inboxes `request` them. Neither names the other.
@@ -213,7 +213,7 @@ impl Registry {
 pub struct ContentPort<T: Asset> { ... }
 ```
 
-- **The port** comes from the engine (`enso_content::port::<Texture>(&engine)`,
+- **The port** comes from the engine (`okami_content::port::<Texture>(&engine)`,
   in `configure`) or, for a block, by tag (`ContentPort` is a
   `MailSender`, which `Engine::sender_tag` gives). The block keeps it and
   loads whenever it likes.
@@ -315,14 +315,14 @@ impl World {
 - **Deltas:** `Changes<T>` gains an asset list (set or removed, by key);
   applying it needs no map. `DatabaseDelta::set_asset` and `remove_asset` fill
   it by hand (`GpuUploader`); watched sets collect it like the entity lists.
-- `AssetKey` lives in enso-asset; enso-ecs depends on it, or takes a
+- `AssetKey` lives in okami-asset; okami-ecs depends on it, or takes a
   generic key. (Proposal: depend on it.)
 
 ## 8. What it replaces
 
 - render-delta.md **R5** (resources as entity descriptions). **R6**
   (retained GPU state) is unchanged: backends are retained components.
-- enso-visual's typed IDs (`TextureId`, `FontId`, ...),
+- okami-visual's typed IDs (`TextureId`, `FontId`, ...),
   `Renderer::create_*` and `destroy_*`. The `Renderer` trait keeps
   `render(target, &Scene)`; `Scene` gains the asset queries it needs.
   (Superseded: render-blocks.md V4 retired the trait altogether; built
@@ -340,19 +340,19 @@ textures alive; hot reload will need a replaceable front end (e.g.
 
 ## 10. Build order
 
-1. **enso-asset:** `Asset`, `Resource<T>`, `AssetKey`, `LoadState`,
+1. **okami-asset:** `Asset`, `Resource<T>`, `AssetKey`, `LoadState`,
    the registry (load, insert, release queue, generations; no retries), `ContentPort`,
    messages and tags, `Texture`/`Font` front ends. Tests: counting,
    release, revival, loading from any thread.
-2. **enso-ecs:** the asset section, `AssetQuery`, `AssetStore`, asset
+2. **okami-ecs:** the asset section, `AssetQuery`, `AssetStore`, asset
    changes in `DatabaseDelta`. Tests.
-3. **enso-content:** importers split front end and data; `Load` fills
+3. **okami-content:** importers split front end and data; `Load` fills
    resources and mails `Loaded`; the `Release` block; `port::<T>()`.
 4. *(Now [render-blocks.md](render-blocks.md), 2026-12-03: the renderer
-   becomes blocks, every kind an asset, importers move to enso-asset.)*
-   **enso-visual:** `GpuUploader`, `TextureBackend`/`FontBackend` (and the
+   becomes blocks, every kind an asset, importers move to okami-asset.)*
+   **okami-visual:** `GpuUploader`, `TextureBackend`/`FontBackend` (and the
    default texture for failed loads), draw components holding `Resource`s,
    typed IDs and `create_*` removed for textures and fonts (meshes,
    shaders, materials keep theirs for now); every example ported, **golden images
    unchanged**.
-5. Docs: enso-ecs.md, enso-content.md, enso-visual.md, a decision entry.
+5. Docs: okami-ecs.md, okami-content.md, okami-visual.md, a decision entry.

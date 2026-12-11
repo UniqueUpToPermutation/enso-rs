@@ -101,7 +101,7 @@ keys = [{ time = 0.0, value = [1, 0, 0, 1] }, { time = 2.0, value = [0, 0, 1, 1]
   Slerp goes the short way, so **consecutive rotation keys differ by at
   most 180° on each axis** (checked); a spin is keyed every 90° or so.
   Tools write new degrees near the neighbouring key
-  (`enso_animation::degrees_near`, `nearDegrees` in sceneText.js: the
+  (`okami_animation::degrees_near`, `nearDegrees` in sceneText.js: the
   same rotation's equivalent Euler angles), so keying never breaks that.
   An animated rotation is written as the `rotation` quaternion.
 - Bezier handles are automatic and clamped (Blender's *Auto Clamped*): a
@@ -126,9 +126,9 @@ values are numbers or lists of 2–4 numbers of one shape. Loading also checks
 that the component is registered and that the first key's value makes a
 valid component, naming the track.
 
-## 2. Evaluation: `enso-animation` (Proposal)
+## 2. Evaluation: `okami-animation` (Proposal)
 
-A small crate depending only on serde, so the runtime (enso-ecs, enso-sim),
+A small crate depending only on serde, so the runtime (okami-ecs, okami-sim),
 the editor helper and the WebAssembly timeline share one implementation:
 `Animation`, `Track` and `Key` (the file's form), `Interpolation`, `Value`
 (1–4 numbers), `TimelineSettings`; `Tracks` (a file's animations, tracks and
@@ -149,7 +149,7 @@ tracks and length; `local_time` wraps when looping, else clamps;
   type), applied by database store with the typed stores. `Transform`s are
   written through a typed `Store<Transform>` so `PropagateTransforms` sees
   them the same step.
-- **The `Animate` block** (enso-sim, in the sim's Parallel): reads the step
+- **The `Animate` block** (okami-sim, in the sim's Parallel): reads the step
   (`SIM_STEP`), every `Animator`, and the game's track commands; advances
   each animation's time by `dt × speed` while playing, then applies the
   commands (one started this step starts from where it is; one sought
@@ -180,8 +180,8 @@ every one at that time.
 
 ## 5. VS Code (Proposal, built)
 
-- **The Timeline view** (`enso.timeline`, a webview in a tab of its own
-  in the bottom panel, beside Content's; the WebAssembly app `timeline` in enso-webview): one
+- **The Timeline view** (`okami.timeline`, a webview in a tab of its own
+  in the bottom panel, beside Content's; the WebAssembly app `timeline` in okami-webview): one
   animation of the active scene editor at a time, picked in its bar, where
   it's also added, renamed (its tracks follow), deleted (with its tracks),
   and its length (auto: its last key), loop and autoplay set; the scene's
@@ -203,7 +203,7 @@ every one at that time.
   gizmo goes into it (a value is "animated" there if it has a track in
   it).
 - **The view only reads** (the text with `toml`, sampled with
-  enso-animation). **The extension makes the edits** it asks for by kind
+  okami-animation). **The extension makes the edits** it asks for by kind
   (`track_edit`, `key`, `animation_edit`, `fps`), in sceneText.js (`editTrack`,
   `keyTrack`, `editAnimation`, `setFps`), as one
   edit of the document (VS Code's undo and save). Each edit names its
@@ -240,10 +240,10 @@ animating other types (bools, integers, assets) with `constant` keys.
 
 ## 8. Build order
 
-1. `enso-animation`: the format and evaluation, unit-tested.
-2. enso-ecs: tracks in scene files (compile checks, `Animator`),
-   `DynamicStore`, the registry making values; enso-sim: `Animate`,
+1. `okami-animation`: the format and evaluation, unit-tested.
+2. okami-ecs: tracks in scene files (compile checks, `Animator`),
+   `DynamicStore`, the registry making values; okami-sim: `Animate`,
    `TrackControl`; tests in a sim world.
-3. enso-editor: `time`.
+3. okami-editor: `time`.
 4. VS Code: the Timeline view, keying from Properties, renames and
    deletes; docs.

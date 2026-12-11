@@ -1,0 +1,489 @@
+//! The sim workstream's phases: [`SimBegin`], [`SceneClock`], [`Publish`].
+
+use std::time::Instant;
+
+use okami_block::{
+    Phase, Block, Child, In, Inbox, Io, LateScope, Out, Outbox, Phased, Ports, Registrar, SHOULD_LOOP, Waited, Workstream,
+};
+use okami_ecs::{
+    Assets, Ecs, EcsParallel, Instantiate, PropagateTransforms, Query, Scene, SceneBackend, SceneUploader, Store,
+};
+use okami_visual::{
+    MaterialValues, RenderDelta, RenderSceneGlobals,
+    okami_asset::Resource,
+    runtime::{DRAWN, FRAME_DELTA},
+};
+use glam::Vec4;
+
+use crate::{EMPTY_RENDER_DELTA, SCENE_STARTED, SIM_CLOCK, SIM_STEP, START_SCENE, SimSettings, SimStep};
+
+/// The sim workstream, with an ECS of its own (see
+/// [`workstream_with`]).
+pub fn workstream(settings: &SimSettings) -> Result<Workstream, okami_block::BuildError> {
+    workstream_with(settings, &Ecs::new())
+}
+
+/// The sim workstream on `ecs`, with no game blocks and no default scene:
+/// see [`workstream_with_parallel`].
+pub fn workstream_with(settings: &SimSettings, ecs: &Ecs) -> Result<Workstream, okami_block::BuildError> {
+    workstream_with_parallel(settings, ecs, SimParallel::default())
+}
+
+/// The sim workstream on `ecs` (the sim's world, holding the scene):
+/// [`SimBegin`] waits for a delta and times the step; in Parallel, database load,
+/// `parallel` (the clock, the loaded scenes, the default scene, the
+/// world transforms and the game's blocks: [`SimParallel`]) and database
+/// store, which makes this step's
+/// [`RenderDelta`]; [`Publish`] mails it to the renderer and keeps the
+/// workstream looping.
+///
+/// The scene's entity (with [`RenderSceneGlobals`] and [`MaterialValues`]) is
+/// made if `ecs` has none yet, and given the settings' clear colour.
+/// Rebuilding with the same ECS keeps the world, and what the renderer
+/// was sent.
+pub fn workstream_with_parallel(
+    settings: &SimSettings,
+    ecs: &Ecs,
+    mut parallel: SimParallel,
+) -> Result<Workstream, okami_block::BuildError> {
+    let [r, g, b] = settings.clear_color;
+    let clear_color = Vec4::new(r, g, b, 1.0);
+    {
+        let mut world = ecs.world_mut();
+        let existing = world.storage::<RenderSceneGlobals>().and_then(|s| s.entities().first().copied());
+        match existing {
+            Some(scene) => {
+                if let Some(globals) = world.get_mut::<RenderSceneGlobals>(scene)
+                    && globals.clear_color != clear_color
+                {
+                    globals.clear_color = clear_color;
+                }
+            }
+            None => {
+                let scene = world.spawn();
+                world.insert(scene, RenderSceneGlobals { clear_color, ..RenderSceneGlobals::default() });
+                world.insert(scene, MaterialValues::default());
+            }
+        }
+    }
+    let begin = SimBegin::new(settings).with_scene(parallel.scene.take());
+    build(ecs, begin, "pace step", parallel, Publish::new(settings))
+}
+
+/// A sim workstream: `begin` (when a step runs, its time, the scene to
+/// start), the sim's Parallel phase on `ecs` (database load, `parallel`,
+/// database store) and `end` (where the step's delta goes). The game's
+/// sim ([`workstream_with_parallel`]) and Play ([`crate::play`]) are both
+/// made here: they differ only in their Begin and End.
+pub(crate) fn build<B: Block, E: Block>(
+    ecs: &Ecs,
+    begin: B,
+    begin_label: &'static str,
+    parallel: SimParallel,
+    end: E,
+) -> Result<Workstream, okami_block::BuildError> {
+    let root = okami_ecs::phased(ecs, begin, parallel, end)
+        .named(Phase::Begin, begin_label)
+        .named(Phase::Parallel, "simulate");
+    Workstream::build(root)
+}
+
+/// How a sim's steps are timed, the game's and Play's alike: the first
+/// step is 0 long; each after it as long as it really took (from when the
+/// last began, at most `max_dt`), or `fixed_dt`; `time` their sum.
+#[derive(Debug, Clone, Default)]
+pub struct StepClock {
+    last: Option<Instant>,
+    next: SimStep,
+}
+
+impl StepClock {
+    /// The step beginning now.
+    pub fn tick(&mut self, max_dt: f32, fixed_dt: Option<f32>) -> SimStep {
+        let now = Instant::now();
+        let dt = match (self.last, fixed_dt) {
+            (None, _) => 0.0,
+            (Some(_), Some(fixed)) => fixed,
+            (Some(last), None) => now.duration_since(last).as_secs_f32().min(max_dt),
+        };
+        self.last = Some(now);
+        self.next.dt = dt;
+        self.next.time += f64::from(dt);
+        let step = self.next;
+        self.next.index += 1;
+        step
+    }
+
+    /// How many steps it has timed.
+    pub fn steps(&self) -> u64 {
+        self.next.index
+    }
+
+    /// From 0 again: the next step is the first.
+    pub fn restart(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// The sim workstream's root.
+pub type SimRoot = Phased<SimBegin, EcsParallel<SimParallel>, Publish>;
+
+/// The sim's work each step, on the shared thread pool: everything that
+/// moves the scene. Between database load (the world as it was) and
+/// database store (this step's changes applied, and the delta for the
+/// renderer made). Its blocks:
+///
+/// - [`SceneClock`]: the clock (the scene's time, and [`SIM_STEP`]);
+/// - [`SceneUploader`]: keeps the scenes content loads, so instances can be
+///   made of them;
+/// - [`DefaultScene`]: instantiates the default scene once it's here, and
+///   starts the scene's time;
+/// - [`Animate`](crate::Animate): plays scenes' animation tracks (the game
+///   controls them through [`TrackControl`](okami_ecs::TrackControl));
+/// - [`PropagateTransforms`]: the entities' [`WorldTransform`](okami_ecs::WorldTransform)s
+///   (what the renderer draws by), from this step's `Transform`s: a late
+///   child, so it runs after every block that writes them;
+/// - the game's blocks ([`with_game`](Self::with_game)), labelled as
+///   added. They link to the rest, and to each other, by tag; queries and
+///   stores left unlinked reach the world.
+#[derive(Default, okami_block::BlockDoc)]
+pub struct SimParallel {
+    pub scene_clock: Child<SceneClock>,
+    pub scene_uploader: Child<SceneUploader>,
+    pub default_scene: Child<DefaultScene>,
+    pub animate: Child<crate::Animate>,
+    pub propagate_transforms: Child<PropagateTransforms>,
+    /// Every block's debug drawing, mailed to the renderer each step.
+    pub debug_draw: Child<okami_visual::debug::CollectDebugDraw>,
+    /// The default scene, until the workstream's Begin gets it (it hands
+    /// it to [`DefaultScene`]).
+    pub(crate) scene: Option<Resource<Scene>>,
+    /// The game's blocks, until `register` adds them.
+    game: Vec<GameBlock>,
+}
+
+/// A block of the game's, for [`SimParallel`]: made by
+/// [`Game::add`](crate::Game::add).
+pub struct GameBlock {
+    pub(crate) label: String,
+    pub(crate) block: Box<dyn Block>,
+    pub(crate) type_name: &'static str,
+}
+
+impl GameBlock {
+    pub fn new<B: Block>(label: impl Into<String>, block: B) -> Self {
+        Self { label: label.into(), block: Box::new(block), type_name: std::any::type_name::<B>() }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+impl SimParallel {
+    /// Instantiate `scene` once it's loaded; the scene's time starts then.
+    pub fn with_scene(mut self, scene: Option<Resource<Scene>>) -> Self {
+        self.scene = scene;
+        self
+    }
+
+    /// Add the game's blocks.
+    pub fn with_game(mut self, blocks: impl IntoIterator<Item = GameBlock>) -> Self {
+        self.game.extend(blocks);
+        self
+    }
+}
+
+impl Ports for SimParallel {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        Self::BLOCK_DOC
+    }
+}
+
+impl Block for SimParallel {
+    fn register(&mut self, r: &mut Registrar) {
+        self.scene_clock = r.child("scene clock", SceneClock::default());
+        self.scene_uploader = r.child("scene uploader", SceneUploader::default());
+        self.default_scene = r.child("default scene", DefaultScene::default());
+        // Behaviours run before `animate` (their track control is its input).
+        r.child("run behaviours", crate::RunBehaviours::default());
+        self.animate = r.child("animate", crate::Animate::default());
+        // Late: links the game's track control to `animate` (see `TrackControlLinks`).
+        r.late_child("track control links", okami_ecs::TrackControlLinks, LateScope::Parallel);
+        // The aggregator of debug drawing, and the late block linking every
+        // block's `Out<DebugDraw>` to it (design/debug-draw.md).
+        self.debug_draw = r.child("collect debug drawing", okami_visual::debug::CollectDebugDraw::default());
+        r.late_child("debug drawing links", okami_visual::debug::DebugDrawLinks, LateScope::Parallel);
+        // Late: it takes every block's transform writes (see `PropagateTransforms`).
+        self.propagate_transforms =
+            r.late_child("propagate transforms", PropagateTransforms::default(), LateScope::Parallel);
+        for game in self.game.drain(..) {
+            r.child_boxed(game.label, game.block, game.type_name);
+        }
+    }
+}
+
+/// Starts the show: puts a scene into the world.
+///
+/// Instantiates the scene the workstream's Begin says to start
+/// ([`START_SCENE`]: the game's default scene, `[modules.sim] scene = ...`,
+/// on its first step; Play's, when the editor starts it) once its data is
+/// in the world ([`SceneBackend`]; a scene that failed to load gives an
+/// empty instance), and says so ([`SCENE_STARTED`]): the scene's time
+/// starts that step, the step its entities are made. With no scene, it has
+/// started from the first step.
+///
+/// Content sends a scene only once the assets it names have settled, and
+/// their mail went first: its meshes and materials reach the renderer
+/// before its entities.
+#[derive(Ports, Default)]
+pub struct DefaultScene {
+    /// A scene to start (from Begin; `None`: no new one).
+    #[input(requests = START_SCENE)]
+    pub start: In<Option<Resource<Scene>>>,
+    #[input]
+    pub backends: In<Assets<SceneBackend>>,
+    #[output]
+    pub instantiate: Out<Instantiate>,
+    #[output(provides = SCENE_STARTED)]
+    pub started: Out<bool>,
+    /// The scene, held (so it stays loaded) until it's instantiated: the
+    /// instance holds it then.
+    #[state]
+    scene: Option<Resource<Scene>>,
+    #[state]
+    done: bool,
+}
+
+impl Block for DefaultScene {
+    fn process(&mut self, io: &Io) {
+        if let Some(scene) = io.read(self.start).clone() {
+            self.scene = Some(scene);
+            self.done = false;
+        }
+        if !self.done {
+            match &self.scene {
+                None => self.done = true,
+                Some(scene) => {
+                    if io.read(self.backends).view().get(scene.key()).is_some() {
+                        io.write(self.instantiate).instantiate(scene, None);
+                        self.scene = None;
+                        self.done = true;
+                    }
+                }
+            }
+        }
+        *io.write(self.started) = self.done;
+    }
+}
+
+/// The sim's Begin phase: decides when a step starts and provides what it
+/// needs. It's what keeps the sim in step with the renderer: the sim runs
+/// at most a frame or so ahead of what's on screen, never racing on.
+///
+/// - The **first `deltas` steps** start at once, with no delta
+///   (`None` on [`EMPTY_RENDER_DELTA`]): [`Publish`] makes each one.
+/// - **After that**, a step starts when an applied delta comes back from
+///   the renderer ([`DRAWN`]); this parks the sim's thread until one does
+///   (or the engine shuts down). The delta is handed on, by tag, for
+///   `Publish` to take and fill.
+/// - The step's time ([`SIM_CLOCK`]) is measured **after** the wait, so
+///   it counts from when the step really starts; or, with `fixed_dt`,
+///   every step after the first is that long. [`SceneClock`] makes the
+///   scene's step ([`SIM_STEP`]) of it.
+///
+/// The renderer keeps the newest delta it applied until the next comes,
+/// and returns the one it held, so at most `deltas − 1` are ever back
+/// here, which keeps the sim at most `deltas − 1` steps ahead.
+#[derive(Ports)]
+pub struct SimBegin {
+    deltas: usize,
+    max_dt: f32,
+    fixed_dt: Option<f32>,
+    /// Applied deltas, back from the renderer.
+    #[inbox(capacity = self.deltas, provides = DRAWN)]
+    pub drawn: Inbox<RenderDelta>,
+    /// An emptied render delta for End to hand database store (`None`: none yet).
+    #[output(provides = EMPTY_RENDER_DELTA)]
+    pub empty_render_delta: Out<Option<RenderDelta>>,
+    #[output(provides = SIM_CLOCK)]
+    pub step: Out<SimStep>,
+    /// The scene to start, on the first step (the default scene).
+    #[output(provides = START_SCENE)]
+    pub start: Out<Option<Resource<Scene>>>,
+    /// Deltas back from the renderer, waiting to be filled. Kept across
+    /// rebuilds, like the timing: a delta lost would never come back.
+    #[state]
+    pool: Vec<RenderDelta>,
+    #[state]
+    clock: StepClock,
+    /// The default scene, until it's handed on (kept across rebuilds: it's
+    /// started once).
+    #[state]
+    scene: Option<Resource<Scene>>,
+}
+
+impl SimBegin {
+    pub fn new(settings: &SimSettings) -> Self {
+        Self {
+            deltas: settings.deltas,
+            max_dt: settings.max_dt,
+            fixed_dt: settings.fixed_dt,
+            drawn: Inbox::default(),
+            empty_render_delta: Out::default(),
+            step: Out::default(),
+            start: Out::default(),
+            pool: Vec::with_capacity(settings.deltas),
+            clock: StepClock::default(),
+            scene: None,
+        }
+    }
+
+    /// Start `scene` on the first step.
+    pub fn with_scene(mut self, scene: Option<Resource<Scene>>) -> Self {
+        self.scene = scene;
+        self
+    }
+
+    fn collect(&mut self, io: &Io) {
+        self.pool.extend(io.receive(self.drawn));
+    }
+}
+
+impl Block for SimBegin {
+    fn process(&mut self, io: &Io) {
+        self.collect(io);
+        let delta = if self.clock.steps() < self.deltas as u64 {
+            None
+        } else {
+            while self.pool.is_empty() {
+                if io.wait(self.drawn, None) == Waited::Interrupted {
+                    // Shutting down: no step to take (Publish sends nothing).
+                    *io.write(self.empty_render_delta) = None;
+                    return;
+                }
+                self.collect(io);
+            }
+            self.pool.pop()
+        };
+        *io.write(self.empty_render_delta) = delta;
+        *io.write(self.start) = self.scene.take();
+        *io.write(self.step) = self.clock.tick(self.max_dt, self.fixed_dt);
+    }
+}
+
+/// The scene's clock: how much time this step covers, and how long the
+/// scene has been running.
+///
+/// In the Parallel phase ([`SimParallel`]): makes the scene's
+/// step ([`SIM_STEP`], what game blocks request) of the sim's
+/// ([`SIM_CLOCK`]), and the scene's time ([`RenderSceneGlobals::time`]) is
+/// its time. Until the scene has started ([`SCENE_STARTED`]) the time
+/// stays 0; from then on it counts from that step (whose `dt` is 0).
+#[derive(Ports, Default)]
+pub struct SceneClock {
+    #[input(requests = SIM_CLOCK)]
+    pub clock: In<SimStep>,
+    #[input(requests = SCENE_STARTED)]
+    pub started: In<bool>,
+    /// A new scene to start: its time starts again.
+    #[input(requests = START_SCENE)]
+    pub new_scene: In<Option<Resource<Scene>>>,
+    #[output(provides = SIM_STEP)]
+    pub step: Out<SimStep>,
+    #[input]
+    pub globals: In<Query<(RenderSceneGlobals,)>>,
+    /// The globals, with this step's time. Named like the input it
+    /// updates (a field can't be: Rust names must differ).
+    #[output(name = "globals")]
+    pub set_globals: Out<Store<RenderSceneGlobals>>,
+    /// The sim's time when the scene started.
+    #[state]
+    start: Option<f64>,
+}
+
+impl Block for SceneClock {
+    fn process(&mut self, io: &Io) {
+        let clock = *io.read(self.clock);
+        if io.read(self.new_scene).is_some() {
+            self.start = None;
+        }
+        let step = match (self.start, *io.read(self.started)) {
+            (_, false) => SimStep { index: clock.index, dt: 0.0, time: 0.0 },
+            (None, true) => {
+                self.start = Some(clock.time);
+                SimStep { index: clock.index, dt: 0.0, time: 0.0 }
+            }
+            (Some(start), true) => SimStep { time: clock.time - start, ..clock },
+        };
+        *io.write(self.step) = step;
+        let time = step.time;
+        let globals = io.read(self.globals);
+        let mut set = io.write(self.set_globals);
+        for (entity, (globals,)) in globals.view().iter() {
+            if globals.time != time {
+                set.set(entity, RenderSceneGlobals { time, ..globals.clone() });
+            }
+        }
+    }
+}
+
+/// Sends the step to the screen: the sim's End phase.
+///
+/// Takes this step's delta (what changed in the scene, made by database
+/// store) and mails it to the renderer ([`FRAME_DELTA`]), which applies it
+/// to its own copy of the scene and draws. Hands database store an emptied
+/// delta from Begin to fill next (or, in the first steps, lets it make
+/// one), so the same few deltas circulate and nothing is allocated per
+/// frame. Asks for another step ([`SHOULD_LOOP`]).
+#[derive(Ports)]
+pub struct Publish {
+    deltas: usize,
+    /// This step's changes to the scene (`RenderSet`). Unlinked: database store
+    /// fills it.
+    #[input(take)]
+    pub render_changes: In<RenderDelta>,
+    /// An emptied render delta back from the renderer, to give database store.
+    #[input(take, requests = EMPTY_RENDER_DELTA)]
+    pub empty_render_delta: In<Option<RenderDelta>>,
+    /// The render delta, mailed to the renderer.
+    #[outbox(requests = FRAME_DELTA)]
+    pub render_delta: Outbox<RenderDelta>,
+    #[output(initial = true, provides = SHOULD_LOOP)]
+    pub should_loop: Out<bool>,
+    /// How many deltas this sim has made (at most `deltas`).
+    #[state]
+    made: usize,
+}
+
+impl Publish {
+    pub fn new(settings: &SimSettings) -> Self {
+        Self {
+            deltas: settings.deltas,
+            render_changes: In::default(),
+            empty_render_delta: In::default(),
+            render_delta: Outbox::default(),
+            should_loop: Out::default(),
+            made: 0,
+        }
+    }
+}
+
+impl Block for Publish {
+    fn process(&mut self, io: &Io) {
+        let full = match io.take(self.empty_render_delta) {
+            // Database store fills the returned one next step: no allocation.
+            Some(empty) => io.replace(self.render_changes, empty),
+            // The first steps: database store makes the deltas that will circulate.
+            None if self.made < self.deltas => {
+                self.made += 1;
+                io.take(self.render_changes)
+            }
+            // Begin was interrupted (shutting down): nothing to publish.
+            None => return,
+        };
+        io.send(self.render_delta, full);
+    }
+}

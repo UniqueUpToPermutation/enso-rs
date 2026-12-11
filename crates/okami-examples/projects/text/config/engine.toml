@@ -1,0 +1,16 @@
+# MSDF text under a violet sky.
+# cargo run -p okami-examples --example text
+
+[engine]
+modules = ["winit", "content", "render", "sim"]
+
+[modules.winit]
+title = "text"
+width = 1280
+height = 720
+
+[modules.content]
+out = "target/content"
+
+[modules.sim]
+scene = "scenes/main.scene.toml"

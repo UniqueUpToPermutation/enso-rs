@@ -1,6 +1,6 @@
 # Design: behaviours (entities talking in signals)
 
-**Status:** step 1 built (2026-12-10): the file, `enso-behaviour`, the
+**Status:** step 1 built (2026-12-10): the file, `okami-behaviour`, the
 `Behaviour` component, the `RunBehaviours` block, the nodes of §3, the
 `signals` example. Step 2 in part (2026-12-10): the Behaviours tab in VS
 Code edits the graphs; signals shown live from the helper are still to
@@ -156,15 +156,15 @@ signals it gets in one step counts one.
 
 ## 5. Where the code lives (Proposal)
 
-- **`enso-behaviour`** (new, plain data like `enso-animation`): the file
+- **`okami-behaviour`** (new, plain data like `okami-animation`): the file
   format, checking and building a `Graph`, the values and the interpreter
   (`run`), generic over the entity type and reading the world through a
   small `World` trait. Shared later by the VS Code editor (WebAssembly).
-- **`enso-ecs`**: the `Behaviour` component (the graph, the variables, the
+- **`okami-ecs`**: the `Behaviour` component (the graph, the variables, the
   scene's entities mapped to the instance's own, so `entity { name }` finds
   its scene's), made by the scene importer from `[behaviours]` and
   `[entity.Behaviour]`.
-- **`enso-sim`**: `RunBehaviours`, linked like any block (its
+- **`okami-sim`**: `RunBehaviours`, linked like any block (its
   `Out<TrackControl>` to `Animate` by `TrackControlLinks`).
 
 ## 6. Limits of step 1
@@ -179,15 +179,15 @@ signals it gets in one step counts one.
 
 ## 7. Steps
 
-1. The runtime: the file, `enso-behaviour`, `Behaviour`, `RunBehaviours`,
+1. The runtime: the file, `okami-behaviour`, `Behaviour`, `RunBehaviours`,
    the nodes above, an example with a golden image.
 2. The editor: a Behaviours tab on the graph canvas (nodes, exec and data
    wires), the selection in Properties, signals shown live from the
    helper. **Built, but for the live signals:** the tab (`BehavioursApp`
-   in enso-webview, `behavioursPanel.js`) shows one behaviour at a time on
+   in okami-webview, `behavioursPanel.js`) shows one behaviour at a time on
    `GraphCanvas`: a node per named node and per inline pure node (to the
    left of its owner), exec wires and data wires; nodes added from a
-   right-click menu (`enso_behaviour::catalogue`: every op's pins,
+   right-click menu (`okami_behaviour::catalogue`: every op's pins,
    grouped), wired by dragging from pin to pin (`GraphCanvas::with_wiring`;
    wiring from an inline node first makes it a named one), moved (saved
    as `[behaviours.<name>.places]`), unwired and deleted; behaviours

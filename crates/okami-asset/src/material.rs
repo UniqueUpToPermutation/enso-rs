@@ -1,0 +1,205 @@
+//! [`Material`]: a shader plus its inputs. A generator's material output
+//! (`.gen.toml`, loaded by [`MaterialImporter`](crate::import::MaterialImporter))
+//! or made in code ([`Material::insert`]).
+
+use okami_block::Tag;
+use glam::{Vec2, Vec3, Vec4};
+
+use crate::{Asset, AssetKey, ContentPort, LoadRequest, Loaded, Registry, Release, Resource, Shader, Texture};
+
+/// How a shader's output combines with what is already on screen. In a
+/// file: `"opaque"`, `"alpha"` or `"additive"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlendMode {
+    /// Overwrites; writes depth. Drawn first.
+    #[default]
+    Opaque,
+    /// Standard transparency using output alpha. No depth write.
+    Alpha,
+    /// Adds light: glows, particles, trails. No depth write.
+    Additive,
+}
+
+/// A value for a field of the shader's `struct Material`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamValue {
+    F32(f32),
+    Vec2(Vec2),
+    Vec3(Vec3),
+    Vec4(Vec4),
+}
+
+impl From<f32> for ParamValue {
+    fn from(v: f32) -> Self {
+        Self::F32(v)
+    }
+}
+
+impl From<Vec2> for ParamValue {
+    fn from(v: Vec2) -> Self {
+        Self::Vec2(v)
+    }
+}
+
+impl From<Vec3> for ParamValue {
+    fn from(v: Vec3) -> Self {
+        Self::Vec3(v)
+    }
+}
+
+impl From<Vec4> for ParamValue {
+    fn from(v: Vec4) -> Self {
+        Self::Vec4(v)
+    }
+}
+
+/// A shader plus its inputs. Holding a material keeps its shader and
+/// textures alive; its data ([`MaterialData`]) names them by key, for the
+/// backends.
+///
+/// ```ignore
+/// let water = Material::new(shader)
+///     .with_texture(ripples)
+///     .with_blend(BlendMode::Alpha)
+///     .with_param("tint", Vec3::new(0.2, 0.5, 0.9))
+///     .insert(registry(), &port, "gen:water");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Material {
+    pub shader: Resource<Shader>,
+    /// Bound to `texture0`.. in order; an empty slot (`None`) or a missing
+    /// one is white.
+    pub textures: Vec<Option<Resource<Texture>>>,
+    pub blend: BlendMode,
+    /// Draw back faces too (no culling).
+    pub double_sided: bool,
+    /// Values for `struct Material` fields when a frame doesn't set them,
+    /// by name (a field's, or a parameter's). Checked against the shader by
+    /// the renderer.
+    pub defaults: Vec<(String, ParamValue)>,
+    /// Values for `struct Instance` fields when a draw doesn't set them:
+    /// a graph material's per-instance parameters (`per = "instance"`).
+    pub instance_defaults: Vec<(String, ParamValue)>,
+    /// A graph material's parameter names → the shared shader's fields
+    /// (`tint` → `s0`, `sway` → `i0`, `albedo` → `texture0`): a value set by
+    /// name reaches its field (materials.md §4.8). A name not listed is a
+    /// field's own.
+    pub parameters: Vec<(String, String)>,
+}
+
+impl Material {
+    /// Opaque, single-sided, no textures, no defaults.
+    pub fn new(shader: Resource<Shader>) -> Self {
+        Self {
+            shader,
+            textures: Vec::new(),
+            blend: BlendMode::Opaque,
+            double_sided: false,
+            defaults: Vec::new(),
+            instance_defaults: Vec::new(),
+            parameters: Vec::new(),
+        }
+    }
+
+    /// `texture` in the next slot.
+    pub fn with_texture(mut self, texture: Resource<Texture>) -> Self {
+        self.textures.push(Some(texture));
+        self
+    }
+
+    /// `texture` for the texture parameter `name` (a graph material's
+    /// `albedo`, or a slot: `texture1`). A name that is neither changes
+    /// nothing.
+    pub fn with_texture_named(mut self, name: &str, texture: Resource<Texture>) -> Self {
+        let field = self.parameters.iter().find(|(n, _)| n == name).map_or(name, |(_, f)| f.as_str());
+        if let Some(slot) = field.strip_prefix("texture").and_then(|n| n.parse::<usize>().ok()) {
+            if self.textures.len() <= slot {
+                self.textures.resize(slot + 1, None);
+            }
+            self.textures[slot] = Some(texture);
+        }
+        self
+    }
+
+    pub fn with_blend(mut self, blend: BlendMode) -> Self {
+        self.blend = blend;
+        self
+    }
+
+    pub fn with_double_sided(mut self, yes: bool) -> Self {
+        self.double_sided = yes;
+        self
+    }
+
+    /// Set a default (replacing an earlier one of the same name).
+    pub fn with_param(mut self, name: &str, value: impl Into<ParamValue>) -> Self {
+        let value = value.into();
+        match self.defaults.iter_mut().find(|(n, _)| n == name) {
+            Some((_, old)) => *old = value,
+            None => self.defaults.push((name.to_owned(), value)),
+        }
+        self
+    }
+
+    /// Set a per-instance default (replacing an earlier one of the same
+    /// name).
+    pub fn with_instance_param(mut self, name: &str, value: impl Into<ParamValue>) -> Self {
+        let value = value.into();
+        match self.instance_defaults.iter_mut().find(|(n, _)| n == name) {
+            Some((_, old)) => *old = value,
+            None => self.instance_defaults.push((name.to_owned(), value)),
+        }
+        self
+    }
+
+    /// Name parameter `name` for the shader's field `field`.
+    pub fn with_parameter(mut self, name: &str, field: &str) -> Self {
+        self.parameters.retain(|(n, _)| n != name);
+        self.parameters.push((name.to_owned(), field.to_owned()));
+        self
+    }
+
+    /// What the backends need: the same, by key.
+    pub fn data(&self) -> MaterialData {
+        MaterialData {
+            shader: self.shader.key(),
+            textures: self.textures.iter().map(|t| t.as_ref().map(Resource::key)).collect(),
+            blend: self.blend,
+            double_sided: self.double_sided,
+            defaults: self.defaults.clone(),
+            instance_defaults: self.instance_defaults.clone(),
+            parameters: self.parameters.clone(),
+        }
+    }
+
+    /// `self` as the material at `path` (`gen:water`). If `path` is live,
+    /// that material is returned (the first wins).
+    pub fn insert(self, registry: &Registry, port: &ContentPort<Material>, path: &str) -> Resource<Material> {
+        let data = self.data();
+        registry.insert(port, path, self, data)
+    }
+}
+
+/// A [`Material`] as backends see it, mailed once in
+/// [`Loaded<Material>`](crate::Loaded): its shader and textures by key
+/// (uncounted: the front end keeps them alive), and the rest as is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialData {
+    pub shader: AssetKey,
+    /// By slot; `None`: white.
+    pub textures: Vec<Option<AssetKey>>,
+    pub blend: BlendMode,
+    pub double_sided: bool,
+    pub defaults: Vec<(String, ParamValue)>,
+    pub instance_defaults: Vec<(String, ParamValue)>,
+    pub parameters: Vec<(String, String)>,
+}
+
+impl Asset for Material {
+    type Data = MaterialData;
+    const KIND: &'static str = "material";
+    const LOAD: Tag<LoadRequest<Self>> = Tag::named("okami_asset::material::load");
+    const LOADED: Tag<Loaded<Self>> = Tag::named("okami_asset::material::loaded");
+    const RELEASE: Tag<Release<Self>> = Tag::named("okami_asset::material::release");
+}

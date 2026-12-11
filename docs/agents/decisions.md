@@ -17,7 +17,7 @@ shaders freely while the data layout stays fixed.
 place.** A typo during a live set must not crash the show.
 `update_mesh_shader` keeps the `ShaderId`, so materials switch over automatically.
 
-**2026-11-07: winit stays out of enso-visual.** The app owns windows and the
+**2026-11-07: winit stays out of okami-visual.** The app owns windows and the
 frame loop (egui needs the events, multiple windows share one renderer,
 offscreen rendering stays possible).
 
@@ -78,7 +78,7 @@ implementation lives in `renderer.rs`. `render` takes an associated
 constructors (`XxxId::next()`) became public so other implementations can
 mint IDs. A GPU-free fake (`tests/renderer_trait.rs`) proves scene code
 can be written against `impl Renderer` and tested without a GPU. Next
-step when `enso-core` exists: move the trait, `RenderWorld`, IDs and
+step when `okami-core` exists: move the trait, `RenderWorld`, IDs and
 descriptors there (needs an own texture-format enum first).
 
 **2026-11-07: Named, typed shader parameters via naga reflection.**
@@ -130,14 +130,14 @@ globals**: existing goldens were unchanged. `Camera` is screen-aligned
 (uses the camera's right/up vectors). `uv_rect` is not interpolated, so
 sprite-sheet frames cut cleanly.
 
-**2026-11-08: Audio direction: enso hosts plugins (VST3 first) behind a
+**2026-11-08: Audio direction: okami hosts plugins (VST3 first) behind a
 MIDI routing graph.** (Owner's answers from the audio brainstorm.) Sound
 comes from VSTs (Massive / Massive X ship VST3, not CLAP). A sequencer
 with several MIDI output channels feeds both instruments and visuals.
 Patches must be rewireable mid-performance, and some visuals will take
-audio input. Owner chose to build enso-core + enso-io first.
+audio input. Owner chose to build okami-core + okami-io first.
 
-**2026-11-08: enso-core and enso-io created; MIDI events are stamped on
+**2026-11-08: okami-core and okami-io created; MIDI events are stamped on
 arrival with one shared `Clock`.** `Timestamp` is u64 nanoseconds (not
 `Instant`), so it's plain, testable data. midir's timestamps have a per-port
 origin, so they're ignored. `MidiSink` abstracts the destination (mpsc for
@@ -146,7 +146,7 @@ keeps `PortId`s stable by device name. The `notes` example plays from live
 MIDI via dev-dependencies, while its golden test keeps the scripted melody
 (image unchanged). The owner's branch is now `main` (renamed from `master`).
 
-**2026-11-08: enso-audio: engine/processor split, persistent nodes,
+**2026-11-08: okami-audio: engine/processor split, persistent nodes,
 swappable compiled schedules.** The control side compiles a `Patch` into a
 `Schedule` with every buffer preallocated and sends it through rtrb. The
 audio side swaps it between buffers and sends the old one back to be
@@ -187,29 +187,29 @@ for minimal latency; live MIDI goes through `MidiSender`, not ticks).
 Parameters persist between worlds rather than resetting, so a tick that
 forgets one doesn't make the sound jump. A world that can't be built keeps
 the previous wiring playing and returns its error until the world changes.
-enso-ui now depends only on the trait.
+okami-ui now depends only on the trait.
 
-**2026-11-28: VS Code inspection: enso connects, the extension listens;
-the graph viewer is Rust compiled to WebAssembly.** (Owner asked for enso
+**2026-11-28: VS Code inspection: okami connects, the extension listens;
+the graph viewer is Rust compiled to WebAssembly.** (Owner asked for okami
 to "connect via a socket to a remote host in vscode" that displays all
 workstreams and the compute graph, then chose the WASM viewer so code is
 shared.) Agent's choices, pending owner review:
-- **Direction:** the extension listens on loopback (`127.0.0.1:7878`), enso
-  connects and retries, so start order doesn't matter and several enso
-  processes can attach. `ENSO_REMOTE=host:port|off`.
+- **Direction:** the extension listens on loopback (`127.0.0.1:7878`), okami
+  connects and retries, so start order doesn't matter and several okami
+  processes can attach. `OKAMI_REMOTE=host:port|off`.
 - **Protocol:** newline-delimited JSON over TCP, unknown types/fields
   ignored, `PROTOCOL_VERSION` for breaking changes; IDs as strings (64-bit
   keys would round in JavaScript). Its types live in their own serde-only
-  crate (`enso-protocol`) so native and WebAssembly share them.
+  crate (`okami-protocol`) so native and WebAssembly share them.
 - **Structure only, for now:** `Engine::snapshot()` (plain data, from the
   control side) plus `Engine::revision()`, so the app sends only on
   change and never touches the stepping threads. Live values (knobs,
   meters, step counts, crashed blocks) would need the runner's
   cooperation: a later step.
-- **`enso_audio::EngineSnapshot`** is re-exported (plain data) and
+- **`okami_audio::EngineSnapshot`** is re-exported (plain data) and
   `BlockAudioEngine::snapshot` is inherent, not on the `AudioEngine` trait:
   a small, deliberate window onto the private blocks, for inspection only.
-- **Viewer:** `enso_ui::GraphView` (egui), in the webview via eframe web
+- **Viewer:** `okami_ui::GraphView` (egui), in the webview via eframe web
   with the glow (WebGL2) renderer; the extension itself is plain JS (no
   build step) because VS Code only runs JavaScript.
 
@@ -218,56 +218,56 @@ a project is a Cargo workspace.** (Owner's brief and choices in
 [design/engine.md](../design/engine.md): modules configure workstreams at
 startup, one thread per workstream for now, a thread pool later; project
 = `config/`, `content/`, `crates/`; Cargo workspace; projects folder plus
-recents; extension and crate renamed `enso-vscode`.) Agent's choices,
+recents; extension and crate renamed `okami-vscode`.) Agent's choices,
 pending owner review:
-- **`enso-engine` is the module host**, not the ECS (the name was
+- **`okami-engine` is the module host**, not the ECS (the name was
   reserved for "bevy_ecs world + systems" before decision 17; our ECS will
   be its own crate or module).
 - **One `Arc<Mutex<Engine>>`**, locked only on control threads.
-  `BlockAudioEngine::in_engine` joins it, which puts `enso_block::Engine`
-  in enso-audio's public API: the price of modules sharing an engine.
+  `BlockAudioEngine::in_engine` joins it, which puts `okami_block::Engine`
+  in okami-audio's public API: the price of modules sharing an engine.
 - **Order from `engine.modules`**, settings from `[modules.<name>]`
   (named instances, `kind` defaults to the name), typos are errors.
 - **Failed modules are left out, not fatal.**
-- **The template lives in Rust** and the extension calls `enso-project
+- **The template lives in Rust** and the extension calls `okami-project
   new`, so the project format has one definition; the example module is
-  compiled by enso's tests. enso is linked by path; enso's `Cargo.lock` is
+  compiled by okami's tests. okami is linked by path; okami's `Cargo.lock` is
   copied in.
 - **No `visual` module yet**: rendering isn't on blocks. Not faked.
 
 **2026-11-28: Projects open in the current workspace; the extension
-installs into an `enso` profile.** (Owner asked for projects to open in
+installs into an `okami` profile.** (Owner asked for projects to open in
 the current workspace rather than a new window, and for the extension's
-installation to be local to the enso repository.) VS Code can't install
+installation to be local to the okami repository.) VS Code can't install
 per folder, so a profile associated with the folder is the mechanism;
 created by the owner (copying Default, to keep other extensions), then
-`code --profile enso --install-extension`. Projects are appended as
+`code --profile okami --install-extension`. Projects are appended as
 workspace folders so the first folder, and the extension host, stay put.
 
-**2026-11-29: No hardcoded paths: projects reach enso through a
-git-ignored `.enso` link.** (Owner: "make sure there is never a hardcoded
-path anywhere".) Projects had enso's absolute path in `Cargo.toml` and
+**2026-11-29: No hardcoded paths: projects reach okami through a
+git-ignored `.okami` link.** (Owner: "make sure there is never a hardcoded
+path anywhere".) Projects had okami's absolute path in `Cargo.toml` and
 the tool had it compiled in (`env!("CARGO_MANIFEST_DIR")`). Cargo can't
 read dependency paths from variables, so a machine-local link carries
-the location instead; `exclude = [".enso"]` keeps Cargo from adopting
-enso's crates into the project's workspace. Rejected: a git dependency
+the location instead; `exclude = [".okami"]` keeps Cargo from adopting
+okami's crates into the project's workspace. Rejected: a git dependency
 patched locally (Cargo fetches the git source regardless, so offline
 builds fail and the repo must be reachable). `env!("CARGO_MANIFEST_DIR")`
 stays only in build-time tools that use it in place and never write it
-anywhere (xtask, golden-image tests, enso-visual examples): it's Cargo
+anywhere (xtask, golden-image tests, okami-visual examples): it's Cargo
 telling the code where the crate is in this checkout.
 
-**2026-11-29: A `winit` module in enso-ui, on the `ui` workstream; input
-in enso's own types.** (Owner: a winit module running on the ui
+**2026-11-29: A `winit` module in okami-ui, on the `ui` workstream; input
+in okami's own types.** (Owner: a winit module running on the ui
 workstream, forwarding mouse and keyboard events, a default module; not
-winit's types for the events; the winit code in enso-ui, enso-core never
+winit's types for the events; the winit code in okami-ui, okami-core never
 depending on it.)
-- **Input types in `enso_core::input`** (`Key` named like W3C
+- **Input types in `okami_core::input`** (`Key` named like W3C
   `KeyboardEvent.code`, by position; `MouseButton`, `ScrollDelta`,
   `Modifiers`, window events), translated at the edge like MIDI. All but
   `TextEvent` are `Copy`, so real-time workstreams may take them.
 - **The host thread runs winit's event loop**, through a generic
-  `Module::host_loop` hook (`HostLoop`, `Host`) in enso-engine: macOS,
+  `Module::host_loop` hook (`HostLoop`, `Host`) in okami-engine: macOS,
   iOS and the web require the main thread, and the runtime mustn't
   depend on winit. At most one module may take the loop.
 - **The `ui` workstream steps right after input arrives** (and at least
@@ -275,8 +275,8 @@ depending on it.)
 - **Other modules find the outboxes by the root's type** (`find`), in
   their `configure`; so `winit` is listed first.
 - **"Default" = in the template**, registered by the app with
-  `enso_ui::register`: `Registry::builtin()` (enso-engine) can't name it
-  without a dependency cycle (enso-ui → enso-engine). enso-ui's `winit`
+  `okami_ui::register`: `Registry::builtin()` (okami-engine) can't name it
+  without a dependency cycle (okami-ui → okami-engine). okami-ui's `winit`
   feature keeps it out of the WebAssembly build.
 - **`exit_on_close` (default true)**; synthetic key presses on focus are
   dropped, synthetic releases kept (no stuck notes). An event loop that
@@ -286,17 +286,17 @@ depending on it.)
 **2026-11-30: Type structure in the graph view through `Describe`.**
 (Owner: an expandable drop-down showing an event's fields; the
 structure, not live values, for now.) Rust has no runtime reflection, so
-a trait records it: `Describe` in `enso_core::describe` (plain data, no
-dependencies, so enso-core describes its own types by hand), derived
+a trait records it: `Describe` in `okami_core::describe` (plain data, no
+dependencies, so okami-core describes its own types by hand), derived
 elsewhere with `#[derive(Describe)]`. The `Ports` derive captures it per
 port by autoref specialization, so no port type has to implement it.
 Rejected: `bevy_reflect`/`facet`/`serde_reflection` (a dependency in
-enso-core, more machinery than needed).
+okami-core, more machinery than needed).
 
-**2026-11-30: enso-content: importers, a build graph, and a content
+**2026-11-30: okami-content: importers, a build graph, and a content
 workstream.** (Owner's design: an importer per content type with an
 offline block (png → ktx) and an online block (ktx → a message out of a
-mailbox); `enso-content-builder` builds a block graph of the content
+mailbox); `okami-content-builder` builds a block graph of the content
 folder; TOML files are configuration (`name.png.toml` for a file, a
 folder file per kind like `textures.toml`), chained defaults → folder →
 deeper folder → file → compile, each overriding only what it sets; cull
@@ -307,10 +307,10 @@ workstream.)
 - **KTX2 through the `ktx2` crate** (owner asked for an existing
   implementation): it parses/validates and serialises the header, level
   index and data format descriptor; it has no whole-file writer, so
-  enso lays the file out (~30 lines). Rejected: `libktx-rs` (C library
+  okami lays the file out (~30 lines). Rejected: `libktx-rs` (C library
   and CMake), `ktx2-rw` (Basis Universal, C++).
-- **One crate** (library + `src/bin/enso-content-builder.rs`), like
-  `enso-project`. Output in `<project>/target/content/` (already
+- **One crate** (library + `src/bin/okami-content-builder.rs`), like
+  `okami-project`. Output in `<project>/target/content/` (already
   git-ignored). Outputs keep the source extension (`a.png.ktx2`).
 - **Errors flow as values** (`Result` on the ports) so a broken TOML
   file fails exactly the files it configures, by name; failed files
@@ -319,12 +319,12 @@ workstream.)
   running a project is enough; the builder is for doing it by hand or in
   a pipeline.
 
-**2026-11-30: Fonts are built by enso-content, not the renderer.**
-(Owner: move the font builder from enso-visual to enso-content.) The MSDF
-atlas builder (ttf-parser + fdsm) became enso-content's font importer;
-the atlas is plain data, `enso_core::FontAtlas`, so enso-content makes it
-and enso-visual draws it without depending on each other (enso-visual's
-only enso dependency is enso-core). `Renderer::create_font` takes a
+**2026-11-30: Fonts are built by okami-content, not the renderer.**
+(Owner: move the font builder from okami-visual to okami-content.) The MSDF
+atlas builder (ttf-parser + fdsm) became okami-content's font importer;
+the atlas is plain data, `okami_core::FontAtlas`, so okami-content makes it
+and okami-visual draws it without depending on each other (okami-visual's
+only okami dependency is okami-core). `Renderer::create_font` takes a
 prebuilt atlas. Compiled fonts are one KTX2 file: the atlas as a linear
 texture, the glyph metrics in its key/value data. The builder moved
 unchanged; the `text` example's golden image matched without
@@ -356,10 +356,10 @@ plain dependency. Docking stays inside one window (no native tear-off).
 previews and a docked property inspector for the content TOML files.)
 Same wasm module as the graph view, a second app. The extension owns the
 files (webviews can't read them); the importers' settings schema comes
-from `enso-content-builder --describe` so Rust stays the one source of
+from `okami-content-builder --describe` so Rust stays the one source of
 truth (a project's own importers can join later). Own `PropertyInspector`
 rather than a crate: existing egui inspectors reflect Rust types the app
-links, and these live in enso-content, which doesn't build for wasm.
+links, and these live in okami-content, which doesn't build for wasm.
 Edits are saved automatically after a 0.4 s pause, with `toml_edit` so
 hand-written comments survive; building stays a separate step (the
 Build button).
@@ -392,15 +392,15 @@ is one, so they stay undoable.
 
 **2026-11-30: a Properties view; graph and browser lose their panes.**
 (Owner asked.) The content browser's Properties pane and the graph's
-Details pane became one VS Code view, "Properties", following the enso
+Details pane became one VS Code view, "Properties", following the okami
 tab active last (as an IDE's inspector follows the selection). The
 browser keeps its state and sends a plain-data inspector model; edits
 come back to it, so pending writes and undo work as before. The graph's
 Workstreams pane was dropped (VS Code's Workstreams view shows the same
 tree). With one pane left in each, egui_dock was removed.
 
-**2026-11-30: one undo history for all enso panels.** (Owner: first
-separate histories per window, then "all enso panels share undo
+**2026-11-30: one undo history for all okami panels.** (Owner: first
+separate histories per window, then "all okami panels share undo
 history".) It lives in the extension, the one place every panel shares,
 and the extension undoes steps itself, so they outlive the panel that
 made them (the stash is per session, not per panel). Settings steps are
@@ -418,25 +418,25 @@ became an editor tab opened beside the current editor without focus
 
 **2026-11-30: modules find each other through typed services; the
 window is one.** (Owner: "a registry of interfaces and a
-QueryInterface<T>()".) `enso_engine::Services`, keyed by
+QueryInterface<T>()".) `okami_engine::Services`, keyed by
 `TypeId::of::<dyn Trait>()`, holding `Arc<dyn Trait>`:
 `Configure::provide` in configure, `Context::query` in any phase (so a
 module sees services of modules listed before it). The first provider of
 an interface keeps it; a second gets `AlreadyProvided`. Interfaces live in
 a crate both sides depend on, like a shared C++ header: the window's is
-`enso_engine::window` (`NativeWindow`: raw-window-handle traits + size;
-`NativeWindowProvider`: `None` until the window opens). enso-engine
+`okami_engine::window` (`NativeWindow`: raw-window-handle traits + size;
+`NativeWindowProvider`: `None` until the window opens). okami-engine
 gains raw-window-handle 0.6 (no dependencies of its own; winit and wgpu
-use it). Rejected: putting it in enso-core (keeps no dependencies),
-enso-ui ↔ enso-visual dependencies, a headless first step.
+use it). Rejected: putting it in okami-core (keeps no dependencies),
+okami-ui ↔ okami-visual dependencies, a headless first step.
 
-**2026-11-30: the `render` module (enso-visual).** A `render`
+**2026-11-30: the `render` module (okami-visual).** A `render`
 workstream on its own thread; its root block opens the GPU and draws (an
 empty scene for now) into the window found as a service. The surface is
 made on the host thread (the main thread with winit; macOS needs that)
 in `Module::update` and mailed to the root's `surface` inbox. No window
-service: configure fails. enso-visual now depends on enso-engine and
-enso-block (still not winit). GPU errors are logged by
+service: configure fails. okami-visual now depends on okami-engine and
+okami-block (still not winit). GPU errors are logged by
 `on_uncaptured_error`, not wgpu's default panic.
 
 **2026-11-30: sim and render pipelined, one sim step per frame, no
@@ -502,7 +502,7 @@ that says why it didn't start. See engine.md §3.
 **2026-12-01: Begin/Work/End implemented (blocks.md step 5b).** `Phased`
 roots; phases run in order and a link back to an earlier phase is a build
 error; `SHOULD_LOOP` in End decides another step; `Schedule::Thread` has
-no rate any more (the Begin phase paces: `Every` in enso-engine, which
+no rate any more (the Begin phase paces: `Every` in okami-engine, which
 provides `TICK` in place of the old `Tick` step context);
 `Configure::add_paced` is the common case; the engine stops when every
 thread has finished. *Agent's choices, pending owner review:* workstreams
@@ -512,7 +512,7 @@ whoever steps them decides; "no workstreams left" counts runtime threads
 only, so an engine with none (audio only) runs until stopped.
 
 **2026-12-01: the graph view starts closed.** (Owner.) The graph tab no
-longer opens when enso connects (`enso.openGraphOnConnect` defaults to
+longer opens when okami connects (`okami.openGraphOnConnect` defaults to
 `false`); clicking a workstream in the Workstreams view opens it with that
 workstream's lane open. Lanes start closed (title bar only) and open or
 close on a click; phased workstreams show Begin, Work and End as bands.
@@ -539,7 +539,7 @@ sim. Accepted: a resize or an uncovered window shows the last frame until
 the next world (a later "redraw" mail, e.g. from winit on resize, could
 wake it). Supersedes "at most a frame" in the entry above.
 
-**2026-12-01: the sim workstream (`enso-sim`), a standard module; pulse
+**2026-12-01: the sim workstream (`okami-sim`), a standard module; pulse
 removed.** (Owner: a sim workstream with Begin, Work and End like the
 others; no ECS yet, so the frame stays empty; pulse goes, sim becomes a
 standard module.) Owner's design for the worlds: **n `RenderWorld`s
@@ -551,9 +551,9 @@ Agent's choices, accepted with the plan:
   hand the world to End without a copy: ports were read-only to their
   consumers, and the wait belongs in Begin (input is read after the wait,
   not before it). A take input must be its source's only reader.
-- **A new crate:** enso-engine can't host the module (enso-visual, which
-  owns `RenderWorld`, depends on enso-engine). Registered by the app
-  (`enso_sim::register`), listed in the template after `render`.
+- **A new crate:** okami-engine can't host the module (okami-visual, which
+  owns `RenderWorld`, depends on okami-engine). Registered by the app
+  (`okami_sim::register`), listed in the template after `render`.
 - **The pool holds at most n − 1** (the renderer always keeps one);
   extras are dropped, which is what happens to the render module's own
   first world, so exactly n circulate. Hence **n ≥ 2** (a settings error
@@ -602,20 +602,20 @@ by the snapshot and the protocol (`icon`, optional, so older engines and
 extensions still work); the sidebar uses it as a `ThemeIcon`, the graph
 view looks it up in the font's own `codicon.csv` (now vendored next to
 the font), so any Codicon works for a project's own workstreams too.
-Rejected: a label → icon map in the viewers (only knows enso's own
-workstreams). Without one: `server-process` / `pulse` as before. enso's:
+Rejected: a label → icon map in the viewers (only knows okami's own
+workstreams). Without one: `server-process` / `pulse` as before. okami's:
 audio `unmute`, render `device-camera-video`, sim `globe`, ui
 `record-keys`, content `library`, startup `rocket`, shutdown
 `debug-stop`, content builder `tools`.
 
-**2026-12-01: the ECS (`enso-ecs`) and late blocks.** (Owner's design:
+**2026-12-01: the ECS (`okami-ecs`) and late blocks.** (Owner's design:
 docs/design/ecs.md E1–E8: any workstream may have an ECS; database load and
 Database store are built last from the Work phase's unlinked query and store
 pins, one port per type; sparse sets; Rust-typed components; first slice
 the core only; asked for **in code** (first a module setting, `ecs =
 true`, changed the same day; the setting was built and taken out).)
 Agent's choices, accepted with the plan:
-- **Generic machinery in enso-block**, the ECS on top (decision 1): port
+- **Generic machinery in okami-block**, the ECS on top (decision 1): port
   **marks** found by the derive like `Describe`, **late blocks**
   (`late_child`, `register_late`, `connect_late`), erased ports
   (`PortType`, `AnyPort`, `Io::read_any`/`write_any`) and
@@ -630,7 +630,7 @@ Agent's choices, accepted with the plan:
   despawns; writes to entities already gone are dropped and counted.
 - **Placeholders** use a reserved generation and a process-wide atomic
   counter (parallel Work blocks spawn without coordinating).
-- **In code:** `enso_ecs::phased(&ecs, begin, work, end)`, and
+- **In code:** `okami_ecs::phased(&ecs, begin, work, end)`, and
   `Configure::add_paced_with_ecs` for the paced case.
 - Open: an ECS on a real-time workstream isn't rejected yet.
 
@@ -673,7 +673,7 @@ Agent's choices:
 - **`EcsWork<W>` wraps the Work block** with database load and store as late
   children. Load is ordered before query readers by its links; store
   after every query reader and after load by **order edges**, new in
-  enso-block (`Registrar::order`, `run_after_late`): ordering with no
+  okami-block (`Registrar::order`, `run_after_late`): ordering with no
   data, which the pooled Work plan respects. Blocks not touching the ECS
   run alongside. Store registers before load (it must see the query pins
   unlinked). `Unlinked::phase` lets them pick pins by phase.
@@ -761,7 +761,7 @@ flag.)
   project's own importers in `--describe`, drag-and-drop import, rename/move, eframe without default features in the wasm
   build (smaller bundle).
 - Map shader error line numbers back to the user's file.
-- Move the scene's components (`RenderSet`) + ID types into `enso-core`.
+- Move the scene's components (`RenderSet`) + ID types into `okami-core`.
 - Render-to-texture / full-screen effect subrenderer (feedback trails).
 - Scene level: `world.scene` (ambient, fog), keyed lights in a storage
   buffer, optional `lighting.wgsl` helpers; a `struct Scene` for global knobs.
@@ -773,7 +773,7 @@ flag.)
 - Text: kerning (GPOS via a shaper), cosmic-text layout (shaping,
   wrapping, fallback fonts), overlap removal before MSDF generation,
   caching atlases to disk, vertical alignment options.
-**2026-12-03: assets by path; `enso-asset`.** (Owner: identify assets by
+**2026-12-03: assets by path; `okami-asset`.** (Owner: identify assets by
 path, not entity; a front-end struct per kind (a texture's format, size,
 depth, mips) in a reference-counted `Resource<T>` from a global registry
 that any block can load from, given a port to content's loader; a loaded
@@ -781,7 +781,7 @@ flag; failed loads announced, never retried; content mails a release when
 the last reference goes; the renderer's `GpuUploader` keeps backends in its
 ECS. design/assets.md A1–A14, replacing render-delta.md R5.)
 Agent's choices (step 1, the crate):
-- **A crate of its own, `enso-asset`**, so content and the renderer
+- **A crate of its own, `okami-asset`**, so content and the renderer
   share the types and find each other by tag (`Asset::LOAD`, `LOADED`,
   `RELEASE`) without depending on each other.
 - **One lock per registry**, taken by `load`/`insert`/`get`, the last
@@ -806,8 +806,8 @@ Agent's choices (step 1, the crate):
   `TextureData::check`); `Font` (atlas size, range, line height, glyphs)
   with `FontData` (atlas texels), split from a `FontAtlas`.
 
-Step 2, the asset section (enso-ecs):
-- **enso-ecs depends on enso-asset** for `AssetKey` (a generic key type
+Step 2, the asset section (okami-ecs):
+- **okami-ecs depends on okami-asset** for `AssetKey` (a generic key type
   would have spread a parameter through `World`, deltas and pins).
 - **`In<Assets<T>>`, one type per pin**, instead of a tuple
   `AssetQuery<Q>`: lookups are by key, and nothing joins several asset
@@ -832,9 +832,9 @@ value. Replaces blocks.md decision 5's drop-oldest.)
 - A `MailSender` used on a real-time thread into a lossless inbox would
   allocate: not checked (the engine can't see which thread sends).
 
-Step 3 of assets (enso-content), after merging lossless mailboxes:
-- **`Importer::Asset` is the front end** (`enso_asset::Texture`/`Font`)
-  and `load` returns `(front, data)`; enso-content's `Texture` alias
+Step 3 of assets (okami-content), after merging lossless mailboxes:
+- **`Importer::Asset` is the front end** (`okami_asset::Texture`/`Font`)
+  and `load` returns `(front, data)`; okami-content's `Texture` alias
   (= `Rgba8`), `LoadRequest { id, path }`, `Loaded { id, .. }`,
   `runtime::find` and `Loader` are gone.
 - **A `Releases<I>` block per importer** (not one block for every kind):
@@ -846,43 +846,43 @@ Step 3 of assets (enso-content), after merging lossless mailboxes:
 - **Failed loads are logged** (error level) where they fail, in the
   loader, besides being mailed.
 
-**2026-12-03: the renderer as blocks; importers in enso-asset.** (Owner:
-subrenderers become blocks; enso-visual's examples test one block each,
-new golden images; today's scenes move to a new `enso-examples` crate as
+**2026-12-03: the renderer as blocks; importers in okami-asset.** (Owner:
+subrenderers become blocks; okami-visual's examples test one block each,
+new golden images; today's scenes move to a new `okami-examples` crate as
 golden-tested engine examples; the `Renderer` trait retires; loading code
-moves to enso-asset and enso-content keeps the blocks around it.
+moves to okami-asset and okami-content keeps the blocks around it.
 design/render-blocks.md V1–V7.)
 Step 1, the importers:
-- **`enso_asset::import`** holds `Importer`, `ContentError`, `ktx`,
+- **`okami_asset::import`** holds `Importer`, `ContentError`, `ktx`,
   `TextureImporter`, `FontImporter`; files moved with `git mv`, behaviour
   unchanged; their unit tests moved with them.
-- **Editor descriptions stay in enso-content** as `ImporterProperties`,
-  so enso-asset doesn't depend on enso-protocol. `Importers::add` needs
+- **Editor descriptions stay in okami-content** as `ImporterProperties`,
+  so okami-asset doesn't depend on okami-protocol. `Importers::add` needs
   `Importer + ImporterProperties` (`impl ImporterProperties for X {}`
   takes the inferred default).
-- **enso-content re-exports** the moved modules, so existing paths
-  (`enso_content::font::build_atlas`, `TextureImporter`) still work.
+- **okami-content re-exports** the moved modules, so existing paths
+  (`okami_content::font::build_atlas`, `TextureImporter`) still work.
 - **`import::<I>(source, params)`**: compile and load in memory, for
   examples loading without the content machinery.
 
 **2026-12-03: render-blocks step 2, the new kinds.** (Owner: a shader's
 kind is a TOML setting; no TOML materials yet.)
-- **`Shader`, `Mesh`, `Skeleton`, `Material` in enso-asset**
+- **`Shader`, `Mesh`, `Skeleton`, `Material` in okami-asset**
   (render-blocks.md §3). A shader without a kind doesn't compile (no
   default: a forgotten kind would otherwise draw as the wrong pass). The
   shader front end is only its kind; the path is its label.
 - **One `Mesh` kind for static and skinned** (`MeshGeometry` enum; the
   front end says `skinned`), not two kinds: a draw names a mesh either way.
 - **`Transform`, the vertex types, the primitives, `SkeletonDesc` (now
-  `Skeleton`) and `BlendMode` moved to enso-asset** (`git mv` where
-  whole files moved); enso-visual re-exports them under the old names
-  until step 3. `impl Component for Transform` moved to enso-ecs (orphan
+  `Skeleton`) and `BlendMode` moved to okami-asset** (`git mv` where
+  whole files moved); okami-visual re-exports them under the old names
+  until step 3. `impl Component for Transform` moved to okami-ecs (orphan
   rule). Visual's private validated `Skeleton` now uses the asset's
   `data()` and `model_space` instead of its own copy.
 - **`ContentPort` is a mail sender or a function** (`from_fn`): `direct`
   and `made_in_code` are functions run inside `registry.load`/`insert`,
   on the caller's thread, after the registry's lock is released.
-- **`apply_overrides` and the path check moved to enso-asset**
+- **`apply_overrides` and the path check moved to okami-asset**
   (`import::apply_overrides`, `check_path`), and `params_for` walks the
   TOML chain in one call; content's blocks use the same code.
 - **`Releases<T>` is generic over the asset, not the importer**, so the
@@ -895,7 +895,7 @@ delta".** (Owner.) `EcsLoad` → `DatabaseLoad`, `EcsStore` →
 `DatabaseStore`, `EcsDelta` → `DatabaseDelta`; the late blocks' labels are
 `database load` and `database store` (their IDs, hashed from the label,
 change with them: nothing stores them). Everywhere, docs and history
-included. Not renamed (not asked): the crate `enso-ecs`, `Ecs`,
+included. Not renamed (not asked): the crate `okami-ecs`, `Ecs`,
 `EcsParallel`, `EcsWork`, and "ECS" for the world itself.
 
 **2026-12-03: scenes, ECS (owner).** `PropagateTransforms` runs as a block before
@@ -935,17 +935,17 @@ step 5).** They were fields of `RenderSceneGlobals`, which `SceneClock`
 stores every step (the time): a game block storing the camera there the
 same step would race it (a store writes the whole component; the last
 wins). Now the renderer looks through the first `Camera` and draws the
-first `Sky`; scene files can declare both. The enso-visual examples set
+first `Sky`; scene files can declare both. The okami-visual examples set
 them on the scene entity (`Sim::set_camera`, `set_sky`); golden images
 unchanged. Also: draw components read from scene files (registered by
-`enso_visual::register`), a `SkeletonImporter` (`chain`), and
-`enso_engine::run_project`.
+`okami_visual::register`), a `SkeletonImporter` (`chain`), and
+`okami_engine::run_project`.
 
-**2026-12-03: enso-examples (scenes step 5; agent's choices).** The six
+**2026-12-03: okami-examples (scenes step 5; agent's choices).** The six
 scenes are engine projects, one test binary each (global registries),
 golden at t = 1 s from content and sim modules plus an offscreen render
-workstream stepped by hand (`enso_examples::headless`). Their images
-were compared with enso-visual's old ones (looked at, with diffs):
+workstream stepped by hand (`okami_examples::headless`). Their images
+were compared with okami-visual's old ones (looked at, with diffs):
 moving things trail by a step (`PropagateTransforms`), all else matches; the new
 images are the goldens, for the owner to review. Textures are PNGs
 written by `scripts/textures.py`. Things a game moves carry a small
@@ -954,8 +954,8 @@ game keeping entity ids. **`World::place_new`**: a thing given a
 `Transform` without a `WorldTransform` is placed in database store the
 step it appears (it drew at the origin for a frame: the `notes`
 sparks). Not ported: `notes`' MIDI input (wants an engine module), and
-shader hot reload in the window. enso-visual's scene examples, its
-`note_key` shader and its enso-io dev-dependency are gone.
+shader hot reload in the window. okami-visual's scene examples, its
+`note_key` shader and its okami-io dev-dependency are gone.
 
 
 **2026-12-03: `PropagateTransforms` has no lag (owner).** It made `WorldTransform`
@@ -967,8 +967,8 @@ transforms, and passes them on (`moved`) with the world transforms
 (`write`); database store applies both. For it, a late block is now
 handed what the late blocks before it left unlinked (their ports
 included), never its own. Still a step behind: a `Parent` written this
-step, and `WorldTransform` as blocks read it. enso-examples' goldens now
-match enso-visual's old images within tolerance (`sprites` 0.1% off:
+step, and `WorldTransform` as blocks read it. okami-examples' goldens now
+match okami-visual's old images within tolerance (`sprites` 0.1% off:
 draw order of overlapping translucent dots); new images, for the owner.
 
 **2026-12-03: `GpuBridge` is `GpuUploader` (owner).** Block, label
@@ -1012,7 +1012,7 @@ storage buffer. Meshes get tangents. Loops are graphs: a `for_each` node
 folds its body over a list (the owner's idea; the fold is the agent's).
 
 **2026-12-03: materials step 1, the graph model (agent's choices).** In
-`enso_asset::graph`. Reading and checking report every problem, each
+`okami_asset::graph`. Reading and checking report every problem, each
 naming node and input; a node whose input failed isn't reported again.
 Nodes written inline are hoisted as `<owner>.<input>`, an id no
 reference can spell. A node may shadow a stage input (`uv = { op = "uv"
@@ -1021,8 +1021,8 @@ f32 `color` widens to grey (as Unreal); a vec4 `color` and an `opacity`
 together are refused.
 
 **2026-12-03: materials step 2, functions (agent's choices).** The
-embedded functions live in enso-asset (`functions/`), beside the
-compiler, not in enso-visual as the design first said. Inlining names
+embedded functions live in okami-asset (`functions/`), beside the
+compiler, not in okami-visual as the design first said. Inlining names
 things so nothing can clash or be captured: `<call>/<x>` for the
 function's inputs and nodes, `<call>.<output>` for its outputs (what
 references to the call become), and a node of its own for each stage
@@ -1036,7 +1036,7 @@ writes shared outputs (M14). A key collision is an error (M16). A
 material without a vertex graph uses its domain's default vertex stage,
 WGSL in the renderer (M17). Agent's choices: a direct port compiles as a
 build does and keeps shared outputs in its `LoadContext`, so a graph
-material loads without content (enso-visual's examples); an input left
+material loads without content (okami-visual's examples); an input left
 to a function's default was the function's constant (so materials
 leaving different inputs out got different shaders: the owner then
 decided, M18, that it's the material's, a slot); texture slots may have
@@ -1047,11 +1047,11 @@ image is unchanged (their fixed light directions included).
 
 **2026-12-04: materials step 8, the material inspector (owner: "go on to
 step 8").** As the design proposed, in VS Code: an editor tab per
-material, the `material` app of enso-webview, fed by
-`enso-content-builder --inspect` (`MaterialInspection`, values as text:
+material, the `material` app of okami-webview, fed by
+`okami-content-builder --inspect` (`MaterialInspection`, values as text:
 the inspector only shows them). Agent's choices: the graph is drawn by
 hand in an `egui::Scene`, not with egui-snarl (an editor's widget,
-optional in enso-ui; read-only needs boxes and wires); the stage a node
+optional in okami-ui; read-only needs boxes and wires); the stage a node
 is coloured with is as written (feeding `interpolate` or a vertex
 output: per vertex), and none inside a function; *Shared with* is read
 from the output folder's manifest (as of the last build), so inspecting
@@ -1060,14 +1060,14 @@ material reads is the compiler's to know); errors are marked only in
 the material's own graph (they name its nodes). Whether the inspector
 belongs in the engine's window too stays open.
 
-**2026-12-04: the enso engine in the Projects view (owner: "add the enso
+**2026-12-04: the okami engine in the Projects view (owner: "add the okami
 engine itself to the projects view, so that I can see all of the content
-underneath").** An *enso* entry lists the enso source folder's content
+underneath").** An *okami* entry lists the okami source folder's content
 folders. Agent's choices: the engine's functions moved from
-`crates/enso-asset/functions` to `crates/enso-asset/content/functions`,
+`crates/okami-asset/functions` to `crates/okami-asset/content/functions`,
 so they are a content folder like any other (`engine:functions/x` is now
-literally that folder's `functions/x`); the enso source folder counts as
-its own enso (builds, `--describe` and `--inspect` use its `Cargo.toml`);
+literally that folder's `functions/x`); the okami source folder counts as
+its own okami (builds, `--describe` and `--inspect` use its `Cargo.toml`);
 and the tree now lists sources written in TOML (materials, functions),
 which it had hidden as settings files.
 
@@ -1084,11 +1084,11 @@ of their own (owner asked; chose "real icons" over letter badges).** The
 inspector is the default editor of `*.material.toml` and
 `*.function.toml` (a custom editor; the text editor is one *Reopen With*
 away). Icons in VS Code's Explorer need a language per kind
-(`enso-material`, `enso-function`), so Even Better TOML's validation and
+(`okami-material`, `okami-function`), so Even Better TOML's validation and
 formatting no longer apply to those files (colours do, through a grammar
 that includes `source.toml`); the inspector's Errors tab is their check.
-Agent's choice: a project inside the enso source folder (the example
-projects) uses that enso without a `.enso` link (`ensoSourceOf` looks up
+Agent's choice: a project inside the okami source folder (the example
+projects) uses that okami without a `.okami` link (`okamiSourceOf` looks up
 the tree), so inspecting and building their content works.
 
 **2026-12-04: the material graph on egui-snarl, close to the workstream
@@ -1097,11 +1097,11 @@ Eventually, I will want to make edits, so it would be good to use snarl
 and separate out shared functionality"; plus icons per type and for
 structs, constants as constant nodes, colours shown, textures shown "like
 unreal does", several outputs per block).** Supersedes step 8's
-hand-drawn graph. enso-ui's `MaterialGraphView` draws it; egui-snarl is
-no longer optional in enso-ui (it builds for WebAssembly; only enso-audio
+hand-drawn graph. okami-ui's `MaterialGraphView` draws it; egui-snarl is
+no longer optional in okami-ui (it builds for WebAssembly; only okami-audio
 stays behind `patch-editor`). Agent's choices: the workstream viewer
 stays hand-drawn in an `egui::Scene` (it is a different kind of graph:
-lanes, live state), sharing `enso_ui::canvas` (sizes, frames, sharp
+lanes, live state), sharing `okami_ui::canvas` (sizes, frames, sharp
 text, curves) rather than moving onto snarl; parameters and stage inputs
 are nodes too (one per name), not only constants (one per use, so a wire
 never fans out from a literal), so every input is a wire; scalar and
@@ -1112,10 +1112,10 @@ input types.
 
 **2026-12-04: material graph nodes as the workstream viewer's, and
 function calls expand in place (owner: snarl's look "ugly", "why can the
-blocks look like the ones in enso graph", the op on top and the name
+blocks look like the ones in okami graph", the op on top and the name
 below it; "factor out the shared code"; "for function blocks, I want them
 to be expandable so I can see inside them").** The node's box, header and
-pin-label spacing live in `enso_ui::canvas` (`paint_node`, `node_frame`,
+pin-label spacing live in `okami_ui::canvas` (`paint_node`, `node_frame`,
 `NodeHeader`, `NODE_INSET`), used by both views; snarl's header frame,
 drag space, pin outlines and shadow are switched off. Agent's choices:
 the stage moved from a coloured title bar (which the workstream viewer
@@ -1282,9 +1282,9 @@ frames (owner: "a material preview window … run the engine inside of
 it"; chose "Helper process, streamed").** The inspector is a webview
 drawing with WebGL2 (glow); wgpu 30 has no WebGL backend and the renderer
 uses threads, so the engine can't run in it. Agent's choices:
-- **A new crate, `enso-preview`**, binary `enso-material-preview`, run by
-  the extension through the project's cargo like `enso-content-builder`
-  (the project's own enso draws it). It steps the render workstream by
+- **A new crate, `okami-preview`**, binary `okami-material-preview`, run by
+  the extension through the project's cargo like `okami-content-builder`
+  (the project's own okami draws it). It steps the render workstream by
   hand on an offscreen target, as the golden tests do, and sends 512²
   JPEG frames (base64 in JSON lines, ~20 KB) only once the last one was
   shown (`frame`): no flooding, and nothing drawn while the tab is
@@ -1333,7 +1333,7 @@ back after closing the window").** Agent's choices:
   the square resized from its bottom-right corner (egui's place for it).
 - A × instead of collapsing; the header button says *Show preview* /
   *Hide preview* instead of being a toggle that didn't look like one.
-- 60 fps (was 30): `enso-preview` optimised in dev builds (its JPEG
+- 60 fps (was 30): `okami-preview` optimised in dev builds (its JPEG
   encoding took 21 ms unoptimised, now well under 2), encoding on its
   own thread, two frames in flight, a fixed frame clock. The webview's
   JPEG decoding (wasm) is now the likely limit; not measured, since
@@ -1348,10 +1348,10 @@ before it's laid out, so there's no frame of wobble. Shadow offset 0, 3
 
 **2026-12-04: the preview's engine under Workstreams (owner: "have the
 engine of this helper process displayed under workstreams").** The
-binary connects like any engine (enso-vscode's `RemoteClient`), named
+binary connects like any engine (okami-vscode's `RemoteClient`), named
 `material preview · <material>` so a restarted one replaces the last in
 the list; the extension passes its own listening address in
-`ENSO_VSCODE`, so the preview finds the window that started it even on
+`OKAMI_VSCODE`, so the preview finds the window that started it even on
 another port.
 
 **2026-12-05: the preview's networking and JPEG encoding as workstreams
@@ -1362,7 +1362,7 @@ as a block in its own workstream too").** The binary owns the engine;
 - **network**: one inbox for everything (`Traffic`), since a block waits
   on one inbox at a time; Begin sorts, Parallel reads commands, writes
   events, publishes to VS Code. The blocking stdin read stays a thread
-  posting into that inbox (a block mustn't block; enso-io's MIDI inputs
+  posting into that inbox (a block mustn't block; okami-io's MIDI inputs
   do the same).
 - **encode**: its own Begin rather than `AwaitMail`, which keeps only the
   newest message: every frame must be encoded, or one in flight would
@@ -1373,7 +1373,7 @@ as a block in its own workstream too").** The binary owns the engine;
 **2026-12-05: the preview's VS Code connection in the network workstream
 too (owner: "What about communication with vscode? That should also be
 handled in the network workstream").** The `VsCode` block replaces
-enso-vscode's `RemoteClient` (which connects, writes and reads on threads
+okami-vscode's `RemoteClient` (which connects, writes and reads on threads
 of its own) with a non-blocking socket served a little each step. Agent's
 choices: connecting uses `connect_timeout` of 100 ms rather than a new
 dependency for a non-blocking connect (socket2); the extension's address
@@ -1412,7 +1412,7 @@ Decided with the owner, from the agent's options:
   workstream of its own (`stdin`, `vscode-link`) mailing the one that
   handles it. The alternative was one thread waiting on everything
   (mio, with the preview talking TCP instead of stdin), a bigger change
-  in the extension and enso-block.
+  in the extension and okami-block.
 - **MIDI devices go in a small `midi` workstream.** midir's callbacks run
   on the OS's threads, which nothing lets us replace. Listing and opening
   ports can't go on the audio thread: it allocates, locks and takes
@@ -1423,7 +1423,7 @@ Decided with the owner, from the agent's options:
   `Forwarder` of the block's own outbox, linked by tag. The link
   therefore shows in the graph.
 - **`RemoteClient` becomes blocks everywhere** (owner: "Yes, in this
-  change"). The runtime, the enso app and the content builder use
+  change"). The runtime, the okami app and the content builder use
   `Inspection`: `vscode` plus `vscode-link`, in the engine they publish.
 
 Agent's choices:
@@ -1439,8 +1439,8 @@ Agent's choices:
 - **`WorkstreamThread`** replaces three copies of "step while asked
   until halted": the runtime's, the preview's, and the app's would-be
   copy.
-- **The tag lives in enso-io** (`MIDI_IN`), so enso-audio now depends on
-  enso-io. The alternative was two definitions of one name.
+- **The tag lives in okami-io** (`MIDI_IN`), so okami-audio now depends on
+  okami-io. The alternative was two definitions of one name.
 - **Config change.** `[modules.audio] midi` is gone; it's now
   `[modules.midi] only`. No project used it.
 - **The content builder's graph** now shows `vscode` and `vscode-link`
@@ -1459,7 +1459,7 @@ the bottom of the properties window").**
   method to an impl it doesn't write.
 - On the wire, `BlockNode.doc` is skipped when empty, so older snapshots
   and hosts still read each other.
-- Drawn as a small Markdown subset (`enso-ui/src/doc_text.rs`, no new
+- Drawn as a small Markdown subset (`okami-ui/src/doc_text.rs`, no new
   dependency): `egui_commonmark` would be another egui-versioned crate to
   vendor, for the little doc comments use.
 
@@ -1487,10 +1487,10 @@ actually do").**
 
 **2026-12-05: the material compiler as blocks (owner: "rewrite the
 material compiler with blocks. Every material node should be a block",
-and one graph renderer for the enso graph and the material graph; chose
+and one graph renderer for the okami graph and the material graph; chose
 our own canvas over egui-snarl, node blocks plus one compile block, and
 calls as composite blocks).** Design: docs/design/material-blocks.md.
-Step 1 built (enso-asset `graph/blocks.rs`). Agent's choices:
+Step 1 built (okami-asset `graph/blocks.rs`). Agent's choices:
 - **Checking keeps its API** (`check_material`, `Typed`, error wording
   and order), now done by the blocks, so the inspector and every test
   are unchanged. Checking makes a call one block typed by the signature,
@@ -1506,7 +1506,7 @@ Step 1 built (enso-asset `graph/blocks.rs`). Agent's choices:
 
 **2026-12-05: one graph canvas (step 2 of the material blocks; owner:
 "there shouldn't be two separate graph renderers"; chose our own canvas,
-grown from the workstream viewer's, over egui-snarl).** enso-ui
+grown from the workstream viewer's, over egui-snarl).** okami-ui
 `canvas.rs`. Agent's choices:
 - **A viewer trait, not a data model with every look in it:** the canvas
   places and sizes nodes, rows, pins and wires, handles pan, zoom, drag,
@@ -1536,16 +1536,16 @@ material blocks).** Agent's choices:
   body's node named `next` had the same path, and paths are how nodes
   find their blocks. Labels with a space can't clash with node ids.
 
-**2026-12-05: the `enso` desktop app and its patch editor removed (owner:
-"Can we just get rid of it and the enso desktop app?").** The app
-(`crates/enso`: an eframe window with the audio patch editor, audio out
-and MIDI) was the only user of enso-ui's `PatchEditor`, and the patch
+**2026-12-05: the `okami` desktop app and its patch editor removed (owner:
+"Can we just get rid of it and the okami desktop app?").** The app
+(`crates/okami`: an eframe window with the audio patch editor, audio out
+and MIDI) was the only user of okami-ui's `PatchEditor`, and the patch
 editor the last user of egui-snarl. Removed: the crate, `patch_editor.rs`
-and enso-ui's `patch-editor` feature, the vendored egui-snarl and
+and okami-ui's `patch-editor` feature, the vendored egui-snarl and
 egui-scale. Agent's notes:
 - **What still covers it:** playing from a keyboard is an engine
   project's `audio` module (`[modules.audio] patch = "synth"`) with the
-  `midi` module; `cargo run -p enso-audio --example play` plays the test
+  `midi` module; `cargo run -p okami-audio --example play` plays the test
   synth without a project. `AudioEngine` and its node kinds stay.
 - **Lost:** wiring an audio patch by hand while it plays. A patch editor,
   if wanted again, would be a view on the one graph canvas (with wiring,
@@ -1597,8 +1597,8 @@ vscode … an engine running in a helper process"; asked: the viewport a
 tab in VS Code, edits to the scene file, the game paused, first slice
 tree + properties + viewport, add/remove/reparent, move gizmo).** See
 design/scene-editor.md. Agent's choices for the helper:
-- **The project's own program in editor mode** (`enso_editor::main` in
-  the app, `ENSO_EDITOR`), not a separate binary: only it registers the
+- **The project's own program in editor mode** (`okami_editor::main` in
+  the app, `OKAMI_EDITOR`), not a separate binary: only it registers the
   game's components, and those are in the scene files.
 - **A world on the helper's main thread**, not a sim workstream with an
   editor block: paused, there are no sim steps to run, and loading,
@@ -1612,7 +1612,7 @@ design/scene-editor.md. Agent's choices for the helper:
   in the editor.
 - **`OffscreenTarget::resize`** rather than a new render workstream per
   size: a new one wouldn't have the assets already mailed to the old.
-- **enso-preview's network and encode shared**, events as ready-made
+- **okami-preview's network and encode shared**, events as ready-made
   JSON lines, so only the command reader is generic.
 - **The gizmo drawn on the CPU** over the read-back frame: no renderer
   change, always on top, and the helper already has the pixels.
@@ -1682,7 +1682,7 @@ an icon like the materials').** Agent's choices:
   sent when the scene is followed, not inside every entity message
   (which goes on each keystroke).
 - **A component's enum fields are found by reading it from a probe
-  deserializer** (`enso_ecs::field_choices`), not by a schema derive:
+  deserializer** (`okami_ecs::field_choices`), not by a schema derive:
   serde's derive already names the fields and the variants as files
   write them (renames applied), so every registered component gets
   drop-downs with nothing added to it. Owner asked for a drop-down for
@@ -1691,9 +1691,9 @@ an icon like the materials').** Agent's choices:
   pipes, not a socket** (owner, 2026-12-05: "Could we do stuff through
   stdin/stdout?"). The helper had connected twice (its network's
   `vscode-reader`, and its runtime's `Inspection`, because
-  `ENSO_VSCODE` beat `config.vscode = None`). Now: `hello`/`snapshot`
+  `OKAMI_VSCODE` beat `config.vscode = None`). Now: `hello`/`snapshot`
   lines on stdout once asked (`WriteInspection`), a piped session in
-  the extension, no `ENSO_VSCODE` passed, and `Project::without_vscode`
+  the extension, no `OKAMI_VSCODE` passed, and `Project::without_vscode`
   for the helper. One channel per process, no reader workstream, and a
   session that can't outlive its panel. A game run on its own still
   connects over TCP (`Inspection`).
@@ -1725,7 +1725,7 @@ an icon like the materials').** Agent's choices:
   "Message is too generic"; the workstream keeps the name `network`).
 - **A hidden material preview is paused, not stopped** (owner,
   2026-12-05: clicking a workstream of the preview opened a graph that
-  "just says Waiting for enso…" while Workstreams went blank). The graph
+  "just says Waiting for okami…" while Workstreams went blank). The graph
   opens in the inspector's editor group, hiding its tab, and a hidden
   tab stopped its preview, ending the piped session. Now the panel holds
   the hidden tab's frames (`HeldFrames`): unacknowledged, they stop the
@@ -1742,7 +1742,7 @@ an icon like the materials').** Agent's choices:
   the graph at all). Now a `preview` workstream (`AwaitPreview` →
   `PreviewMaterial`) and `render` on its own thread, as the scene
   editor's helper; `Viewport`/`Readback`/`add_render` moved from
-  enso-editor to enso-preview (`viewport`) and shared. Agent's choices:
+  okami-editor to okami-preview (`viewport`) and shared. Agent's choices:
   the assets go through the block's twelve outboxes, linked by the
   uploader's tags, as `Forwarder`s (`AssetMail`), because the importers
   mail from inside a compile; a material that fails to load at the
@@ -1766,7 +1766,7 @@ an icon like the materials').** Agent's choices:
   a **redirect** every loader follows (a new, general mechanism: a mesh
   graph will use it); the graph's `size`/`srgb`/`mips` are its own
   (`textures.toml` settings are for pictures); colours linear, encoded
-  to sRGB when `srgb`. enso-asset is `opt-level = 3` in dev builds
+  to sRGB when `srgb`. okami-asset is `opt-level = 3` in dev builds
   (a 512² bake: 2.7 s → 0.35 s). Not yet: `sample` in a texture graph,
   sharing the GPU texture between two graphs that make the same one,
   tileable noise.
@@ -1851,7 +1851,7 @@ an icon like the materials').** Agent's choices:
   2026-12-07: "show this in the properties window when I select a
   node"). Selecting a node on the inspector's Graph tab previews it over
   its block's details, computed then as right-click *Preview* does. It
-  is a second `enso-material-preview` per inspector (the *node preview*),
+  is a second `okami-material-preview` per inspector (the *node preview*),
   not the live preview's process: the floating preview keeps showing the
   whole material while the Properties tab shows the node, and the
   process needed nothing new (`show { node?, output? }`). It starts at
@@ -1873,7 +1873,7 @@ an icon like the materials').** Agent's choices:
   redo buttons everywhere"). The Properties tab's, the content browser's
   toolbar icons and the material inspector's graph toolbar buttons are
   gone; undo and redo are the keys (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or
-  Ctrl+Y) and the enso: Undo / Redo commands. The history labels that
+  Ctrl+Y) and the okami: Undo / Redo commands. The history labels that
   only fed the buttons (`history { undo?, redo? }`) are no longer sent.
 - **A spinner while the preview computes; nodes inside functions
   previewed** (owner, 2026-12-07: "make the preview do a spinning loading
@@ -1961,13 +1961,13 @@ an icon like the materials').** Agent's choices:
   panel's entity ranges stop at any other table, since the inspector's
   TOML edits add tables at the end of the file. In VS Code a scene
   stays the scene editor's; its generators open in the inspector as an
-  option (`enso.sceneInspector`).
-- **Thumbnails are a program of enso-preview's, run after the build**
+  option (`okami.sceneInspector`).
+- **Thumbnails are a program of okami-preview's, run after the build**
   (2026-12-07; owner picked "Builder and VS Code" and "Engine parts
-  only"). Asked for as a step of `enso-content-builder`, they're
-  `enso-thumbnails` instead: drawing needs the renderer and the
-  preview's stand-in scenes, and enso-preview already depends on
-  enso-content (the builder can't depend back). VS Code runs it on the
+  only"). Asked for as a step of `okami-content-builder`, they're
+  `okami-thumbnails` instead: drawing needs the renderer and the
+  preview's stand-in scenes, and okami-preview already depends on
+  okami-content (the builder can't depend back). VS Code runs it on the
   build terminal's next line, so it still happens on every VS Code build
   and never in the app's startup build or the tests. Scenes are drawn
   from the compiled content with the engine's components only (a game's
@@ -1977,22 +1977,22 @@ an icon like the materials').** Agent's choices:
   on the build terminal's next line, they only came after a VS Code
   Build, so content built any other way (the app's startup, the tests,
   a build before the extension knew about them) had none, and the owner
-  saw no thumbnails. Now the browser runs `enso-thumbnails` as a child
+  saw no thumbnails. Now the browser runs `okami-thumbnails` as a child
   process whenever the folder it shows is built and its index is older
   than the build manifest (checked when it opens and when the manifest
   changes); the terminal line is gone, so two runs never write the same
   files. Double-clicking a scene goes inside it and opens it in the
   scene editor (owner's request); a library only goes inside.
 - **An example's content is built where its own app builds it**
-  (2026-12-07). The enso source folder is a project in VS Code, and an
+  (2026-12-07). The okami source folder is a project in VS Code, and an
   example's `content/` is one of its content folders, so the extension
   looked for its build in `enso-rs/target/crates/…/content`, where only
   VS Code's Build wrote. The app, the scene editor and the tests build
   into the example's own `target/content`, so the content browser saw
   nothing built and drew no thumbnails. Now a content folder directly
-  in a folder with an `enso.toml` is built to that project's
+  in a folder with an `okami.toml` is built to that project's
   `target/content` (`projects.outputRel`), one rule for the build
-  command, the browser, the inspector and `enso-thumbnails`.
+  command, the browser, the inspector and `okami-thumbnails`.
 
 **2026-12-08: animation tracks and the Timeline (owner: tracks on any
 float/vec/Transform field, Blender-like, looping or not; seconds, the
@@ -2002,7 +2002,7 @@ design/timeline.md):
 - **Rotation keyed as `rotation_degrees`, per axis** (Blender's Euler
   channels), not quaternions the short way: 0 → 360 is a whole turn, so
   a spin can be keyed.
-- **`enso-animation` is serde only**, shared by the runtime, the editor
+- **`okami-animation` is serde only**, shared by the runtime, the editor
   helper and the WebAssembly Timeline: one sampler everywhere.
 - **The game's track commands apply after the step's advance**, so a
   track started or sought shows that time the same step.
@@ -2130,7 +2130,7 @@ Agent's choices:
   `fs_coverage` and `fs_id` written beside `fs_main` by the material
   compiler, not separate compiles: one module, one `vs_main`, so every
   pass places vertices identically by construction, and a variant is just
-  a pipeline (entry point, targets, the `enso_cutoff` override).
+  a pipeline (entry point, targets, the `okami_cutoff` override).
 - The cut-off is an override constant because blend lives on the
   material (its pipelines), not in the shader.
 - An instance's `entity` is the entity's index + 1 rather than an index
@@ -2210,7 +2210,7 @@ Agent's choices:
   their animation: the text edits stay table-at-a-time, and a machine is
   diffable.
 - **One player for runtime, helper and tab:** `MachinePlayer` in
-  enso-animation (serde only, builds for WebAssembly). The tab runs the
+  okami-animation (serde only, builds for WebAssembly). The tab runs the
   preview itself and sends the helper `layers` each frame, as the Timeline
   sends its playhead, so the helper has no machine state to keep in step.
 - **Every animator blends:** values come from weighted layers (a plain
@@ -2320,7 +2320,7 @@ Agent's choices:
   writes land at the end of the step (B1), signals are sent to an entity
   (B2), exec and data pins (B3), graphs in the scene file, runtime first
   (B4).
-- **A new crate, `enso-behaviour`**, plain data like `enso-animation`: the
+- **A new crate, `okami-behaviour`**, plain data like `okami-animation`: the
   format, its checks and the interpreter, generic over the entity type
   (`World` trait), so the ECS holds graphs without the interpreter knowing
   the ECS, and the editor can reuse it in WebAssembly later.
@@ -2361,7 +2361,7 @@ Agent's choices:
   behaviours' are not, because the view already holds the graph and its
   references (renaming or deleting a node rewrites every `"node.pin"` to
   it), and one implementation in Rust is easier to keep right than two.
-- **The ops' pins are listed once**, `enso_behaviour::catalogue::OPS`, and
+- **The ops' pins are listed once**, `okami_behaviour::catalogue::OPS`, and
   a test checks the reader agrees with it, so the menu, the nodes' pins,
   new nodes' defaults and Properties can't drift from what loads.
 - **Inline pure nodes are shown as nodes**, laid out left of their owner,
@@ -2446,7 +2446,7 @@ sources (the renderer's mirror would need resetting each way).
 ## 2026-12-10: the sim and Play are one workstream with two ends
 
 Owner: "Tie the sim and play workstreams together". Both are now made by
-one builder (`enso_sim::blocks::build`: the ECS wiring and the phases'
+one builder (`okami_sim::blocks::build`: the ECS wiring and the phases'
 names) around the same `SimParallel`, and both Begins time steps with one
 `StepClock`. Play no longer spawns its scene itself: it hands the scene to
 the game's `DefaultScene` (`START_SCENE`), which had drifted: Play's
@@ -2480,3 +2480,17 @@ a `get_var`/`set_var` naming a variable no `[variables]` lists defines it,
 starting with no value. Nodes are titled by what they do to what; the
 file's keys are made up and only wires use them. A node's `comment` (read
 and ignored by the runtime) is shown over it and edited in Properties.
+
+## 2026-12-10: the engine is called okami
+
+Owner: "Can we rename the engine to okami instead of enso?", everything
+renamed. Crates `enso-*` → `okami-*` (Rust paths `okami_*`), the VS Code
+extension (`okami-vscode`, its commands, views and settings), and the
+project conventions: `okami.toml`, the `.okami` engine link,
+`OKAMI_EDITOR`. Old names aren't read; the examples were converted in the
+same change. The repository and its folder keep the name `enso-rs` until
+the owner renames them. Names written into built files changed too (the
+mesh header `OKAMIMSH`, the font metrics key `okami.font`, the
+`okami_cutoff` shader override), so the mesh, font, shader and generator
+importers' versions went up: old built content rebuilds instead of
+loading wrong (a stale font built under `enso.font` drew no text at all).

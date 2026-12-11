@@ -6,7 +6,7 @@ platform).
 
 **Owner's brief (2026-12-05):** "rewrite the material compiler with
 blocks. Every material node should be a block and we should try to make
-it so that the graph renderer is shared between the enso graph and the
+it so that the graph renderer is shared between the okami graph and the
 material graph. Of course there are differences, but those should be
 configured, and there shouldn't be two separate graph renderers."
 
@@ -30,7 +30,7 @@ B5. **A function call is a composite block** (2026-12-05), its children
 
 ## Built so far
 
-- **Step 1 (2026-12-05): the compiler as blocks** (enso-asset
+- **Step 1 (2026-12-05): the compiler as blocks** (okami-asset
   `graph/blocks.rs`). Checking and compiling build the graph's blocks
   and step them once; expand.rs and the checker's resolver are gone.
   Every compiler, function and built-in test passes unchanged except the
@@ -47,7 +47,7 @@ B5. **A function call is a composite block** (2026-12-05), its children
     scope), not node ids; the canonical walk is unchanged, so keys and
     WGSL are too.
 
-- **Step 2 (2026-12-05): one graph canvas** (enso-ui `canvas.rs`,
+- **Step 2 (2026-12-05): one graph canvas** (okami-ui `canvas.rs`,
   `GraphCanvas`). The workstream viewer and the material graph are its
   two configurations (`CanvasViewer`); snarl is left only in the patch
   editor (feature `patch-editor`), so the webview no longer builds it.
@@ -137,7 +137,7 @@ ops.rs, the lowering, canonical text, WGSL, the evaluator.
 
 ## 2. One graph canvas (Proposal)
 
-A renderer in enso-ui, `graph_canvas`, drawing a generic model: nodes
+A renderer in okami-ui, `graph_canvas`, drawing a generic model: nodes
 (title, subtitle, icon, pins), pins (label, a type's icon and colour, a
 value or swatch), wires, and groups (a workstream's lane with its phase
 bands; a function call's frame). The two views become configurations of
@@ -164,7 +164,7 @@ stages, errors), and the canvas draws it in its material configuration.
 
 ## 4. Open
 
-- ~~**The patch editor**~~ (the enso app's audio graph, on snarl):
+- ~~**The patch editor**~~ (the okami app's audio graph, on snarl):
   removed with the app (owner, 2026-12-05), and egui-snarl with it: one
   renderer left.
 - **Editing materials** (wiring, adding nodes) stays later work; the

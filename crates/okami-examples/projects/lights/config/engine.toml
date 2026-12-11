@@ -1,0 +1,17 @@
+# A sun and three coloured lamps over ridged shapes.
+# cargo run -p okami-examples --example lights
+
+[engine]
+modules = ["winit", "content", "render", "sim"]
+
+[modules.winit]
+title = "lights"
+width = 1280
+height = 720
+
+[modules.content]
+out = "target/content"
+
+[modules.sim]
+clear_color = [0.01, 0.01, 0.02]
+scene = "scenes/main.scene.toml"

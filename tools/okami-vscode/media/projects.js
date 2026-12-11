@@ -1,0 +1,116 @@
+// @ts-check
+// Runs in the projects page webview. Renders what the extension sends
+// ({type: "state", ...}) and posts the user's actions back. All file
+// work happens in the extension.
+"use strict";
+
+// @ts-ignore: provided by VS Code inside webviews.
+const vscode = acquireVsCodeApi();
+const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+const nameInput = /** @type {HTMLInputElement} */ ($("name"));
+const locationInput = /** @type {HTMLInputElement} */ ($("location"));
+let state = { projects: [], projectsFolder: "", source: null, busy: false, error: null };
+/** Has the user edited the location by hand? Then stop deriving it from the name. */
+let locationEdited = false;
+
+function slug(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "okami-project";
+}
+
+function joinPath(folder, child) {
+  const sep = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  return folder.replace(/[\\/]+$/, "") + sep + child;
+}
+
+function suggestLocation() {
+  if (!locationEdited) {
+    locationInput.value = joinPath(state.projectsFolder, slug(nameInput.value || "new-project"));
+  }
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  for (const child of children) node.append(child);
+  return node;
+}
+
+function render() {
+  $("folder").textContent = state.projectsFolder;
+  $("create").toggleAttribute("disabled", state.busy || !nameInput.value.trim());
+  $("busy").style.display = state.busy ? "inline" : "none";
+  $("error").textContent = state.error || "";
+  $("source").textContent = state.source
+    ? `Projects link okami from ${state.source}`
+    : "The okami source folder isn't set: you'll be asked for it when creating a project.";
+  suggestLocation();
+
+  const list = $("projects");
+  list.replaceChildren();
+  if (state.projects.length === 0) {
+    list.append(el("p", { className: "empty", textContent: "No projects yet. Create one above." }));
+  }
+  for (const p of state.projects) {
+    const actions = el("div", { className: "actions" });
+    const button = (label, action, title, primary = false) => {
+      const b = el("button", { textContent: label, title, className: primary ? "primary" : "secondary" });
+      b.addEventListener("click", () => vscode.postMessage({ type: action, path: p.path }));
+      actions.append(b);
+    };
+    const inWorkspace = p.inWorkspace;
+    if (p.exists) {
+      if (inWorkspace) {
+        button("Show in Explorer", "open", "Reveal it in the Explorer", true);
+        button("Remove from Workspace", "remove", "Remove the folder from this workspace (nothing is deleted)");
+      } else {
+        button("Add to Workspace", "open", "Open it as a folder of this workspace", true);
+      }
+      button("Open in New Window", "openNew", "Open this project in a window of its own");
+      button("Run", "run", "cargo run -p app in a terminal");
+      button("Build Content", "buildContent", "Compile what changed in content/ into target/content/, in a terminal");
+      button("Reveal", "reveal", "Show the folder in the file manager");
+    }
+    if (p.exists && !p.linked) button("Link to okami…", "link", "Make its .okami link point at this machine's okami source folder");
+    if (p.recent) button("Forget", "forget", "Remove from the recent projects list");
+    const modules = p.modules.length ? p.modules.join(" · ") : "no modules";
+    const current = inWorkspace;
+    list.append(
+      el(
+        "div",
+        { className: "project" + (p.exists ? "" : " missing") + (current ? " current" : "") },
+        el("div", { className: "title" }, el("span", { textContent: p.name }), current ? el("span", { className: "badge", textContent: "in workspace" }) : ""),
+        el("div", { className: "path", textContent: p.exists ? p.path : `${p.path} (missing)` }),
+        el("div", { className: "modules", textContent: p.exists ? `modules: ${modules}` : "" }),
+        p.exists && !p.linked ? el("div", { className: "warning", textContent: "Not linked to okami on this machine: it won't build until it is." }) : "",
+        actions,
+      ),
+    );
+  }
+}
+
+window.addEventListener("message", (event) => {
+  if (event.data.type === "state") {
+    state = event.data;
+    render();
+  }
+});
+
+nameInput.addEventListener("input", render);
+locationInput.addEventListener("input", () => (locationEdited = true));
+$("browse").addEventListener("click", () => vscode.postMessage({ type: "browse", location: locationInput.value }));
+$("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
+$("changeFolder").addEventListener("click", () => vscode.postMessage({ type: "changeFolder" }));
+$("add").addEventListener("click", () => vscode.postMessage({ type: "addExisting" }));
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  vscode.postMessage({ type: "create", name: nameInput.value.trim(), location: locationInput.value.trim() });
+});
+// The extension answers "browse" with the chosen folder.
+window.addEventListener("message", (event) => {
+  if (event.data.type === "location") {
+    locationEdited = true;
+    locationInput.value = event.data.location;
+  }
+});
+
+vscode.postMessage({ type: "ready" });

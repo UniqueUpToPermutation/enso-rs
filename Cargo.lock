@@ -1242,310 +1242,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
-name = "enso-animation"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.2",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "enso-asset"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "enso-block",
- "enso-core",
- "fdsm",
- "glam 0.34.2",
- "image",
- "ktx2",
- "rayon",
- "serde",
- "thiserror 2.0.21",
- "toml",
- "ttf-parser",
-]
-
-[[package]]
-name = "enso-audio"
-version = "0.1.0"
-dependencies = [
- "assert_no_alloc",
- "cpal",
- "enso-block",
- "enso-core",
- "enso-io",
- "env_logger",
- "log",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "enso-behaviour"
-version = "0.1.0"
-dependencies = [
- "glam 0.34.2",
- "toml",
-]
-
-[[package]]
-name = "enso-block"
-version = "0.1.0"
-dependencies = [
- "assert_no_alloc",
- "atomic_refcell",
- "crossbeam-queue",
- "enso-block-derive",
- "enso-core",
- "rayon",
- "rtrb",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "enso-block-derive"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "enso-content"
-version = "0.1.0"
-dependencies = [
- "enso-asset",
- "enso-block",
- "enso-core",
- "enso-ecs",
- "enso-engine",
- "enso-protocol",
- "enso-vscode",
- "image",
- "log",
- "md-5",
- "serde",
- "serde_json",
- "toml",
- "toml_edit",
- "walkdir",
-]
-
-[[package]]
-name = "enso-core"
-version = "0.1.0"
-
-[[package]]
-name = "enso-ecs"
-version = "0.1.0"
-dependencies = [
- "atomic_refcell",
- "enso-animation",
- "enso-asset",
- "enso-behaviour",
- "enso-block",
- "glam 0.34.2",
- "serde",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "enso-editor"
-version = "0.1.0"
-dependencies = [
- "enso-animation",
- "enso-block",
- "enso-content",
- "enso-ecs",
- "enso-engine",
- "enso-preview",
- "enso-protocol",
- "enso-sim",
- "enso-visual",
- "enso-vscode",
- "glam 0.34.2",
- "log",
- "toml",
-]
-
-[[package]]
-name = "enso-engine"
-version = "0.1.0"
-dependencies = [
- "enso-audio",
- "enso-block",
- "enso-core",
- "enso-ecs",
- "enso-io",
- "enso-sim",
- "enso-visual",
- "enso-vscode",
- "env_logger",
- "log",
- "raw-window-handle",
- "serde",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "enso-examples"
-version = "0.1.0"
-dependencies = [
- "enso-block",
- "enso-content",
- "enso-ecs",
- "enso-editor",
- "enso-engine",
- "enso-protocol",
- "enso-sim",
- "enso-ui",
- "enso-visual",
- "glam 0.34.2",
- "image",
- "log",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "enso-io"
-version = "0.1.0"
-dependencies = [
- "crossbeam-queue",
- "enso-block",
- "enso-core",
- "env_logger",
- "log",
- "midir",
- "rtrb",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "enso-preview"
-version = "0.1.0"
-dependencies = [
- "base64",
- "enso-block",
- "enso-content",
- "enso-ecs",
- "enso-protocol",
- "enso-visual",
- "enso-vscode",
- "glam 0.34.2",
- "image",
- "log",
- "md-5",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "enso-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "enso-sim"
-version = "0.1.0"
-dependencies = [
- "enso-behaviour",
- "enso-block",
- "enso-ecs",
- "enso-engine",
- "enso-visual",
- "glam 0.34.2",
- "log",
- "rayon",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "enso-ui"
-version = "0.1.0"
-dependencies = [
- "egui",
- "enso-block",
- "enso-core",
- "enso-engine",
- "enso-protocol",
- "env_logger",
- "log",
- "serde",
- "toml",
- "winit",
-]
-
-[[package]]
-name = "enso-visual"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "enso-asset",
- "enso-block",
- "enso-content",
- "enso-core",
- "enso-ecs",
- "enso-engine",
- "env_logger",
- "glam 0.34.2",
- "image",
- "log",
- "pollster",
- "serde",
- "thiserror 2.0.21",
- "toml",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "enso-vscode"
-version = "0.1.0"
-dependencies = [
- "enso-block",
- "enso-protocol",
- "env_logger",
- "log",
- "serde_json",
-]
-
-[[package]]
-name = "enso-webview"
-version = "0.1.0"
-dependencies = [
- "base64",
- "eframe",
- "egui",
- "enso-animation",
- "enso-behaviour",
- "enso-protocol",
- "enso-ui",
- "image",
- "js-sys",
- "log",
- "serde",
- "serde_json",
- "toml",
- "toml_edit",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3345,6 +3041,310 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "okami-animation"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "okami-asset"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "fdsm",
+ "glam 0.34.2",
+ "image",
+ "ktx2",
+ "okami-block",
+ "okami-core",
+ "rayon",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "ttf-parser",
+]
+
+[[package]]
+name = "okami-audio"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "cpal",
+ "env_logger",
+ "log",
+ "okami-block",
+ "okami-core",
+ "okami-io",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "okami-behaviour"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "toml",
+]
+
+[[package]]
+name = "okami-block"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "atomic_refcell",
+ "crossbeam-queue",
+ "okami-block-derive",
+ "okami-core",
+ "rayon",
+ "rtrb",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "okami-block-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "okami-content"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "md-5",
+ "okami-asset",
+ "okami-block",
+ "okami-core",
+ "okami-ecs",
+ "okami-engine",
+ "okami-protocol",
+ "okami-vscode",
+ "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
+ "walkdir",
+]
+
+[[package]]
+name = "okami-core"
+version = "0.1.0"
+
+[[package]]
+name = "okami-ecs"
+version = "0.1.0"
+dependencies = [
+ "atomic_refcell",
+ "glam 0.34.2",
+ "okami-animation",
+ "okami-asset",
+ "okami-behaviour",
+ "okami-block",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "okami-editor"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "log",
+ "okami-animation",
+ "okami-block",
+ "okami-content",
+ "okami-ecs",
+ "okami-engine",
+ "okami-preview",
+ "okami-protocol",
+ "okami-sim",
+ "okami-visual",
+ "okami-vscode",
+ "toml",
+]
+
+[[package]]
+name = "okami-engine"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "okami-audio",
+ "okami-block",
+ "okami-core",
+ "okami-ecs",
+ "okami-io",
+ "okami-sim",
+ "okami-visual",
+ "okami-vscode",
+ "raw-window-handle",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "okami-examples"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "image",
+ "log",
+ "okami-block",
+ "okami-content",
+ "okami-ecs",
+ "okami-editor",
+ "okami-engine",
+ "okami-protocol",
+ "okami-sim",
+ "okami-ui",
+ "okami-visual",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "okami-io"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-queue",
+ "env_logger",
+ "log",
+ "midir",
+ "okami-block",
+ "okami-core",
+ "rtrb",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "okami-preview"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "glam 0.34.2",
+ "image",
+ "log",
+ "md-5",
+ "okami-block",
+ "okami-content",
+ "okami-ecs",
+ "okami-protocol",
+ "okami-visual",
+ "okami-vscode",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "okami-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "okami-sim"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+ "log",
+ "okami-behaviour",
+ "okami-block",
+ "okami-ecs",
+ "okami-engine",
+ "okami-visual",
+ "rayon",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "okami-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "env_logger",
+ "log",
+ "okami-block",
+ "okami-core",
+ "okami-engine",
+ "okami-protocol",
+ "serde",
+ "toml",
+ "winit",
+]
+
+[[package]]
+name = "okami-visual"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "glam 0.34.2",
+ "image",
+ "log",
+ "okami-asset",
+ "okami-block",
+ "okami-content",
+ "okami-core",
+ "okami-ecs",
+ "okami-engine",
+ "pollster",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "okami-vscode"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "okami-block",
+ "okami-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "okami-webview"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "eframe",
+ "egui",
+ "image",
+ "js-sys",
+ "log",
+ "okami-animation",
+ "okami-behaviour",
+ "okami-protocol",
+ "okami-ui",
+ "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

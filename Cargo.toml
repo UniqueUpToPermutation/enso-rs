@@ -14,26 +14,26 @@ license = "MIT OR Apache-2.0"
 # Every external dependency is versioned once, here. Member crates opt in with
 # `wgpu.workspace = true`. Keep wgpu/winit aligned with what egui-wgpu expects.
 [workspace.dependencies]
-enso-core = { path = "crates/enso-core" }
-enso-asset = { path = "crates/enso-asset" }
-enso-io = { path = "crates/enso-io" }
-enso-audio = { path = "crates/enso-audio" }
-enso-block = { path = "crates/enso-block" }
-enso-block-derive = { path = "crates/enso-block-derive" }
-enso-visual = { path = "crates/enso-visual" }
-enso-ui = { path = "crates/enso-ui" }
-enso-vscode = { path = "crates/enso-vscode" }
-enso-protocol = { path = "crates/enso-protocol" }
-enso-engine = { path = "crates/enso-engine" }
-enso-content = { path = "crates/enso-content" }
-enso-sim = { path = "crates/enso-sim" }
-enso-ecs = { path = "crates/enso-ecs" }
-enso-animation = { path = "crates/enso-animation" }
-enso-behaviour = { path = "crates/enso-behaviour" }
-enso-preview = { path = "crates/enso-preview" }
-enso-editor = { path = "crates/enso-editor" }
+okami-core = { path = "crates/okami-core" }
+okami-asset = { path = "crates/okami-asset" }
+okami-io = { path = "crates/okami-io" }
+okami-audio = { path = "crates/okami-audio" }
+okami-block = { path = "crates/okami-block" }
+okami-block-derive = { path = "crates/okami-block-derive" }
+okami-visual = { path = "crates/okami-visual" }
+okami-ui = { path = "crates/okami-ui" }
+okami-vscode = { path = "crates/okami-vscode" }
+okami-protocol = { path = "crates/okami-protocol" }
+okami-engine = { path = "crates/okami-engine" }
+okami-content = { path = "crates/okami-content" }
+okami-sim = { path = "crates/okami-sim" }
+okami-ecs = { path = "crates/okami-ecs" }
+okami-animation = { path = "crates/okami-animation" }
+okami-behaviour = { path = "crates/okami-behaviour" }
+okami-preview = { path = "crates/okami-preview" }
+okami-editor = { path = "crates/okami-editor" }
 
-# Procedural macros (enso-block-derive). syn 2: already in the tree via
+# Procedural macros (okami-block-derive). syn 2: already in the tree via
 # other dependencies; "full" parses arbitrary expressions in attributes.
 syn = { version = "2", features = ["full"] }
 quote = "1"
@@ -46,8 +46,8 @@ egui = "0.37"
 eframe = "0.37"
 winit = "0.30"
 # Native window handles: the interface winit and wgpu share, so the window
-# (enso-ui) and the renderer (enso-visual) meet without depending on each
-# other (enso_engine::window). Same major version as winit's and wgpu's.
+# (okami-ui) and the renderer (okami-visual) meet without depending on each
+# other (okami_engine::window). Same major version as winit's and wgpu's.
 raw-window-handle = { version = "0.6", features = ["std"] }
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -55,7 +55,7 @@ pollster = "1.0"
 thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
-# Fonts (enso-content): font parsing and multi-channel signed distance
+# Fonts (okami-content): font parsing and multi-channel signed distance
 # field (MSDF) atlas generation.
 ttf-parser = "0.25"
 fdsm = "0.8"
@@ -67,7 +67,7 @@ rtrb = "0.3"
 # Bounded lock-free multi-producer queue: MIDI from any number of input
 # threads into the audio thread.
 crossbeam-queue = "0.3"
-# The thread pool that runs every workstream's Parallel phase (enso-block):
+# The thread pool that runs every workstream's Parallel phase (okami-block):
 # work-stealing, on rayon's global pool (sized by `[engine] workers`).
 rayon = "1"
 # RefCell with an atomic borrow flag: port slots shared by the pool's
@@ -77,16 +77,16 @@ atomic_refcell = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 # Audio devices on every desktop OS (WASAPI, CoreAudio, ALSA/PipeWire).
 cpal = "0.18"
-# The VS Code inspection protocol (enso-vscode): newline-delimited JSON.
+# The VS Code inspection protocol (okami-vscode): newline-delimited JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Binary data (file previews) inside JSON messages to the webview.
 base64 = "0.22"
-# Project and engine configuration files (enso-engine).
+# Project and engine configuration files (okami-engine).
 toml = "1"
 # Editing TOML files while keeping their comments, layout and key order.
 toml_edit = "0.25"
-# WebAssembly (enso-webview, the VS Code graph view). wasm-bindgen is
+# WebAssembly (okami-webview, the VS Code graph view). wasm-bindgen is
 # pinned exactly: the `wasm-bindgen` CLI that post-processes the .wasm
 # must be the same version (`cargo install wasm-bindgen-cli --version ...`).
 wasm-bindgen = "=0.2.130"
@@ -97,9 +97,9 @@ web-sys = "0.3"
 assert_no_alloc = "1.1"
 # PNG only: the full default feature set compiles a dozen codecs.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-# Content: checksums of source files (enso-content), walking content folders.
+# Content: checksums of source files (okami-content), walking content folders.
 md-5 = "0.11"
-# KTX2 texture files (enso-content): the established parser (as used by Bevy).
+# KTX2 texture files (okami-content): the established parser (as used by Bevy).
 ktx2 = "0.5"
 walkdir = "2"
 
@@ -111,18 +111,18 @@ opt-level = 3
 # The material preview runs in dev builds (the extension's `cargo run`), and
 # its per-pixel work (RGBA to RGB for each frame's JPEG) takes 8 ms a frame
 # unoptimised, 40 times longer than optimised.
-[profile.dev.package.enso-preview]
+[profile.dev.package.okami-preview]
 opt-level = 3
 
 # The scene editor's helper, likewise (its gizmo is drawn per pixel, its
-# frames encoded too). In a project, enso's crates are dependencies: `"*"`.
-[profile.dev.package.enso-editor]
+# frames encoded too). In a project, okami's crates are dependencies: `"*"`.
+[profile.dev.package.okami-editor]
 opt-level = 3
 
 # Texture graphs are baked on the CPU, once per texel, by the content
 # builder (a dev build when the extension runs it): unoptimised, a 512²
 # texture of four octaves of noise takes ~3 s.
-[profile.dev.package.enso-asset]
+[profile.dev.package.okami-asset]
 opt-level = 3
 
 [profile.release]

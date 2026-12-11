@@ -1,0 +1,18 @@
+[package]
+name = "okami-io"
+description = "okami's connection to the outside world: MIDI devices (and, later, asset loading)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-queue.workspace = true
+okami-block.workspace = true
+okami-core.workspace = true
+log.workspace = true
+midir.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true

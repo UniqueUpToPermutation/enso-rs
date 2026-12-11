@@ -1,0 +1,12 @@
+[package]
+name = "okami-protocol"
+description = "The wire protocol between okami and its inspection host (VS Code): plain serde types, WebAssembly-friendly."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

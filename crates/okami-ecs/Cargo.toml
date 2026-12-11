@@ -1,0 +1,26 @@
+[package]
+name = "okami-ecs"
+description = "okami's ECS: entities, sparse-set components, queries and stores, run by a workstream's database load and database store blocks."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Database load and store are blocks built last (okami_block::late); queries and
+# stores are ports.
+okami-block.workspace = true
+# The asset section is keyed by AssetKey (a path as a Copy key).
+okami-asset.workspace = true
+# The world, shared by database load (reading, from any pool thread) and database
+# store (writing, at End): a checked borrow, no locks.
+atomic_refcell.workspace = true
+# World transforms (Mat4), computed from the hierarchy of Transforms.
+glam.workspace = true
+# Registered components are read from scene files: serde, from TOML values.
+serde.workspace = true
+toml.workspace = true
+# A scene's [[track]] tables, and sampling them.
+okami-animation.workspace = true
+# A scene's [behaviours] graphs, held by its entities' `Behaviour`s.
+okami-behaviour.workspace = true
+thiserror.workspace = true

@@ -70,14 +70,14 @@ section is current. (The first slice had a render-specific
 `RenderFrameDelta` keyed by `RenderKey`, applied by a `RenderScene` in
 Begin; R11–R13 replaced it the same day.)
 
-- **The scene is ECS components** (`enso-visual/src/scene.rs`):
+- **The scene is ECS components** (`okami-visual/src/scene.rs`):
   `Transform`, `MeshDraw`, `SkinnedDraw` + `Pose`, `SpriteDraw`, `TextDraw`
   + `TextString`, `InstanceValues` (by name; sent whole), and on one
   entity `RenderSceneGlobals` (time, camera, clear colour, sky) + `MaterialValues`
   (persist until changed). **`RenderSet`** lists them; **`RenderDelta` =
   `DatabaseDelta<RenderSet>`**. The draw types have no transform: it's its own
   component.
-- **`DatabaseDelta<S>`** (enso-ecs, `delta.rs`): per type of the set, the
+- **`DatabaseDelta<S>`** (okami-ecs, `delta.rs`): per type of the set, the
   values set and removed, then the despawned entities, keyed by the
   **sender's** entities. The world **watches** a set (`World::watch`):
   `insert`, `remove`, `get_mut` and `despawn` log entities; `collect`
@@ -87,14 +87,14 @@ Begin; R11–R13 replaced it the same day.)
 - **Database load and store are Parallel blocks** (`EcsWork`, ecs.md §1): load
   applies unlinked `Out<DatabaseDelta<S>>` pins, then refreshes the queries;
   store applies the staged writes, then fills unlinked `In<DatabaseDelta<S>>`
-  pins. Order edges (enso-block) put store after every query reader.
-- **The sim has an ECS** (`enso-sim`): a scene entity (globals with the
+  pins. Order edges (okami-block) put store after every query reader.
+- **The sim has an ECS** (`okami-sim`): a scene entity (globals with the
   settings' clear colour, material values); Parallel's `SceneClock` sets the
   time; database store makes the `RenderDelta`; `Publish` (End) takes it with
   `Io::replace`, handing store an emptied delta back from the renderer,
   and mails it (`FRAME_DELTA`). Pacing unchanged: n deltas, the sim
   ≤ n − 1 steps ahead.
-- **The render workstream** (`runtime.rs`) is `enso_ecs::phased(ecs,
+- **The render workstream** (`runtime.rs`) is `okami_ecs::phased(ecs,
   AwaitDeltas, Render, Repeat)`. **`AwaitDeltas`** (Begin) parks until a
   delta comes (but not on its first step, so the window gets one frame
   without a sim; there's no startup delta any more), appends every one that came into its `delta` output,
@@ -202,7 +202,7 @@ pub struct Changes<T> { pub set: Vec<(RenderKey, T)>, pub removed: Vec<RenderKey
 
 ## 3. The render ECS
 
-**Proposal.** The renderer owns an `enso_ecs::World` (R7: internal) and a
+**Proposal.** The renderer owns an `okami_ecs::World` (R7: internal) and a
 map `RenderKey → Entity`.
 
 - **Front-end components** (what deltas set): the descriptions and object
@@ -225,7 +225,7 @@ map `RenderKey → Entity`.
 
 ## 4. Change tracking in the ECS (R3)
 
-**Proposal** (enso-ecs):
+**Proposal** (okami-ecs):
 
 - The world counts **steps** (database store increments it when it applies).
   Each component value records the step it was last **set** in.
@@ -273,9 +273,9 @@ what changed).
 
 ## 7. Build order
 
-1. **enso-ecs: change tracking**: the step counter, per-value change
+1. **okami-ecs: change tracking**: the step counter, per-value change
    stamps, `Changed<T>`, `In<Removed<T>>`, despawn lists. Tests.
-2. **enso-visual: the retained renderer**: `RenderFrameDelta`, `RenderKey`,
+2. **okami-visual: the retained renderer**: `RenderFrameDelta`, `RenderKey`,
    the render ECS inside `WgpuRenderer`, `apply` (front-end → back-end,
    only what changed), `render` from the render ECS; the `Renderer` trait
    and its fake; every example ported, **golden images unchanged**.
@@ -283,9 +283,9 @@ what changed).
    order (a Begin that drains, replacing `AwaitMail`'s newest-only), then
    returns them cleared (`DRAWN`); Parallel renders, and keeps its renderer
    across rebuilds (R10). Errors mailed out (`RENDER_ERRORS`, R9).
-4. **enso-sim**: `Publish` sends a `RenderFrameDelta` (time; clear colour
+4. **okami-sim**: `Publish` sends a `RenderFrameDelta` (time; clear colour
    once); extraction blocks from sim ECS components with `Changed<T>`.
-5. Docs: blocks.md decision 27 updated, enso-visual.md, a decision entry.
+5. Docs: blocks.md decision 27 updated, okami-visual.md, a decision entry.
 
 Step 2 is the large one: a rewrite of how every subrenderer gets its
 instances (from retained batches instead of a per-frame list).

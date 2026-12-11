@@ -1,0 +1,133 @@
+//! The **simulation** (design/blocks.md §8, decision 27): the `sim`
+//! workstream, on a thread of its own, steps the world (an ECS) and mails
+//! a [`RenderDelta`] (what changed in the scene since its previous one) to
+//! the render workstream each step. It runs one step ahead of the
+//! renderer: sim step N+1 runs while frame N is drawn.
+//!
+//! ```text
+//!  sim thread                                             render thread
+//!  Begin  SimBegin: the first n steps go at once; after
+//!         that, park until a delta comes back ◀──── DRAWN ──── Begin: AwaitDeltas
+//!         measure dt ── SIM_CLOCK                                  (joins every delta,
+//!         the emptied delta (None: none yet) ── EMPTY_RENDER_DELTA keeps the newest,
+//!  Parallel   database load: the queries                                     returns the one before)
+//!         SimParallel: SceneClock, the clock (SIM_STEP, the scene's   Parallel: database load applies them
+//!         time), SceneUploader (the scenes content loaded),
+//!         DefaultScene, PropagateTransforms, the game's blocks
+//!         Database store: the step's writes; what changed in                   ▲
+//!         the scene (RenderSet), as a RenderDelta                         │
+//!  End    Publish: take it (giving database store the emptied                  │
+//!         one to fill next) and mail it ── FRAME_DELTA ───────────────────┘
+//! ```
+//!
+//! - **The scene is the sim's ECS:** components of
+//!   [`RenderSet`](okami_visual::RenderSet) on its entities. One entity holds
+//!   the scene's globals (time, camera, clear colour, sky); the settings'
+//!   clear colour starts there. Database store watches the set and sends only
+//!   what changed (the first delta: everything); the renderer mirrors it.
+//! - **n deltas circulate** (`deltas`, default 2), so the sim runs at most
+//!   n − 1 steps ahead of the renderer. Nothing allocates per step once
+//!   they all exist (but values that own memory): applied deltas come back
+//!   emptied and are refilled.
+//! - **Pacing is the return mail:** vsync slows the renderer, which
+//!   returns deltas more slowly, which slows the sim. The sim's rate
+//!   follows the display's.
+//! - **No renderer** (no `render` module): nothing comes back, so after n
+//!   steps the sim parks until the engine shuts down (the build warns that
+//!   nothing receives `FRAME_DELTA`).
+//! - **The game's blocks** ([`register_with_game`]) join the Parallel
+//!   phase and move things by writing components; [`PropagateTransforms`](okami_ecs::PropagateTransforms)
+//!   turns `Transform`s into the `WorldTransform`s the renderer draws by,
+//!   a step later.
+//! - **The default scene** (`scene`) is instantiated once loaded; the
+//!   scene's time ([`SIM_STEP`]) starts then.
+//!
+//! ```toml
+//! [modules.sim]
+//! deltas = 2                       # deltas in circulation: the sim runs up to deltas − 1 steps ahead
+//! max_dt = 0.1                     # longest step, in seconds (a stall doesn't become one huge step)
+//! fixed_dt = 0.02                  # optional: every step this long, whatever the clock says
+//! scene = "scenes/main.scene.toml" # optional: the scene to start with (content must come first)
+//! clear_color = [0.02, 0.02, 0.04] # linear RGB behind everything
+//! ```
+
+mod animate;
+mod behaviours;
+mod blocks;
+mod module;
+pub mod play;
+
+pub use animate::Animate;
+pub use behaviours::{MAX_WAVES, RunBehaviours};
+pub use blocks::{
+    DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, StepClock, workstream, workstream_with,
+    workstream_with_parallel,
+};
+pub use module::{Game, GameFn, SimModule, SimSettings};
+
+use okami_block::Tag;
+use okami_visual::RenderDelta;
+
+/// The label of the workstream the `sim` module adds.
+pub const WORKSTREAM: &str = "sim";
+
+/// One step of the sim: what [`SimBegin`] provides ([`SIM_CLOCK`]), and
+/// the scene's step [`SceneClock`] makes of it ([`SIM_STEP`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, okami_block::Describe)]
+pub struct SimStep {
+    /// 0, 1, 2, ...
+    pub index: u64,
+    /// Seconds since the previous step began (0 for the first step),
+    /// measured after waiting for a delta and clamped to `max_dt` (or
+    /// `fixed_dt`).
+    pub dt: f32,
+    /// The sum of every step's `dt`, in seconds.
+    pub time: f64,
+}
+
+/// The scene's step: what game blocks request, with
+/// `#[input(requests = SIM_STEP)] step: In<SimStep>`. Provided by
+/// [`SceneClock`]: `time` is the scene's time ([`RenderSceneGlobals::time`](okami_visual::RenderSceneGlobals)),
+/// 0 (and `dt` 0) until the scene has started ([`SCENE_STARTED`]).
+pub const SIM_STEP: Tag<SimStep> = Tag::named("okami_sim::step");
+
+/// The sim's step as [`SimBegin`] timed it, from the first step on: what
+/// [`SceneClock`] makes [`SIM_STEP`] of.
+pub const SIM_CLOCK: Tag<SimStep> = Tag::named("okami_sim::clock");
+
+/// Whether the scene has started: the default scene is instantiated (or
+/// there is none). Provided by [`DefaultScene`].
+pub const SCENE_STARTED: Tag<bool> = Tag::named("okami_sim::scene_started");
+
+/// A scene to start this step (`None`: none new): the game's default
+/// scene on its first step, Play's when the editor starts one. Provided by
+/// the workstream's Begin ([`SimBegin`], [`play::AwaitPlay`]), taken by
+/// [`DefaultScene`] (and [`SceneClock`], whose time starts again).
+pub const START_SCENE: Tag<Option<okami_visual::okami_asset::Resource<okami_ecs::Scene>>> = Tag::named("okami_sim::start_scene");
+
+/// An emptied delta, back from the renderer, from the Begin phase to the
+/// End phase, which hands it to database store to fill next (`None`: one of the
+/// first steps, before any came back).
+pub const EMPTY_RENDER_DELTA: Tag<Option<RenderDelta>> = Tag::named("okami_sim::empty_render_delta");
+
+/// Make the `sim` module available to `config/engine.toml`.
+pub fn register(registry: &mut okami_engine::Registry) {
+    registry.add("sim", |settings| Ok(Box::new(SimModule::new(settings.parse()?)?)));
+}
+
+/// Make the `sim` module available, with the game's blocks: `game` adds
+/// them to the sim's Parallel phase when it's configured.
+///
+/// ```ignore
+/// okami_sim::register_with_game(&mut registry, |game| {
+///     game.add("spin", Spin::default());
+///     Ok(())
+/// });
+/// ```
+pub fn register_with_game(
+    registry: &mut okami_engine::Registry,
+    game: impl Fn(&mut Game<'_>) -> Result<(), okami_engine::ModuleError> + 'static,
+) {
+    let game: GameFn = std::rc::Rc::new(game);
+    registry.add("sim", move |settings| Ok(Box::new(SimModule::new(settings.parse()?)?.with_game(game.clone()))));
+}

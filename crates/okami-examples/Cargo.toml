@@ -1,0 +1,32 @@
+[package]
+name = "okami-examples"
+description = "okami's example scenes as engine projects: content, a scene file, and a module of game blocks each; golden-tested."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The engine and the modules each project runs: winit (the window), content, render, sim.
+okami-engine.workspace = true
+okami-ui.workspace = true
+okami-content.workspace = true
+okami-visual.workspace = true
+okami-sim.workspace = true
+# The scene editor's helper: `run` is it when VS Code's scene editor
+# starts an example (OKAMI_EDITOR).
+okami-editor.workspace = true
+# Game blocks: blocks, queries and stores.
+okami-block.workspace = true
+okami-ecs.workspace = true
+glam.workspace = true
+serde.workspace = true
+toml.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+# Golden images: reading, comparing, writing the diff.
+image.workspace = true
+# The scene editor's helper test: its commands and events.
+okami-protocol.workspace = true
+serde_json.workspace = true

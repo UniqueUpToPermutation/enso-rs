@@ -15,7 +15,7 @@ use std::{
 type Result<T = ()> = std::result::Result<T, String>;
 
 struct Failure {
-    /// Crate directory name, e.g. "enso-visual".
+    /// Crate directory name, e.g. "okami-visual".
     krate: String,
     /// Example name, e.g. "static_mesh".
     name: String,

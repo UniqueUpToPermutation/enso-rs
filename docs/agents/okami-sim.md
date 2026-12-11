@@ -1,0 +1,200 @@
+# okami-sim
+
+The simulation workstream (design: [blocks.md §8](../design/blocks.md#8-simulation-and-the-ecs),
+decision 27, [render-delta.md](../design/render-delta.md),
+[ecs.md](../design/ecs.md) E9–E11). It steps the world (an ECS, holding
+the scene as `RenderSet` components) and mails a `RenderDelta` (what
+changed in the scene since its previous one, made by its database store) to
+the render workstream each step, and runs its next step while that one is
+drawn. Its Parallel phase holds the clock, the loaded scenes, the
+default scene (`[modules.sim] scene`), the world transforms
+(`PropagateTransforms`) and **the game's blocks** (`register_with_game`), which
+move things by writing components. Without a game the first delta
+carries the scene's entity (globals, with the clear colour, and material
+values) and every later one only the time.
+
+## Files
+
+- `lib.rs`: crate docs (the pipeline diagram), `WORKSTREAM = "sim"`,
+  `SimStep { index, dt, time }` (`Describe`), the tags `SIM_CLOCK`
+  (Begin's step), `SIM_STEP` (the scene's step, from `SceneClock`: what game
+  blocks request), `SCENE_STARTED` (`DefaultScene` → `SceneClock`),
+  `START_SCENE` (Begin → `DefaultScene` and `SceneClock`: a scene to start,
+  on the one step that starts it) and `EMPTY_RENDER_DELTA` (Begin → End),
+  `register`, `register_with_game`; `StepClock` re-exported.
+- `lib.rs`'s `EMPTY_RENDER_DELTA` is `Tag<Option<RenderDelta>>`: an emptied delta
+  from Begin for End to hand database store.
+- `blocks.rs`: `workstream(&SimSettings)` (a new ECS) /
+  `workstream_with(&settings, &ecs)` / `workstream_with_parallel(&settings,
+  &ecs, SimParallel)` = `build(ecs, SimBegin, …, parallel, Publish)`
+  (`SimRoot`). **`build` is the one builder of both the sim and Play**
+  (`okami_ecs::phased` and the phases' names); `StepClock` the one step
+  timer both Begins use (first step dt 0, then `fixed_dt` or real time
+  clamped to `max_dt`; `restart`); `SimParallel` is a container with children
+  `scene clock` (`SceneClock`), `scene uploader` (`okami_ecs::SceneUploader`:
+  `Loaded<Scene>`/`Release<Scene>` → `SceneBackend`s in the asset
+  section; its tags go unmatched without content, a warning), `default scene`
+  (`DefaultScene`), `run behaviours` (`RunBehaviours`, `behaviours.rs`,
+  design/behaviours.md §4: every entity's `okami_ecs::Behaviour`; wave 0
+  `start` (first step seen, `#[state] started`) and `tick`, then waves of
+  the signals sent, each wave's entities in parallel with rayon (`par_iter`
+  over a `BTreeMap` in entity order, `collect` keeps it: deterministic),
+  reading only start-of-step queries through a `View` implementing
+  `okami_behaviour::World`, until none is pending or `MAX_WAVES` (64; the
+  rest dropped, logged once); then the effects in order: `Transform` fields
+  over the start-of-step value (`Store<Transform>`), other components made
+  by `Behaviour::make` over the file's table (`DynamicStore`; a target
+  outside the setter's scene is skipped), `play`/`stop`/`fire` on its
+  `Out<TrackControl>` for the instance (the parent of `Behaviour::top()`,
+  the entity holding the instance's `Prefab`, the default scene's too;
+  none only for entities spawned without one: every instance), variables as
+  `Store<Behaviour>`; added before `animate`, whose input its track
+  control is), `animate` (`Animate`, `animate.rs`: plays every
+  `okami_ecs::Animator`, its state machines too: the game's triggers
+  applied after its other commands, the blended values written, rotations
+  kept near the transforms as last shown (its `transforms` query);
+  timeline.md §3, state-machines.md §4), `track control links`
+  (`okami_ecs::TrackControlLinks`, late: every game block's unlinked
+  `Out<TrackControl>` → `animate`'s drained input, so any number may control
+  animations (by name), no tag), `collect debug drawing`
+  (`okami_visual::debug::CollectDebugDraw`, the aggregator: every block's
+  `Out<DebugDraw>`, linked by the late `debug drawing links`, mailed to the
+  renderer each step; design/debug-draw.md), `propagate transforms` (`okami_ecs::PropagateTransforms`) and the game's
+  blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
+  labels; `with_scene(Option<Resource<Scene>>)` for the default scene:
+  the builder hands it to `SimBegin`, which outputs it on `START_SCENE` on
+  its first step).
+  `DefaultScene` (`#[state]` scene + done; a scene on `START_SCENE`
+  replaces it and starts again): once `In<Assets<SceneBackend>>`
+  has the scene (loaded or failed) it writes `Out<Instantiate>` once;
+  it outputs `started` (`SCENE_STARTED`) every step, true from then on
+  (at once without a scene). Makes the scene entity (`RenderSceneGlobals` with the
+  settings' clear colour, `MaterialValues`) if the ECS has none, else sets
+  its clear colour. The three blocks.
+- `module.rs`: `SimSettings` (`deltas`, serde alias `worlds` for old
+  configs; `max_dt`, `fixed_dt: Option<f32>`, `clear_color`, `scene:
+  Option<String>`, `paused` (configure runs the game's setup, so its
+  components are registered, and adds no workstream: the scene editor's
+  helper), `play` (with `paused`: adds the `play` workstream instead,
+  below); `check()`: `deltas` ≥ 2, positive `max_dt`/`fixed_dt`,
+  `scene` a content path), `SimModule` (`with_game(GameFn)`; configure
+  loads the scene through `ContentPort::<Scene>::from_engine`, so
+  **content must come before the sim**, an error otherwise; calls the
+  game's fn with a `Game` (`context()`, `add(label, block)`); adds the
+  workstream on `Schedule::Thread`). `GameFn` is an `Rc<dyn Fn>`: the
+  registry's factories and modules aren't `Send`.
+- `tests/sim.rs`: the sim on a thread with the test standing in for the
+  renderer (listening on `Publish`'s outbox by handle, returning deltas
+  through `engine.sender_tag(DRAWN)`), and one test with the real render
+  Begin (`AwaitDeltas`), database load applying into an ECS, and a stand-in
+  Parallel querying the scene's time.
+  `tests/module.rs`: registration, settings errors, a runtime that starts
+  and shuts down, a game's fn called at configure, a scene without
+  content failing. `tests/game.rs` (stepped by hand, `deltas = 1000` so
+  nothing waits, `fixed_dt = 0.5`): fixed steps, the default scene made
+  once its backend is there with its time starting then, a game block
+  moving a `Transform` and `WorldTransform` following in the same step.
+
+## How deltas circulate
+
+n = `deltas` (default 2, at least 2) deltas exist; the sim runs at most
+n − 1 steps ahead of the renderer.
+
+1. **`SimBegin` (Begin)** owns the `DRAWN` inbox (capacity n) and a
+   pool of returned deltas (`#[state]`, so a rebuild loses none).
+   - Steps 0..n: no wait; outputs `None` on `empty_render_delta` (tag
+     `EMPTY_RENDER_DELTA`).
+   - After that: if the pool is empty, `Io::wait(drawn, None)` parks the
+     thread until the renderer returns one (or the workstream is
+     interrupted: it outputs `None` and returns). Outputs the delta.
+   - Then measures `dt` since the previous step's start (**after** the
+     wait, so time counts from when the step really starts), clamped to
+     `max_dt`, or `fixed_dt` if set; the first step's is 0. `time` is
+     the sum of the `dt`s. Provided as `SIM_CLOCK`.
+   - **At most n − 1 deltas come back:** the render Begin
+     (`AwaitDeltas`) takes every delta that comes but keeps the newest
+     until the next arrives, returning the one it held. That's why n = 1
+     can't work. (The render module used to send a first delta of its
+     own, which came back too and had to be dropped here; since
+     2026-12-02 its first step simply doesn't wait.)
+2. **Parallel:** database load (queries); `SceneUploader` (scene
+   backends); `DefaultScene`; `PropagateTransforms`; the game's blocks;
+   **`SceneClock`**, the clock: reads `SIM_CLOCK`, `SCENE_STARTED` and
+   `Query<(RenderSceneGlobals,)>` (`globals`), provides `SIM_STEP` (the
+   scene's step: `dt` and `time` 0 until the scene starts, then `time`
+   counts from that step, `#[state] start`), stores
+   `RenderSceneGlobals` with that time when it changed (output `globals` too: field
+   `set_globals`, labelled like the input it updates); database store applies it, then collects what changed in
+   `RenderSet` into its output for `Publish` (it watches `RenderSet` from
+   the moment it's built; the first delta holds the whole scene).
+3. **`Publish` (End):** `#[input(take)] render_changes: In<RenderDelta>`
+   (unlinked: database store fills it) and `#[input(take, requests =
+   EMPTY_RENDER_DELTA)] empty_render_delta`. With an emptied delta from Begin: **`io.replace(render_changes,
+   emptied)`** takes the full one and gives database store the emptied one to
+   fill next step (no allocation). `None` while it has made fewer than n:
+   `io.take(render_changes)` (database store makes a new one next step; counted,
+   `#[state]`). `None` after that: Begin was interrupted, publish nothing.
+   Sends it on its `render_delta` outbox (requests `FRAME_DELTA`). Provides `SHOULD_LOOP
+   = true`.
+
+## Gotchas
+
+- **Deltas are never skipped or duplicated:** each holds changes no other
+  has. The render inbox never drops one (mailboxes are lossless), so
+  `deltas` has no upper bound.
+- **No renderer, no progress:** without the `render` module nothing
+  returns deltas, so after n steps the sim parks until shutdown (the
+  build warns that `FRAME_DELTA` has no receiver). Fine for now; a
+  headless sim would need a timeout or its own pacing.
+- **Outside listeners:** `Engine::listen_tag` finds outboxes that
+  *provide* a tag; `Publish`'s outbox *requests* `FRAME_DELTA`, so tests
+  and tools listen by handle or ID (`end/render_delta`).
+- **The clear colour is the sim's** (`[modules.sim] clear_color`, on the
+  scene entity); without a sim, the render module's one frame is black.
+- **A returned delta is refilled the step after it comes back:** database
+  store fills the delta Publish handed it the step before. Only the
+  buffer waits; each step's changes go out in that step.
+- **Game blocks go in Parallel, next to `SceneClock`** (children of
+  `SimParallel`): anything they give a `RenderSet` component (with
+  stores) reaches the renderer by itself, and a `Transform` they write
+  shows (as `WorldTransform`, what the renderer draws by) the same step:
+  `PropagateTransforms` is a late child of `SimParallel`, so it takes every game
+  block's transform writes and runs after them.
+  Requesting `SIM_STEP` orders them after `SceneClock`.
+- **Two times:** `SIM_CLOCK` counts from the sim's first step,
+  `SIM_STEP` (and the scene's `RenderSceneGlobals::time`) from the step
+  the default scene was made. Game blocks use `SIM_STEP`, so what they
+  move agrees with the shaders' time.
+- **The default scene comes whole:** content sends a scene only once
+  the assets it names have settled (their mail first), so its first
+  frame has its meshes and materials.
+- okami-engine can't host this module (okami-visual depends on it, and the
+  sim needs `RenderSet`), hence the crate.
+
+## Play (`play.rs`)
+
+The scene editor's ▶ (design/scene-editor.md §2, *Play*). With `paused`
+and `play` the module adds a `play` workstream (`play_workstream`):
+`AwaitPlay` (Begin) → `EcsParallel<SimParallel>` (the game's blocks)
+→ `PlayPublish` (End), on a world of its own, made by the sim's own
+`build`, its steps timed by the same `StepClock`. Only the ends differ:
+what wakes a step and where its delta goes.
+
+- `AwaitPlay` sleeps on its inbox (`PLAY`, the editor's `PlayMail`):
+  `Start(PlayScene { scene, data })` (a scene asset made in code, the
+  editor's text) clears the world, sets the scene's `SceneBackend` and
+  outputs the scene on `START_SCENE` with the next step: **the game's
+  `DefaultScene` places it**, so it appears at the end of the first step
+  and its behaviours first tick on the second, exactly as in the game;
+  the clock from 0. `Step(Option<RenderDelta>)` runs a step (the delta,
+  emptied, for database store to fill); `Stop` despawns everything and
+  runs one more step so its delta says so.
+- `PlayPublish` mails `PlayFrame { delta, time, stopped }` (`PLAYED`)
+  to the editor, not `FRAME_DELTA` to the renderer.
+- No globals entity is made (the editor's world has the scene's): the
+  scene's time goes back with each frame instead.
+- Its `CollectDebugDraw` mails the game's debug drawing to the renderer
+  as the sim's does (the editor sends none while playing).
+- Tests: `tests/play.rs` (start, steps, stop, start again;
+  `play_steps_as_the_game_does`: one scene in the sim and in Play, the
+  same world step for step).

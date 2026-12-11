@@ -1,10 +1,10 @@
-//! `cargo xtask webview`: build the graph viewer (crate `enso-webview`)
+//! `cargo xtask webview`: build the graph viewer (crate `okami-webview`)
 //! to WebAssembly for the VS Code extension.
 //!
-//! 1. `cargo build -p enso-webview --target wasm32-unknown-unknown --profile wasm`
+//! 1. `cargo build -p okami-webview --target wasm32-unknown-unknown --profile wasm`
 //! 2. `wasm-bindgen --target web` turns the raw `.wasm` into a module plus
 //!    the JavaScript glue that loads it, written to
-//!    `tools/enso-vscode/media/webview/` (git-ignored: a build output).
+//!    `tools/okami-vscode/media/webview/` (git-ignored: a build output).
 
 use std::{
     path::{Path, PathBuf},
@@ -23,18 +23,18 @@ pub fn build() -> Result<(), String> {
     check_tools(&root)?;
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    println!("building enso-webview for {TARGET}…");
+    println!("building okami-webview for {TARGET}…");
     let status = Command::new(cargo)
         .current_dir(&root)
-        .args(["build", "-p", "enso-webview", "--lib", "--target", TARGET, "--profile", PROFILE])
+        .args(["build", "-p", "okami-webview", "--lib", "--target", TARGET, "--profile", PROFILE])
         .status()
         .map_err(|e| format!("running cargo: {e}"))?;
     if !status.success() {
         return Err("cargo build failed".into());
     }
 
-    let wasm = root.join("target").join(TARGET).join(PROFILE).join("enso_webview.wasm");
-    let out = root.join("tools/enso-vscode/media/webview");
+    let wasm = root.join("target").join(TARGET).join(PROFILE).join("okami_webview.wasm");
+    let out = root.join("tools/okami-vscode/media/webview");
     println!("wasm-bindgen → {}", out.display());
     let status = Command::new("wasm-bindgen")
         .arg(&wasm)
@@ -46,7 +46,7 @@ pub fn build() -> Result<(), String> {
     if !status.success() {
         return Err("wasm-bindgen failed".into());
     }
-    let size = std::fs::metadata(out.join("enso_webview_bg.wasm")).map(|m| m.len()).unwrap_or(0);
+    let size = std::fs::metadata(out.join("okami_webview_bg.wasm")).map(|m| m.len()).unwrap_or(0);
     println!("done: {:.1} MB", size as f64 / 1e6);
     Ok(())
 }

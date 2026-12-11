@@ -18,10 +18,10 @@ available.
    stderr for wgpu validation errors or panics (PowerShell):
 
    ```powershell
-   cargo build -p enso-examples --example static_mesh
-   $p = Start-Process target\debug\examples\static_mesh.exe -PassThru -RedirectStandardError "$env:TEMP\enso_err.txt"
+   cargo build -p okami-examples --example static_mesh
+   $p = Start-Process target\debug\examples\static_mesh.exe -PassThru -RedirectStandardError "$env:TEMP\okami_err.txt"
    Start-Sleep 5; if (-not $p.HasExited) { Stop-Process -Id $p.Id }
-   Get-Content "$env:TEMP\enso_err.txt"
+   Get-Content "$env:TEMP\okami_err.txt"
    ```
 
    To test shader hot reload, edit a file in `examples/shaders/` while it
@@ -34,10 +34,10 @@ available.
    either webview view natively and saves a PNG, which you can read.
 
    ```sh
-   enso-content-builder --inspect "scenes/main.gen.toml#cube.material" <content> <out> > inspection.json
-   cargo run -p enso-webview --example screenshot -- material inspection.json shot.png [x,y …]
-   cargo run -p enso-webview --example screenshot -- graph engine.json shot.png [workstream ids] [x,y …]
-   cargo run -p enso-webview --example screenshot -- properties message.json shot.png [x,y …]
+   okami-content-builder --inspect "scenes/main.gen.toml#cube.material" <content> <out> > inspection.json
+   cargo run -p okami-webview --example screenshot -- material inspection.json shot.png [x,y …]
+   cargo run -p okami-webview --example screenshot -- graph engine.json shot.png [workstream ids] [x,y …]
+   cargo run -p okami-webview --example screenshot -- properties message.json shot.png [x,y …]
    ```
 
    `properties` takes one message for the Properties view, as the
@@ -49,7 +49,7 @@ available.
 
    `x,y` (logical pixels, half a Retina PNG's) are clicked first, one
    every ten frames (expand a call, open a lane). `engine.json` is an
-   `EngineGraph` (`serde_json::to_string(&enso_vscode::graph(&engine.snapshot()))`;
+   `EngineGraph` (`serde_json::to_string(&okami_vscode::graph(&engine.snapshot()))`;
    don't step an engine with an `Inspection` in it to get one: its
    reader waits for VS Code). For a change meant to look the same, shoot
    before (a `git worktree` of the base commit, same target dir) and

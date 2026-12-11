@@ -1,0 +1,36 @@
+# The project is a Cargo workspace: its own crates (crates/*) plus okami.
+# okami is reached through `.okami`, a git-ignored link to this machine's
+# okami source folder (made by `okami-project link`, or the okami VS Code
+# extension when it opens the project), so no path here is a machine's.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Needed for the link: Cargo makes path dependencies inside a workspace's
+# folder members of that workspace, so without this, okami's crates would
+# be adopted into this one (and fail to find their own workspace settings).
+exclude = [".okami"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.dependencies]
+okami-engine = { path = ".okami/crates/okami-engine" }
+okami-block = { path = ".okami/crates/okami-block" }
+# The window (`winit` module). Only what an engine needs.
+okami-ui = { path = ".okami/crates/okami-ui", default-features = false, features = ["winit"] }
+# Content: compiling content/ and loading it (`content` module).
+okami-content = { path = ".okami/crates/okami-content" }
+# Drawing into the window (`render` module).
+okami-visual = { path = ".okami/crates/okami-visual" }
+# The simulation, which feeds the renderer a world each frame (`sim` module).
+okami-sim = { path = ".okami/crates/okami-sim" }
+# The scene editor's helper: the app is it when VS Code's scene editor
+# starts it (`OKAMI_EDITOR`).
+okami-editor = { path = ".okami/crates/okami-editor" }
+serde = { version = "1", features = ["derive"] }
+
+# Optimise dependencies even in debug builds (audio and graphics code is
+# painfully slow unoptimised), while the project's own crates build fast.
+[profile.dev.package."*"]
+opt-level = 3

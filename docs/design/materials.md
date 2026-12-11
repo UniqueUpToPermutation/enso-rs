@@ -79,14 +79,14 @@ M18. **An input a material leaves to a function's default is a slot**
 - **Step 8 (2026-12-04): the inspector** (§9), in VS Code: *Inspect
   Material* on a `.material.toml` (Projects view, content browser) opens
   a tab with the graph, bindings, shader and errors.
-  - `enso_protocol::material::MaterialInspection`, made by
-    `enso_content::inspect_material` and printed by
-    `enso-content-builder --inspect <material> [<content> <out>]`. It
+  - `okami_protocol::material::MaterialInspection`, made by
+    `okami_content::inspect_material` and printed by
+    `okami-content-builder --inspect <material> [<content> <out>]`. It
     never fails: what didn't parse or compile is an error next to what
     did.
-  - The graph is enso-ui's `MaterialGraphView`, on egui-snarl (owner,
+  - The graph is okami-ui's `MaterialGraphView`, on egui-snarl (owner,
     redesign the same day: snarl, so it becomes the editor; shared look
-    with the workstream viewer, `enso_ui::canvas`). Every pin shows its
+    with the workstream viewer, `okami_ui::canvas`). Every pin shows its
     type (icon and colour); constants, parameters and stage inputs are
     nodes (a colour swatch for a vec3/vec4, a texture's picture); a
     node has all its outputs. Nodes look like the workstream viewer's
@@ -123,13 +123,13 @@ M18. **An input a material leaves to a function's default is a slot**
     `MaterialValues`, `InstanceValues` and defaults through them, and
     packs each draw's `struct Instance` from the material's defaults.
     `MaterialBackend::params()` lists them by name.
-  - **enso-examples' projects are graphs** (no `.wgsl` left there), the
+  - **okami-examples' projects are graphs** (no `.wgsl` left there), the
     golden images unchanged. Shared graphs are project functions. At
     first an input left to a function's default was the function's
     constant, part of its code, so materials leaving different inputs
     to defaults got different shaders; since M18 it's a slot of the
     material's.
-  - **enso-visual's examples are graphs too** (`examples/materials/`),
+  - **okami-visual's examples are graphs too** (`examples/materials/`),
     loaded without content: a direct port (`import::load_file`) compiles
     with a real `CompileContext` and keeps the shared shader in the
     `LoadContext`, where the direct shader port finds `@shaders/<key>`.
@@ -145,8 +145,8 @@ M18. **An input a material leaves to a function's default is a slot**
     without a default.
 - **Step 6 (2026-12-04): the registry in content** (see §11, 6).
 
-- **Step 1 (2026-12-03): the graph model** (`enso_asset::graph`, see
-  [enso-asset.md](../agents/enso-asset.md)): `MaterialGraph::parse` and
+- **Step 1 (2026-12-03): the graph model** (`okami_asset::graph`, see
+  [okami-asset.md](../agents/okami-asset.md)): `MaterialGraph::parse` and
   `FunctionGraph::parse` (every problem reported, inline nodes hoisted as
   `<owner>.<input>`), the built-in ops with their typing rules
   (`graph::ops`), and `check_material`/`check_function`: references
@@ -168,8 +168,8 @@ M18. **An input a material leaves to a function's default is a slot**
   caller's nodes can't capture the name), and a `value` node per output
   (`lit.color`), which references to the call are renamed to. A new
   built-in op `value` (identity) makes that possible. The embedded
-  functions are in **enso-asset** (`crates/enso-asset/content/functions/`), not
-  enso-visual (§7): the compiler is there, and can't depend on the
+  functions are in **okami-asset** (`crates/okami-asset/content/functions/`), not
+  okami-visual (§7): the compiler is there, and can't depend on the
   renderer. `unlit` and `lambert` then; the rest in step 5.
 - **Step 3 (2026-12-03): the compiler** (`graph::compile_material` →
   `CompiledMaterial`): check, expand, check again, then lower each stage
@@ -203,9 +203,9 @@ M18. **An input a material leaves to a function's default is a slot**
   - **Key:** FNV-1a (64-bit) of the canonical text, 16 hex digits.
   - **WGSL** (`graph/wgsl.rs`): `struct Material`, `struct Instance`,
     `VsOut` (the domain's fixed varyings, then `var0..`), `vs_main`,
-    `fs_main`; a `for_each` is a `for` loop over `enso_light(i)`, a
+    `fs_main`; a `for_each` is a `for` loop over `okami_light(i)`, a
     `branch` an `if`. Every domain's output validates against its real
-    prelude with naga (enso-visual `tests/material_wgsl.rs`, through the
+    prelude with naga (okami-visual `tests/material_wgsl.rs`, through the
     now public `compose_shader`), the light contract (§6) stubbed until
     step 4.
   - Function inputs may default to a stage input (§2.2); `lambert`'s
@@ -219,7 +219,7 @@ M18. **An input a material leaves to a function's default is a slot**
   whole-texture ops (`lookup`, `blur`, `autolevels`, `height_normal`)
   and node `resolution` aren't a material's.
 - **Step 5 (2026-12-04): the built-in functions** (§7), each a file in
-  `crates/enso-asset/content/functions/`: `blinn_phong`, `cook_torrance`,
+  `crates/okami-asset/content/functions/`: `blinn_phong`, `cook_torrance`,
   `fresnel_schlick`, `normal_from_map`, `rim`, `triplanar`, `remap`,
   `rotate_uv`, `noise`, `srgb_to_linear`, `linear_to_srgb`, and `hash`
   (what noise is made of, useful alone). Choices:
@@ -239,7 +239,7 @@ M18. **An input a material leaves to a function's default is a slot**
   - **Tested by value:** a CPU evaluator for compiled materials
     (`graph::evaluate`, at one `Point`: stage inputs, lights, textures)
     runs each function where the answer is known (`tests/builtins.rs`);
-    naga validates them all (enso-visual `tests/material_wgsl.rs`). The
+    naga validates them all (okami-visual `tests/material_wgsl.rs`). The
     evaluator is new; the inspector can use it for previews.
   - **Two expansion fixes** it found: a stage input default gets a node
     of its own (`lit/position.default`), so an input may default to the
@@ -249,7 +249,7 @@ M18. **An input a material leaves to a function's default is a slot**
     (`f/` + `f0`).
 - **Step 4 (2026-12-03): tangents and lights in the renderer.**
   - **Tangents:** `Vertex` and `SkinnedVertex` have `tangent: [f32; 4]`
-    (location 3; the instance attributes moved up one). enso-asset
+    (location 3; the instance attributes moved up one). okami-asset
     `mesh::tangents` computes them per vertex from the triangles' UVs
     (Lengyel; MikkTSpace waits for an importer of baked normal maps,
     since there's no glTF yet), and every primitive has them. The
@@ -257,24 +257,24 @@ M18. **An input a material leaves to a function's default is a slot**
     mesh and skinned domains (the fragment stage gets the world tangent
     and its sign through `VsOut`, and makes it perpendicular to the
     interpolated normal again).
-  - **Lights:** a `Light` component (enso-visual; directional or point,
+  - **Lights:** a `Light` component (okami-visual; directional or point,
     colour, intensity, range; `[entity.Light]` in scene files), placed by
     its entity's `WorldTransform` (directional: along its `-Z`). In
-    `RenderSet` (which made it 13 types: enso-ecs's `ComponentSet` now
+    `RenderSet` (which made it 13 types: okami-ecs's `ComponentSet` now
     goes to 16). `Frame` packs the first 16, directional first, into the
     group 0 uniform; `GLOBALS_WGSL` declares the contract above, so the
     naga test needs no stub, and every hand-written shader may use it.
-  - **Shown:** enso-visual's `lights` example (a sun, three circling
+  - **Shown:** okami-visual's `lights` example (a sun, three circling
     point lights, ridged meshes lit along their tangents), a new golden
     image for the owner to review.
 
 ## Before materials (2026-12-03)
 
-- A `Material` (enso-asset) was one hand-written WGSL `Shader` plus
+- A `Material` (okami-asset) was one hand-written WGSL `Shader` plus
   textures (`texture0..3`), blend, double-sided, and defaults for the
   fields of the shader's own `struct Material`.
 - The renderer glues each shader to fixed parts before compiling it
-  (enso-visual `shader.rs`): globals (group 0), the material bindings
+  (okami-visual `shader.rs`): globals (group 0), the material bindings
   (group 1, `material.wgsl`), and the prelude of its kind (`mesh`,
   `skinned`, `sky`, `sprite`, `text`: vertex inputs, `struct Instance`,
   helpers). naga reflects `struct Material` and `struct Instance`, and
@@ -490,7 +490,7 @@ unlit.
 
 ## 4. The compiler (Proposal)
 
-In enso-asset, beside the importers (`enso_asset::graph`), so
+In okami-asset, beside the importers (`okami_asset::graph`), so
 the content builder, the runtime and the inspector all share it:
 
 1. **Read:** the material, and the functions it names (recorded as
@@ -568,17 +568,17 @@ the content builder, the runtime and the inspector all share it:
   every backend has uniforms in every stage).
 - **Graphs read them** as the `lights` list, through `for_each`.
 - **The contract** the generated WGSL uses (step 3), which the renderer
-  declares: `struct EnsoLight { position: vec3<f32>, kind: u32, color:
+  declares: `struct OkamiLight { position: vec3<f32>, kind: u32, color:
   vec3<f32>, intensity: f32, direction: vec3<f32>, range: f32 }` (`kind`
-  0: directional, 1: point), `enso_light_count() -> u32` and
-  `enso_light(i: u32) -> EnsoLight`. The shader writes its own
-  `enso_light_direction` and `enso_light_attenuation` from them.
+  0: directional, 1: point), `okami_light_count() -> u32` and
+  `okami_light(i: u32) -> OkamiLight`. The shader writes its own
+  `okami_light_direction` and `okami_light_attenuation` from them.
 - **Shadows** and image-based lighting come later.
 
 ## 7. Built-in functions (M10)
 
 Embedded in the engine and addressed as `engine:functions/<name>`. They
-are ordinary `.function.toml` files in enso-asset's source (`functions/`) (shown by the
+are ordinary `.function.toml` files in okami-asset's source (`functions/`) (shown by the
 inspector like any other). A project's own functions are content files.
 
 - **Shading models:** `unlit`, `lambert`, `blinn_phong`, `cook_torrance`
@@ -599,17 +599,17 @@ them on as the `world_tangent` stage input.
 
 ## 9. The material inspector (built: step 8)
 
-Built as proposed, with egui-snarl (enso-ui's `MaterialGraphView`), and
+Built as proposed, with egui-snarl (okami-ui's `MaterialGraphView`), and
 more about values: typed pins with icons, constant / parameter / stage
 input nodes, colour swatches, texture thumbnails, a node's every output.
-See Built so far and docs/agents/enso-vscode.md.
+See Built so far and docs/agents/okami-vscode.md.
 
 A VS Code webview, like the content browser: the same wasm module
-(`enso-webview`), a new app `material`. It opens from a material in the
+(`okami-webview`), a new app `material`. It opens from a material in the
 content browser or the Projects tree (*Inspect Material*).
 
 - **The graph:** drawn as nodes and wires (egui-snarl, already in
-  enso-ui), laid out in columns back from the output (each node just left of
+  okami-ui), laid out in columns back from the output (each node just left of
   the first node reading it), unless the file's `[layout]`
   says otherwise. Read-only to begin with.
   - Clicking a function node opens its graph; a `for_each` opens its
@@ -626,8 +626,8 @@ content browser or the Projects tree (*Inspect Material*).
   share it, each one a link.
 - **Errors** in place: the node and input a message names are marked.
 - **Where the data comes from:**
-  - `enso-content-builder --inspect <material>` prints an
-    `enso_protocol::material::MaterialInspection` (JSON), as
+  - `okami-content-builder --inspect <material>` prints an
+    `okami_protocol::material::MaterialInspection` (JSON), as
     `--describe` prints the schema now;
   - the extension runs it again when the material, or a function it
     uses, changes.
@@ -638,11 +638,11 @@ content browser or the Projects tree (*Inspect Material*).
   selected node) drawn by the real renderer on
   a stand-in scene for its domain (a material ball on a floor, a swaying
   skinned tube, sprites, text, the sky itself), turned by dragging. It
-  is a process of its own (`enso-material-preview`, crates/enso-preview;
+  is a process of its own (`okami-material-preview`, crates/okami-preview;
   the webview can't run wgpu), streaming frames. Saving the material or
   a function redraws it, a new shader or another domain included;
   Bindings' values can be changed for it (not the file). See
-  docs/agents/enso-preview.md.
+  docs/agents/okami-preview.md.
 
 Moving nodes is saved into `[layout]` (owner, 2026-12-04). Editing the
 graph itself in the inspector (wiring, adding nodes, writing the TOML
@@ -664,7 +664,7 @@ back) is a later step; the format allows it, since every node has an id.
 
 ## 11. Build order (Proposal)
 
-1. **The graph model** (enso-asset): the TOML format, built-in ops,
+1. **The graph model** (okami-asset): the TOML format, built-in ops,
    inline nodes, `for_each` bodies, types and checking, errors naming
    node and input. Tests.
 2. **Functions:** `.function.toml`, `engine:` paths, expansion, cycles,
@@ -697,5 +697,5 @@ back) is a later step; the format allows it, since every node has an id.
    `Light`s.
 8. **The inspector** (§9): protocol types, `--inspect`, the webview app.
    **Done** (see Built so far).
-9. Docs: enso-asset.md, enso-content.md, enso-visual.md, enso-vscode.md,
+9. Docs: okami-asset.md, okami-content.md, okami-visual.md, okami-vscode.md,
    AGENTS.md, decisions.

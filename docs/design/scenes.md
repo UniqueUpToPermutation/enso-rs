@@ -1,7 +1,7 @@
 # Design: scenes as assets
 
 **Status:** decided (2026-12-03), being built (§8). Comes out of render-blocks.md
-step 5 (enso-examples needs a way to fill the sim). Owner's decisions
+step 5 (okami-examples needs a way to fill the sim). Owner's decisions
 are under *Decisions*; **Proposal** marks the agent's; **Open** marks
 questions for the owner.
 
@@ -93,9 +93,9 @@ scene = "scenes/tree.scene.toml"
   "cube"); its data is a `DynamicDelta` (entities numbered in file
   order, components of any registered type).
 - **Built:** `Scene`, `SceneImporter`, `Prefab`, `Instantiate`,
-  `SceneUploader`, `SceneBackend` are in enso-ecs (enso-asset can't depend
+  `SceneUploader`, `SceneBackend` are in okami-ecs (okami-asset can't depend
   on it; the data is an ECS type). Components are read at **load**, not
-  build: the build's program (enso-content-builder) doesn't know a
+  build: the build's program (okami-content-builder) doesn't know a
   project's components. A `Resource<T>` field reads from a path through
   the loading thread's current `LoadContext` (`LoadContext::enter`), so
   a scene's assets load with it, and its data holds them.
@@ -174,7 +174,7 @@ before its entities do.
 `fixed_dt = 0.02` makes every step after the first that long, whatever
 the wall clock says: the same steps give the same scene (golden tests).
 
-Game blocks (S8, Built): `enso_sim::register_with_game(&mut registry,
+Game blocks (S8, Built): `okami_sim::register_with_game(&mut registry,
 |game| { game.add("spin", Spin::default()); Ok(()) })`. The fn runs at
 the sim's configure (`game.context()` reaches the engine, for content's
 ports); the blocks become children of `SimParallel`, linked by tag
@@ -215,8 +215,8 @@ ports); the blocks become children of `SimParallel`, linked by tag
 
 - `ComponentRegistry` (global, like the asset registry): a type
   registers under a name (`registry.add::<MeshDraw>("MeshDraw")`), with
-  serde. Engine crates register their own (enso-ecs `Transform`,
-  `Prefab`; enso-visual, in `enso_visual::register`: `MeshDraw`,
+  serde. Engine crates register their own (okami-ecs `Transform`,
+  `Prefab`; okami-visual, in `okami_visual::register`: `MeshDraw`,
   `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`,
   `Camera`, `Sky`); a project registers its own (in its game fn).
 - `Camera` and `Sky` are components (not fields of the sim's
@@ -250,7 +250,7 @@ ports); the blocks become children of `SimParallel`, linked by tag
    `SIM_CLOCK` the sim's), `fixed_dt`, `PropagateTransforms` in `SimParallel`; the
    renderer draws `WorldTransform` (S11; `RenderSet` holds it, not
    `Transform`).
-5. **enso-examples** (done; render-blocks.md step 5): the six scenes as
+5. **okami-examples** (done; render-blocks.md step 5): the six scenes as
    projects (scene, materials, meshes, textures, a module of game
    blocks); golden-tested by stepping the runtime by hand (content, sim,
    render, on one thread) into an offscreen target.

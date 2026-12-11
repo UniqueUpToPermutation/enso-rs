@@ -1,8 +1,8 @@
 # Design: the ECS
 
 **Status:** first slice implemented (2026-12-01); load and store moved
-into Parallel, and deltas between worlds added (2026-12-02, E9–E11): `crates/enso-ecs`, on
-enso-block's late blocks (see [enso-ecs.md](../agents/enso-ecs.md)). The
+into Parallel, and deltas between worlds added (2026-12-02, E9–E11): `crates/okami-ecs`, on
+okami-block's late blocks (see [okami-ecs.md](../agents/okami-ecs.md)). The
 owner's model is recorded under *Decisions*; sections marked **Proposal**
 were the agent's, accepted with the build; **Open** marks questions left. Builds on [blocks.md](blocks.md) §8 (decisions 11, 16–21),
 which this refines; nothing there is reversed.
@@ -76,7 +76,7 @@ the world) → the **Parallel** blocks (on the pool, as parallel as the links
 allow; every block reads the same unchanged world) → **store** (apply
 every staged change, in a fixed order; make outgoing deltas) → the next
 step's load sees them. Load and store are Parallel blocks too (E9): links put
-load before the query readers; **order edges** (enso-block, no data) put
+load before the query readers; **order edges** (okami-block, no data) put
 store after the readers and after load. Blocks that don't touch the ECS
 run alongside them.
 
@@ -138,7 +138,7 @@ writer.
 
 ## 3. Building: blocks built last
 
-**Proposal: a generic mechanism in enso-block, the ECS on top of it**
+**Proposal: a generic mechanism in okami-block, the ECS on top of it**
 (decision 1: blocks stay domain-agnostic).
 
 - **Late blocks.** A block can be added as *late*: it registers after the
@@ -160,7 +160,7 @@ writer.
   warning, like an unresolved tag). An ECS on a real-time workstream is a
   build error (load and store allocate).
 
-**Draining fan-in** (*Proposal*, enso-block). A store pin's buffer must be
+**Draining fan-in** (*Proposal*, okami-block). A store pin's buffer must be
 empty at the start of each step, and copying every writer's buffer into
 Database store would waste the work. So database store's inputs **drain** their
 sources: the merge takes each writer's buffer (leaving it empty, capacity
@@ -215,7 +215,7 @@ ecs.world_mut().spawn();          // set the world up before it runs
 
 // A workstream built by hand: database load and database store in Parallel, around it.
 let ecs = Ecs::new();
-let root = enso_ecs::phased(&ecs, begin, work, end);
+let root = okami_ecs::phased(&ecs, begin, work, end);
 cx.add_workstream("sim", Workstream::build(root)?, Schedule::Thread)?;
 ```
 
@@ -269,16 +269,16 @@ pub type RenderSet = (Transform, MeshDraw, /* ... */ RenderSceneGlobals);
 
 ## 8. Build order (first slice, E5)
 
-1. **enso-block:** late blocks (register after link and tags, from the
+1. **okami-block:** late blocks (register after link and tags, from the
    unlinked interfaces with a marker), port markers in the derive, the
    `Drain` merge mode. Tests with a toy marker.
-2. **`enso-ecs`** (new crate, on enso-block): `Entity`, placeholders,
+2. **`okami-ecs`** (new crate, on okami-block): `Entity`, placeholders,
    sparse-set storage, `Query` (with `Option`/`With`/`Without`), `Store`,
    `Spawn`, `Despawn`, `Ecs`, database load and store, and the way a
    workstream asks for one (§6). Tests: queries see the start-of-step
    world; parallel writers merge last-wins in execution order; placeholders
    resolve; despawn drops later sets; buffers drain; a query pin linked by
    hand is left alone.
-3. **enso-engine:** `Configure::add_paced_with_ecs` (E7: in code). Test: a
+3. **okami-engine:** `Configure::add_paced_with_ecs` (E7: in code). Test: a
    module asking for one gets database load and store; others don't.
 4. Docs: blocks.md §8 points here; a decision-log entry.

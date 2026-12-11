@@ -1,0 +1,14 @@
+[package]
+name = "app"
+description = "The project's binary: creates the engine from config/engine.toml."
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+okami-engine.workspace = true
+okami-ui.workspace = true
+okami-content.workspace = true
+okami-visual.workspace = true
+okami-sim.workspace = true
+okami-editor.workspace = true

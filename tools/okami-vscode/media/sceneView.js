@@ -1,0 +1,306 @@
+// @ts-check
+// The scene editor's page (sceneEditor.js makes it): the helper's frames in
+// an image filling the tab; the tab's size, and what the pointer does over
+// it, sent back as the helper's commands (crates/okami-protocol/src/scene.rs).
+// Plain script, no WebAssembly: the tree and the properties are VS Code's
+// own views.
+"use strict";
+import { ScreenPoints } from "./screenPoints.js";
+
+// @ts-ignore: given by VS Code to webviews
+const vscode = acquireVsCodeApi();
+const view = /** @type {HTMLImageElement} */ (document.getElementById("view"));
+const viewport = /** @type {HTMLElement} */ (document.getElementById("viewport"));
+const status = /** @type {HTMLElement} */ (document.getElementById("status"));
+const error = /** @type {HTMLElement} */ (document.getElementById("error"));
+const restart = /** @type {HTMLButtonElement} */ (document.getElementById("restart"));
+const home = /** @type {HTMLButtonElement} */ (document.getElementById("home"));
+const through = /** @type {HTMLButtonElement} */ (document.getElementById("through"));
+const play = /** @type {HTMLButtonElement} */ (document.getElementById("play"));
+const modes = /** @type {HTMLElement} */ (document.getElementById("modes"));
+const snapBar = /** @type {HTMLElement} */ (document.getElementById("snap"));
+
+/** Show the Play button as playing (a stop square) or not (a triangle); editing tools off while it plays. */
+function showPlaying(/** @type {boolean} */ on) {
+  play.classList.toggle("on", on);
+  play.innerHTML = decodeURIComponent((on ? play.dataset.stop : play.dataset.play) || "");
+  play.title = on ? "Stop: the scene as the file has it again, to edit" : "Play the scene as the game would (its behaviours, animations and the game's blocks); edits wait until it stops";
+  play.setAttribute("aria-label", on ? "Stop" : "Play");
+  for (const bar of [modes, snapBar]) bar.classList.toggle("locked", on);
+}
+
+/** @param {any} command */
+const send = (command) => vscode.postMessage({ type: "command", command });
+
+/** The last frame's size, in its pixels. */
+let frame = { width: 0, height: 0 };
+
+/** @param {string} text @param {boolean} [stopped] */
+function showStatus(text, stopped = false) {
+  status.textContent = text;
+  status.style.display = text ? "block" : "none";
+  restart.style.display = stopped ? "inline-block" : "none";
+}
+
+window.addEventListener("message", (e) => {
+  const message = e.data;
+  if (!message || message.type !== "event" || !message.event) return;
+  const event = message.event;
+  switch (event.type) {
+    case "starting":
+      showStatus("Starting the scene editor's helper (the project's program: the first time, cargo builds it)…");
+      error.style.display = "none";
+      return;
+    case "ready":
+      showStatus("Loading the scene…");
+      sendSize(true);
+      setMode(mode);
+      setSnap(snap);
+      return;
+    case "frame":
+      frame = { width: event.width, height: event.height };
+      view.src = `data:image/jpeg;base64,${event.jpeg}`;
+      if (status.textContent && restart.style.display === "none") showStatus("");
+      // Taken: the next may come (at most two are on their way).
+      send({ type: "frame" });
+      return;
+    case "loaded":
+      error.style.display = "none";
+      return;
+    case "error":
+      error.textContent = event.message;
+      error.style.display = "block";
+      return;
+    case "playing":
+      showPlaying(!!event.on);
+      return;
+    case "camera":
+      // The helper's view: through the scene's camera, or not; and
+      // whether the scene has one (else the button can't be pressed).
+      through.classList.toggle("on", !!event.through);
+      through.disabled = !event.available;
+      through.title = event.available
+        ? "Look through the scene's camera, at the playhead (turning the view leaves it)"
+        : "The scene has no camera to look through";
+      return;
+    case "stopped":
+      showPlaying(false);
+      through.classList.remove("on");
+      through.disabled = true;
+      showStatus(event.message ? `The helper stopped:\n${event.message}` : "The helper stopped.", true);
+      return;
+  }
+});
+
+// ---- size -----------------------------------------------------------------------------
+
+/** @type {number | undefined} */
+let resizeTimer;
+/** @type {string} */
+let lastSize = "";
+/** The viewport's size in device pixels, to the helper (`force`: even if unchanged). */
+function sendSize(force = false) {
+  const scale = window.devicePixelRatio || 1;
+  const width = Math.max(1, Math.round(viewport.clientWidth * scale));
+  const height = Math.max(1, Math.round(viewport.clientHeight * scale));
+  const size = `${width}x${height}`;
+  if (!force && size === lastSize) return;
+  lastSize = size;
+  send({ type: "resize", width, height });
+}
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => sendSize(), 80);
+}).observe(viewport);
+
+// ---- the pointer ----------------------------------------------------------------------
+
+/** @param {MouseEvent} e: where, in the frame's pixels. */
+function at(e) {
+  const rect = view.getBoundingClientRect();
+  const width = rect.width || 1;
+  const height = rect.height || 1;
+  return { x: ((e.clientX - rect.left) / width) * frame.width, y: ((e.clientY - rect.top) / height) * frame.height };
+}
+
+const BUTTONS = ["left", "middle", "right"];
+/** @param {string} kind @param {PointerEvent | MouseEvent} e @param {object} [more] */
+function pointer(kind, e, more = {}) {
+  const { x, y } = at(e);
+  const ctrl = e.ctrlKey || e.metaKey;
+  send({ type: "pointer", kind, x, y, button: BUTTONS[e.button] || "left", shift: e.shiftKey, ctrl, ...more });
+}
+
+/** A move waiting for the next animation frame (moves come faster than frames). */
+/** @type {PointerEvent | undefined} */
+let pendingMove;
+viewport.addEventListener("pointerdown", (e) => {
+  viewport.setPointerCapture(e.pointerId);
+  pointer("down", e);
+});
+viewport.addEventListener("pointermove", (e) => {
+  if (!pendingMove) {
+    requestAnimationFrame(() => {
+      if (pendingMove) pointer("move", pendingMove);
+      pendingMove = undefined;
+    });
+  }
+  pendingMove = e;
+});
+viewport.addEventListener("pointerup", (e) => {
+  if (pendingMove) pointer("move", pendingMove);
+  pendingMove = undefined;
+  pointer("up", e);
+});
+viewport.addEventListener("pointerleave", (e) => {
+  if (!viewport.hasPointerCapture(e.pointerId)) pointer("leave", e);
+});
+viewport.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    // In lines: pixels (most mice and trackpads) as about 100 a line.
+    const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / 100;
+    pointer("wheel", e, { delta: lines });
+  },
+  { passive: false },
+);
+viewport.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// ---- assets dropped from the content browser ------------------------------------------
+//
+// A content browser's tile dragged here (media/main.js: `{ root, path,
+// kind }`): a scene or mesh is placed where it's dropped, a material put on
+// what's under the pointer. The extension asks the helper where that is.
+
+// Not a native drag: Chromium won't deliver one between webviews (cross-site
+// frames). The content browser keeps the pointer and its screen position
+// comes through the extension (`asset_drag`: move, drop, end).
+const screen = new ScreenPoints();
+const dropLabel = document.createElement("div");
+dropLabel.className = "drop-label";
+document.body.appendChild(dropLabel);
+const endDrop = () => {
+  viewport.classList.remove("dropping");
+  dropLabel.style.display = "none";
+};
+window.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || m.type !== "asset_drag") return;
+  const client = m.phase === "end" ? undefined : screen.toClient(Number(m.x), Number(m.y));
+  const rect = viewport.getBoundingClientRect();
+  const inside = !!client && client[0] >= rect.left && client[0] < rect.right && client[1] >= rect.top && client[1] < rect.bottom;
+  if (!client || !inside) return endDrop();
+  if (m.phase === "move") {
+    viewport.classList.add("dropping");
+    dropLabel.textContent = String(m.path).split(/[/#]/).pop() || "";
+    dropLabel.style.display = "block";
+    dropLabel.style.transform = `translate(${client[0] + 12}px, ${client[1] + 12}px)`;
+    return;
+  }
+  endDrop();
+  vscode.postMessage({ type: "asset_drop", root: String(m.root), path: String(m.path), kind: String(m.kind || ""), ...at({ clientX: client[0], clientY: client[1] }) });
+});
+view.addEventListener("dragstart", (e) => e.preventDefault());
+
+// ---- the gizmo's mode -----------------------------------------------------------------
+
+const MODES = ["translate", "rotate", "scale"];
+/** What the gizmo does: kept across the page's reloads. */
+let mode = (vscode.getState() || {}).mode || "translate";
+/** @param {string} next */
+function setMode(next) {
+  if (!MODES.includes(next)) return;
+  mode = next;
+  vscode.setState({ ...(vscode.getState() || {}), mode });
+  for (const button of document.querySelectorAll("#modes button")) {
+    button.classList.toggle("on", /** @type {HTMLElement} */ (button).dataset.mode === mode);
+  }
+  send({ type: "gizmo", mode });
+}
+for (const button of document.querySelectorAll("#modes button")) {
+  button.addEventListener("click", () => setMode(/** @type {HTMLElement} */ (button).dataset.mode || ""));
+}
+// W, E, R as in most 3D editors (with no modifier: Ctrl/Cmd ones are VS Code's).
+const KEYS = /** @type {Record<string, string>} */ ({ w: "translate", e: "rotate", r: "scale" });
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target instanceof HTMLInputElement) return; // typing a step
+  const next = KEYS[e.key.toLowerCase()];
+  if (next) {
+    e.preventDefault();
+    setMode(next);
+  }
+});
+setMode(mode);
+
+// ---- copy, cut, paste, duplicate -----------------------------------------------------
+//
+// VS Code runs Ctrl/Cmd+C, X and V in a webview as the page's copy, cut
+// and paste events; the extension does them on the selected entity
+// (sceneTree.js), the clipboard its text. A step box being typed in keeps
+// its own. An event can come twice (the browser's and VS Code's): one.
+/** @type {Record<string, number>} */
+const lastClip = {};
+/** @param {string} action @param {Event} e */
+function clipboard(action, e) {
+  if (e.target instanceof HTMLInputElement) return;
+  e.preventDefault();
+  const now = performance.now();
+  if (now - (lastClip[action] || -1e9) < 150) return;
+  lastClip[action] = now;
+  vscode.postMessage({ type: "clipboard", action });
+}
+for (const action of ["copy", "cut", "paste"]) document.addEventListener(action, (e) => clipboard(action, e));
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "d") clipboard("duplicate", e);
+  // Delete, or Cmd/Ctrl+Backspace (a Mac's delete key is Backspace): what's selected goes.
+  const del = (e.key === "Delete" && !e.ctrlKey && !e.metaKey) || (e.key === "Backspace" && (e.ctrlKey || e.metaKey));
+  if (del && !e.altKey && !e.shiftKey && !e.repeat) clipboard("delete", e);
+});
+
+// ---- snapping --------------------------------------------------------------------------
+
+/**
+ * How the gizmo's drags snap (the helper's `snap` command): on, and the
+ * steps (move, turn in degrees, scale). Kept across the page's reloads.
+ * @typedef {{ on: boolean, translate: number, rotate_degrees: number, scale: number }} Snap
+ */
+/** @type {Snap} */
+const SNAP = { on: true, translate: 0.25, rotate_degrees: 15, scale: 0.1 };
+/** @type {Snap} */
+let snap = { ...SNAP, ...((vscode.getState() || {}).snap || {}) };
+const snapBox = /** @type {HTMLElement} */ (document.getElementById("snap"));
+const snapOn = /** @type {HTMLButtonElement} */ (document.getElementById("snap-on"));
+const STEPS = /** @type {[keyof Snap, HTMLInputElement][]} */ ([
+  ["translate", document.getElementById("snap-translate")],
+  ["rotate_degrees", document.getElementById("snap-rotate")],
+  ["scale", document.getElementById("snap-scale")],
+]);
+/** @param {Snap} next */
+function setSnap(next) {
+  snap = next;
+  vscode.setState({ ...(vscode.getState() || {}), snap });
+  snapOn.classList.toggle("on", snap.on);
+  snapBox.classList.toggle("on", snap.on);
+  for (const [key, input] of STEPS) {
+    if (document.activeElement !== input) input.value = String(snap[key]);
+  }
+  send({ type: "snap", ...snap });
+}
+snapOn.addEventListener("click", () => setSnap({ ...snap, on: !snap.on }));
+for (const [key, input] of STEPS) {
+  input.addEventListener("change", () => {
+    const value = Number(input.value);
+    // Not a number, or below 0: the step it was.
+    setSnap(Number.isFinite(value) && value >= 0 ? { ...snap, [key]: value } : snap);
+  });
+}
+setSnap(snap);
+
+home.addEventListener("click", () => send({ type: "home" }));
+play.addEventListener("click", () => send({ type: "play", on: !play.classList.contains("on") }));
+through.addEventListener("click", () => send({ type: "through", on: !through.classList.contains("on") }));
+restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));
+
+vscode.postMessage({ type: "ready" });

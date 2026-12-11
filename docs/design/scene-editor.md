@@ -3,13 +3,13 @@
 **Status:** decided (2026-12-05), being built (§6). Builds on
 [scenes.md](scenes.md) (the scene format, prefabs, the component
 registry), [materials.md](materials.md) §9 and
-[enso-preview](../agents/enso-preview.md) (an inspector tab with a helper
+[okami-preview](../agents/okami-preview.md) (an inspector tab with a helper
 engine streaming frames), and the block platform.
 
 ## Owner's brief (2026-12-05)
 
 > I want to start building a scene editor in vscode. There should be an
-> additional panel in the enso extension, called scene that has a tree
+> additional panel in the okami extension, called scene that has a tree
 > view of the scene. There should be a properties window for entities,
 > and I should be able to edit and have the result show up in the scene.
 > We should have an engine running in a helper process that connects to
@@ -17,7 +17,7 @@ engine streaming frames), and the block platform.
 
 ## Decisions (owner)
 
-E1. **A Scene panel** in the enso sidebar: the scene's entities as a
+E1. **A Scene panel** in the okami sidebar: the scene's entities as a
     tree (brief).
 E2. **Entities edited in the Properties window**, the result shown in the
     scene at once (brief).
@@ -41,7 +41,7 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
  VS Code                                                        helper process
  ───────                                                        ──────────────
  Scene panel (TreeView)  ◀── tree ───┐                          the project's app, editor mode
- Properties tab (webview) ◀─ entity ─┤                          (ENSO_EDITOR=<scene>)
+ Properties tab (webview) ◀─ entity ─┤                          (OKAMI_EDITOR=<scene>)
                                      │                          ├─ content   (the project's)
  scene editor tab (webview: viewport,├── scene { text } ──────▶ ├─ editor    (the scene, gizmo)
    the file's text, undo, gizmo      │◀── frame, error ───────  ├─ render    (offscreen)
@@ -51,15 +51,15 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
 ```
 
 - **The scene editor tab** is the default editor of `*.scene.toml` (a
-  custom text editor, `enso.sceneEditor`), as the material inspector is
+  custom text editor, `okami.sceneEditor`), as the material inspector is
   of materials. The extension side (`sceneEditor.js`) makes every edit
   as a `WorkspaceEdit` of the document: a gizmo move, and later a
   property set, an entity added, removed, renamed or reparented. Each is
   one step of the document's own undo, unsaved until Ctrl+S. Its page is
   plain HTML: the viewport, nothing else (built: see
-  [enso-vscode.md](../agents/enso-vscode.md#the-scene-editor-sceneeditorjs-scenetextjs-mediasceneviewjs)).
-- **The Scene panel** is a native tree view in the enso sidebar
-  (`enso.scene`), showing the entities of the scene editor tab last
+  [okami-vscode.md](../agents/okami-vscode.md#the-scene-editor-sceneeditorjs-scenetextjs-mediasceneviewjs)).
+- **The Scene panel** is a native tree view in the okami sidebar
+  (`okami.scene`), showing the entities of the scene editor tab last
   active: the webview sends the tree (`tree { entities }`) whenever the
   text changes. Selecting there selects in the editor (and the other way
   round). Its context menu adds a child, an entity at the top, deletes;
@@ -78,15 +78,15 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
   extension, as the tree is, not sent by the helper: no schemas yet, so
   only the values the file has are shown.
 - **The helper** is the project's own program (it registers the game's
-  components) started in editor mode: `enso_editor::main(registry)`
-  replaces `enso_engine::main(registry)` in the app, and runs the editor
-  when `ENSO_EDITOR` names a scene. The extension starts it with the
+  components) started in editor mode: `okami_editor::main(registry)`
+  replaces `okami_engine::main(registry)` in the app, and runs the editor
+  when `OKAMI_EDITOR` names a scene. The extension starts it with the
   project's run command (`cargo run -p app`; a project may name another
-  in `enso.toml`, as the examples do) and talks JSON lines over its stdin
-  and stdout, as with `enso-material-preview`. It shows under
+  in `okami.toml`, as the examples do) and talks JSON lines over its stdin
+  and stdout, as with `okami-material-preview`. It shows under
   Workstreams too.
 
-## 2. The helper (built: [enso-editor](../agents/enso-editor.md))
+## 2. The helper (built: [okami-editor](../agents/okami-editor.md))
 
 The project's `content` and `sim` modules as configured (the sim
 `paused`: its game's components registered, no workstream), but no
@@ -94,7 +94,7 @@ window, no audio and no MIDI, run by `Runtime` with an `editor` module:
 an `editor` workstream (the commands, the scene, the gizmo, the
 pacing) and `render`, offscreen, each on a thread of its own, fed by
 deltas as a game's renderer is; `network` and `encode` are
-enso-preview's, made generic over the commands (owner, 2026-12-05:
+okami-preview's, made generic over the commands (owner, 2026-12-05:
 "Isn't there a way to bring this into blocks?").
 
 - **The scene from text:** each `scene { text }` is read as the content
@@ -114,7 +114,7 @@ enso-preview's, made generic over the commands (owner, 2026-12-05:
   time stands still at 0. (No `game = false` setting was needed.)
 - **Play** (owner, 2026-12-10: "add a play button to the scene preview";
   chosen: everything the game runs, edits locked until Stop): with
-  `play` the paused sim adds a **`play` workstream** instead (enso-sim's
+  `play` the paused sim adds a **`play` workstream** instead (okami-sim's
   `play`): the sim's own Parallel phase (the game's blocks, behaviours,
   animations, state machines, debug drawing) on a world of its own,
   stepped only when the editor mails it (`PLAY`: `start { scene }` with
@@ -145,7 +145,7 @@ enso-preview's, made generic over the commands (owner, 2026-12-05:
   what changed, relative to the parent (`moved { entity, translation |
   rotation_degrees | scale }`), which the scene editor writes into the
   text: one undo step per drag.
-- **Frames:** as enso-preview's (JPEG, at most two in flight, up to 60 a
+- **Frames:** as okami-preview's (JPEG, at most two in flight, up to 60 a
   second), at the viewport's size (`resize { width, height }`:
   `OffscreenTarget::resize`, so the GPU's copies of assets survive it).
   Paused, nothing changes on its own: 60 a second for 2 s after a
@@ -174,7 +174,7 @@ Helper → view: `ready { components }` (every registered component name),
 scale? }` (what the drag changed). (Selection is
 the view's: picking, later, would add `selected`.)
 
-The types are enso-protocol's (`scene` module), shared by both sides.
+The types are okami-protocol's (`scene` module), shared by both sides.
 
 ## 5. Open
 
@@ -189,8 +189,8 @@ The types are enso-protocol's (`scene` module), shared by both sides.
 
 ## 6. Build order
 
-1. **Built.** Protocol types; enso-preview's network and encode shared;
-   the `enso-editor` crate: a helper that reads the scene from text,
+1. **Built.** Protocol types; okami-preview's network and encode shared;
+   the `okami-editor` crate: a helper that reads the scene from text,
    draws it offscreen with an orbit camera and streams frames; the move
    gizmo in it (drawn, hit, dragged: step 4's helper side). Tests: a
    scene from text drawn, a gizmo drag, a text refused.

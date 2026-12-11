@@ -45,7 +45,7 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
     variant is a pipeline with another entry point. Both keep only what
     `discard` and the opacity need (a vec4 `color`'s alpha when there's
     no `opacity`: the compiler's rule).
-  - **The cut-off is a pipeline constant**, `override enso_cutoff`: the
+  - **The cut-off is a pipeline constant**, `override okami_cutoff`: the
     shader doesn't know its material's blend, the pipeline does (0.5
     blended, 0 opaque).
   - **`entity` is the entity's index + 1**, not an index into a table of
@@ -78,7 +78,7 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
   - A material's own opacity decides what's there: the example's glass
     is opaque only edge-on, so its edges pick it and its faint middle
     picks what's behind.
-  - Example `id_pass` (enso-visual): its picture and its ID image
+  - Example `id_pass` (okami-visual): its picture and its ID image
     (`id_pass.ids.png`, entities coloured by first appearance) as golden
     images; picks of each kind, a cut-out gap, a glow's faint edge, the
     glass, nothing.
@@ -94,7 +94,7 @@ P4. **A click picks the nearest thing only** (O1: no cycling through
     (`sceneEditor.onDidPick`; the panel reveals it). A click on nothing
     deselects; the panel's highlight stays (VS Code's tree view can't
     select nothing).
-  - Tested in enso-examples' editor test (one session per process): the
+  - Tested in okami-examples' editor test (one session per process): the
     cube picked, nothing, a nudge still a click, a drag not.
 
 ## 1. Today (before step 1)
@@ -214,15 +214,15 @@ compiled per variant, sharing the vertex stage:
   released picks (a drag still turns the view; a click on the gizmo still
   drags it, on the CPU as now). The picked entity is mapped to the file's
   entity (a nested scene's entity → its instance in this file) and said
-  as `picked { entity }` (`enso_protocol::scene`); the extension selects
+  as `picked { entity }` (`okami_protocol::scene`); the extension selects
   it in the Scene panel and Properties, as a click there does. A click on
   nothing deselects.
 - **Games** can use the same pass for "what's under the mouse".
 
 ## 5. Tests (Proposal)
 
-- **Step 1 changes nothing on screen:** every golden image (enso-visual's
-  per-block examples, enso-examples' scenes) is unchanged.
+- **Step 1 changes nothing on screen:** every golden image (okami-visual's
+  per-block examples, okami-examples' scenes) is unchanged.
 - **A per-block example for `IdPass`** (render-blocks.md V2): a scene of
   overlapping meshes, sprites and text, its ID image drawn as colours (a
   hash per entity) as a golden image.
@@ -241,7 +241,7 @@ compiled per variant, sharing the vertex stage:
   or a cube map) and a slice of a shadow atlas; `ShadowPass` draws the
   coverage variant of every caster into it; `MainPass` binds the atlas
   and the lights' matrices (group 0, beside the lights), and
-  `enso_light(i)` gains a shadow lookup. Its own design when it comes.
+  `okami_light(i)` gains a shadow lookup. Its own design when it comes.
 
 ## 7. Build order (Proposal)
 

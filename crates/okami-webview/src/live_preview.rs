@@ -1,0 +1,654 @@
+//! The inspector's **live preview**: frames of a generator's output (a
+//! material, a texture, a mesh) drawn by the real renderer, from a process
+//! the extension runs beside the inspector (`okami-material-preview`,
+//! crates/okami-preview). The engine
+//! can't run in the webview (the webview draws with WebGL2; the renderer
+//! needs wgpu's native backends, and threads), so it draws offscreen there
+//! and streams JPEG frames. The Properties tab shows them, turns the camera
+//! and shows the selected node instead ([`crate::properties`]); which
+//! output is the inspector's to pick (the extension tells the process). The
+//! inspector sends the
+//! parameter values edited in Bindings (the preview's only: nothing is
+//! written to the file). Both use a `LivePreview`: the inspector's for its
+//! values only.
+//!
+//! The extension forwards the process's events as `preview { event }`
+//! (plus its own `starting` and `stopped`), and the commands as
+//! `preview { command }`. A frame is acknowledged (`frame`) once shown:
+//! the process draws the next only then, so a slow or hidden view isn't
+//! flooded.
+
+use std::collections::BTreeMap;
+
+use base64::Engine as _;
+use egui::{RichText, TextureHandle, Ui};
+use okami_protocol::material::InspectedParameter;
+use serde::{Deserialize, Serialize};
+
+/// What the extension says about the preview process.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PreviewEvent {
+    /// The process was started (the first time, cargo builds it first).
+    Starting,
+    /// The file was (re)built: `output` shown (`rock.albedo`), drawn as
+    /// `domain` (`mesh`, `sky`, `texture`, ...); every output it makes.
+    Loaded {
+        domain: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        outputs: Vec<PreviewOutput>,
+    },
+    /// A frame: `jpeg`, base64.
+    Frame { width: u32, height: u32, jpeg: String },
+    /// Something went wrong (the last good material is still drawn).
+    Error { message: String },
+    /// Baking or compiling started: a spinner until `done`, `loaded` or
+    /// `error`.
+    Working,
+    /// What `working` began is shown.
+    Done,
+    /// The process ended: `message` if it failed (cargo's error).
+    Stopped {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// One of the file's outputs, as the process lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct PreviewOutput {
+    pub name: String,
+    /// `texture`, `material` or `mesh`.
+    pub kind: String,
+}
+
+/// What this side asks of the preview process.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PreviewCommand {
+    /// The last frame was shown: send the next.
+    Frame,
+    /// Draw with parameter `name` set to `value` (1 to 4 numbers).
+    Set { name: String, value: Vec<f32> },
+    /// Back to the file's value: `name`'s, or every one.
+    Reset {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Turn the camera (radians: around the vertical, up).
+    Orbit { yaw: f32, pitch: f32 },
+    /// The camera back where it started.
+    Home,
+    /// What to show: output `output` (none: the one shown), and in it node
+    /// `node`'s value (a material drawn with it as its colour; a texture's
+    /// node's textures); no node: the output.
+    Show {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    Off,
+    Starting,
+    Running,
+    Stopped(Option<String>),
+}
+
+/// What the preview shows of the output.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Showing {
+    /// The output itself.
+    #[default]
+    All,
+    /// The node selected in the graph, computed then: a material drawn
+    /// with its value as its colour, or a texture's node baked on its own
+    /// ([`LivePreview::pin`]).
+    Node(String),
+}
+
+/// Radians the camera turns per point dragged.
+const TURN: f32 = 0.01;
+/// The preview's side until it's set ([`LivePreview::set_side`]), and at
+/// least (points).
+const SIDE: f32 = 280.0;
+const MIN_SIDE: f32 = 120.0;
+
+/// What's wrong, over the bottom of the frame, on a dark band.
+fn overlay(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        egui::Frame::new().fill(egui::Color32::from_black_alpha(190)).inner_margin(6).corner_radius(4).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+    });
+}
+
+/// The live preview's state: see the [module docs](self).
+pub struct LivePreview {
+    status: Status,
+    /// The square's side (points), as set by the tab it's in.
+    side: f32,
+    /// Whether the window was drawn in the last update.
+    drawn: bool,
+    /// The last frame's bytes, not yet decoded (decoding needs the UI's
+    /// context).
+    jpeg: Option<Vec<u8>>,
+    texture: Option<TextureHandle>,
+    error: Option<String>,
+    /// Parameter values set in Bindings, by name.
+    values: BTreeMap<String, Vec<f32>>,
+    /// The output shown (as the process last said); what of it's shown;
+    /// and what the process was last told to show.
+    output: String,
+    showing: Showing,
+    /// What's shown instead, while a node is selected ([`Self::pin`]).
+    pinned: Option<Showing>,
+    /// The process is baking or compiling (`working` … `done`): a
+    /// spinner over the frame.
+    working: bool,
+    told: (Option<String>, Option<String>),
+    commands: Vec<PreviewCommand>,
+}
+
+impl Default for LivePreview {
+    fn default() -> Self {
+        Self {
+            status: Status::Off,
+            side: SIDE,
+            drawn: false,
+            jpeg: None,
+            texture: None,
+            error: None,
+            values: BTreeMap::new(),
+            output: String::new(),
+            showing: Showing::All,
+            pinned: None,
+            working: false,
+            told: (None, None),
+            commands: Vec::new(),
+        }
+    }
+}
+
+impl LivePreview {
+    /// The square's side (points), set by what it's in.
+    pub fn set_side(&mut self, side: f32) {
+        self.side = side;
+    }
+
+    /// An update begins: the window isn't drawn until [`Self::ui`] is.
+    pub fn begin_update(&mut self) {
+        self.drawn = false;
+    }
+
+    /// Whether the preview is shown (asked for, running or not).
+    pub fn is_on(&self) -> bool {
+        self.status != Status::Off
+    }
+
+    /// Asked for (the inspector tells the extension to start it).
+    pub fn turn_on(&mut self) {
+        self.status = Status::Starting;
+        self.error = None;
+    }
+
+    /// Not shown any more (the inspector tells the extension to stop it).
+    pub fn turn_off(&mut self) {
+        self.status = Status::Off;
+        self.jpeg = None;
+    }
+
+    pub fn receive(&mut self, event: PreviewEvent) {
+        match event {
+            PreviewEvent::Starting => {
+                self.status = Status::Starting;
+                self.error = None;
+                self.working = false;
+                // A new process knows nothing: the values set so far.
+                for (name, value) in &self.values {
+                    self.commands.push(PreviewCommand::Set { name: name.clone(), value: value.clone() });
+                }
+                self.told = (None, None);
+                self.tell();
+            }
+            PreviewEvent::Loaded { output, .. } => {
+                self.status = Status::Running;
+                self.error = None;
+                self.working = false;
+                self.output = output;
+                self.tell();
+            }
+            PreviewEvent::Frame { jpeg, .. } => match base64::engine::general_purpose::STANDARD.decode(jpeg) {
+                Ok(bytes) => {
+                    // Two frames between two updates: the first is never
+                    // shown, but it was sent, so it's acknowledged too (the
+                    // process keeps two in flight), if the window is drawn
+                    // at all (else the process waits, as it should).
+                    if self.jpeg.replace(bytes).is_some() && self.drawn {
+                        self.commands.push(PreviewCommand::Frame);
+                    }
+                }
+                Err(err) => {
+                    self.error = Some(format!("a frame that isn't base64: {err}"));
+                    self.commands.push(PreviewCommand::Frame);
+                }
+            },
+            PreviewEvent::Error { message } => {
+                self.error = Some(message);
+                self.working = false;
+            }
+            PreviewEvent::Working => self.working = true,
+            PreviewEvent::Done => {
+                self.working = false;
+                self.error = None;
+            }
+            PreviewEvent::Stopped { message } if self.status != Status::Off => {
+                self.status = Status::Stopped(message);
+                self.working = false;
+            }
+            PreviewEvent::Stopped { .. } | PreviewEvent::Unknown => {}
+        }
+    }
+
+    /// Show `showing`: the output, or a node of it.
+    pub fn show(&mut self, showing: Showing) {
+        self.showing = showing;
+        self.tell();
+    }
+
+    /// Show `pinned` instead (the node selected in the graph, or its
+    /// output), until unpinned (`None`: what was shown again).
+    pub fn pin(&mut self, pinned: Option<Showing>) {
+        if self.pinned != pinned {
+            self.pinned = pinned;
+            self.tell();
+        }
+    }
+
+    /// What's shown: the pinned node, or what was asked.
+    pub fn shown(&self) -> &Showing {
+        self.pinned.as_ref().unwrap_or(&self.showing)
+    }
+
+    /// The process told what to show, if that changed.
+    fn tell(&mut self) {
+        let wanted = match self.shown() {
+            Showing::All => (None, None),
+            Showing::Node(node) => (None, Some(node.clone())),
+        };
+        if wanted != self.told {
+            self.told = wanted.clone();
+            let (output, node) = wanted;
+            self.commands.push(PreviewCommand::Show { output, node });
+        }
+    }
+
+    /// The commands to send since the last call.
+    pub fn take_commands(&mut self) -> Vec<PreviewCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// The value set for parameter `name`, if one is.
+    pub fn value(&self, name: &str) -> Option<&[f32]> {
+        self.values.get(name).map(Vec::as_slice)
+    }
+
+    pub fn set(&mut self, name: &str, value: Vec<f32>) {
+        self.values.insert(name.to_owned(), value.clone());
+        self.commands.push(PreviewCommand::Set { name: name.to_owned(), value });
+    }
+
+    /// Back to the file's value: `name`'s, or (`None`) every one.
+    pub fn reset(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) => {
+                self.values.remove(name);
+            }
+            None => self.values.clear(),
+        }
+        self.commands.push(PreviewCommand::Reset { name: name.map(str::to_owned) });
+    }
+
+    pub fn has_values(&self) -> bool {
+        !self.values.is_empty()
+    }
+
+    /// The material changed: values for parameters it no longer has (or
+    /// of another type now) are dropped.
+    pub fn keep_parameters(&mut self, parameters: &[InspectedParameter]) {
+        let gone: Vec<String> = self
+            .values
+            .iter()
+            .filter(|(name, value)| {
+                !parameters.iter().any(|p| p.name == **name && editable(&p.ty) == Some(value.len()))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in gone {
+            self.reset(Some(&name));
+        }
+    }
+
+    /// The preview: one square, `side` points (up to `max_side`), centred
+    /// across the space it's in, the frame in it and what's wrong over it
+    /// (no title: the inspector's header names the output). Returns
+    /// whether "Start again" was clicked.
+    pub fn ui(&mut self, ui: &mut Ui, max_side: f32) -> bool {
+        self.drawn = true;
+        self.decode(ui.ctx());
+        let side = self.side.clamp(MIN_SIDE, max_side.max(MIN_SIDE));
+        let (rect, response) = ui
+            .vertical_centered(|ui| ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag()))
+            .inner;
+        match &self.texture {
+            Some(texture) => {
+                egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size())).paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+            }
+        }
+        let drag = response.drag_delta();
+        if drag != egui::Vec2::ZERO {
+            self.commands.push(PreviewCommand::Orbit { yaw: -drag.x * TURN, pitch: drag.y * TURN });
+        }
+        if response.double_clicked() {
+            self.commands.push(PreviewCommand::Home);
+        }
+
+        // What's wrong, over the frame.
+        let mut again = false;
+        let inner = egui::UiBuilder::new().max_rect(rect.shrink(6.0));
+        // A child that takes no room: the square stays the window's size,
+        // whatever's said (clipped to it).
+        let mut over = ui.new_child(inner);
+        over.set_clip_rect(rect.intersect(ui.clip_rect()));
+        match &self.status {
+            Status::Starting if self.texture.is_none() => {
+                over.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 2.0 - 24.0);
+                    ui.spinner();
+                    let text = RichText::new("Starting (the first time builds it: minutes)…").weak();
+                    ui.add(egui::Label::new(text).wrap());
+                });
+            }
+            // Computing (a node, values, a changed file): a spinner over
+            // the last frame, dimmed (owner, 2026-12-07: "a spinning
+            // loading circle while it is computing something").
+            Status::Starting | Status::Running if self.working => {
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(90));
+                over.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 2.0 - 16.0);
+                    ui.add(egui::Spinner::new().size(32.0).color(egui::Color32::WHITE));
+                });
+            }
+            Status::Stopped(message) => {
+                overlay(&mut over, |ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, "The preview stopped.");
+                    if let Some(message) = message {
+                        ui.add(egui::Label::new(RichText::new(message).monospace().small()).wrap());
+                    }
+                    again = ui.button("Start again").clicked();
+                });
+            }
+            _ => {
+                if let Some(error) = &self.error {
+                    overlay(&mut over, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color).small()).wrap(),
+                        );
+                    });
+                }
+            }
+        }
+
+        again
+    }
+
+    /// The last frame received, into the texture; acknowledged (the
+    /// process draws the next).
+    fn decode(&mut self, ctx: &egui::Context) {
+        let Some(bytes) = self.jpeg.take() else { return };
+        match image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg) {
+            Ok(frame) => {
+                let rgb = frame.to_rgb8();
+                let pixels = egui::ColorImage::from_rgb([rgb.width() as usize, rgb.height() as usize], rgb.as_raw());
+                match &mut self.texture {
+                    Some(texture) => texture.set(pixels, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.texture = Some(ctx.load_texture("material-preview", pixels, egui::TextureOptions::LINEAR))
+                    }
+                }
+            }
+            Err(err) => self.error = Some(format!("a frame that isn't a JPEG: {err}")),
+        }
+        self.commands.push(PreviewCommand::Frame);
+    }
+}
+
+/// How many numbers a parameter of type `ty` takes, if it can be edited
+/// (a texture can't).
+pub fn editable(ty: &str) -> Option<usize> {
+    match ty {
+        "f32" => Some(1),
+        "vec2" => Some(2),
+        "vec3" => Some(3),
+        "vec4" => Some(4),
+        _ => None,
+    }
+}
+
+/// An editor for a parameter's value: a colour button for a vec3 or vec4
+/// (linear, as materials take colours), then each number. Whether it changed.
+pub fn value_editor(ui: &mut Ui, value: &mut [f32]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        match value {
+            [r, g, b] => {
+                let mut rgb = [*r, *g, *b];
+                if ui.color_edit_button_rgb(&mut rgb).changed() {
+                    [*r, *g, *b] = rgb;
+                    changed = true;
+                }
+            }
+            [r, g, b, a] => {
+                let mut rgba = [*r, *g, *b, *a];
+                if ui.color_edit_button_rgba_unmultiplied(&mut rgba).changed() {
+                    [*r, *g, *b, *a] = rgba;
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+        for x in value.iter_mut() {
+            changed |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+        }
+    });
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jpeg() -> String {
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 40]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn event(json: &str) -> PreviewEvent {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn the_output_shown_or_a_node_of_it() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.receive(event(
+            r#"{"type":"loaded","domain":"texture","output":"rock.albedo","outputs":[{"name":"rock.albedo","kind":"texture"},{"name":"rock.mesh","kind":"mesh"}]}"#,
+        ));
+        assert_eq!(live.output, "rock.albedo");
+        let show = |output: Option<&str>, node: Option<&str>| PreviewCommand::Show {
+            output: output.map(str::to_owned),
+            node: node.map(str::to_owned),
+        };
+        assert_eq!(serde_json::to_string(&show(None, None)).unwrap(), r#"{"type":"show"}"#, "the output");
+        // A node previewed, then another, then the output again.
+        live.show(Showing::Node("cells".into()));
+        live.show(Showing::Node("cells".into()));
+        live.show(Showing::Node("grain".into()));
+        live.show(Showing::All);
+        assert_eq!(live.take_commands(), [show(None, Some("cells")), show(None, Some("grain")), show(None, None)]);
+        // A new process is told again.
+        live.show(Showing::Node("cells".into()));
+        live.take_commands();
+        live.receive(PreviewEvent::Starting);
+        assert_eq!(live.take_commands(), [show(None, Some("cells"))]);
+        // Drawn (and asks nothing by itself).
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        assert!(live.take_commands().is_empty());
+    }
+
+    /// A spinner while the process computes: from `working` to `done`,
+    /// `loaded` or `error`.
+    #[test]
+    fn computing_shows_a_spinner() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.receive(event(r#"{"type":"loaded","domain":"texture"}"#));
+        for (said, working) in [("working", true), ("done", false), ("working", true)] {
+            live.receive(event(&format!(r#"{{"type":"{said}"}}"#)));
+            assert_eq!(live.working, working, "after {said}");
+        }
+        // Drawn with it (and asks nothing by itself).
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        live.receive(event(r#"{"type":"error","message":"no node `x`"}"#));
+        assert!(!live.working, "an error ends it too");
+        live.receive(event(r#"{"type":"working"}"#));
+        live.receive(event(r#"{"type":"loaded","domain":"texture"}"#));
+        assert!(!live.working, "so does a reload");
+    }
+
+    #[test]
+    fn a_frame_is_shown_then_acknowledged() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.receive(event(r#"{"type":"loaded","domain":"mesh"}"#));
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        assert!(live.take_commands().is_empty(), "not shown yet");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        assert_eq!(live.texture.as_ref().map(|t| t.size()), Some([8, 8]));
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+        assert_eq!(live.status, Status::Running);
+
+        // A broken frame: said, and acknowledged all the same.
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: "AAAA".into() });
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live.ui(ui, 300.0);
+        });
+        out.textures_delta.clear();
+        assert!(live.error.is_some());
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+    }
+
+    #[test]
+    fn a_frame_replaced_unseen_is_acknowledged_only_while_drawn() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview::default();
+        live.turn_on();
+        let update = |live: &mut LivePreview, draw: bool| {
+            live.begin_update();
+            if draw {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    live.ui(ui, 300.0);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        update(&mut live, true);
+        // Two between updates: the first acknowledged on arrival, the
+        // second once shown.
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+        update(&mut live, true);
+        assert_eq!(live.take_commands(), [PreviewCommand::Frame]);
+        // Not drawn (another tab): nothing, so the process waits.
+        update(&mut live, false);
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        live.receive(PreviewEvent::Frame { width: 8, height: 8, jpeg: jpeg() });
+        assert!(live.take_commands().is_empty());
+    }
+
+    #[test]
+    fn a_small_preview_is_square_whatever_it_says() {
+        let ctx = egui::Context::default();
+        let mut live = LivePreview { side: MIN_SIDE, ..LivePreview::default() };
+        for status in [Status::Starting, Status::Stopped(Some("error: ".repeat(40)))] {
+            live.status = status;
+            live.error = Some("a long error ".repeat(20));
+            let (mut size, mut width) = (egui::Vec2::ZERO, 0.0);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(400.0);
+                ui.vertical(|ui| {
+                    width = ui.available_width();
+                    live.ui(ui, 300.0);
+                    size = ui.min_rect().size();
+                });
+            });
+            out.textures_delta.clear();
+            // Its row: the square's height (whatever's said over it),
+            // across the width (the square centred in it).
+            assert_eq!(size, egui::vec2(width, MIN_SIDE), "{:?}", live.status);
+        }
+    }
+
+    #[test]
+    fn values_are_sent_again_to_a_new_process_and_dropped_with_their_parameter() {
+        let mut live = LivePreview::default();
+        live.turn_on();
+        live.set("tint", vec![0.0, 1.0, 0.0]);
+        live.set("rough", vec![0.5]);
+        assert_eq!(live.take_commands().len(), 2);
+
+        live.receive(event(r#"{"type":"stopped","message":"error: could not compile"}"#));
+        assert_eq!(live.status, Status::Stopped(Some("error: could not compile".into())));
+        live.receive(event(r#"{"type":"starting"}"#));
+        let sent = live.take_commands();
+        assert!(sent.contains(&PreviewCommand::Set { name: "tint".into(), value: vec![0.0, 1.0, 0.0] }));
+        assert_eq!(sent.len(), 2);
+
+        // `rough` is a vec2 now, `tint` gone.
+        let rough: InspectedParameter =
+            serde_json::from_str(r#"{"name":"rough","ty":"vec2","default":"[0.0, 0.0]","per":"material"}"#).unwrap();
+        live.keep_parameters(&[rough]);
+        assert!(!live.has_values());
+        assert_eq!(live.take_commands().len(), 2);
+        assert_eq!(serde_json::to_string(&PreviewCommand::Reset { name: None }).unwrap(), r#"{"type":"reset"}"#);
+    }
+}

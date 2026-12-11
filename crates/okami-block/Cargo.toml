@@ -1,0 +1,19 @@
+[package]
+name = "okami-block"
+description = "The block compute platform: blocks, ports, linking, and workstreams that run them."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+atomic_refcell.workspace = true
+crossbeam-queue.workspace = true
+okami-block-derive.workspace = true
+okami-core.workspace = true
+rayon.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+assert_no_alloc.workspace = true

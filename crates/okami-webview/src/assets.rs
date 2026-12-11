@@ -1,0 +1,811 @@
+//! A content folder's files as tiles, shared by the content browser
+//! ([`crate::content`]) and the [`AssetPicker`] (the mini content browser
+//! an asset field in the Properties view opens): the listing of a folder
+//! ([`entries`]), the way up ([`breadcrumb`]), a tile and its preview
+//! ([`tile`], [`art`]), and what kind a file is by its name ([`kind_of`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use egui::{Align2, Color32, FontId, Painter, Rect, Response, RichText, Sense, Ui, Vec2, vec2};
+use okami_ui::icons;
+use serde::Deserialize;
+
+use crate::{
+    content::{FileInfo, Thumbnail, file_name, folders_down_to, parent},
+    inside::{Inside, PartKind, split_part_path},
+    history,
+    preview::{Preview, Previews},
+};
+
+/// A content folder's files and folders, as the extension lists them
+/// (`content.scanContent`), with where it is: `root` (the extension's key
+/// for the folder) tells a drag from another project's content apart.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Listing {
+    #[serde(default)]
+    pub root: String,
+    /// Every folder, relative and `/` separated (not the top one, `""`).
+    #[serde(default)]
+    pub dirs: BTreeSet<String>,
+    #[serde(default, deserialize_with = "files_by_path")]
+    pub files: BTreeMap<String, FileInfo>,
+    /// The built content's thumbnails, by asset path (a file, or
+    /// `file#gen.out`): `@thumbnails/index.json`'s items.
+    #[serde(default)]
+    pub thumbnails: BTreeMap<String, Thumbnail>,
+    /// Every scene's and library's generators' outputs, from their texts
+    /// (`files`' `text`): [`index_outputs`](Self::index_outputs).
+    #[serde(skip)]
+    pub outputs: Vec<Output>,
+    /// What each scene and library holds, from its text (its animations,
+    /// machines and behaviours: [`PartKind`]), by path.
+    #[serde(skip)]
+    pub insides: BTreeMap<String, Inside>,
+}
+
+/// A generator's output in a scene or library of the content folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    /// The scene or library (`scenes/main.scene.toml`).
+    pub file: String,
+    /// `<generator>.<output>` (`small.material`).
+    pub name: String,
+    /// `texture`, `material`, `mesh` (`?` if it doesn't say).
+    pub kind: String,
+}
+
+impl Output {
+    /// How a file names it: `#name` in its own file, else `file#name`.
+    pub fn value(&self, from: &str) -> String {
+        if self.file == from { format!("#{}", self.name) } else { format!("{}#{}", self.file, self.name) }
+    }
+}
+
+/// What an asset field's value names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssetRef {
+    /// A file of the content folder (maybe missing).
+    File(String),
+    /// A generator's output: its file (the scene itself for `#gen.out`)
+    /// and `gen.out`.
+    Output { file: String, name: String },
+}
+
+impl AssetRef {
+    /// What `value` (a string in scene `scene`) names, if it names an
+    /// asset: a file ([`is_asset_path`]), or an output (`#gen.out`, its
+    /// scene's own; `file#gen.out`, another's).
+    pub fn of(value: &str, listing: &Listing, scene: &str) -> Option<Self> {
+        match value.split_once('#') {
+            Some((file, name)) => {
+                let named = name.contains('.') && !name.starts_with('.') && !name.ends_with('.');
+                let well_formed = named && !value.contains(char::is_whitespace);
+                let file = if file.is_empty() { scene } else { file };
+                (well_formed && !file.is_empty()).then(|| Self::Output { file: file.to_owned(), name: name.to_owned() })
+            }
+            None => is_asset_path(value, listing).then(|| Self::File(value.to_owned())),
+        }
+    }
+
+    /// Its path as the content browser and the thumbnails name it (`file`
+    /// or `file#gen.out`).
+    pub fn path(&self) -> String {
+        match self {
+            Self::File(path) => path.clone(),
+            Self::Output { file, name } => format!("{file}#{name}"),
+        }
+    }
+
+    /// What kind of asset it is: a file's by its name, an output's as its
+    /// generator says (else its thumbnail's, else its name's last part:
+    /// `rock.albedo`… `small.material` is a material).
+    pub fn kind(&self, listing: &Listing) -> String {
+        match self {
+            Self::File(path) => kind_of(path),
+            Self::Output { file, name } => listing
+                .output(file, name)
+                .map(|o| o.kind.clone())
+                .filter(|k| k != "?")
+                .or_else(|| listing.thumbnails.get(&self.path()).map(|t| t.kind.clone()))
+                .unwrap_or_else(|| name.rsplit('.').next().unwrap_or_default().to_owned()),
+        }
+    }
+
+    /// Whether the content folder has it.
+    pub fn exists(&self, listing: &Listing) -> bool {
+        match self {
+            Self::File(path) => listing.contains(path),
+            Self::Output { file, name } => listing.output(file, name).is_some(),
+        }
+    }
+}
+
+fn files_by_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, FileInfo>, D::Error> {
+    let files: Vec<FileInfo> = Vec::deserialize(d)?;
+    Ok(files.into_iter().map(|f| (f.path.clone(), f)).collect())
+}
+
+impl Listing {
+    pub fn mtime(&self, path: &str) -> f64 {
+        self.files.get(path).map_or(0.0, |f| f.mtime)
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    /// Find every scene's and library's outputs ([`outputs`](Self::outputs))
+    /// in their texts; one that doesn't read has none.
+    pub fn index_outputs(&mut self) {
+        self.outputs.clear();
+        self.insides.clear();
+        for (path, info) in &self.files {
+            let Some(text) = info.text.as_deref().filter(|_| path.ends_with(".scene.toml") || path.ends_with(".gen.toml")) else {
+                continue;
+            };
+            if let Ok(found) = crate::inside::inside(text, |p| self.files.contains_key(p)) {
+                let outputs = found.outputs.iter().cloned();
+                self.outputs.extend(outputs.map(|(name, kind)| Output { file: path.clone(), name, kind }));
+                self.insides.insert(path.clone(), found);
+            }
+        }
+    }
+
+    /// Scene `file`'s parts of `kind` (none if it isn't read).
+    pub fn parts(&self, file: &str, kind: PartKind) -> &[String] {
+        self.insides.get(file).map_or(&[], |i| i.parts(kind))
+    }
+
+    pub fn output(&self, file: &str, name: &str) -> Option<&Output> {
+        self.outputs.iter().find(|o| o.file == file && o.name == name)
+    }
+
+    /// The preview of `asset` to show: a picture's or font's own, else its
+    /// thumbnail (`@thumbnails/<file>`, asked for once: it's named by what
+    /// it's drawn from), if drawn. Paths to ask the extension for go into
+    /// `reads`.
+    pub fn preview<'p>(&self, asset: &AssetRef, previews: &'p mut Previews, reads: &mut Vec<String>) -> Option<&'p Preview> {
+        let path = match asset {
+            AssetRef::File(path) if crate::preview::has_preview(path) => {
+                if !self.contains(path) {
+                    return None;
+                }
+                if previews.request(path, self.mtime(path)) {
+                    reads.push(path.clone());
+                }
+                path.clone()
+            }
+            _ => {
+                let file = &self.thumbnails.get(&asset.path())?.file;
+                let path = format!("@thumbnails/{file}");
+                if previews.get(&path).is_none() && previews.request(&path, 0.0) {
+                    reads.push(path.clone());
+                }
+                path
+            }
+        };
+        previews.get(&path)
+    }
+}
+
+
+/// What's in `dir`: its folders, then its files, those whose name contains
+/// `filter` (any case) and that `keep` keeps.
+pub fn entries(
+    dirs: &BTreeSet<String>,
+    files: &BTreeMap<String, FileInfo>,
+    dir: &str,
+    filter: &str,
+    keep: impl Fn(&str) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let filter = filter.to_lowercase();
+    let named = |path: &str| filter.is_empty() || file_name(path).to_lowercase().contains(&filter);
+    let dirs = dirs.iter().filter(|d| parent(d) == dir && named(d)).cloned().collect();
+    let files = files.keys().filter(|f| parent(f) == dir && named(f) && keep(f)).cloned().collect();
+    (dirs, files)
+}
+
+/// Up (inside a scene: Back, out of it), Top and the folders down to
+/// `folder`, as buttons: the folder
+/// clicked, if any.
+pub fn breadcrumb(ui: &mut Ui, folder: &str, inside: bool) -> Option<String> {
+    let mut go = None;
+    let up = ui.add_enabled(inside || !folder.is_empty(), egui::Button::new(icons::ARROW_UP.to_string()).frame(false));
+    let (what, tip) = if inside { ("Back", "out of it, to its folder") } else { ("Up", "the folder above") };
+    if history::named(up, what, tip).clicked() {
+        go = Some(if inside { folder.to_owned() } else { parent(folder).to_owned() });
+    }
+    let top = ui.add(egui::Button::new(icons::HOME.to_string()).frame(false));
+    if history::named(top, "Top", "the content folder itself").clicked() {
+        go = Some(String::new());
+    }
+    for dir in folders_down_to(folder).iter().skip(1) {
+        ui.weak("›");
+        if ui.add(egui::Button::new(file_name(dir)).frame(false)).clicked() {
+            go = Some((*dir).to_owned());
+        }
+    }
+    go
+}
+
+/// How a tile looks.
+#[derive(Debug, Clone, Default)]
+pub struct TileLook {
+    /// The preview square's side, in points.
+    pub side: f32,
+    pub is_dir: bool,
+    /// Under the name: the file's kind (`texture`), or `folder`.
+    pub kind: String,
+    pub selected: bool,
+    /// Where a drag from outside is: a folder tile under it is highlighted
+    /// (it would drop there).
+    pub drag_hover: Option<egui::Pos2>,
+    /// The file has settings of its own (a dot in the corner).
+    pub has_settings: bool,
+    /// The name shown, if not the path's file name (a generator's
+    /// output: `rock.albedo`).
+    pub label: Option<String>,
+}
+
+/// A small button in the bottom-right corner of a tile's preview square
+/// (`tile`: the tile's rect, `side` its `TileLook::side`), showing
+/// `glyph`, saying `tip` on hover; `salt` names it (the tile's path). Made
+/// after the tile, so it's on top: a click on it isn't the tile's.
+pub fn corner_button(ui: &mut Ui, tile: Rect, side: f32, salt: &str, glyph: char, tip: &str) -> Response {
+    let square = Rect::from_min_size(tile.min + vec2(6.0, 6.0), Vec2::splat(side - 12.0));
+    let button = Rect::from_min_size(square.right_bottom() - vec2(26.0, 26.0), Vec2::splat(22.0));
+    let response = ui.interact(button, ui.scope_id().with(("corner", salt)), Sense::click()).on_hover_text(tip);
+    if ui.is_rect_visible(button) {
+        let visuals = ui.visuals();
+        let (fill, color) = if response.hovered() {
+            (visuals.selection.bg_fill, visuals.selection.stroke.color)
+        } else {
+            (visuals.window_fill.gamma_multiply(0.85), visuals.text_color())
+        };
+        let painter = ui.painter_at(tile);
+        painter.rect_filled(button, 4.0, fill);
+        painter.rect_stroke(button, 4.0, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        painter.text(button.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// One tile: a preview square and the name under it (the name and the
+/// kind elided to fit).
+pub fn tile(ui: &mut Ui, path: &str, look: &TileLook, preview: Option<&Preview>) -> Response {
+    let side = look.side;
+    let text_height = 34.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side + text_height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let visuals = ui.visuals().clone();
+    let drop_here = look.is_dir && look.drag_hover.is_some_and(|p| rect.contains(p));
+    let fill = if look.selected || drop_here {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0, fill);
+    let square = Rect::from_min_size(rect.min + vec2(6.0, 6.0), Vec2::splat(side - 12.0));
+    art(&painter, square, look.is_dir, path, preview, &visuals);
+    if look.has_settings {
+        painter.circle_filled(square.right_top() + vec2(-8.0, 8.0), 4.0, visuals.selection.stroke.color);
+    }
+
+    let color = if look.selected { visuals.selection.stroke.color } else { visuals.text_color() };
+    let name = elided(ui, look.label.as_deref().unwrap_or(file_name(path)), FontId::proportional(12.0), color, side - 8.0);
+    let text_pos = egui::pos2(rect.center().x - name.size().x / 2.0, square.bottom() + 6.0);
+    painter.galley(text_pos, name, visuals.text_color());
+    let kind = elided(ui, &look.kind, FontId::proportional(10.0), visuals.weak_text_color(), side - 8.0);
+    painter.galley(egui::pos2(rect.center().x - kind.size().x / 2.0, square.bottom() + 22.0), kind, visuals.weak_text_color());
+    response.on_hover_text(path)
+}
+
+/// A tile's square: the preview (an image fitted in, a font's "Aa"), or an
+/// icon (a folder, a file, a warning when the preview failed).
+/// The icon a file without a picture of its own is drawn with, by its
+/// name, and its colour (VS Code's for that kind of symbol); `None`: the
+/// plain file icon.
+pub fn file_glyph(path: &str) -> Option<(char, Color32)> {
+    if let Some((_, kind, _)) = split_part_path(path) {
+        return Some(part_glyph(kind));
+    }
+    let name = file_name(path).to_ascii_lowercase();
+    if name.ends_with(".function.toml") {
+        // VS Code's function/method symbol, in its purple (symbolIcon.functionForeground).
+        return Some((icons::by_name("symbol-method")?, Color32::from_rgb(0xB1, 0x80, 0xD7)));
+    }
+    None
+}
+
+pub fn art(painter: &Painter, square: Rect, is_dir: bool, path: &str, preview: Option<&Preview>, visuals: &egui::Visuals) {
+    painter.rect_filled(square, 4.0, visuals.extreme_bg_color);
+    let side = square.width();
+    let icon = |glyph: char, color: Color32| {
+        painter.text(square.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(side * 0.45), color);
+    };
+    if is_dir {
+        return icon(icons::FOLDER, visuals.weak_text_color());
+    }
+    match preview {
+        Some(Preview::Image { texture, size }) => {
+            let fit = Vec2::new(size[0] as f32, size[1] as f32);
+            let scale = (square.width() / fit.x).min(square.height() / fit.y);
+            let image = Rect::from_center_size(square.center(), fit * scale);
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(texture.id(), image, uv, Color32::WHITE);
+        }
+        Some(Preview::Font { family }) => {
+            let font = FontId::new(side * 0.38, family.clone());
+            painter.text(square.center(), Align2::CENTER_CENTER, "Aa", font, visuals.strong_text_color());
+        }
+        Some(Preview::Failed(_)) => icon(icons::WARNING, visuals.warn_fg_color),
+        Some(Preview::Requested) => icon(icons::FILE_MEDIA, visuals.weak_text_color()),
+        None => match file_glyph(path) {
+            Some((glyph, color)) => icon(glyph, color),
+            None => icon(icons::FILE_BINARY, visuals.weak_text_color()),
+        },
+    }
+}
+
+/// `text` on one line, cut with "…" to fit `width`.
+fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
+}
+
+/// A scene part's icon and colour (VS Code's symbol colours): an
+/// animation's a play button, a state machine's a hierarchy, a
+/// behaviour's an event.
+pub fn part_glyph(kind: PartKind) -> (char, Color32) {
+    match kind {
+        PartKind::Animation => (icons::by_name("play-circle").unwrap_or(icons::PULSE), Color32::from_rgb(0x4E, 0xC9, 0xB0)),
+        PartKind::Machine => (icons::by_name("git-compare").unwrap_or(icons::SYMBOL_CLASS), Color32::from_rgb(0x75, 0xBE, 0xFF)),
+        PartKind::Behaviour => (icons::by_name("symbol-event").unwrap_or(icons::PULSE), Color32::from_rgb(0xEE, 0x9D, 0x28)),
+    }
+}
+
+/// A scene part (an animation, state machine or behaviour) as the content
+/// browser and the pickers show one: no preview, so a flat row, its icon
+/// left of its name (its section says what kind it is). `path` (its
+/// [`crate::inside::part_path`]) shows on hover.
+pub fn part_row(ui: &mut Ui, path: &str, kind: PartKind, name: &str, selected: bool, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PART_ROW), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else if response.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.extreme_bg_color
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, fill);
+        let (glyph, color) = part_glyph(kind);
+        painter.text(egui::pos2(rect.left() + 14.0, rect.center().y), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), color);
+        let text_color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
+        let label = elided(ui, name, FontId::proportional(13.0), text_color, width - 36.0);
+        painter.galley(egui::pos2(rect.left() + 28.0, rect.center().y - label.size().y / 2.0), label, text_color);
+    }
+    response.on_hover_text(path)
+}
+
+/// A [`part_row`]'s height.
+pub const PART_ROW: f32 = 28.0;
+
+/// A field naming one of the scene's parts of `kind` (`value`; `None`:
+/// unset), as an [`asset_field`] shows an asset: a small tile (its icon,
+/// name, kind; a warning when the scene has no part by that name).
+/// Clicking it opens a picker of the scene's parts of that kind (`names`),
+/// and `none` (its label) when it may be unset. Returns what was chosen:
+/// `Some(Some(name))`, or `Some(None)` for none.
+pub fn part_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, kind: PartKind, value: Option<&str>, names: &[String], none: Option<&str>) -> Option<Option<String>> {
+    let height = 30.0;
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let id = ui.make_persistent_id(("okami-part-field", salt));
+    let found = value.is_none_or(|v| names.iter().any(|n| n == v));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let widget = visuals.widgets.style(&response);
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, 4.0, widget.weak_bg_fill, widget.bg_stroke, egui::StrokeKind::Inside);
+        let (glyph, color) = if found { part_glyph(kind) } else { (icons::WARNING, visuals.warn_fg_color) };
+        let glyph_at = egui::pos2(rect.left() + 14.0, rect.center().y);
+        let glyph_color = if value.is_some() { color } else { visuals.weak_text_color() };
+        painter.text(glyph_at, Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), glyph_color);
+        let left = rect.left() + 28.0;
+        let room = rect.right() - left - 20.0;
+        let (text, color, font) = match value {
+            Some(v) if found => (v.to_owned(), visuals.strong_text_color(), FontId::proportional(13.0)),
+            Some(v) => (format!("{v}: no such {} in this scene", kind.word()), visuals.warn_fg_color, FontId::proportional(13.0)),
+            None => (none.unwrap_or("none").to_owned(), visuals.weak_text_color(), FontId::proportional(13.0)),
+        };
+        let text = elided(ui, &text, font, color, room);
+        painter.galley(egui::pos2(left, rect.center().y - text.size().y / 2.0), text, color);
+        painter.text(egui::pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, icons::CHEVRON_DOWN, FontId::proportional(12.0), visuals.weak_text_color());
+    }
+    let response = response.on_hover_text(format!("The scene's {}: click to choose", kind.word()));
+    let popup_id = id.with("popup");
+    let mut chosen = None;
+    egui::Popup::from_toggle_button_response(&response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width.max(260.0))
+        .show(|ui| {
+            let filter_id = popup_id.with("filter");
+            let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
+            if names.len() > 6 {
+                ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").desired_width(f32::INFINITY));
+                ui.separator();
+            }
+            let wanted = filter.to_lowercase();
+            // (Unset already: choosing none would change nothing.)
+            if let Some(label) = none.filter(|_| value.is_some())
+                && ui.selectable_label(false, label).clicked()
+            {
+                chosen = Some(None);
+            }
+            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                if names.is_empty() {
+                    ui.weak(format!("The scene has no {} yet: make one in the {} tab.", kind.word(), kind.tab()));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for name in names.iter().filter(|n| wanted.is_empty() || n.to_lowercase().contains(&wanted)) {
+                        let path = crate::inside::part_path("this scene", kind, name);
+                        if part_row(ui, &path, kind, name, value == Some(name.as_str()), 160.0).clicked() {
+                            chosen = Some(Some(name.clone()));
+                        }
+                    }
+                });
+            });
+            ui.data_mut(|d| d.insert_temp(filter_id, filter));
+        });
+    if chosen.is_some() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    chosen.filter(|c| c.as_deref() != value)
+}
+
+/// What kind of asset a file is, by its name (`meshes/cube.mesh.toml` →
+/// `mesh`, `a.png` → `texture`), for tiles where the importers' schema
+/// isn't at hand. Unknown: the part of the name after its first dot.
+pub fn kind_of(path: &str) -> String {
+    let name = file_name(path).to_lowercase();
+    let suffix = name.find('.').map_or("", |i| &name[i + 1..]);
+    let kind = match suffix.rsplit('.').next().unwrap_or("") {
+        "png" | "jpg" | "jpeg" | "ktx2" | "hdr" | "exr" => "texture",
+        "ttf" | "otf" => "font",
+        "wgsl" => "shader",
+        "toml" => match suffix.strip_suffix(".toml").and_then(|s| s.rsplit('.').next()) {
+            Some(kind) if !kind.is_empty() => return kind.to_owned(),
+            _ => "settings",
+        },
+        _ => "",
+    };
+    if kind.is_empty() { suffix.to_owned() } else { kind.to_owned() }
+}
+
+/// Whether `value` (a text value in a scene) names an asset: a file in
+/// `listing`, or something with a folder and an extension (an asset that
+/// isn't there: shown as missing). A generator's output
+/// (`#cube.mesh`, `textures.gen.toml#rock.albedo`) isn't a file: no.
+pub fn is_asset_path(value: &str, listing: &Listing) -> bool {
+    if value.contains('#') {
+        return false;
+    }
+    if listing.contains(value) {
+        return true;
+    }
+    let name = file_name(value);
+    value.contains('/')
+        && !value.contains(char::is_whitespace)
+        && name.rfind('.').is_some_and(|i| i > 0 && i + 1 < name.len())
+}
+
+/// The mini content browser an asset field opens: the content folder's
+/// folders and the files of one kind, as the content browser shows them;
+/// a file clicked is chosen. Kept per field in egui's memory.
+#[derive(Debug, Clone, Default)]
+pub struct AssetPicker {
+    /// The folder shown.
+    pub folder: String,
+    pub filter: String,
+}
+
+/// The tiles' side in the picker.
+const PICKER_TILE: f32 = 76.0;
+
+impl AssetPicker {
+    /// Draw it: the way up, a filter, then the folders holding assets of
+    /// `kind`, those files, and the outputs of that kind of the scenes and
+    /// libraries there (`current`, an [`AssetRef::path`], highlighted).
+    /// Previews are asked for as with the content browser (`reads`: paths
+    /// whose bytes to ask the extension for). Returns the value to write
+    /// for the asset clicked, as scene `scene` names it (its own outputs
+    /// `#gen.out`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        listing: &Listing,
+        kind: &str,
+        current: &str,
+        scene: &str,
+        previews: &mut Previews,
+        reads: &mut Vec<String>,
+    ) -> Option<String> {
+        let mut chosen = None;
+        if !self.folder.is_empty() && !listing.dirs.contains(&self.folder) {
+            self.folder.clear();
+        }
+        ui.horizontal(|ui| {
+            if let Some(folder) = breadcrumb(ui, &self.folder, false) {
+                self.folder = folder;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter").desired_width(90.0));
+            });
+        });
+        ui.separator();
+        let of_kind = |path: &str| kind_of(path) == kind;
+        let outputs_of_kind: Vec<&Output> = listing.outputs.iter().filter(|o| o.kind == kind).collect();
+        // Folders with something to choose in them, at any depth.
+        let below = |dir: &str, path: &str| path.starts_with(&format!("{dir}/"));
+        let useful = |dir: &str| {
+            listing.files.keys().any(|f| below(dir, f) && of_kind(f)) || outputs_of_kind.iter().any(|o| below(dir, &o.file))
+        };
+        let (dirs, files) = entries(&listing.dirs, &listing.files, &self.folder, &self.filter, of_kind);
+        let dirs: Vec<String> = dirs.into_iter().filter(|d| useful(d)).collect();
+        let filter = self.filter.to_lowercase();
+        // This scene's own first, then the others' here, in file order.
+        let mut outputs: Vec<&Output> = outputs_of_kind
+            .iter()
+            .copied()
+            .filter(|o| parent(&o.file) == self.folder && (filter.is_empty() || o.name.to_lowercase().contains(&filter)))
+            .collect();
+        outputs.sort_by_key(|o| o.file != scene);
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+            if dirs.is_empty() && files.is_empty() && outputs.is_empty() {
+                ui.weak(if kind.is_empty() { "Nothing here.".to_owned() } else { format!("No {kind} here.") });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for dir in &dirs {
+                    let look = TileLook { side: PICKER_TILE, is_dir: true, kind: "folder".into(), ..TileLook::default() };
+                    if tile(ui, dir, &look, None).clicked() {
+                        self.folder = dir.clone();
+                    }
+                }
+                for file in &files {
+                    if previews.request(file, listing.mtime(file)) {
+                        reads.push(file.clone());
+                    }
+                    let look = TileLook {
+                        side: PICKER_TILE,
+                        kind: kind_of(file),
+                        selected: file == current,
+                        ..TileLook::default()
+                    };
+                    if tile(ui, file, &look, previews.get(file)).clicked() {
+                        chosen = Some(file.clone());
+                    }
+                }
+                for output in outputs {
+                    let asset = AssetRef::Output { file: output.file.clone(), name: output.name.clone() };
+                    let path = asset.path();
+                    let from = if output.file == scene { "this scene".to_owned() } else { file_name(&output.file).to_owned() };
+                    let look = TileLook {
+                        side: PICKER_TILE,
+                        // Where it's from (its kind is the field's).
+                        kind: from,
+                        selected: path == current,
+                        label: Some(output.name.clone()),
+                        ..TileLook::default()
+                    };
+                    let preview = listing.preview(&asset, previews, reads);
+                    if tile(ui, &path, &look, preview).clicked() {
+                        chosen = Some(output.value(scene));
+                    }
+                }
+            });
+        });
+        chosen
+    }
+}
+
+/// An asset field: the asset `value` names (a file, or a generator's
+/// output: [`AssetRef`]; in scene `scene`) as a small tile (its preview,
+/// name, kind and where it is; a warning if the content folder hasn't it).
+/// Clicking it opens an [`AssetPicker`] for assets of the same kind below
+/// it. `drag_hover`: where a drag from outside is (over the field: it's
+/// highlighted, the drop would land there).
+/// Returns its response (for drop zones) and the value chosen.
+pub fn asset_field(
+    ui: &mut Ui,
+    value: &str,
+    scene: &str,
+    listing: &Listing,
+    previews: &mut Previews,
+    reads: &mut Vec<String>,
+    drag_hover: Option<egui::Pos2>,
+) -> (Response, Option<String>) {
+    let height = 40.0;
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let drop_here = drag_hover.is_some_and(|p| rect.contains(p));
+    let asset = AssetRef::of(value, listing, scene).unwrap_or_else(|| AssetRef::File(value.to_owned()));
+    let found = asset.exists(listing);
+    let kind = asset.kind(listing);
+    let preview = listing.preview(&asset, previews, reads).cloned();
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let widget = if drop_here { &visuals.widgets.active } else { visuals.widgets.style(&response) };
+        let fill = if drop_here { visuals.selection.bg_fill } else { widget.weak_bg_fill };
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, 4.0, fill, widget.bg_stroke, egui::StrokeKind::Inside);
+        let square = Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(height - 6.0));
+        let missing = Preview::Failed(String::new());
+        let (name, from) = match &asset {
+            AssetRef::File(path) => (file_name(path).to_owned(), parent(path).to_owned()),
+            AssetRef::Output { file, name } if file == scene => (name.clone(), "this scene".to_owned()),
+            AssetRef::Output { file, name } => (name.clone(), file.clone()),
+        };
+        art(&painter, square, false, &asset.path(), if found { preview.as_ref() } else { Some(&missing) }, &visuals);
+        let left = square.right() + 8.0;
+        let room = rect.right() - left - 20.0;
+        let name = elided(ui, &name, FontId::proportional(13.0), visuals.strong_text_color(), room);
+        painter.galley(egui::pos2(left, rect.top() + 4.0), name, visuals.strong_text_color());
+        let below = match (&asset, found) {
+            (_, true) if from.is_empty() => kind.clone(),
+            (_, true) => format!("{kind} · {from}"),
+            (AssetRef::File(_), false) => "not in the content folder".to_owned(),
+            (AssetRef::Output { .. }, false) => format!("no such output in {}", file_name(&from)),
+        };
+        let color = if found { visuals.weak_text_color() } else { visuals.warn_fg_color };
+        let below = elided(ui, &below, FontId::proportional(11.0), color, room);
+        painter.galley(egui::pos2(left, rect.top() + 21.0), below, color);
+        painter.text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            icons::CHEVRON_DOWN,
+            FontId::proportional(12.0),
+            visuals.weak_text_color(),
+        );
+    }
+    let response = response.on_hover_text(RichText::new(value).monospace());
+
+    let popup_id = egui::Popup::default_response_id(&response);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let mut chosen = None;
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width.max(300.0))
+        .show(|ui| {
+            let mut picker: AssetPicker = ui.data_mut(|d| d.get_temp(popup_id)).unwrap_or_default();
+            if !was_open {
+                // Opened: where the current asset (or its file) is.
+                let file = match &asset {
+                    AssetRef::File(path) => path,
+                    AssetRef::Output { file, .. } => file,
+                };
+                picker = AssetPicker { folder: parent(file).to_owned(), filter: String::new() };
+            }
+            chosen = picker.ui(ui, listing, &kind, &asset.path(), scene, previews, reads);
+            ui.data_mut(|d| d.insert_temp(popup_id, picker));
+        });
+    if chosen.is_some() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    (response, chosen.filter(|c| c != value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing() -> Listing {
+        serde_json::from_str(
+            r#"{"root":"/p/content","dirs":["meshes","meshes/old","textures"],"files":[
+                {"path":"meshes/cube.mesh.toml","mtime":1},{"path":"meshes/old/ball.mesh.toml","mtime":1},
+                {"path":"textures/logo.png","mtime":2},{"path":"scenes/a.gen.toml"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn functions_have_an_icon() {
+        assert!(file_glyph("functions/Rim.Function.toml").is_some());
+        assert_eq!(file_glyph("textures/a.png"), None);
+    }
+
+    #[test]
+    fn kinds_by_name() {
+        assert_eq!(kind_of("scenes/main.gen.toml"), "gen");
+        assert_eq!(kind_of("ui/logo.PNG"), "texture");
+        assert_eq!(kind_of("fonts/Noto.ttf"), "font");
+        assert_eq!(kind_of("textures.toml"), "settings");
+        assert_eq!(kind_of("data.bin"), "bin");
+        assert_eq!(kind_of("README"), "");
+    }
+
+    /// A scene's and a library's outputs are assets like files: found in
+    /// their texts, with their kinds, named `#gen.out` in their own file.
+    #[test]
+    fn generator_outputs_are_assets() {
+        let mut l: Listing = serde_json::from_str(
+            r#"{"root":"/p/content","dirs":["scenes"],"files":[
+                {"path":"scenes/a.scene.toml","text":"[[entity]]\n[generators.box.outputs.mesh]\nkind = \"mesh\"\n[generators.small.outputs.material]\nkind = \"material\"\n"},
+                {"path":"scenes/lib.gen.toml","text":"[generators.rock.outputs.albedo]\nkind = \"texture\"\n"}],
+               "thumbnails":{"scenes/lib.gen.toml#rock.albedo":{"file":"r.png","kind":"texture"}}}"#,
+        )
+        .unwrap();
+        l.index_outputs();
+        let scene = "scenes/a.scene.toml";
+        let own = AssetRef::of("#small.material", &l, scene).unwrap();
+        assert_eq!(own, AssetRef::Output { file: scene.into(), name: "small.material".into() });
+        assert_eq!((own.kind(&l), own.exists(&l)), ("material".to_owned(), true));
+        let other = AssetRef::of("scenes/lib.gen.toml#rock.albedo", &l, scene).unwrap();
+        assert_eq!((other.kind(&l), other.path()), ("texture".to_owned(), "scenes/lib.gen.toml#rock.albedo".to_owned()));
+        let gone = AssetRef::of("#gone.mesh", &l, scene).unwrap();
+        assert!(!gone.exists(&l), "an output its file doesn't have: still an asset field, shown missing");
+        assert_eq!(gone.kind(&l), "mesh", "by its name");
+        assert_eq!(AssetRef::of("#nothing", &l, scene), None);
+        assert_eq!(l.output(scene, "box.mesh").unwrap().value(scene), "#box.mesh");
+        assert_eq!(l.output("scenes/lib.gen.toml", "rock.albedo").unwrap().value(scene), "scenes/lib.gen.toml#rock.albedo");
+
+        // The output's thumbnail is what's shown.
+        let (mut previews, mut reads) = (Previews::default(), Vec::new());
+        l.preview(&other, &mut previews, &mut reads);
+        l.preview(&other, &mut previews, &mut reads);
+        assert_eq!(reads, ["@thumbnails/r.png"], "asked for once");
+    }
+
+    #[test]
+    fn asset_paths_and_entries() {
+        let l = listing();
+        assert!(is_asset_path("meshes/cube.mesh.toml", &l));
+        assert!(is_asset_path("meshes/gone.mesh.toml", &l), "missing, but a path");
+        assert!(!is_asset_path("camera", &l) && !is_asset_path("center", &l) && !is_asset_path("a b/c.d", &l));
+        assert!(!is_asset_path("scenes/main.gen.toml#cube.mesh", &l), "a generator's output: not a file");
+        let (dirs, files) = entries(&l.dirs, &l.files, "meshes", "", |f| kind_of(f) == "mesh");
+        assert_eq!((dirs, files), (vec!["meshes/old".to_owned()], vec!["meshes/cube.mesh.toml".to_owned()]));
+        let (_, files) = entries(&l.dirs, &l.files, "meshes", "BALL", |_| true);
+        assert!(files.is_empty());
+    }
+
+    /// The field and its picker draw (closed and open), and ask for the
+    /// preview once.
+    #[test]
+    fn a_field_and_its_picker_draw() {
+        let l = listing();
+        let ctx = egui::Context::default();
+        let mut previews = Previews::default();
+        let mut reads = Vec::new();
+        let mut picker = AssetPicker { folder: "meshes".into(), filter: String::new() };
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                icons::install(ui.ctx());
+                let (_, chosen) = asset_field(ui, "textures/logo.png", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                assert_eq!(chosen, None);
+                let (_, chosen) = asset_field(ui, "#box.mesh", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                assert_eq!(chosen, None);
+                let current = "meshes/cube.mesh.toml";
+                assert_eq!(picker.ui(ui, &l, "mesh", current, "scenes/a.scene.toml", &mut previews, &mut reads), None);
+            });
+            output.textures_delta.clear();
+        }
+        // Only what has a preview (images, fonts) is read: not the mesh.
+        assert_eq!(reads, ["textures/logo.png"]);
+    }
+}

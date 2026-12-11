@@ -1,0 +1,13 @@
+{
+  // F5 in a VS Code window opened on tools/okami-vscode starts a second
+  // window ("Extension Development Host") with this extension loaded.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run okami extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "${workspaceFolder}/../.."]
+    }
+  ]
+}

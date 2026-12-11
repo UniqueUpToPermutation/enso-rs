@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      // Start the engine: the modules in config/engine.toml. With the okami
+      // VS Code extension running, its graph appears there.
+      "label": "okami: run project",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "app"],
+      "problemMatcher": ["$rustc"],
+      "group": { "kind": "build", "isDefault": true }
+    }
+  ]
+}

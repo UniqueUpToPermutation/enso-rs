@@ -1,8 +1,8 @@
 # Design: blocks
 
 **Status:** agreed. Steps 1–4, 5a, 5b, 6 and the sim workstream of step 5 are
-implemented (in `crates/enso-block`, `enso-audio` and `enso-sim`; see
-[enso-block.md](../agents/enso-block.md), [enso-sim.md](../agents/enso-sim.md)).
+implemented (in `crates/okami-block`, `okami-audio` and `okami-sim`; see
+[okami-block.md](../agents/okami-block.md), [okami-sim.md](../agents/okami-sim.md)).
 The ECS is next.
 
 **Owner's brief (2026-11-21):** The user defines *blocks*. Blocks have
@@ -174,7 +174,7 @@ composites. An execution engine runs the computation.
   messages and the UI as paths like `voice/filter/cutoff`. They're never
   looked up and needn't be unique.
 
-The audio engine (`enso-audio`) will be retrofitted first.
+The audio engine (`okami-audio`) will be retrofitted first.
 
 Sections marked **Proposal** are the agent's suggestions; **Open** marks
 questions for the owner.
@@ -535,7 +535,7 @@ own design (any workstream may have one; database load and database store blocks
   - **Both are stepped by mail, not by a clock:** the sim when it has an
     empty world, the renderer when a full one arrives. Their Begin phases
     wait for that mail (`AwaitMail`, `Io::wait`; §3a). The renderer's
-    exists (tag `WORLD` in, `DRAWN` back); the sim's (enso-sim,
+    exists (tag `WORLD` in, `DRAWN` back); the sim's (okami-sim,
     `SimBegin`) waits on `DRAWN` once its first n steps are done.
   - **n worlds** (`[modules.sim] worlds`, default 2; owner, 2026-12-01):
     the sim's End makes a new world in each of its first n steps and
@@ -610,7 +610,7 @@ fn process(&mut self, io: &mut Io) {
   independently, so messages for a block that's gone are dropped (and
   freed off-thread).
 
-## 10. Retrofitting enso-audio
+## 10. Retrofitting okami-audio
 
 | Today | Becomes |
 |---|---|
@@ -626,8 +626,8 @@ fn process(&mut self, io: &mut Io) {
 | `PatchEditor` | Editor for data-defined composites, showing interfaces (by `InterfaceId`, labelled with their paths) |
 | (future) VST3 plugin | A leaf whose ports come from the plugin at register (decision 9); loaded in load |
 
-Proposal: a new `enso-block` crate (block traits, registrar, linker,
-compiler, mailboxes, single-threaded workstream, engine). Then `enso-audio`
+Proposal: a new `okami-block` crate (block traits, registrar, linker,
+compiler, mailboxes, single-threaded workstream, engine). Then `okami-audio`
 moves onto it piece by piece, with its tests (offline rendering, no-alloc)
 green throughout.
 
@@ -648,7 +648,7 @@ No blocking questions remain for a first implementation. Deferred:
 
 ## 12. Suggested build order
 
-1. ✅ **`enso-block` core:** `Block` trait, `Registrar`, `Linker`,
+1. ✅ **`okami-block` core:** `Block` trait, `Registrar`, `Linker`,
    `In`/`Out` handles, the interface dictionary with floating up and
    `private`, aliases, merge modes. Compile a tree into a flat ordered
    graph. Single-threaded `Workstream::step`. Tests with small
@@ -660,16 +660,16 @@ No blocking questions remain for a first implementation. Deferred:
    Latest policies, `RealtimeMessage`, `Engine` with several workstreams and
    `connect_mail` (by handle; by `InterfaceId` after decision 23).
 3. ✅ **Swap while running:** relink → compile → swap between steps, keeping
-   block state. That's the existing `enso-audio` command/garbage mechanism,
+   block state. That's the existing `okami-audio` command/garbage mechanism,
    generalised (decision 26).
-4. ✅ **Retrofit `enso-audio`** onto it (§10). The offline-rendering and
+4. ✅ **Retrofit `okami-audio`** onto it (§10). The offline-rendering and
    no-alloc tests must pass at every step.
 5. **The ECS and the sim workstream** (§8), pipelined with the renderer:
    it mails each `RenderWorld` to the render workstream, which mails it
    back after drawing (decision 27).
-   ✅ The sim workstream (`enso-sim`, 2026-12-01): Begin/Parallel/End, n
+   ✅ The sim workstream (`okami-sim`, 2026-12-01): Begin/Parallel/End, n
    worlds circulating, `Io::take` (decision 32); Parallel is empty.
-   ✅ The ECS (`enso-ecs`, 2026-12-01; design: [ecs.md](ecs.md)): any
+   ✅ The ECS (`okami-ecs`, 2026-12-01; design: [ecs.md](ecs.md)): any
    workstream's, through database load/store blocks built last.
    Next: ECS blocks in the sim's Parallel, and extracting the `RenderWorld`.
 5a. ✅ **Tags** (§5a, decisions 30–31): `Tag<T>`, `provides`/`requests` in

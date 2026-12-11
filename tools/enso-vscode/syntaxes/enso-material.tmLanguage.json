@@ -1,5 +1,0 @@
-{
-  "$comment": "enso material files are TOML: coloured by a TOML grammar if one is installed (Even Better TOML's source.toml).",
-  "scopeName": "source.enso-material",
-  "patterns": [{ "include": "source.toml" }]
-}

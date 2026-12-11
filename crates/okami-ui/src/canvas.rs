@@ -1,0 +1,967 @@
+//! okami's one graph renderer, [`GraphCanvas`], and what it draws with.
+//! The workstream viewer ([`GraphView`]) and the material graph
+//! ([`MaterialGraphView`]) are configurations of it: each hands it its
+//! nodes (where they are, how many pins), its wires, and a
+//! [`CanvasViewer`] that says what goes in each node (its header, each
+//! pin's row, a body), how it looks, and what is drawn around them (a
+//! workstream's lane and phase bands; an expanded function's frame).
+//!
+//! The canvas does the rest, the same for both: pan and zoom (an
+//! `egui::Scene`), the node boxes, laying out a node's rows and placing its
+//! pins on its edges, the pins, the wires between them, sharp text at any
+//! zoom ([`CanvasText`]), clicking, dragging (nodes the view lets move) and
+//! context menus.
+//!
+//! [`GraphView`]: crate::GraphView
+//! [`MaterialGraphView`]: crate::MaterialGraphView
+
+use std::collections::HashMap;
+
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
+    emath::TSTransform,
+    epaint::{CubicBezierShape, Hsva},
+    pos2, vec2,
+};
+
+/// A node's title.
+pub const TITLE_SIZE: f32 = 14.0;
+/// The line under a node's title (its type, its op).
+pub const SUBTITLE_SIZE: f32 = 11.0;
+/// A pin's name.
+pub const PIN_LABEL_SIZE: f32 = 12.0;
+/// A pin's radius.
+pub const PIN_RADIUS: f32 = 4.5;
+/// A node's corners.
+pub const NODE_ROUNDING: f32 = 5.0;
+/// Space inside a node's edges.
+pub const PAD: f32 = 8.0;
+
+/// From a pin's centre (on the node's edge) to its label; also how far a
+/// node's title is indented, so the title and the pin labels line up.
+pub const NODE_INSET: f32 = 10.0;
+/// From a node's top to its title's.
+pub const TITLE_TOP: f32 = 8.0;
+/// From the title's top to the subtitle's.
+pub const SUBTITLE_TOP: f32 = 17.0;
+/// From a node's top to its first pin row.
+pub const HEADER_HEIGHT: f32 = 41.0;
+/// A pin row's height.
+pub const ROW_HEIGHT: f32 = 18.0;
+
+
+/// A node's header: its icon and title, and under it a smaller, dimmer
+/// subtitle (the workstream viewer: `MIDI in` over `MidiFilter · #3`; the
+/// material graph: `mul` over `base · per pixel`).
+pub struct NodeHeader<'a> {
+    pub icon: char,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+}
+
+impl NodeHeader<'_> {
+    fn title_text(&self) -> String {
+        format!("{} {}", self.icon, self.title)
+    }
+
+    /// Its size at zoom 1, from the title's top to the first pin row.
+    pub fn size(&self, painter: &egui::Painter) -> Vec2 {
+        let width =
+            |text: String, size: f32| painter.layout_no_wrap(text, FontId::proportional(size), Color32::WHITE).size().x;
+        let w = width(self.title_text(), TITLE_SIZE).max(width(self.subtitle.to_owned(), SUBTITLE_SIZE));
+        vec2(w, HEADER_HEIGHT - TITLE_TOP - 4.0)
+    }
+
+    /// Draw it, the title's top left at `at` (a node's top left +
+    /// (`NODE_INSET`, `TITLE_TOP`)).
+    pub fn draw(&self, words: &CanvasText, at: Pos2, text: Color32, weak: Color32) {
+        words.text(at, Align2::LEFT_TOP, self.title_text(), FontId::proportional(TITLE_SIZE), text);
+        if !self.subtitle.is_empty() {
+            words.text(
+                at + vec2(0.0, SUBTITLE_TOP),
+                Align2::LEFT_TOP,
+                self.subtitle,
+                FontId::proportional(SUBTITLE_SIZE),
+                weak,
+            );
+        }
+    }
+}
+
+/// A node's frame: the window colour, outlined; `selected` in the
+/// selection colour, `hovered` brighter.
+pub fn node_stroke(visuals: &egui::Visuals, selected: bool, hovered: bool) -> Stroke {
+    if selected {
+        Stroke::new(2.5, visuals.selection.stroke.color)
+    } else if hovered {
+        visuals.widgets.hovered.bg_stroke
+    } else {
+        visuals.widgets.noninteractive.bg_stroke
+    }
+}
+
+/// Text on the zoomable canvas, kept sharp at any zoom.
+///
+/// `egui::Scene` zooms by
+/// scaling the finished shapes of its layer, text included: glyphs
+/// rasterised for zoom 1 get stretched (blurry zoomed in, smeared zoomed
+/// out). So the canvas's text isn't drawn there. Each piece is laid out at
+/// its *zoomed* size and placed through the scene's transform on a layer of
+/// its own, with no transform, drawn right above the scene's: the glyphs
+/// are rasterised for the pixels they cover.
+///
+/// Tiny text (zoomed far out) is still drawn, the old way: laid out at
+/// zoom 1 on the scene's own layer and shrunk with it. Sharpness doesn't
+/// matter at that size, and its proportions stay exact (rounding a
+/// one-pixel font size would make it much wider or narrower).
+pub struct CanvasText {
+    painter: egui::Painter,
+    /// The scene's own painter (transformed with it), for tiny text.
+    scene: egui::Painter,
+    /// Scene → screen (this frame's: the scene sets it before drawing).
+    to_global: TSTransform,
+}
+
+impl CanvasText {
+    /// For the scene whose content `scene` draws; `outer` is the layer the
+    /// scene was shown in (the scene's layer is its sublayer; this one
+    /// becomes the next, so it's drawn after it).
+    pub fn new(scene: &Ui, outer: egui::LayerId) -> Self {
+        let to_global = scene.ctx().layer_transform_to_global(scene.layer_id()).unwrap_or_default();
+        let ctx = scene.ctx();
+        let layer = egui::LayerId::new(outer.order, scene.layer_id().id.with("okami-graph-text"));
+        ctx.set_sublayer(outer, layer);
+        let painter = egui::Painter::new(ctx.clone(), layer, to_global * scene.clip_rect());
+        Self { painter, scene: scene.painter().clone(), to_global }
+    }
+
+    /// Like `Painter::text`, in scene coordinates.
+    pub fn text(&self, pos: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) {
+        let size = font.size * self.to_global.scaling;
+        if size < 6.0 {
+            self.scene.text(pos, align, text, font, color);
+            return;
+        }
+        // Whole points (halves when small), so zooming doesn't fill the
+        // font atlas with a size per frame.
+        let size = if size < 8.0 { (size * 2.0).round() / 2.0 } else { size.round() };
+        self.painter.text(self.to_global * pos, align, text, FontId::new(size, font.family), color);
+    }
+
+    /// Room for `text` in `ui` (laid out at zoom 1, as the scene measures),
+    /// drawn sharp; the rect it took.
+    pub fn label(&self, ui: &mut Ui, text: &str, font: FontId, color: Color32) -> egui::Response {
+        let size = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size();
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        // Anchored at the end it's laid out from: zoomed text isn't exactly
+        // zoom-1 text scaled, so the far end drifts a little; this end (next
+        // to a pin, in a row laid out from the node's edge) stays exact.
+        if ui.layout().prefer_right_to_left() {
+            self.text(rect.right_center(), Align2::RIGHT_CENTER, text, font, color);
+        } else {
+            self.text(rect.left_center(), Align2::LEFT_CENTER, text, font, color);
+        }
+        response
+    }
+}
+
+/// A wire from an output (`from`, leaving rightwards) to an input (`to`).
+pub fn draw_curve(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) {
+    painter.extend(curve(from, to, stroke, dashed));
+}
+
+/// A wire's shapes: from an output (`from`, leaving rightwards) to an
+/// input (`to`).
+fn curve(from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) -> Vec<Shape> {
+    let control = if to.x < from.x {
+        // Backwards (a state machine's transition back, say): a loop below
+        // both ends, else it would run along the wires going forwards.
+        let back = from.x - to.x;
+        let out = (back * 0.2).clamp(30.0, 80.0);
+        let sag = (back * 0.15).clamp(50.0, 90.0) + (to.y - from.y).abs() * 0.5;
+        [from + vec2(out, sag), to + vec2(-out, sag)]
+    } else {
+        let dx = ((to.x - from.x) * 0.5).max(40.0);
+        [from + vec2(dx, 0.0), to - vec2(dx, 0.0)]
+    };
+    let curve = CubicBezierShape::from_points_stroke([from, control[0], control[1], to], false, Color32::TRANSPARENT, stroke);
+    if dashed { Shape::dashed_line(&curve.flatten(Some(0.5)), stroke, 6.0, 4.0) } else { vec![curve.into()] }
+}
+
+/// A polyline, solid or dashed.
+pub fn line(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
+    if dashed {
+        painter.extend(Shape::dashed_line(points, stroke, 4.0, 3.0));
+    } else {
+        painter.add(Shape::line(points.to_vec(), stroke));
+    }
+}
+
+/// A stable colour per Rust type name, so links carrying the same type
+/// look alike (the workstream viewer's; the material graph's types have
+/// colours of their own, `material_graph::type_color`).
+pub fn type_color(type_name: &str) -> Color32 {
+    // FNV-1a: stable across runs and platforms.
+    let hash = type_name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    Hsva::new((hash % 360) as f32 / 360.0, 0.55, 0.9, 1.0).into()
+}
+
+/// A square of `size` around `center`.
+pub fn square(center: Pos2, size: f32) -> Rect {
+    Rect::from_center_size(center, Vec2::splat(size))
+}
+
+// ---- the canvas ---------------------------------------------------------------------
+
+/// One node, as the view hands it to [`GraphCanvas::show`]: where it is and
+/// how many pins it has. What's in it is the [`CanvasViewer`]'s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasNode {
+    /// Stable across frames (and rebuilds of the same graph): the canvas
+    /// keeps the node's measured size by it.
+    pub id: egui::Id,
+    /// Its top left, in graph space. Dragging changes it (if `movable`).
+    pub pos: Pos2,
+    pub inputs: usize,
+    pub outputs: usize,
+    /// At least this big (a view that lays its nodes out by fixed sizes).
+    pub min_size: Vec2,
+    /// It can be dragged.
+    pub movable: bool,
+    /// Drawn selected by the view; dragging a selected node drags every
+    /// selected one.
+    pub selected: bool,
+}
+
+impl CanvasNode {
+    pub fn new(id: egui::Id, pos: Pos2, inputs: usize, outputs: usize) -> Self {
+        Self { id, pos, inputs, outputs, min_size: Vec2::ZERO, movable: false, selected: false }
+    }
+}
+
+/// Where a wire ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum End {
+    /// A node's pin, by index: an output where the wire starts, an input
+    /// where it ends.
+    Pin { node: usize, pin: usize },
+    /// A point in graph space (a closed lane's title bar).
+    At(Pos2),
+}
+
+/// A wire, from an output to an input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasWire {
+    pub from: End,
+    pub to: End,
+    /// `None`: its output pin's colour, [`WIRE_WIDTH`] wide.
+    pub stroke: Option<Stroke>,
+    pub dashed: bool,
+}
+
+impl CanvasWire {
+    /// From node `from`'s output to node `to`'s input, in the output's colour.
+    pub fn pins(from: (usize, usize), to: (usize, usize)) -> Self {
+        Self {
+            from: End::Pin { node: from.0, pin: from.1 },
+            to: End::Pin { node: to.0, pin: to.1 },
+            stroke: None,
+            dashed: false,
+        }
+    }
+}
+
+/// A wire's width when the view doesn't say.
+pub const WIRE_WIDTH: f32 = 1.8;
+
+/// A node's box: its colours, its corners, and the room inside its edges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeFrame {
+    pub fill: Color32,
+    pub stroke: Stroke,
+    /// Corners; at least half the node's height makes it round.
+    pub rounding: f32,
+    /// Inside the left and right edges (where a pin's label starts).
+    pub side: f32,
+    /// Above the header (negative: the rows start above the box, as a
+    /// circle smaller than its rows has them).
+    pub top: f32,
+    pub bottom: f32,
+    /// Between the header (when it has anything) and the first row.
+    pub header_gap: f32,
+}
+
+impl NodeFrame {
+    /// The usual box: window colour, outlined, [`NODE_INSET`] at the sides,
+    /// [`TITLE_TOP`] above, so a [`NodeHeader`] puts the first row at
+    /// [`HEADER_HEIGHT`].
+    pub fn standard(visuals: &egui::Visuals, stroke: Stroke) -> Self {
+        Self {
+            fill: visuals.window_fill,
+            stroke,
+            rounding: NODE_ROUNDING,
+            side: NODE_INSET,
+            top: TITLE_TOP,
+            bottom: 6.0,
+            header_gap: 4.0,
+        }
+    }
+}
+
+/// A pin's shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinShape {
+    Circle,
+    Square,
+    Triangle,
+}
+
+/// How a pin looks (and its hover text).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinLook {
+    pub shape: PinShape,
+    pub fill: Color32,
+    pub stroke: Stroke,
+    /// Shown when hovering the pin; empty for none.
+    pub tip: String,
+}
+
+impl PinLook {
+    /// Filled with `color`, no outline.
+    pub fn filled(shape: PinShape, color: Color32) -> Self {
+        Self { shape, fill: color, stroke: Stroke::NONE, tip: String::new() }
+    }
+
+    /// An outline in `color` (an input nothing feeds: a knob, a default).
+    pub fn hollow(shape: PinShape, color: Color32) -> Self {
+        Self { shape, fill: Color32::TRANSPARENT, stroke: Stroke::new(1.5, color), tip: String::new() }
+    }
+
+    pub fn with_tip(mut self, tip: impl Into<String>) -> Self {
+        self.tip = tip.into();
+        self
+    }
+
+    /// The colour its wires take (when the wire doesn't say).
+    fn color(&self) -> Color32 {
+        if self.fill == Color32::TRANSPARENT { self.stroke.color } else { self.fill }
+    }
+
+    fn paint(&self, painter: &egui::Painter, at: Pos2) {
+        let r = PIN_RADIUS;
+        match self.shape {
+            PinShape::Circle => {
+                painter.circle(at, r, self.fill, self.stroke);
+            }
+            PinShape::Square => {
+                painter.rect(square(at, 2.0 * r), 1.0, self.fill, self.stroke, egui::StrokeKind::Middle);
+            }
+            PinShape::Triangle => {
+                let points = vec![at + vec2(-r, -r), at + vec2(r, 0.0), at + vec2(-r, r)];
+                painter.add(Shape::convex_polygon(points, self.fill, self.stroke));
+            }
+        }
+    }
+}
+
+/// Whether a node is selected or hovered, for its look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NodeState {
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// What a view says about its nodes, as the canvas draws them. Nodes are
+/// named by their index in the slice given to [`GraphCanvas::show`].
+///
+/// A node is laid out top-down: its header, then one row per pin pair
+/// (input `i` on the left, output `i` on the right), then its body. Each
+/// part is drawn by the viewer into a `Ui` placed there (with
+/// [`CanvasText`] for sharp text); the canvas sizes the box around what
+/// they took, and puts the pins on its edges, in their rows' middles.
+pub trait CanvasViewer {
+    /// Its box.
+    fn frame(&mut self, node: usize, state: NodeState, visuals: &egui::Visuals) -> NodeFrame;
+
+    /// Its header (laid out top-down; take no room for none).
+    fn header(&mut self, _node: usize, _ui: &mut Ui, _words: &CanvasText) {}
+
+    /// Input `input`'s row (laid out from the left edge rightwards) and its
+    /// pin's look; `wired`: a wire ends there.
+    fn input(&mut self, node: usize, input: usize, wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook;
+
+    /// Output `output`'s row (laid out from the right edge leftwards) and
+    /// its pin's look.
+    fn output(&mut self, node: usize, output: usize, wired: bool, ui: &mut Ui, words: &CanvasText) -> PinLook;
+
+    /// Under its rows (laid out top-down).
+    fn body(&mut self, _node: usize, _ui: &mut Ui, _words: &CanvasText) {}
+
+    /// After the node is drawn, its box known (graph space): what goes over
+    /// or around it (a name above it, a symbol in its middle).
+    fn decorate(&mut self, _node: usize, _rect: Rect, _ui: &mut Ui, _words: &CanvasText) {}
+
+    /// Under everything (wires and nodes): lanes, bands, frames. Clickable
+    /// (what it senses is under the nodes).
+    fn background(&mut self, _ui: &mut Ui, _words: &CanvasText) {}
+
+    /// Over everything (wires and nodes): labels on wires.
+    fn foreground(&mut self, _ui: &mut Ui, _words: &CanvasText) {}
+
+    /// Whether right-clicking node `node` opens a menu.
+    fn has_node_menu(&mut self, _node: usize) -> bool {
+        false
+    }
+
+    /// Node `node`'s context menu; `at` is its top left.
+    fn node_menu(&mut self, _node: usize, _at: Pos2, _ui: &mut Ui) {}
+
+    /// Whether right-clicking the background opens a menu.
+    fn has_graph_menu(&mut self) -> bool {
+        false
+    }
+
+    /// The background's context menu; `at` is where it was opened (graph space).
+    fn graph_menu(&mut self, _at: Pos2, _ui: &mut Ui) {}
+}
+
+/// What happened in a [`GraphCanvas::show`].
+#[derive(Debug, Clone, Default)]
+pub struct CanvasResponse {
+    /// The node clicked (also an already selected one), and whether shift
+    /// (or the command key) was held: add to the selection.
+    pub clicked: Option<(usize, bool)>,
+    /// The background was clicked (not a node): select nothing.
+    pub background_clicked: bool,
+    /// Nodes were dragged this frame.
+    pub dragged: bool,
+    /// Each node's box as drawn (graph space), by index.
+    pub rects: Vec<Rect>,
+    /// Graph space → screen, this frame.
+    pub to_global: TSTransform,
+    /// A selection rectangle was let go ([`GraphCanvas::with_drag_select`]):
+    /// the nodes it touches, by index, and how to apply them.
+    pub selected: Option<(Vec<usize>, SelectMode)>,
+    /// A wire was dragged from a pin and let go on a pin of the other side
+    /// ([`GraphCanvas::with_wiring`]): the output, then the input, whichever
+    /// end it started from. The view decides whether it can be.
+    pub wired: Option<(PinRef, PinRef)>,
+}
+
+/// A pin, by node and index among that node's inputs or outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinRef {
+    pub node: usize,
+    pub pin: usize,
+    pub output: bool,
+}
+
+/// How a selection rectangle changes the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectMode {
+    /// It becomes the selection.
+    Replace,
+    /// Shift held: added to it.
+    Add,
+    /// The command key held (ctrl elsewhere): taken from it.
+    Remove,
+}
+
+/// The canvas's own state, kept between frames: the view (pan and zoom),
+/// and each node's size as last drawn.
+pub struct GraphCanvas {
+    salt: egui::Id,
+    /// What's shown (graph space); `Rect::ZERO` until the first frame.
+    view: Rect,
+    /// Fit the nodes on the next frame (once they're drawn).
+    fit: bool,
+    zoom: egui::Rangef,
+    /// Each node's size as last laid out (by its id): rows are laid out
+    /// from both edges, so the width must be known before drawing, and the
+    /// node is clicked and dragged by its box, registered before its
+    /// content (so buttons in it get their clicks).
+    sizes: HashMap<egui::Id, Vec2>,
+    /// The nodes' boxes as last drawn: what *fit* shows.
+    bounds: Option<Rect>,
+    /// Where the background's menu was opened (graph space).
+    menu_at: Pos2,
+    /// Dragging the background draws a selection rectangle (the right or
+    /// middle button pans); otherwise it pans.
+    drag_select: bool,
+    /// Where the selection rectangle being drawn started (graph space).
+    selecting: Option<Pos2>,
+    /// Pins can be dragged to each other ([`Self::with_wiring`]).
+    wiring: bool,
+    /// The pin a wire is being dragged from.
+    dragging_wire: Option<PinRef>,
+}
+
+impl GraphCanvas {
+    /// A canvas; `salt` keeps its widgets' ids apart from another's.
+    pub fn new(salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        Self {
+            salt: egui::Id::unique(salt),
+            view: Rect::ZERO,
+            fit: false,
+            zoom: egui::Rangef::new(0.1, 4.0),
+            sizes: HashMap::new(),
+            bounds: None,
+            menu_at: Pos2::ZERO,
+            drag_select: false,
+            selecting: None,
+            wiring: false,
+            dragging_wire: None,
+        }
+    }
+
+    /// Dragging from a pin draws a wire; let go on a pin of the other side
+    /// (an output to an input, or back), it's reported as
+    /// [`CanvasResponse::wired`].
+    pub fn with_wiring(mut self) -> Self {
+        self.wiring = true;
+        self
+    }
+
+    /// Dragging the background (left button) draws a selection rectangle,
+    /// reported as [`CanvasResponse::selected`]; the right or middle button
+    /// pans instead (as does scrolling, always).
+    pub fn with_drag_select(mut self) -> Self {
+        self.drag_select = true;
+        self
+    }
+
+    /// The zoom it may go between.
+    pub fn with_zoom(mut self, min: f32, max: f32) -> Self {
+        self.zoom = egui::Rangef::new(min, max);
+        self
+    }
+
+    /// What's shown (graph space).
+    pub fn view_rect(&self) -> Rect {
+        self.view
+    }
+
+    /// Show `rect` (graph space) from the next frame.
+    pub fn set_view_rect(&mut self, rect: Rect) {
+        self.view = rect;
+        self.fit = false;
+    }
+
+    /// Show every node (and some room around) once they're drawn.
+    pub fn fit(&mut self) {
+        self.fit = true;
+    }
+
+    /// Forget the nodes' sizes (another graph).
+    pub fn forget(&mut self) {
+        self.sizes.clear();
+        self.bounds = None;
+    }
+
+    /// Draw `nodes` (dragging moves them) and `wires`, filling the space
+    /// left in `ui`; `viewer` says what's in them.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        nodes: &mut [CanvasNode],
+        wires: &[CanvasWire],
+        viewer: &mut dyn CanvasViewer,
+    ) -> CanvasResponse {
+        crate::icons::install(ui.ctx());
+        if self.fit
+            && let Some(bounds) = self.bounds
+        {
+            self.view = bounds.expand(40.0);
+            self.fit = false;
+        }
+        let mut out = CanvasResponse { rects: vec![Rect::NOTHING; nodes.len()], ..Default::default() };
+        let mut wired_in: Vec<Vec<bool>> = nodes.iter().map(|n| vec![false; n.inputs]).collect();
+        let mut wired_out: Vec<Vec<bool>> = nodes.iter().map(|n| vec![false; n.outputs]).collect();
+        for wire in wires {
+            if let End::Pin { node, pin } = wire.from
+                && let Some(w) = wired_out.get_mut(node).and_then(|n| n.get_mut(pin))
+            {
+                *w = true;
+            }
+            if let End::Pin { node, pin } = wire.to
+                && let Some(w) = wired_in.get_mut(node).and_then(|n| n.get_mut(pin))
+            {
+                *w = true;
+            }
+        }
+        let outer = ui.layer_id();
+        let salt = self.salt;
+        let sizes = &mut self.sizes;
+        let mut moves: Vec<(usize, Vec2)> = Vec::new();
+        let mut menu_at = self.menu_at;
+        let mut selecting = self.selecting;
+        let drag_select = self.drag_select;
+        let wiring = self.wiring;
+        let mut dragging_wire = self.dragging_wire;
+        let mut scene = egui::Scene::new().zoom_range(self.zoom);
+        if drag_select {
+            scene = scene.drag_pan_buttons(egui::containers::DragPanButtons::SECONDARY | egui::containers::DragPanButtons::MIDDLE);
+        }
+        let shown = scene.show(ui, &mut self.view, |ui| {
+            out.to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            let words = CanvasText::new(ui, outer);
+            let painter = ui.painter().clone();
+            let visuals = ui.visuals().clone();
+
+            viewer.background(ui, &words);
+            let wire_slot = painter.add(Shape::Noop);
+            // Each node's pins (graph space) and looks, for the wires.
+            let mut pins: Vec<(Vec<Pos2>, Vec<PinLook>)> = Vec::with_capacity(nodes.len());
+            for (i, node) in nodes.iter().enumerate() {
+                let size = sizes.get(&node.id).copied().unwrap_or(Vec2::ZERO).max(node.min_size);
+                let width = size.x;
+                let id = salt.with(node.id);
+                // The box as last drawn (its height may change below).
+                let sense = if node.movable { Sense::click_and_drag() } else { Sense::click() };
+                let response = ui.interact(Rect::from_min_size(node.pos, size), id, sense);
+                let state = NodeState { selected: node.selected, hovered: response.hovered() };
+                let frame = viewer.frame(i, state, &visuals);
+                let backdrop = painter.add(Shape::Noop);
+
+                let left = node.pos.x + frame.side;
+                let right = node.pos.x + width - frame.side;
+                let mut y = node.pos.y + frame.top;
+                let mut content = 0.0f32;
+                let child = |ui: &mut Ui, rect: Rect, layout: Layout| {
+                    ui.new_child(UiBuilder::new().max_rect(rect).layout(layout))
+                };
+                let far = 4000.0;
+                let mut header = child(ui, Rect::from_min_size(pos2(left, y), vec2(far, far)), Layout::top_down(Align::Min));
+                viewer.header(i, &mut header, &words);
+                let taken = header.min_rect();
+                content = content.max(taken.width());
+                if taken.height() > 0.0 {
+                    y += taken.height() + frame.header_gap;
+                }
+                let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+                let mut looks = Vec::new();
+                let mut out_looks = Vec::new();
+                for row in 0..node.inputs.max(node.outputs) {
+                    let row_rect = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, y), pos2(x1, y + ROW_HEIGHT));
+                    let mut height = ROW_HEIGHT;
+                    let mut taken = 0.0;
+                    if row < node.inputs {
+                        let mut ui = child(ui, row_rect(left, left + far), Layout::left_to_right(Align::Center));
+                        looks.push(viewer.input(i, row, wired_in[i][row], &mut ui, &words));
+                        height = height.max(ui.min_rect().height());
+                        taken += ui.min_rect().width();
+                    }
+                    if row < node.outputs {
+                        let mut ui = child(ui, row_rect(right - far, right), Layout::right_to_left(Align::Center));
+                        out_looks.push(viewer.output(i, row, wired_out[i][row], &mut ui, &words));
+                        height = height.max(ui.min_rect().height());
+                        taken += ui.min_rect().width();
+                    }
+                    if row < node.inputs && row < node.outputs {
+                        taken += 2.0 * PAD;
+                    }
+                    content = content.max(taken);
+                    let middle = y + ROW_HEIGHT / 2.0;
+                    if row < node.inputs {
+                        inputs.push(pos2(node.pos.x, middle));
+                    }
+                    if row < node.outputs {
+                        outputs.push(pos2(node.pos.x + width, middle));
+                    }
+                    y += height;
+                }
+                let mut body = child(ui, Rect::from_min_size(pos2(left, y), vec2(far, far)), Layout::top_down(Align::Min));
+                viewer.body(i, &mut body, &words);
+                if body.min_rect().height() > 0.0 {
+                    y += body.min_rect().height();
+                    content = content.max(body.min_rect().width());
+                }
+                let height = (y + frame.bottom - node.pos.y).max(node.min_size.y);
+                let needed = (content + 2.0 * frame.side).max(node.min_size.x);
+                // Laid out by the wrong width: again, by this one. Within
+                // half a point it's kept, so it doesn't creep by fractions.
+                let width = if (needed - width).abs() > 0.5 {
+                    ui.ctx().request_discard("a graph node's width changed");
+                    needed
+                } else {
+                    width
+                };
+                sizes.insert(node.id, vec2(width, height));
+                let rect = Rect::from_min_size(node.pos, vec2(width, height));
+                painter.set(
+                    backdrop,
+                    egui::epaint::RectShape::new(
+                        rect,
+                        frame.rounding.min(height / 2.0),
+                        frame.fill,
+                        frame.stroke,
+                        egui::StrokeKind::Inside,
+                    ),
+                );
+                let sides = inputs.iter().zip(&looks).enumerate().map(|(k, p)| (false, k, p));
+                for (output, k, (at, look)) in sides.chain(outputs.iter().zip(&out_looks).enumerate().map(|(k, p)| (true, k, p))) {
+                    look.paint(&painter, *at);
+                    if wiring {
+                        // Registered after the node's box: a press here drags a wire, not the node.
+                        let pin = ui.interact(square(*at, 2.0 * PIN_RADIUS + 6.0), id.with(("pin", output, k)), Sense::drag());
+                        if pin.drag_started_by(egui::PointerButton::Primary) {
+                            dragging_wire = Some(PinRef { node: i, pin: k, output });
+                        }
+                        if !look.tip.is_empty() {
+                            pin.on_hover_text(&look.tip);
+                        }
+                    } else if !look.tip.is_empty() {
+                        ui.interact(square(*at, 2.0 * PIN_RADIUS + 4.0), id.with(at.y as i32).with(at.x as i32), Sense::hover())
+                            .on_hover_text(&look.tip);
+                    }
+                }
+                viewer.decorate(i, rect, ui, &words);
+                if viewer.has_node_menu(i) {
+                    response.context_menu(|ui| viewer.node_menu(i, node.pos, ui));
+                }
+                if response.clicked() {
+                    let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                    out.clicked = Some((i, shift));
+                }
+                if node.movable && response.dragged() {
+                    let delta = response.drag_delta();
+                    if node.selected {
+                        moves.extend(nodes.iter().enumerate().filter(|(_, n)| n.selected && n.movable).map(|(k, _)| (k, delta)));
+                    } else {
+                        moves.push((i, delta));
+                    }
+                }
+                out.rects[i] = rect;
+                pins.push((outputs, out_looks));
+                pins.last_mut().expect("pushed").0.extend(inputs);
+                pins.last_mut().expect("pushed").1.extend(looks);
+            }
+
+            // The wires, under the nodes (in the slot kept for them).
+            let end = |end: End, input: bool| -> Option<(Pos2, Option<Color32>)> {
+                match end {
+                    End::At(at) => Some((at, None)),
+                    End::Pin { node, pin } => {
+                        let (at, looks) = pins.get(node)?;
+                        let outputs = nodes[node].outputs;
+                        let k = if input { outputs + pin } else { pin };
+                        if input && pin >= nodes[node].inputs || !input && pin >= outputs {
+                            return None;
+                        }
+                        Some((*at.get(k)?, looks.get(k).map(PinLook::color)))
+                    }
+                }
+            };
+            let mut shapes = Vec::new();
+            for wire in wires {
+                let (Some((from, color)), Some((to, _))) = (end(wire.from, false), end(wire.to, true)) else { continue };
+                let stroke = wire
+                    .stroke
+                    .unwrap_or_else(|| Stroke::new(WIRE_WIDTH, color.unwrap_or(visuals.weak_text_color())));
+                shapes.extend(curve(from, to, stroke, wire.dashed));
+            }
+            // The wire being dragged, from its pin to the pointer; let go on a
+            // pin of the other side, it's reported.
+            if let Some(from) = dragging_wire {
+                let from_global = out.to_global.inverse();
+                let pointer = ui.input(|i| i.pointer.interact_pos()).map(|p| from_global * p);
+                let start = end(End::Pin { node: from.node, pin: from.pin }, !from.output);
+                if let (Some((start, color)), Some(pointer)) = (start, pointer) {
+                    let stroke = Stroke::new(WIRE_WIDTH, color.unwrap_or(visuals.weak_text_color()));
+                    let (a, b) = if from.output { (start, pointer) } else { (pointer, start) };
+                    shapes.extend(curve(a, b, stroke, true));
+                }
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    let near = |pointer: Pos2| {
+                        let mut best: Option<(f32, PinRef)> = None;
+                        for (node, (at, _)) in pins.iter().enumerate() {
+                            let outputs = nodes[node].outputs;
+                            for (k, p) in at.iter().enumerate() {
+                                let output = k < outputs;
+                                let pin = if output { k } else { k - outputs };
+                                let d = p.distance(pointer);
+                                if output != from.output && d <= 2.0 * PIN_RADIUS + 6.0 && best.is_none_or(|(b, _)| d < b) {
+                                    best = Some((d, PinRef { node, pin, output }));
+                                }
+                            }
+                        }
+                        best.map(|(_, pin)| pin)
+                    };
+                    if let Some(to) = pointer.and_then(near) {
+                        out.wired = Some(if from.output { (from, to) } else { (to, from) });
+                    }
+                    dragging_wire = None;
+                }
+            }
+            painter.set(wire_slot, Shape::Vec(shapes));
+            viewer.foreground(ui, &words);
+
+            let background = ui.response();
+            if drag_select {
+                let from_global = out.to_global.inverse();
+                let pointer = ui.input(|i| i.pointer.interact_pos()).map(|p| from_global * p);
+                if background.drag_started_by(egui::PointerButton::Primary) {
+                    // From where the button went down, not where the drag
+                    // was recognised (a few pixels on).
+                    selecting = ui.input(|i| i.pointer.press_origin()).map(|p| from_global * p);
+                }
+                if let (Some(start), Some(now)) = (selecting, pointer) {
+                    let rect = Rect::from_two_pos(start, now);
+                    let color = visuals.selection.stroke.color;
+                    painter.rect(rect, 2.0, color.gamma_multiply(0.12), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                    if !ui.input(|i| i.pointer.primary_down()) {
+                        let touched = out.rects.iter().enumerate().filter(|(_, r)| r.intersects(rect)).map(|(k, _)| k);
+                        let modifiers = ui.input(|i| i.modifiers);
+                        let mode = if modifiers.shift {
+                            SelectMode::Add
+                        } else if modifiers.command {
+                            SelectMode::Remove
+                        } else {
+                            SelectMode::Replace
+                        };
+                        out.selected = Some((touched.collect(), mode));
+                        selecting = None;
+                    }
+                } else if !ui.input(|i| i.pointer.primary_down()) {
+                    selecting = None;
+                }
+            }
+            if background.secondary_clicked()
+                && let Some(at) = background.interact_pointer_pos()
+            {
+                menu_at = at;
+            }
+            if viewer.has_graph_menu() {
+                background.context_menu(|ui| viewer.graph_menu(menu_at, ui));
+            }
+        });
+        self.menu_at = menu_at;
+        self.selecting = selecting;
+        self.dragging_wire = dragging_wire;
+        out.background_clicked = shown.response.clicked() && out.clicked.is_none();
+        for (node, delta) in moves {
+            nodes[node].pos += delta;
+            out.dragged = true;
+        }
+        self.bounds = out.rects.iter().copied().filter(|r| r.is_positive()).reduce(|a, b| a.union(b));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pins a side, each row's label `label` wide; no header. (Text
+    /// isn't measured in a headless test: glyphs have no width yet.)
+    struct Labels {
+        label: f32,
+    }
+
+    impl CanvasViewer for Labels {
+        fn frame(&mut self, _node: usize, state: NodeState, visuals: &egui::Visuals) -> NodeFrame {
+            NodeFrame::standard(visuals, node_stroke(visuals, state.selected, state.hovered))
+        }
+
+        fn input(&mut self, _: usize, _: usize, _: bool, ui: &mut Ui, _: &CanvasText) -> PinLook {
+            ui.allocate_exact_size(vec2(self.label, 12.0), Sense::hover());
+            PinLook::filled(PinShape::Circle, Color32::RED)
+        }
+
+        fn output(&mut self, _: usize, _: usize, _: bool, ui: &mut Ui, _: &CanvasText) -> PinLook {
+            ui.allocate_exact_size(vec2(self.label, 12.0), Sense::hover());
+            PinLook::filled(PinShape::Square, Color32::BLUE)
+        }
+    }
+
+    fn run(ctx: &egui::Context, canvas: &mut GraphCanvas, nodes: &mut [CanvasNode], viewer: &mut Labels, events: Vec<egui::Event>) -> CanvasResponse {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut response = CanvasResponse::default();
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                response = canvas.show(ui, nodes, &[CanvasWire::pins((0, 0), (1, 1))], viewer);
+            });
+        });
+        output.textures_delta.clear();
+        response
+    }
+
+    #[test]
+    fn rows_pins_and_room_for_what_they_hold() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::new("test");
+        canvas.set_view_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut nodes = vec![
+            CanvasNode { min_size: vec2(60.0, 0.0), ..CanvasNode::new(egui::Id::unique("a"), pos2(10.0, 10.0), 2, 2) },
+            CanvasNode { movable: true, ..CanvasNode::new(egui::Id::unique("b"), pos2(300.0, 10.0), 2, 2) },
+        ];
+        let mut viewer = Labels { label: 80.0 };
+        let mut rects = Vec::new();
+        for _ in 0..3 {
+            rects = run(&ctx, &mut canvas, &mut nodes, &mut viewer, Vec::new()).rects;
+        }
+        // No header: two rows from the top margin, then the bottom one.
+        assert_eq!(rects[0].height(), TITLE_TOP + 2.0 * ROW_HEIGHT + 6.0);
+        // Wider than asked: room for both labels side by side.
+        assert_eq!(rects[0].width(), 2.0 * 80.0 + 2.0 * PAD + 2.0 * NODE_INSET, "{rects:?}");
+        assert_eq!(rects[0].width(), rects[1].width());
+
+        // Dragging the movable node moves it; the other stays.
+        let grab = rects[1].center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(grab)]);
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(grab, true)]);
+        for k in 1..=5 {
+            run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(grab + vec2(0.0, 10.0 * k as f32))]);
+        }
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(grab + vec2(0.0, 50.0), false)]);
+        assert_eq!(nodes[0].pos, pos2(10.0, 10.0));
+        assert!(nodes[1].pos.y > 30.0, "{:?}", nodes[1].pos);
+    }
+
+    #[test]
+    fn a_wire_dragged_from_a_pin_to_another_is_reported() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::new("wiring").with_wiring();
+        canvas.set_view_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut nodes = vec![
+            CanvasNode::new(egui::Id::unique("a"), pos2(10.0, 10.0), 2, 2),
+            CanvasNode { movable: true, ..CanvasNode::new(egui::Id::unique("b"), pos2(300.0, 10.0), 2, 2) },
+        ];
+        let mut viewer = Labels { label: 40.0 };
+        let mut rects = Vec::new();
+        for _ in 0..3 {
+            rects = run(&ctx, &mut canvas, &mut nodes, &mut viewer, Vec::new()).rects;
+        }
+        let row = |rect: Rect, k: f32| rect.min.y + TITLE_TOP + ROW_HEIGHT * (k + 0.5);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // From b's second input back to a's first output: reported output first.
+        let from = pos2(rects[1].min.x, row(rects[1], 1.0));
+        let to = pos2(rects[0].max.x, row(rects[0], 0.0));
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(from)]);
+        run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(from, true)]);
+        let mut wired = None;
+        for k in 1..=5 {
+            let at = from + (to - from) * (k as f32 / 5.0);
+            wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![egui::Event::PointerMoved(at)]).wired);
+        }
+        wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, vec![button(to, false)]).wired);
+        wired = wired.or(run(&ctx, &mut canvas, &mut nodes, &mut viewer, Vec::new()).wired);
+        assert_eq!(
+            wired,
+            Some((PinRef { node: 0, pin: 0, output: true }, PinRef { node: 1, pin: 1, output: false })),
+        );
+        assert_eq!(nodes[1].pos, pos2(300.0, 10.0), "pressing a pin doesn't drag its node");
+    }
+}

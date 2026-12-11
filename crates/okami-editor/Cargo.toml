@@ -1,0 +1,27 @@
+[package]
+name = "okami-editor"
+description = "The scene editor's helper: a project's own program in editor mode, drawing the scene being edited in VS Code (offscreen, paused), with an orbit camera and a move gizmo."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# A state machine preview's layers (okami_animation::Layer), blended by the Animator.
+okami-animation.workspace = true
+# The project's engine (its content and sim modules: the game's components).
+okami-engine.workspace = true
+okami-block.workspace = true
+okami-ecs.workspace = true
+okami-content.workspace = true
+okami-sim.workspace = true
+# The renderer, offscreen: a render workstream ending in the editor's Readback.
+okami-visual.workspace = true
+# The scene editor's commands and events.
+okami-protocol.workspace = true
+# The network, encode and stdin workstreams, shared with the material preview.
+okami-preview.workspace = true
+okami-vscode.workspace = true
+glam.workspace = true
+log.workspace = true
+toml.workspace = true

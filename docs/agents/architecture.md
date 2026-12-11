@@ -3,31 +3,31 @@
 ## Planned crates
 
 ```
-enso/
+okami/
 ├── crates/
-│   ├── enso-core/    shared plain types: Clock/Timestamp, MIDI messages  ← exists (no deps)
-│   ├── enso-io/      MIDI in/out (midir) ← exists; asset loading, file watching planned
-│   ├── enso-audio/   AudioEngine trait over a block workstream, cpal output  ← exists
-│   ├── enso-plugin/  (planned) VST3 hosting behind a safe API; plugins become audio nodes
-│   ├── enso-visual/  wgpu renderer                                  ← exists
-│   ├── enso-engine/  modules (audio, ...), projects, runtime threads; hosts the block Engine  ← exists
+│   ├── okami-core/    shared plain types: Clock/Timestamp, MIDI messages  ← exists (no deps)
+│   ├── okami-io/      MIDI in/out (midir) ← exists; asset loading, file watching planned
+│   ├── okami-audio/   AudioEngine trait over a block workstream, cpal output  ← exists
+│   ├── okami-plugin/  (planned) VST3 hosting behind a safe API; plugins become audio nodes
+│   ├── okami-visual/  wgpu renderer                                  ← exists
+│   ├── okami-engine/  modules (audio, ...), projects, runtime threads; hosts the block Engine  ← exists
 │   │                 (the ECS, our own per design/blocks.md §8, comes later)
-│   ├── enso-ui/      egui panels on one graph canvas: GraphView, MaterialGraphView; the window module  ← exists
-│   ├── enso-protocol/ inspection wire types (serde only, builds for wasm)  ← exists
-│   ├── enso-vscode/  client: sends Engine snapshots to the VS Code extension over TCP  ← exists
-│   ├── enso-webview/ GraphView as a WebAssembly app for the extension's webview  ← exists
-├── tools/enso-vscode/ VS Code extension (plain JS): projects, inspection (hosts enso-webview)
+│   ├── okami-ui/      egui panels on one graph canvas: GraphView, MaterialGraphView; the window module  ← exists
+│   ├── okami-protocol/ inspection wire types (serde only, builds for wasm)  ← exists
+│   ├── okami-vscode/  client: sends Engine snapshots to the VS Code extension over TCP  ← exists
+│   ├── okami-webview/ GraphView as a WebAssembly app for the extension's webview  ← exists
+├── tools/okami-vscode/ VS Code extension (plain JS): projects, inspection (hosts okami-webview)
 └── third_party/      vendored crates ported to our egui version
 ```
 
-Dependencies only point downward: `enso` → `enso-engine`/`enso-ui` →
-`enso-audio`/`enso-visual`/`enso-io` → `enso-core`. Lower crates never know
+Dependencies only point downward: `okami` → `okami-engine`/`okami-ui` →
+`okami-audio`/`okami-visual`/`okami-io` → `okami-core`. Lower crates never know
 about the ECS.
 
 ## Engine and projects
 
 Projects (Cargo workspaces with `config/`, `content/`, `crates/`) run on
-`enso-engine`: modules named in `config/engine.toml` configure one shared
+`okami-engine`: modules named in `config/engine.toml` configure one shared
 block `Engine`; each scheduled workstream gets a thread. See
 [design/engine.md](../design/engine.md).
 
@@ -38,7 +38,7 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
         │                                          │                  │
         │ (lock-free ring buffer, lowest latency)  │ commands (rtrb)  │ RenderDelta per tick
         ▼                                          ▼                  ▼
-   audio thread (cpal callback)  ◀───────────  enso-audio        render thread (paced by vsync)
+   audio thread (cpal callback)  ◀───────────  okami-audio        render thread (paced by vsync)
    never allocates/locks/blocks   analysis ──▶ (meters, FFT)     render ECS ── pins ──▶ pass blocks
 ```
 
@@ -52,8 +52,8 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
   cpal's, which steps the audio workstream). Something that has to block
   where mail can't wake it (a socket read, stdin) is a workstream of its
   own (`Io::blocking`), mailing the one that handles it.
-- One `enso_core::Clock` is created at startup and shared by every thread;
-  events are stamped on arrival (see [enso-io.md](enso-io.md)).
+- One `okami_core::Clock` is created at startup and shared by every thread;
+  events are stamped on arrival (see [okami-io.md](okami-io.md)).
 - Events carry high-resolution timestamps. Don't quantise; the player
   doesn't play to a fixed grid. Rhythm, if needed, is *derived* from what
   they play.
@@ -67,22 +67,22 @@ MIDI callback thread ──(mpsc channel)──────▶ ECS / simulation 
   be refilled (two circulate, so the sim is at most a frame ahead). No
   interpolation: each frame draws the scene as it is.
 
-## Asset loading (planned, enso-io)
+## Asset loading (planned, okami-io)
 
-`enso-io` decodes files into CPU-side data types defined in `enso-core`
+`okami-io` decodes files into CPU-side data types defined in `okami-core`
 (`ImageData`, `SampleData`, `ShaderSource`). The consuming crate uploads them
-(`enso-visual` → GPU texture, `enso-audio` → in-memory sample), so `enso-io`
+(`okami-visual` → GPU texture, `okami-audio` → in-memory sample), so `okami-io`
 never depends on wgpu or cpal. Loading happens off the main thread. Hot
 reload is via `notify`. Feature flags gate formats (`image` with
 `default-features = false`).
 
 ## Windowing
 
-In an engine, the `winit` module (enso-ui) owns the window; its startup
-block outputs it, tagged `enso_engine::window::WINDOW`. The `render`
-module's (enso-visual) startup block requests that tag, creates the
+In an engine, the `winit` module (okami-ui) owns the window; its startup
+block outputs it, tagged `okami_engine::window::WINDOW`. The `render`
+module's (okami-visual) startup block requests that tag, creates the
 `wgpu::Surface` and the GPU on the entry thread, and mails them to the
 `render` workstream, which renders on its own thread. Neither crate depends on the
-other. The standalone `enso` app and the examples still own winit and
+other. The standalone `okami` app and the examples still own winit and
 the surface themselves. Expected later: an output window (projector) plus
 a control window (egui), sharing one GPU.

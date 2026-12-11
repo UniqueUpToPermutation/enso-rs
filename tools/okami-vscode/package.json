@@ -1,0 +1,748 @@
+{
+  "name": "okami-vscode",
+  "displayName": "okami",
+  "description": "okami in VS Code: create and open okami projects, browse and configure their content, and inspect a running engine's workstreams and compute graph.",
+  "version": "0.1.0",
+  "publisher": "okami",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Debuggers",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test/",
+    "package": "npx --yes @vscode/vsce@3.2.2 package --allow-missing-repository --skip-license --out okami-vscode.vsix"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "okami.showProjects",
+        "title": "Show Projects",
+        "category": "okami",
+        "icon": "$(home)"
+      },
+      {
+        "command": "okami.newProject",
+        "title": "New Project\u2026",
+        "category": "okami",
+        "icon": "$(add)",
+        "shortTitle": "okami Project"
+      },
+      {
+        "command": "okami.openProject",
+        "title": "Add Project to Workspace\u2026",
+        "category": "okami",
+        "icon": "$(root-folder-opened)"
+      },
+      {
+        "command": "okami.openProjectInNewWindow",
+        "title": "Open Project in New Window\u2026",
+        "category": "okami",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "okami.removeProjectFromWorkspace",
+        "title": "Remove Project from Workspace",
+        "category": "okami",
+        "icon": "$(close)"
+      },
+      {
+        "command": "okami.runProject",
+        "title": "Run Project",
+        "category": "okami",
+        "icon": "$(play)"
+      },
+      {
+        "command": "okami.buildContent",
+        "title": "Build Content",
+        "category": "okami",
+        "icon": "$(package)"
+      },
+      {
+        "command": "okami.undo",
+        "title": "Undo",
+        "category": "okami",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "okami.redo",
+        "title": "Redo",
+        "category": "okami",
+        "icon": "$(redo)"
+      },
+      {
+        "command": "okami.showProperties",
+        "title": "Show Properties",
+        "category": "okami",
+        "icon": "$(symbol-property)"
+      },
+      {
+        "command": "okami.openContent",
+        "title": "Browse Content",
+        "category": "okami",
+        "icon": "$(file-media)"
+      },
+      {
+        "command": "okami.inspectMaterial",
+        "title": "Inspect Generators",
+        "category": "okami",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
+        "command": "okami.inspectFunction",
+        "title": "Inspect Function",
+        "category": "okami",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
+        "command": "okami.saveInspector",
+        "title": "Save the Inspector's Changes",
+        "category": "okami"
+      },
+      {
+        "command": "okami.undoInspector",
+        "title": "Undo in the Inspector",
+        "category": "okami"
+      },
+      {
+        "command": "okami.redoInspector",
+        "title": "Redo in the Inspector",
+        "category": "okami"
+      },
+      {
+        "command": "okami.contentNewFolder",
+        "title": "New Folder\u2026",
+        "category": "okami",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "okami.contentRename",
+        "title": "Rename\u2026",
+        "category": "okami"
+      },
+      {
+        "command": "okami.contentDelete",
+        "title": "Delete",
+        "category": "okami",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "okami.linkProject",
+        "title": "Link Project to okami on This Machine\u2026",
+        "category": "okami",
+        "icon": "$(link)"
+      },
+      {
+        "command": "okami.showGraph",
+        "title": "Show Compute Graph",
+        "category": "okami",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "okami.restartServer",
+        "title": "Restart Inspection Server",
+        "category": "okami"
+      },
+      {
+        "command": "okami.clearDisconnected",
+        "title": "Forget Disconnected Sessions",
+        "category": "okami",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "okami.selectBlock",
+        "title": "Show Block in Graph",
+        "category": "okami"
+      },
+      {
+        "command": "okami.showWorkstream",
+        "title": "Show Workstream in Graph",
+        "category": "okami"
+      },
+      {
+        "command": "okami.sceneAddEntity",
+        "title": "Add Entity",
+        "category": "okami",
+        "icon": "$(add)"
+      },
+      {
+        "command": "okami.sceneAddChild",
+        "title": "Add Child Entity",
+        "category": "okami",
+        "icon": "$(add)"
+      },
+      {
+        "command": "okami.sceneRename",
+        "title": "Rename Entity\u2026",
+        "category": "okami"
+      },
+      {
+        "command": "okami.sceneDelete",
+        "title": "Delete Entity",
+        "category": "okami",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "okami.sceneCopy",
+        "title": "Copy Entity",
+        "category": "okami"
+      },
+      {
+        "command": "okami.sceneCut",
+        "title": "Cut Entity",
+        "category": "okami"
+      },
+      {
+        "command": "okami.scenePaste",
+        "title": "Paste Entity",
+        "category": "okami"
+      },
+      {
+        "command": "okami.sceneDuplicate",
+        "title": "Duplicate Entity",
+        "category": "okami"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "okami",
+          "title": "okami",
+          "icon": "media/icon.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "okami-content",
+          "title": "Content",
+          "icon": "media/icon.svg"
+        },
+        {
+          "id": "okami-timeline",
+          "title": "Timeline",
+          "icon": "media/timeline.svg"
+        },
+        {
+          "id": "okami-machines",
+          "title": "State Machines",
+          "icon": "media/machines.svg"
+        },
+        {
+          "id": "okami-behaviours",
+          "title": "Behaviours",
+          "icon": "media/behaviours.svg"
+        }
+      ]
+    },
+    "views": {
+      "okami": [
+        {
+          "id": "okami.projects",
+          "name": "Projects"
+        },
+        {
+          "id": "okami.sessions",
+          "name": "Workstreams"
+        },
+        {
+          "id": "okami.scene",
+          "name": "Scene"
+        }
+      ],
+      "okami-content": [
+        {
+          "type": "webview",
+          "id": "okami.content",
+          "name": "Content"
+        }
+      ],
+      "okami-timeline": [
+        {
+          "type": "webview",
+          "id": "okami.timeline",
+          "name": "Timeline"
+        }
+      ],
+      "okami-machines": [
+        {
+          "type": "webview",
+          "id": "okami.machines",
+          "name": "State Machines"
+        }
+      ],
+      "okami-behaviours": [
+        {
+          "type": "webview",
+          "id": "okami.behaviours",
+          "name": "Behaviours"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "okami.projects",
+        "contents": "No okami projects yet.\n[New Project](command:okami.newProject)\n[Show Projects Page](command:okami.showProjects)"
+      },
+      {
+        "view": "okami.sessions",
+        "contents": "Waiting for okami to connect.\nRun a project (its Run button, or `cargo run -p okami-examples --example static_mesh`, or `cargo run -p okami-vscode --example demo`) in this workspace; it connects to the port in the `okami.port` setting."
+      },
+      {
+        "view": "okami.scene",
+        "contents": "Open a scene file (`.scene.toml`) to see its entities here."
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "okami.newProject",
+          "when": "view == okami.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "okami.showProjects",
+          "when": "view == okami.projects",
+          "group": "navigation@2"
+        },
+        {
+          "command": "okami.clearDisconnected",
+          "when": "view == okami.sessions",
+          "group": "navigation"
+        },
+        {
+          "command": "okami.sceneAddEntity",
+          "when": "view == okami.scene",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "okami.showGraph",
+          "when": "view == okami.sessions && viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "okami.contentNewFolder",
+          "when": "view == okami.projects && viewItem == contentFolder",
+          "group": "inline@1"
+        },
+        {
+          "command": "okami.buildContent",
+          "when": "view == okami.projects && viewItem == contentFolder",
+          "group": "inline@2"
+        },
+        {
+          "command": "okami.contentNewFolder",
+          "when": "view == okami.projects && viewItem =~ /^content(Folder|Subfolder)$/",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "okami.inspectMaterial",
+          "when": "view == okami.projects && viewItem == contentFile && resourceFilename =~ /\\.(gen|scene)\\.toml$/",
+          "group": "0_inspect"
+        },
+        {
+          "command": "okami.inspectFunction",
+          "when": "view == okami.projects && viewItem == contentFile && resourceFilename =~ /\\.function\\.toml$/",
+          "group": "0_inspect"
+        },
+        {
+          "command": "okami.contentRename",
+          "when": "view == okami.projects && viewItem =~ /^content(Subfolder|File)$/",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "okami.contentDelete",
+          "when": "view == okami.projects && viewItem =~ /^content(Subfolder|File)$/",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "okami.buildContent",
+          "when": "view == okami.projects && viewItem == contentFolder",
+          "group": "2_build"
+        },
+        {
+          "command": "okami.runProject",
+          "when": "view == okami.projects && viewItem =~ /^project/",
+          "group": "inline"
+        },
+        {
+          "command": "okami.openProjectInNewWindow",
+          "when": "view == okami.projects && viewItem =~ /^project/",
+          "group": "1_open"
+        },
+        {
+          "command": "okami.removeProjectFromWorkspace",
+          "when": "view == okami.projects && viewItem == project.inWorkspace",
+          "group": "1_open"
+        },
+        {
+          "command": "okami.linkProject",
+          "when": "view == okami.projects && viewItem =~ /^project/",
+          "group": "2_link"
+        },
+        {
+          "command": "okami.sceneAddChild",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "inline@1"
+        },
+        {
+          "command": "okami.sceneDelete",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "inline@2"
+        },
+        {
+          "command": "okami.sceneAddChild",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "okami.sceneRename",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "okami.sceneDelete",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "okami.sceneCopy",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@1"
+        },
+        {
+          "command": "okami.sceneCut",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@2"
+        },
+        {
+          "command": "okami.scenePaste",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@3"
+        },
+        {
+          "command": "okami.sceneDuplicate",
+          "when": "view == okami.scene && viewItem == sceneEntity",
+          "group": "2_clipboard@4"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "okami.saveInspector",
+          "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+        },
+        {
+          "command": "okami.undoInspector",
+          "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+        },
+        {
+          "command": "okami.redoInspector",
+          "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+        },
+        {
+          "command": "okami.selectBlock",
+          "when": "false"
+        },
+        {
+          "command": "okami.showWorkstream",
+          "when": "false"
+        },
+        {
+          "command": "okami.openContent",
+          "when": "false"
+        },
+        {
+          "command": "okami.inspectMaterial",
+          "when": "false"
+        },
+        {
+          "command": "okami.inspectFunction",
+          "when": "false"
+        },
+        {
+          "command": "okami.contentNewFolder",
+          "when": "false"
+        },
+        {
+          "command": "okami.contentRename",
+          "when": "false"
+        },
+        {
+          "command": "okami.contentDelete",
+          "when": "false"
+        },
+        {
+          "command": "okami.removeProjectFromWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneAddChild",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneRename",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneDelete",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneCopy",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneCut",
+          "when": "false"
+        },
+        {
+          "command": "okami.scenePaste",
+          "when": "false"
+        },
+        {
+          "command": "okami.sceneDuplicate",
+          "when": "false"
+        }
+      ],
+      "file/newFile": [
+        {
+          "command": "okami.newProject",
+          "group": "okami"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "okami",
+      "properties": {
+        "okami.port": {
+          "type": "number",
+          "default": 7878,
+          "description": "Port the inspection server listens on. okami connects to it (set OKAMI_VSCODE=127.0.0.1:<port> for okami if you change it)."
+        },
+        "okami.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Address to listen on. Keep it on loopback unless okami runs on another machine: anyone who can reach it can see the engine's structure."
+        },
+        "okami.openGraphOnConnect": {
+          "type": "boolean",
+          "default": false,
+          "description": "Open the compute graph when okami connects. Off: click a workstream in the Workstreams view to open it."
+        },
+        "okami.projectsFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Where new projects go, and where the projects page looks for existing ones. Empty: `~/source/repos/okami-projects` if `~/source/repos` exists, else `~/okami-projects`."
+        },
+        "okami.sourceFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "This machine's okami source folder (the repository with `crates/okami-engine`): what new projects, and projects without a working `.okami` link, are linked to. Empty: an open workspace folder that is okami, or you'll be asked."
+        },
+        "okami.addSourceToWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "When an okami project is in the workspace, also add the okami source folder it's linked to (its `.okami` link), so okami's code and tasks are at hand."
+        },
+        "okami.properties.revealOnSelect": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the **Properties** tab (beside the active editor, without taking focus) when you select something in the Content view or a compute graph, and when a material inspector opens (its preview is there)."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "okami.undo",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "focusedView == okami.projects"
+      },
+      {
+        "command": "okami.redo",
+        "key": "ctrl+shift+z",
+        "mac": "cmd+shift+z",
+        "when": "focusedView == okami.projects"
+      },
+      {
+        "command": "okami.redo",
+        "key": "ctrl+y",
+        "when": "focusedView == okami.projects"
+      },
+      {
+        "command": "okami.saveInspector",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+      },
+      {
+        "command": "okami.undoInspector",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+      },
+      {
+        "command": "okami.redoInspector",
+        "key": "ctrl+shift+z",
+        "mac": "cmd+shift+z",
+        "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+      },
+      {
+        "command": "okami.redoInspector",
+        "key": "ctrl+y",
+        "when": "activeCustomEditorId =~ /^okami\\.(scene)?[iI]nspector$/"
+      },
+      {
+        "command": "okami.sceneRename",
+        "key": "f2",
+        "mac": "enter",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.sceneDelete",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.sceneDelete",
+        "key": "ctrl+backspace",
+        "mac": "delete",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.sceneCopy",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.sceneCut",
+        "key": "ctrl+x",
+        "mac": "cmd+x",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.scenePaste",
+        "key": "ctrl+v",
+        "mac": "cmd+v",
+        "when": "focusedView == okami.scene"
+      },
+      {
+        "command": "okami.sceneDuplicate",
+        "key": "ctrl+d",
+        "mac": "cmd+d",
+        "when": "focusedView == okami.scene"
+      }
+    ],
+    "languages": [
+      {
+        "id": "okami-material",
+        "aliases": [
+          "okami Generators",
+          "okami-material"
+        ],
+        "filenamePatterns": [
+          "*.gen.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/material.svg",
+          "dark": "./media/icons/material.svg"
+        }
+      },
+      {
+        "id": "okami-function",
+        "aliases": [
+          "okami Material Function",
+          "okami-function"
+        ],
+        "filenamePatterns": [
+          "*.function.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/function.svg",
+          "dark": "./media/icons/function.svg"
+        }
+      },
+      {
+        "id": "okami-scene",
+        "aliases": [
+          "okami Scene",
+          "okami-scene"
+        ],
+        "filenamePatterns": [
+          "*.scene.toml"
+        ],
+        "configuration": "./syntaxes/toml-language-configuration.json",
+        "icon": {
+          "light": "./media/icons/scene.svg",
+          "dark": "./media/icons/scene.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "okami-material",
+        "scopeName": "source.okami-material",
+        "path": "./syntaxes/okami-material.tmLanguage.json"
+      },
+      {
+        "language": "okami-function",
+        "scopeName": "source.okami-function",
+        "path": "./syntaxes/okami-function.tmLanguage.json"
+      },
+      {
+        "language": "okami-scene",
+        "scopeName": "source.okami-scene",
+        "path": "./syntaxes/okami-scene.tmLanguage.json"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "okami.inspector",
+        "displayName": "okami Inspector",
+        "selector": [
+          {
+            "filenamePattern": "*.gen.toml"
+          },
+          {
+            "filenamePattern": "*.function.toml"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "okami.sceneInspector",
+        "displayName": "okami Inspector (the scene's generators)",
+        "selector": [
+          {
+            "filenamePattern": "*.scene.toml"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "okami.sceneEditor",
+        "displayName": "okami Scene Editor",
+        "selector": [
+          {
+            "filenamePattern": "*.scene.toml"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
+  }
+}

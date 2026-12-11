@@ -1,0 +1,31 @@
+[package]
+name = "okami-ui"
+description = "okami's user interface: the window (winit engine module), the graph canvas, the compute-graph view and the material graph."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# Cargo features are compile-time switches. `winit` (on by default) is the
+# engine module that opens the window. The WebAssembly graph viewer
+# (okami-webview) turns default features off so it builds without windows.
+[features]
+default = ["winit"]
+winit = ["dep:winit", "dep:okami-engine", "dep:okami-block", "dep:okami-core", "dep:serde"]
+
+[dependencies]
+egui.workspace = true
+okami-core = { workspace = true, optional = true }
+okami-block = { workspace = true, optional = true }
+okami-engine = { workspace = true, optional = true }
+okami-protocol.workspace = true
+log.workspace = true
+serde = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
+
+[dev-dependencies]
+env_logger.workspace = true
+toml.workspace = true
+
+[[example]]
+name = "input_monitor"
+required-features = ["winit"]

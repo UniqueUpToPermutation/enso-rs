@@ -1,0 +1,234 @@
+// @ts-check
+// `npm test`. The create test runs cargo (compiling okami's project tool
+// on first use), so it only runs with OKAMI_TEST_CREATE=1.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const projects = require("../projects");
+const content = require("../content");
+
+function scratch() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "okami-projects-test-"));
+}
+
+function fakeProject(dir, name, modules) {
+  fs.mkdirSync(path.join(dir, "config"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "okami.toml"), `# a comment\n[project]\nname = "${name}"\n`);
+  fs.writeFileSync(
+    path.join(dir, "config", "engine.toml"),
+    `[engine]\nmodules = [${modules.map((m) => `"${m}"`).join(", ")}]\n`,
+  );
+}
+
+test("lists projects in the folder and recents elsewhere", () => {
+  const root = scratch();
+  const folder = path.join(root, "projects");
+  fakeProject(path.join(folder, "b"), "Beta", ["audio"]);
+  fakeProject(path.join(folder, "a"), "Alpha", ["audio", "pulse"]);
+  fs.mkdirSync(path.join(folder, "not-a-project"));
+  fakeProject(path.join(root, "elsewhere"), "Elsewhere", []);
+  const gone = path.join(root, "deleted");
+
+  const list = projects.listProjects(folder, [path.join(root, "elsewhere"), gone, path.join(folder, "a")]);
+  assert.deepStrictEqual(
+    list.map((p) => [p.name, p.exists, p.modules]),
+    [
+      ["Alpha", true, ["audio", "pulse"]],
+      ["Beta", true, ["audio"]],
+      ["deleted", false, []],
+      ["Elsewhere", true, []],
+    ],
+  );
+  // A missing projects folder is just empty.
+  assert.deepStrictEqual(projects.listProjects(path.join(root, "nope"), []), []);
+  fs.rmSync(root, { recursive: true });
+});
+
+test("the default projects folder is under source/repos when that exists", () => {
+  const home = scratch();
+  assert.strictEqual(projects.defaultProjectsFolder(home), path.join(home, "okami-projects"));
+  fs.mkdirSync(path.join(home, "source", "repos"), { recursive: true });
+  assert.strictEqual(projects.defaultProjectsFolder(home), path.join(home, "source", "repos", "okami-projects"));
+  fs.rmSync(home, { recursive: true });
+});
+
+test("folders differing only in case are one on Windows", () => {
+  assert.strictEqual(projects.pathKey("c:\\Users\\me\\p", "win32"), projects.pathKey("C:\\Users\\me\\p\\", "win32"));
+  assert.notStrictEqual(projects.pathKey("/home/me/P", "linux"), projects.pathKey("/home/me/p", "linux"));
+});
+
+test("a recent that differs from the folder's listing only in drive case is listed once", { skip: process.platform !== "win32" }, () => {
+  const root = scratch();
+  const folder = path.join(root, "projects");
+  const dir = path.join(folder, "a");
+  fakeProject(dir, "Alpha", []);
+  // VS Code's workspace folders look like this: a lowercase drive letter.
+  const fromVsCode = dir[0].toLowerCase() + dir.slice(1);
+  const upper = dir[0].toUpperCase() + dir.slice(1);
+  assert.deepStrictEqual(
+    projects.listProjects(upper.slice(0, -2), [fromVsCode]).map((p) => p.name),
+    ["Alpha"],
+  );
+  fs.rmSync(root, { recursive: true });
+});
+
+test("content is built through the .okami link, by a relative path", () => {
+  const command = projects.buildContentCommand();
+  assert.match(command, /--manifest-path \.okami\/Cargo\.toml/);
+  assert.match(command, /-p okami-content --bin okami-content-builder$/);
+  // A crate's content builds into the same place under target/.
+  assert.match(
+    projects.buildContentCommand("crates/app/content"),
+    /okami-content-builder -- "crates\/app\/content" "target\/crates\/app\/content"$/,
+  );
+});
+
+test("the okami source folder is its own okami: its content builds with its own Cargo.toml", () => {
+  const okami = scratch();
+  fs.mkdirSync(path.join(okami, "crates", "okami-engine"), { recursive: true });
+  fs.writeFileSync(path.join(okami, "crates", "okami-engine", "Cargo.toml"), "");
+  fs.mkdirSync(path.join(okami, "crates", "okami-asset", "content", "functions"), { recursive: true });
+  fs.writeFileSync(path.join(okami, "crates", "okami-asset", "Cargo.toml"), "");
+  assert.strictEqual(projects.okamiSourceOf(okami), okami);
+  assert.strictEqual(projects.describe(okami).name, "okami");
+  assert.strictEqual(projects.cargoManifest(okami), "Cargo.toml");
+  assert.strictEqual(projects.cargoManifest(scratch()), ".okami/Cargo.toml");
+  assert.deepStrictEqual(projects.contentFolders(okami), ["crates/okami-asset/content"]);
+  assert.match(
+    projects.buildContentCommand("crates/okami-asset/content", okami),
+    /--manifest-path Cargo\.toml .* -- "crates\/okami-asset\/content" "target\/crates\/okami-asset\/content"$/,
+  );
+  assert.strictEqual(
+    projects.outputFolder(okami, "crates/okami-asset/content"),
+    path.join(okami, "target", "crates", "okami-asset", "content"),
+  );
+  assert.strictEqual(projects.outputFolder(okami, "content"), path.join(okami, "target", "content"));
+  // A project of its own inside it (an example): built where its app builds it.
+  const example = path.join(okami, "crates", "okami-examples", "projects", "lights");
+  fs.mkdirSync(path.join(example, "content"), { recursive: true });
+  fakeProject(example, "lights", []);
+  const rel = "crates/okami-examples/projects/lights/content";
+  assert.strictEqual(projects.outputRel(okami, rel), "crates/okami-examples/projects/lights/target/content");
+  assert.strictEqual(projects.outputFolder(okami, rel), path.join(example, "target", "content"));
+  assert.match(projects.buildContentCommand(rel, okami), /-- "crates\/okami-examples\/projects\/lights\/content" "crates\/okami-examples\/projects\/lights\/target\/content"$/);
+  assert.deepStrictEqual(content.thumbnailsArgs(rel, okami).slice(-2), [rel, "crates/okami-examples/projects/lights/target/content"]);
+});
+
+test("a file is located in its project's innermost content folder", () => {
+  const okami = scratch();
+  fs.mkdirSync(path.join(okami, "crates", "okami-engine"), { recursive: true });
+  fs.writeFileSync(path.join(okami, "crates", "okami-engine", "Cargo.toml"), "");
+  const asset = path.join(okami, "crates", "okami-asset");
+  fs.mkdirSync(path.join(asset, "content", "functions"), { recursive: true });
+  fs.writeFileSync(path.join(asset, "Cargo.toml"), "");
+  const example = path.join(okami, "crates", "okami-examples", "projects", "lights");
+  fs.mkdirSync(path.join(example, "content", "materials"), { recursive: true });
+  fs.writeFileSync(path.join(okami, "crates", "okami-examples", "Cargo.toml"), "");
+  fakeProject(example, "lights", []);
+
+  assert.deepStrictEqual(projects.locateContent(path.join(asset, "content", "functions", "rim.function.toml")), {
+    dir: okami,
+    rel: "crates/okami-asset/content",
+    file: "functions/rim.function.toml",
+  });
+  // The example project is the nearer project, with its own content/.
+  assert.deepStrictEqual(projects.locateContent(path.join(example, "content", "scenes", "main.gen.toml")), {
+    dir: example,
+    rel: "content",
+    file: "scenes/main.gen.toml",
+  });
+  assert.strictEqual(projects.locateContent(path.join(asset, "src", "lib.rs")), null);
+  // It uses the okami around it, without a link.
+  assert.strictEqual(projects.okamiSourceOf(example), okami);
+  assert.strictEqual(projects.cargoManifest(example), "../../../../Cargo.toml");
+});
+
+test("finds the project's content folder and those inside crates", () => {
+  const dir = scratch();
+  for (const d of [
+    "content/ui",
+    "crates/app/content/sub/content", // inside a content folder: not separate
+    "crates/app/assets/content",
+    "crates/app/target/content", // build output: skipped
+    "crates/app/.hidden/content",
+    "crates/plugins/fx/content", // a crate in a subfolder of crates/
+    "crates/notacrate/content", // no Cargo.toml
+    "src/content", // not in a crate
+  ]) {
+    fs.mkdirSync(path.join(dir, ...d.split("/")), { recursive: true });
+  }
+  fs.writeFileSync(path.join(dir, "crates", "app", "Cargo.toml"), "");
+  fs.writeFileSync(path.join(dir, "crates", "plugins", "fx", "Cargo.toml"), "");
+  assert.deepStrictEqual(projects.contentFolders(dir), [
+    "content",
+    "crates/app/assets/content",
+    "crates/app/content",
+    "crates/plugins/fx/content",
+  ]);
+  assert.deepStrictEqual(projects.contentFolders(path.join(dir, "nope")), []);
+});
+
+test("names and folders", () => {
+  assert.strictEqual(projects.slug("My Show!"), "my-show");
+  assert.strictEqual(projects.slug("  "), "okami-project");
+  assert.strictEqual(projects.resolveFolder(""), projects.defaultProjectsFolder());
+  assert.strictEqual(projects.resolveFolder("~/x"), path.join(os.homedir(), "x"));
+  assert.strictEqual(projects.resolveFolder("/abs"), "/abs");
+});
+
+const source = path.resolve(__dirname, "..", "..", "..");
+
+test("links a project to okami, never by a path in its files", () => {
+  const root = scratch();
+  const dir = path.join(root, "show");
+  fakeProject(dir, "Show", []);
+  assert.strictEqual(projects.okamiSourceOf(dir), null); // not linked yet
+  projects.linkOkami(dir, source);
+  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
+  projects.linkOkami(dir, source); // relinking replaces the link
+  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
+  assert.throws(() => projects.linkOkami(dir, root), /isn't the okami source/);
+  // A real folder in the way is never replaced.
+  fs.unlinkSync(path.join(dir, projects.OKAMI_LINK));
+  fs.mkdirSync(path.join(dir, projects.OKAMI_LINK));
+  assert.throws(() => projects.linkOkami(dir, source), /real folder/);
+  // Removing the project removes the link, not okami.
+  fs.rmdirSync(path.join(dir, projects.OKAMI_LINK));
+  projects.linkOkami(dir, source);
+  fs.rmSync(root, { recursive: true });
+  assert.ok(projects.isOkamiSource(source));
+});
+
+test("creates a project with okami's tool", { skip: process.env.OKAMI_TEST_CREATE !== "1" }, async () => {
+  assert.ok(projects.isOkamiSource(source), `${source} should be the okami repository`);
+  const root = scratch();
+  const dir = path.join(root, "new-show");
+  await projects.createProject({ source, dir, name: "New Show" });
+  assert.ok(projects.isProject(dir));
+  const described = projects.describe(dir);
+  assert.strictEqual(described.name, "New Show");
+  assert.deepStrictEqual(described.modules, ["audio", "pulse"]);
+  // Linked to this okami; no file in it names this machine's folders.
+  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
+  assert.ok(fs.existsSync(path.join(dir, projects.WORKSPACE_FILE)));
+  const walk = (d) =>
+    fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.name === projects.OKAMI_LINK ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)],
+    );
+  for (const file of walk(dir)) {
+    const text = fs.readFileSync(file, "utf8");
+    assert.ok(!text.includes(fs.realpathSync(source)), `${file} names the okami folder`);
+    assert.ok(!text.includes(os.homedir()), `${file} names the home folder`);
+  }
+  // Not over an existing one: the tool's error comes through.
+  await assert.rejects(projects.createProject({ source, dir, name: "Again" }), /isn't empty/);
+  fs.rmSync(root, { recursive: true });
+});
+
+test("refuses a folder that isn't okami", async () => {
+  await assert.rejects(projects.createProject({ source: os.tmpdir(), dir: "x", name: "x" }), /isn't the okami source/);
+});

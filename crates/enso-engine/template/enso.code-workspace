@@ -1,9 +1,0 @@
-{
-  // Opens this project together with enso, through the project's .enso
-  // link (double-click it, or "Open in New Window" on the enso projects page).
-  "folders": [
-    { "path": "." },
-    { "path": ".enso", "name": "enso" }
-  ],
-  "settings": {}
-}

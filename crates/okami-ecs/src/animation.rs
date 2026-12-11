@@ -1,0 +1,576 @@
+//! A scene's animations in a world (docs/design/timeline.md §3):
+//! [`Animator`], the component an instance's animations live in, and
+//! [`TrackControl`], how game blocks play them (and fire the scene's state
+//! machines' triggers: docs/design/state-machines.md). The sim's `Animate`
+//! block advances and applies them; the editor samples them at its
+//! playhead, or as a machine's preview says.
+
+use std::{any::TypeId, sync::Arc};
+
+use okami_animation::{Clip, Layer, Machine, MachinePlayer, Pose, Sample, Track, Value, blend_rotations, blend_values};
+use okami_block::{Block, InterfaceKind, Mark, Marked, Merge, MergeMode, Phase, PortType, Ports, Registrar, Unlinked};
+
+use okami_asset::import::LoadContext;
+
+use crate::{Component, DynamicValue, Entity, registry::MakeFn};
+
+/// The animations of one instance of a scene, on an entity of their own (a
+/// child of the instance's entity): their tracks, what those animate (the
+/// instance's entities), each animated component's base (its table in the
+/// file), and each animation's playback. Made by loading a scene that has
+/// tracks.
+#[derive(Clone)]
+pub struct Animator {
+    data: Arc<AnimatorData>,
+    /// The entities the tracks animate (mapped to each instance's own).
+    targets: Vec<Entity>,
+    playback: Vec<Playback>,
+    /// Where each state machine is.
+    players: Vec<MachinePlayer>,
+}
+
+/// What every instance of a scene shares.
+pub(crate) struct AnimatorData {
+    pub tracks: Vec<Track>,
+    /// The animations, each with its tracks (indices into `tracks`).
+    pub clips: Vec<Clip>,
+    /// Each track's animation (an index into `clips`).
+    pub clip_of: Vec<usize>,
+    /// The scene's state machines, and whether each animation is one's
+    /// (then only machines play it).
+    pub machines: Vec<Machine>,
+    pub owned: Vec<bool>,
+    pub groups: Vec<Group>,
+    /// Where the scene was loaded (its context, and its file): an animated
+    /// component's table may name assets (`MeshDraw`'s `mesh`, a
+    /// `#gen.out`), read as they were when the scene loaded.
+    pub load: Option<(LoadContext, Option<String>)>,
+}
+
+impl AnimatorData {
+    /// `group`'s component: its base with each `(field, value)` set, made
+    /// where the scene was loaded.
+    pub(crate) fn make<'a>(
+        &self,
+        group: &Group,
+        samples: impl IntoIterator<Item = (Option<&'a str>, Sample)>,
+    ) -> Result<Box<dyn DynamicValue>, String> {
+        match &self.load {
+            Some((cx, path)) => cx.reenter(path.as_deref(), || group.make_with(samples)),
+            None => group.make_with(samples),
+        }
+    }
+}
+
+/// One animated component of one entity: its tracks, applied together.
+pub(crate) struct Group {
+    /// Index into `targets`.
+    pub target: usize,
+    /// Its registered name (`Transform`).
+    pub component: String,
+    /// The component as the file has it (empty if the entity has none).
+    pub base: toml::Table,
+    pub make: MakeFn,
+    /// Indices into `tracks`, and the field each sets (`None`: a
+    /// `Transform` track, the parts its keys have).
+    pub tracks: Vec<(usize, Option<String>)>,
+}
+
+/// Where an animation is and whether it moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playback {
+    /// Seconds since it started (its tracks' values are theirs at this
+    /// time, wrapped when it loops).
+    pub time: f32,
+    pub playing: bool,
+    /// Seconds of animation per second (1: as keyed; negative: backwards).
+    pub speed: f32,
+}
+
+impl Component for Animator {
+    fn map_entities(&mut self, map: &mut dyn FnMut(Entity) -> Entity) {
+        for target in &mut self.targets {
+            *target = map(*target);
+        }
+    }
+}
+
+impl std::fmt::Debug for Animator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.data.clips.iter().map(|c| c.animation.name.as_str()).collect();
+        f.debug_struct("Animator")
+            .field("animations", &names)
+            .field("tracks", &self.data.tracks.len())
+            .field("targets", &self.targets)
+            .finish()
+    }
+}
+
+impl Animator {
+    pub(crate) fn new(data: AnimatorData, targets: Vec<Entity>) -> Self {
+        let playback = (data.clips.iter().zip(&data.owned))
+            .map(|(c, &owned)| Playback { time: 0.0, playing: c.animation.autoplay && !owned, speed: 1.0 })
+            .collect();
+        let players = data.machines.iter().map(MachinePlayer::new).collect();
+        Self { data: Arc::new(data), targets, playback, players }
+    }
+
+    /// The scene's state machines.
+    pub fn machines(&self) -> &[Machine] {
+        &self.data.machines
+    }
+
+    /// Where machine `i` is.
+    pub fn player(&self, i: usize) -> Option<MachinePlayer> {
+        self.players.get(i).copied()
+    }
+
+    /// Fire `trigger` in the machine called `machine`: whether a
+    /// transition started.
+    pub fn fire(&mut self, machine: &str, trigger: &str) -> bool {
+        let Some(at) = self.data.machines.iter().position(|m| m.name == machine) else { return false };
+        self.players[at].fire(&self.data.machines[at], trigger)
+    }
+
+    /// Whether anything moves: an animation playing, or a machine (each
+    /// plays its state's animations).
+    pub fn moving(&self) -> bool {
+        !self.players.is_empty() || self.playback.iter().any(|p| p.playing)
+    }
+
+    /// Animation `name`'s index (for a [`Layer`]).
+    pub fn animation_index(&self, name: &str) -> Option<usize> {
+        self.data.clips.iter().position(|c| c.animation.name == name)
+    }
+
+    /// What's shown now: every animation no machine has at its playback's
+    /// time, and each machine's layers.
+    pub fn layers(&self) -> Vec<Layer> {
+        let mut layers: Vec<Layer> = (0..self.data.clips.len())
+            .filter(|&c| !self.data.owned[c])
+            .map(|clip| Layer { clip, time: self.playback[clip].time, weight: 1.0 })
+            .collect();
+        for (machine, player) in self.data.machines.iter().zip(&self.players) {
+            layers.extend(player.layers(machine));
+        }
+        layers
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.data.tracks
+    }
+
+    /// The animations, in the file's order (those only tracks name last).
+    pub fn animations(&self) -> &[Clip] {
+        &self.data.clips
+    }
+
+    /// Animation `i`'s playback.
+    pub fn playback(&self, i: usize) -> Option<Playback> {
+        self.playback.get(i).copied()
+    }
+
+    /// The entities the tracks animate.
+    pub fn targets(&self) -> &[Entity] {
+        &self.targets
+    }
+
+    /// Move every playing animation on by `dt` seconds (times its speed),
+    /// and every machine.
+    pub fn advance(&mut self, dt: f32) {
+        for p in &mut self.playback {
+            if p.playing {
+                p.time += dt * p.speed;
+            }
+        }
+        for (machine, player) in self.data.machines.iter().zip(&mut self.players) {
+            player.advance(machine, dt);
+        }
+    }
+
+    /// Do `action` to the animation called `animation`. Whether there is one.
+    pub fn control(&mut self, animation: &str, action: TrackAction) -> bool {
+        let Some(at) = self.data.clips.iter().position(|c| c.animation.name == animation) else { return false };
+        let p = &mut self.playback[at];
+        match action {
+            TrackAction::Play => p.playing = true,
+            TrackAction::Stop => p.playing = false,
+            TrackAction::Seek(time) => p.time = time,
+            TrackAction::Speed(speed) => p.speed = speed,
+        }
+        true
+    }
+
+    /// Each animated component as its tracks make it now: the target, and
+    /// the value (or why it couldn't be made: a key the component refuses).
+    pub fn values(&self) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + '_ {
+        self.values_of(self.layers())
+    }
+
+    /// [`values`](Self::values), each target's rotation kept near what
+    /// `shown` says it is now (its `Transform`'s, last frame's): a
+    /// rotation fading out while it turns doesn't jump
+    /// ([`blend_rotations`]).
+    pub fn values_near<'a>(
+        &'a self,
+        shown: impl Fn(Entity) -> Option<glam::Quat> + 'a,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
+        self.values_of_near(self.layers(), shown)
+    }
+
+    /// The same, as the editor's playhead shows it: animation `animation`
+    /// (`None`: every one) at `time` seconds, whatever its playback; the
+    /// other animations' fields at the file's values.
+    pub fn values_at<'a>(
+        &'a self,
+        time: f32,
+        animation: Option<&'a str>,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
+        let layers = (0..self.data.clips.len())
+            .filter(|&c| animation.is_none_or(|name| self.data.clips[c].animation.name == name))
+            .map(|clip| Layer { clip, time, weight: 1.0 })
+            .collect();
+        self.values_of(layers)
+    }
+
+    /// Each animated component as `layers` make it: each field the
+    /// layers' values blended by their weights (with the file's value,
+    /// while they weigh less than 1: `blend_values`); a field no layer
+    /// animates now as the file has it.
+    pub fn values_of(&self, layers: Vec<Layer>) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + '_ {
+        self.values_of_near(layers, |_| None)
+    }
+
+    /// [`values_of`](Self::values_of), rotations kept near `shown`'s (see
+    /// [`values_near`](Self::values_near)).
+    pub fn values_of_near<'a>(
+        &'a self,
+        layers: Vec<Layer>,
+        shown: impl Fn(Entity) -> Option<glam::Quat> + 'a,
+    ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
+        self.data.groups.iter().filter_map(move |group| {
+            let entity = *self.targets.get(group.target)?;
+            Some((entity, self.data.make(group, self.blend(group, &layers, shown(entity)))))
+        })
+    }
+
+    /// `group`'s fields as `layers` make them (a rotation kept near `near`).
+    fn blend<'a>(&self, group: &'a Group, layers: &[Layer], near: Option<glam::Quat>) -> Vec<(Option<&'a str>, Sample)> {
+        let mut fields: Vec<(&str, Vec<(f32, Value)>)> = Vec::new();
+        let (mut moved, mut turned, mut scaled) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, field) in &group.tracks {
+            let c = self.data.clip_of[*i];
+            for layer in layers.iter().filter(|l| l.clip == c && l.weight > 0.0) {
+                let Some(sample) = self.data.clips[c].value_at(&self.data.tracks[*i], layer.time) else { continue };
+                match (field.as_deref(), sample) {
+                    (Some(field), Sample::Value(v)) => match fields.iter_mut().find(|(f, _)| *f == field) {
+                        Some((_, samples)) => samples.push((layer.weight, v)),
+                        None => fields.push((field, vec![(layer.weight, v)])),
+                    },
+                    (_, Sample::Pose(pose)) => {
+                        if let Some(t) = pose.translation {
+                            moved.push((layer.weight, Value::vector(&t.to_array()).expect("3 numbers")));
+                        }
+                        if let Some(r) = pose.rotation {
+                            turned.push((layer.weight, r));
+                        }
+                        if let Some(s) = pose.scale {
+                            scaled.push((layer.weight, s));
+                        }
+                    }
+                    (None, Sample::Value(_)) => {}
+                }
+            }
+        }
+        let mut out: Vec<(Option<&str>, Sample)> = fields
+            .into_iter()
+            .filter_map(|(field, samples)| Some((Some(field), Sample::Value(blend_values(base_value(&group.base, field), &samples)?))))
+            .collect();
+        if !(moved.is_empty() && turned.is_empty() && scaled.is_empty()) {
+            // A Transform's parts the file leaves out: no move, no turn, size 1.
+            let ones = scaled.first().map(|(_, s): &(f32, Value)| Value::from_slice(&[1.0; 4][..s.len()]).expect("1 to 4"));
+            let pose = Pose {
+                translation: blend_values(base_value(&group.base, "translation").or(Value::vector(&[0.0; 3])), &moved)
+                    .map(|v| glam::Vec3::from_slice(v.as_slice())),
+                rotation: blend_rotations(Some(base_rotation(&group.base)), &turned, near),
+                scale: blend_values(base_value(&group.base, "scale").or(ones), &scaled),
+            };
+            out.push((None, Sample::Pose(pose)));
+        }
+        out
+    }
+}
+
+/// A field's value as the file writes it: a number, or 2–4 of them.
+fn base_value(table: &toml::Table, field: &str) -> Option<Value> {
+    let number = |v: &toml::Value| v.as_float().map(|x| x as f32).or_else(|| v.as_integer().map(|x| x as f32));
+    match table.get(field)? {
+        toml::Value::Array(list) => Value::from_slice(&list.iter().map(number).collect::<Option<Vec<f32>>>()?),
+        value => number(value).map(Value::number),
+    }
+}
+
+/// A `Transform`'s rotation as the file writes it (`rotation`, a
+/// quaternion; or `rotation_degrees`), else none.
+fn base_rotation(table: &toml::Table) -> glam::Quat {
+    if let Some(q) = base_value(table, "rotation").filter(|v| v.len() == 4) {
+        return glam::Quat::from_slice(q.as_slice()).normalize();
+    }
+    match base_value(table, "rotation_degrees").filter(|v| v.len() == 3) {
+        Some(d) => okami_animation::quat([d.as_slice()[0], d.as_slice()[1], d.as_slice()[2]]),
+        None => glam::Quat::IDENTITY,
+    }
+}
+
+impl Group {
+    /// The component: its base with each `(field, sample)` set (a
+    /// `Transform`'s parts, with no field).
+    pub(crate) fn make_with<'a>(
+        &self,
+        samples: impl IntoIterator<Item = (Option<&'a str>, Sample)>,
+    ) -> Result<Box<dyn DynamicValue>, String> {
+        let mut table = self.base.clone();
+        for (field, sample) in samples {
+            match (field, sample) {
+                (Some(field), Sample::Value(value)) => set_field(&mut table, field, numbers(value.as_slice())),
+                (_, Sample::Pose(pose)) => {
+                    if let Some(t) = pose.translation {
+                        set_field(&mut table, "translation", numbers(&t.to_array()));
+                    }
+                    // As a quaternion: the slerped rotation, exactly.
+                    if let Some(q) = pose.rotation {
+                        set_field(&mut table, "rotation", numbers(&q.to_array()));
+                    }
+                    if let Some(s) = pose.scale {
+                        set_field(&mut table, "scale", numbers(s.as_slice()));
+                    }
+                }
+                (None, Sample::Value(_)) => {}
+            }
+        }
+        (self.make)(toml::Value::Table(table))
+    }
+}
+
+/// Numbers as a file writes them: one alone, more as a list.
+fn numbers(values: &[f32]) -> toml::Value {
+    match values {
+        [x] => toml::Value::Float(*x as f64),
+        _ => toml::Value::Array(values.iter().map(|&x| toml::Value::Float(x as f64)).collect()),
+    }
+}
+
+/// Set `field` of a component's table to `value`, as a file writes it. A
+/// rotation written one way replaces the other (`rotation_degrees`, a
+/// `Transform`'s Euler angles, and `rotation`, its quaternion).
+pub(crate) fn set_field(table: &mut toml::Table, field: &str, value: toml::Value) {
+    match field {
+        "rotation_degrees" => {
+            table.remove("rotation");
+        }
+        "rotation" => {
+            table.remove("rotation_degrees");
+        }
+        _ => {}
+    }
+    table.insert(field.to_owned(), value);
+}
+
+// ---- the game's control ------------------------------------------------------------------
+
+/// Game blocks play a scene's animations through this output: any number
+/// of blocks, each with an unlinked `Out<TrackControl>`, which
+/// [`TrackControlLinks`] links to the sim's `Animate` block (as database
+/// store gathers stores). Animations by name (an `[[animation]]`'s
+/// `name`), in every instance, or in one ([`on`](Self::on)). Applied the
+/// step they're written.
+///
+/// ```ignore
+/// #[output]
+/// pub tracks: Out<TrackControl>,
+/// // in process:
+/// io.write(&self.tracks).play("intro");
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct TrackControl {
+    commands: Vec<TrackCommand>,
+    triggers: Vec<TriggerCommand>,
+}
+
+/// A trigger fired in a scene's state machine (docs/design/state-machines.md).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriggerCommand {
+    /// The instance's entity; `None`: every instance.
+    pub instance: Option<Entity>,
+    /// The machine's name, and the trigger's.
+    pub machine: String,
+    pub trigger: String,
+}
+
+/// One thing done to an animation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackCommand {
+    /// The instance's entity (the one with the `Prefab`); `None`: every
+    /// instance.
+    pub instance: Option<Entity>,
+    /// The animation's name.
+    pub animation: String,
+    pub action: TrackAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackAction {
+    /// Move from where it is.
+    Play,
+    /// Stay where it is (its value holds).
+    Stop,
+    /// Go to this many seconds.
+    Seek(f32),
+    /// Seconds of animation per second.
+    Speed(f32),
+}
+
+impl TrackControl {
+    fn push(&mut self, instance: Option<Entity>, animation: &str, action: TrackAction) -> &mut Self {
+        self.commands.push(TrackCommand { instance, animation: animation.to_owned(), action });
+        self
+    }
+
+    pub fn play(&mut self, animation: &str) -> &mut Self {
+        self.push(None, animation, TrackAction::Play)
+    }
+
+    pub fn stop(&mut self, animation: &str) -> &mut Self {
+        self.push(None, animation, TrackAction::Stop)
+    }
+
+    pub fn seek(&mut self, animation: &str, seconds: f32) -> &mut Self {
+        self.push(None, animation, TrackAction::Seek(seconds))
+    }
+
+    pub fn set_speed(&mut self, animation: &str, speed: f32) -> &mut Self {
+        self.push(None, animation, TrackAction::Speed(speed))
+    }
+
+    /// Fire `trigger` in every instance's state machine `machine`: the
+    /// transition from its state waiting for it starts.
+    pub fn fire(&mut self, machine: &str, trigger: &str) -> &mut Self {
+        self.triggers.push(TriggerCommand { instance: None, machine: machine.to_owned(), trigger: trigger.to_owned() });
+        self
+    }
+
+    /// The triggers fired, in order.
+    pub fn triggers(&self) -> &[TriggerCommand] {
+        &self.triggers
+    }
+
+    /// The same, for one instance's animations only.
+    pub fn on(&mut self, instance: Entity) -> InstanceTracks<'_> {
+        InstanceTracks { control: self, instance }
+    }
+
+    /// The commands, in order.
+    pub fn commands(&self) -> &[TrackCommand] {
+        &self.commands
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.triggers.is_empty()
+    }
+
+    /// Take the commands out, leaving it empty.
+    pub fn take(&mut self) -> Vec<TrackCommand> {
+        std::mem::take(&mut self.commands)
+    }
+}
+
+/// [`TrackControl::on`]: one instance's animations.
+pub struct InstanceTracks<'a> {
+    control: &'a mut TrackControl,
+    instance: Entity,
+}
+
+impl InstanceTracks<'_> {
+    pub fn play(&mut self, animation: &str) -> &mut Self {
+        self.control.push(Some(self.instance), animation, TrackAction::Play);
+        self
+    }
+
+    pub fn stop(&mut self, animation: &str) -> &mut Self {
+        self.control.push(Some(self.instance), animation, TrackAction::Stop);
+        self
+    }
+
+    pub fn seek(&mut self, animation: &str, seconds: f32) -> &mut Self {
+        self.control.push(Some(self.instance), animation, TrackAction::Seek(seconds));
+        self
+    }
+
+    pub fn set_speed(&mut self, animation: &str, speed: f32) -> &mut Self {
+        self.control.push(Some(self.instance), animation, TrackAction::Speed(speed));
+        self
+    }
+
+    pub fn fire(&mut self, machine: &str, trigger: &str) -> &mut Self {
+        let instance = Some(self.instance);
+        self.control.triggers.push(TriggerCommand { instance, machine: machine.to_owned(), trigger: trigger.to_owned() });
+        self
+    }
+}
+
+/// Marked, so [`TrackControlLinks`] finds every block's.
+impl Marked for TrackControl {
+    fn mark() -> Mark {
+        Mark { kind: TypeId::of::<TrackControl>(), info: Arc::new(PortType::merging::<TrackControl>()) }
+    }
+}
+
+/// Links every block's unlinked `Out<TrackControl>` in a workstream's
+/// Parallel phase to every unlinked `In<TrackControl>` there (the sim's
+/// `Animate`, which drains them): game blocks write [`TrackControl`]
+/// without a tag, as many as like. A late block; it does nothing when it
+/// runs.
+#[derive(Default)]
+pub struct TrackControlLinks;
+
+impl Ports for TrackControlLinks {
+    fn register_ports(&mut self, _r: &mut Registrar<'_>) {}
+
+    fn doc(&self) -> &'static str {
+        "Links every game block's track control (play, stop, seek, speed) to the block that plays the tracks."
+    }
+}
+
+impl Block for TrackControlLinks {
+    fn register_late(&mut self, r: &mut Registrar<'_>, unlinked: &[Unlinked]) {
+        let of = |kind: InterfaceKind| {
+            unlinked
+                .iter()
+                .filter(move |u| u.kind == kind && u.phase == Some(Phase::Parallel))
+                .filter(|u| u.type_id == TypeId::of::<TrackControl>())
+        };
+        for to in of(InterfaceKind::In) {
+            for from in of(InterfaceKind::Out) {
+                // Same type, so this can't fail but for a bug: never panic in a build.
+                let _ = r.connect_late(from.port, to.port);
+            }
+        }
+    }
+}
+
+/// Several game blocks may write it: `Animate` drains them all.
+impl Merge for TrackControl {
+    fn supports(mode: MergeMode) -> bool {
+        matches!(mode, MergeMode::Single | MergeMode::Drain)
+    }
+    fn clear(&mut self) {
+        self.commands.clear();
+        self.triggers.clear();
+    }
+    /// Never called: copying isn't supported (see `supports`).
+    fn merge(&mut self, _other: &Self, _mode: MergeMode) {}
+    fn drain(&mut self, other: &mut Self) {
+        self.commands.append(&mut other.commands);
+        self.triggers.append(&mut other.triggers);
+    }
+}

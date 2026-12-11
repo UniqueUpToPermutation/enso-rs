@@ -29,7 +29,7 @@ S3. **Named triggers change state** until scripting comes: each transition
     the editor; or it goes when its state's animations finish.
 S4. **The editor is a bottom-panel tab** beside the Timeline: the machine
     as a graph of states (boxes) and transitions (wires), drawn by the
-    existing graph canvas (`enso_ui::canvas::GraphCanvas`, as the workstream
+    existing graph canvas (`okami_ui::canvas::GraphCanvas`, as the workstream
     and material views are); the selection's settings in the Properties
     view; preview controls driving the scene editor's viewport.
 
@@ -71,7 +71,7 @@ animation = "swing"           # optional: played on the way
   has a `trigger` or `on_finish`, not both; durations aren't negative.
 - `place` is only for editing (kept, ignored by the runtime).
 
-## 2. Playing a machine: `enso-animation` (Proposal)
+## 2. Playing a machine: `okami-animation` (Proposal)
 
 Shared by the runtime, the editor helper and the WebAssembly tab:
 
@@ -128,7 +128,7 @@ transforms for it; the helper its world's.
   (`Animator::values_of`, weight 1 for a plain animation), so two plain
   animations animating one field at once **average** where the last one
   used to win. No example did that (their golden images are unchanged).
-  Tested in a real sim: enso-sim `tests/machine.rs`.
+  Tested in a real sim: okami-sim `tests/machine.rs`.
 
 ## 5. The editor helper (Proposal)
 
@@ -142,8 +142,8 @@ sends what to show each frame, as the Timeline sends its playhead:
 
 ## 6. VS Code (Proposal)
 
-- **The State Machines view** (`enso.machines`): a webview in a tab of its
-  own in the bottom panel beside the Timeline, running enso-webview's
+- **The State Machines view** (`okami.machines`): a webview in a tab of its
+  own in the bottom panel beside the Timeline, running okami-webview's
   `MachinesApp`, following the active scene editor like the Timeline.
 - **A bar:** the machine (picked; added, renamed, deleted), its initial
   state, and **Preview** (▶ starts the machine in its initial state, ■
@@ -181,7 +181,7 @@ sends what to show each frame, as the Timeline sends its playhead:
 
 ## 8. Build order
 
-1. `enso-animation`: the file, checking, `MachinePlayer`, tests.
+1. `okami-animation`: the file, checking, `MachinePlayer`, tests.
 2. Weighted sampling in `Animator`; machines in the sim; `trigger`.
 3. The helper's `layers` command.
 4. The tab (`MachinesApp` on `GraphCanvas`), the extension's view and text
