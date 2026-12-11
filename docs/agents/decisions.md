@@ -2697,3 +2697,10 @@ Design: [visibility](../design/visibility.md).
   framed on the meshes' boxes, lit by a default key and fill when the
   scene has no lights (a glTF file's never does: the importer takes
   meshes, materials and nodes).
+- **The content browser doesn't open the Properties view on a click**
+  (owner, 2026-12-11: "only when I right click -> Properties..."). A click
+  still selects and the view, when open, follows; *Properties…* in a file
+  tile's, a folder tile's (owner: "I should be able to right click on a
+  folder and get properties too"; its settings, without going into it)
+  or the folder background's menu opens it. Other views (graphs,
+  the inspector, the scene editor) keep `okami.properties.revealOnSelect`.
