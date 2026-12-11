@@ -19,6 +19,11 @@ okami-engine.workspace = true
 # The renderer keeps its scene in an ECS (RenderScene), read through queries.
 okami-ecs.workspace = true
 glam.workspace = true
+# Visibility (docs/design/visibility.md): world boxes, frustums, the
+# dynamic bounding volume tree culled per view.
+okami-geometry.workspace = true
+# The views' culling side by side (the blocks already run on its pool).
+rayon.workspace = true
 log.workspace = true
 pollster.workspace = true
 serde.workspace = true

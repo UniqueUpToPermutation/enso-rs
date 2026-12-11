@@ -41,6 +41,11 @@ pub struct FrameInfo {
     pub gamma: f32,
     /// The shadow map to draw, when a light casts shadows.
     pub shadow: Option<ShadowTarget>,
+    /// What each view sees, as a frustum (docs/design/visibility.md):
+    /// [`MAIN_VIEW`](crate::MAIN_VIEW) the scene camera's (the colour and ID
+    /// passes), then one per shadow cascade
+    /// ([`cascade_view`](crate::cascade_view)), when a light casts shadows.
+    pub views: Vec<okami_geometry::Frustum>,
 }
 
 /// Prepares what every block of this frame shares: where the camera is, the
@@ -246,10 +251,12 @@ impl Block for Frame {
 
         // The casting light's cameras, one per slice of the scene camera's
         // view: the shadow pass draws through them, shaders read the maps
-        // through them.
+        // through them. Each is a view, after the camera's.
+        let mut views = vec![okami_geometry::Frustum::from_view_proj(view_proj)];
         let shadow = caster.map(|(_, world)| {
             let settings = ShadowSettings { map_size: state.map_size, ..self.shadows };
             let cascades = cascades(&settings, world, &camera, aspect);
+            views.extend(cascades.iter().map(|c| okami_geometry::Frustum::from_view_proj(c.view_proj)));
             queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, state.map_size)));
             for (cascade, buffer) in cascades.iter().zip(&state.shadow_globals) {
                 let light_globals = GlobalsUniform {
@@ -295,6 +302,7 @@ impl Block for Frame {
             tonemap: camera.tonemap,
             gamma: camera.gamma,
             shadow,
+            views,
         });
     }
 }

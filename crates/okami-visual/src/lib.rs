@@ -79,6 +79,7 @@ mod shadow;
 mod target;
 pub mod text;
 mod tonemap;
+mod visibility;
 
 // Re-exports: the crate's public API, flattened so users write
 // `okami_visual::GpuUploader` instead of `okami_visual::uploader::GpuUploader`.
@@ -100,6 +101,10 @@ pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked, Picks};
 pub use color_pass::{ColorPass, HDR, HdrImage};
 pub use shadow::{MAX_CASCADES, ShadowSettings, ShadowTarget};
 pub use tonemap::TonemapPass;
+pub use visibility::{
+    BOUNDS, BoundsTree, DrawnMesh, MAIN_VIEW, MAX_VIEWS, SKINNED_MARGIN, SceneBounds, VISIBLE, Visibility, Visible,
+    VisibilityScratch, cascade_view,
+};
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};
 pub use scene::{
@@ -131,4 +136,4 @@ pub fn register(registry: &mut okami_engine::Registry) {
 
 // Let downstream crates use exactly our versions of these without adding
 // their own dependency (avoids version mismatches).
-pub use {okami_asset, glam, wgpu};
+pub use {okami_asset, okami_geometry, glam, wgpu};

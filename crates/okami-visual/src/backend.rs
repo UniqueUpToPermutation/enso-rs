@@ -75,6 +75,10 @@ pub struct MeshBackend {
     pub(crate) index_count: u32,
     /// Skinned vertices (for skinned draws), or static ones.
     pub skinned: bool,
+    /// The smallest box holding every vertex, in the mesh's own space (in
+    /// the rest pose, if skinned): the mesh's `min` and `max`. What
+    /// visibility culls by (`BoundsTree`).
+    pub bounds: okami_geometry::Aabb,
 }
 
 /// A skeleton, checked, with its inverse bind matrices (skinning is done

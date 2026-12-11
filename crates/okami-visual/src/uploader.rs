@@ -165,7 +165,7 @@ impl Block for GpuUploader {
 
         for loaded in io.receive(self.meshes) {
             match &loaded.result {
-                Ok(contents) => match mesh_backend(&ctx, &contents.data) {
+                Ok(contents) => match mesh_backend(&ctx, &contents.data, &contents.front) {
                     Ok(backend) => {
                         delta.set_asset(loaded.key, backend);
                     }
@@ -330,7 +330,7 @@ fn font_backend(ctx: &RenderContext, contents: &Contents<Font>) -> Result<FontBa
     Ok(FontBackend { layout: Arc::new(FontLayout::new(font.glyphs.clone(), font.line_height)), bind_group })
 }
 
-fn mesh_backend(ctx: &RenderContext, geometry: &MeshGeometry) -> Result<MeshBackend, String> {
+fn mesh_backend(ctx: &RenderContext, geometry: &MeshGeometry, mesh: &Mesh) -> Result<MeshBackend, String> {
     geometry.check()?;
     let (vertices, indices, skinned): (&[u8], &[u32], bool) = match geometry {
         MeshGeometry::Static(m) => (bytemuck::cast_slice(&m.vertices), &m.indices, false),
@@ -345,6 +345,7 @@ fn mesh_backend(ctx: &RenderContext, geometry: &MeshGeometry) -> Result<MeshBack
         index_buffer: buffer("mesh indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
         index_count: indices.len() as u32,
         skinned,
+        bounds: okami_geometry::Aabb::new(mesh.min, mesh.max),
     })
 }
 

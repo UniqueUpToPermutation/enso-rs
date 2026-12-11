@@ -67,8 +67,9 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/context.rs` | `RenderContext` (`Arc`, derefs to a `#[doc(hidden)]` `Inner`): GPU, colour/depth formats, every bind group layout, samplers, the white and checker views, one pipeline layout per `ShaderKind`; `GlobalsUniform` |
 | `src/target.rs` | `Target` block (Begin): makes the context, outputs this frame's `FrameTarget` (window: acquire, resize, Suboptimal/Lost/minimised; offscreen: the texture); `WindowSurface` (+ `open`), `OffscreenTarget` (`read_pixels`); tags `CONTEXT`, `TARGET`, `SURFACE` |
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
-| `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
-| `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
+| `src/backend.rs` | The backends (components of the render ECS's asset section; `MeshBackend::bounds`, the mesh's `min`/`max`, for visibility), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
+| `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo` (with `views`: a `Frustum` per view, the camera's then each cascade's); tag `FRAME` |
+| `src/visibility.rs` | Visibility (design/visibility.md): `SceneBounds` (plain data: an `okami_geometry::DynamicTree<Entity>` of mesh draws' world boxes, entity → proxy and mesh, entities waiting for their mesh's bounds, every mesh's bounds as last seen; `update(changed, meshes, drawn)`), `BoundsTree` block (the three `Changed<..>` (`WorldTransform`, `MeshDraw`, `SkinnedDraw`) + `MeshQuery`/`SkinnedQuery` + mesh backends; keeps `SceneBounds` in its output, tag `BOUNDS`; skinned boxes grown by `SKINNED_MARGIN`), `Visible` (a byte per entity index: `TRACKED` + a bit per view; an entity not in the tree is seen by every view), `Visibility` block (`FrameInfo::views` + `BOUNDS` → `Visible`, tag `VISIBLE`; the views' queries side by side on rayon), `MAIN_VIEW`, `cascade_view(i)`, `MAX_VIEWS` |
 | `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(encoder, variant)` (a render pass or a bundle's encoder); `PassBundle` and `record` (a list as a bundle for one pass) (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS`, `DEBUG_DRAWS`; `Command::Fixed` (a pipeline that isn't a material's: drawn by the main variant only) |
 | `src/debug/mod.rs` | Debug drawing (design/debug-draw.md): `DebugDraw` (layers `depth_tested`, `on_top`), `DebugLayer` (points, lines, triangles; aabb, box, axes, circle, sphere, grid), the raw GPU structs; `CollectDebugDraw` (the aggregator: a drained `In<DebugDraw>`, mailed to `DEBUG_DRAW` every step), `DebugDrawLinks` (late: links Parallel `Out<DebugDraw>`s to it), `AwaitDebugDraw` (render Begin: the newest drawing, tag `DEBUG_FRAME`) |
 | `src/debug/prep.rs`, `debug.wgsl` | `DebugPrep` (a prep block, `Passes::debug`): three growing vertex buffers, fixed pipelines (`DrawList::fixed_pipeline`: main variant only), per layer triangles → lines → points; the shader (screen-space line and point quads, antialiased) |
@@ -97,7 +98,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `examples/lights.rs` | Lights and tangents: a sun and three circling point lights over ridged meshes (`materials.gen.toml#lights.material`: a `for_each` over the lights) |
 | `examples/common/mod.rs` | Example harness: `Example`, `Setup` (assets), `Sim`, `Simulation` (an `Engine` with the render workstream), hot reload, helpers |
 | `examples/common/window.rs` | winit window (`ExampleWindow: NativeWindow`), one sim step + one render step per frame (`common::run`) |
-| `examples/common/golden.rs` | Headless golden-image test (test builds only): `Headless<E>` (the example drawn offscreen at `GOLDEN_TIME`: `image`, `pick` (a request and an empty delta, one step), `ids_image` (the whole ID image, entities coloured by first appearance: their IDs vary with what else the test binary spawned), `example`), `assert_golden`, `assert_golden_image(name, image)` |
+| `examples/common/golden.rs` | Headless golden-image test (test builds only): `Headless<E>` (the example drawn offscreen at `GOLDEN_TIME`: `image`, `pick` (a request and an empty delta, one step), `ids_image` (the whole ID image, entities coloured by first appearance: their IDs vary with what else the test binary spawned), `example`, `visible` and `bounds_len` (the `Visibility` and `BoundsTree` outputs; `shadow_cascades`' tests check what each view sees)), `assert_golden`, `assert_golden_image(name, image)` |
 | `examples/materials.gen.toml` | The examples' materials, a generator each (`common::graph_material(name, generator, ..)` loads `materials.gen.toml#<generator>.material`; no WGSL: each computes what its hand-written shader did; the golden images didn't change) |
 | `examples/golden/*.png` | Committed golden images, one per example |
 | `examples/*_pass.rs` | The examples (the scenes moved to okami-examples, as engine projects): one per pass block, in a workstream with only that pass (`Example::PASSES`): `sky_pass` (covers the target), `mesh_pass` (opaque, alpha, additive, material and instance parameters, a failed texture's checker), `skinned_pass` (rest pose vs posed), `sprite_pass` (the three billboards, `spin`, `uv_rect`), `text_pass` (alignments, lines, missing glyphs, an instance parameter) |
@@ -363,12 +364,18 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    `RenderSceneGlobals` (the `globals` query's one match; defaults if
    none), the camera from the first `Camera` (`cameras` query; default
    if none), the sky from the first `Sky` (`skies`); `delta_time` = the scene's time minus the last drawn one's;
-   globals uniform written. Per material backend: its default bytes,
+   globals uniform written; `views`: the camera's frustum, then each
+   cascade's (from its `view_proj`). Per material backend: its default bytes,
    then the scene's `MaterialValues` for it, uploaded if the bytes
    changed. Names go through the material's `parameters` (a graph
    material's `tint` → its shader's `s0`; `MaterialBackend::field`), as
    do defaults and `InstanceValues` (`pack_instance`: the material's
    per-instance defaults, then the draw's values).
+   **`BoundsTree`** (beside `Frame`): the world boxes of the mesh draws
+   that changed since the last step (`Changed<T>`), or whose mesh came
+   or changed, moved in the tree; then **`Visibility`** (after both): the
+   tree walked once per view → `Visible` (not read by the prep blocks
+   yet: design/visibility.md step 4).
 4. **The prep blocks** (side by side), each iterating its query (order = the
    draw component's storage order) and skipping draws without backends
    or with a material of another kind:

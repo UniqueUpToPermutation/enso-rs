@@ -1,6 +1,6 @@
 # Design: visibility (a dynamic BVH, frustum culling per view)
 
-Status: **decided; steps 1–2 built** (2026-12-11: `okami-geometry`; `Changed<T>` in okami-ecs). Owner: "create a new crate
+Status: **decided; steps 1–3 built** (2026-12-11: `okami-geometry`; `Changed<T>` in okami-ecs; `BoundsTree` and `Visibility` in the renderer, not yet used by the passes). Owner: "create a new crate
 okami-geometry where we build primitives for object–object intersection
 etc. We'll start with only boxes and create a dynamic BVH", following
 Erin Catto's *Dynamic Bounding Volume Hierarchies* (GDC 2019,
@@ -212,6 +212,17 @@ render parallel
 
 ### Views
 
+As built: `FrameInfo::views`, a `Frustum` per view (`MAIN_VIEW` = 0,
+`cascade_view(i)` = 1 + i).
+
+**What a cascade sees is wide.** A cascade's map is fitted around a
+sphere of its slice and reaches back towards the light, so the far
+cascades' boxes take in what's near the camera too (in `shadow_cascades`
+the far cascade sees the balls at the camera's feet). Culling by the box
+is exact for what the map holds: it draws no less than the map shows.
+Tighter cascades (fitting the box to the slice's corners in light space,
+or to the casters) would cull more; that's a change to the shadows.
+
 `Frame` outputs `Views`: a frustum per view, by index, made from each
 view's `view_proj`.
 
@@ -242,10 +253,15 @@ static or skinned meshes, and a map entity → `ProxyId`.
   `In<Changed<SkinnedDraw>>`, this step's changes, with the world already
   up to date. It touches only those entities: no pass over every drawable
   entity per frame.
-- **It owns the tree** (block state) and outputs it each step for
-  `Visibility` to read: a reference-counted copy-on-write handle or an
-  output it writes in place, whichever the platform makes cheaper (no
-  copy of the tree per frame).
+- **The tree lives in its output** (`SceneBounds`, tag `BOUNDS`): an
+  output keeps its value from step to step, and `Visibility` borrows it,
+  so nothing is copied. A rebuild starts it afresh, and the first step's
+  `Changed<T>`s (everything) fill it again.
+- **Meshes that come late or change** are found without asset change
+  tracking: each step it compares every mesh backend's bounds with what it
+  saw (a few hundred meshes at most); a new or different mesh redoes its
+  users, and entities whose mesh had no bounds wait in a list, tried
+  again every step.
 
 ### `Visibility`
 
@@ -313,5 +329,3 @@ now. They join when their prep blocks give them boxes.
 
 - **The margin**: a fixed fraction and minimum to start; to be tuned by
   watching the tree's reinsertions in an example.
-- **The tree as an output**: how the platform hands a large structure
-  from one block to another in the same step without copying it.

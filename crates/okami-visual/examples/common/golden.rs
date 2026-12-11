@@ -8,7 +8,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use okami_block::{Delivery, MailReceiver, MailSender};
-use okami_visual::{Gpu, IdRegion, OffscreenTarget, PICK, PICKED, PickRequest, Picked, Target};
+use okami_visual::{Gpu, IdRegion, OffscreenTarget, PICK, PICKED, PickRequest, Picked, RenderParallel, Target, Visible};
 use image::{Rgba, RgbaImage};
 
 use super::{Example, GOLDEN_FPS, Simulation};
@@ -69,6 +69,23 @@ impl<E: Example> Headless<E> {
     pub fn image(&self) -> RgbaImage {
         let pixels = self.offscreen.read_pixels(&self.gpu).expect("failed to read back the rendered image");
         RgbaImage::from_raw(WIDTH, HEIGHT, pixels).expect("pixel buffer has the wrong size")
+    }
+
+    /// What each view saw in the last frame drawn (the `Visibility` block's
+    /// output).
+    pub fn visible(&self) -> Visible {
+        let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");
+        let parallel = render.parallel::<RenderParallel>().expect("a render workstream");
+        let visibility = render.get(parallel.visibility).expect("its visibility block");
+        render.read(visibility.visible).expect("its output").clone()
+    }
+
+    /// How many entities have a box in the bounds tree.
+    pub fn bounds_len(&self) -> usize {
+        let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");
+        let parallel = render.parallel::<RenderParallel>().expect("a render workstream");
+        let bounds = render.get(parallel.bounds).expect("its bounds block");
+        render.read(bounds.bounds).expect("its output").len()
     }
 
     /// Ask the id pass about a pixel: one more frame drawn (the scene

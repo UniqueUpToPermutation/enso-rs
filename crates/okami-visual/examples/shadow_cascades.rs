@@ -16,6 +16,7 @@
 mod common;
 
 use common::{Example, Setup, Sim};
+use okami_ecs::Entity;
 use okami_visual::{
     Camera, Light, Passes, ShadowSettings, Transform,
     glam::{Quat, Vec3, Vec4},
@@ -26,7 +27,15 @@ fn main() {
     common::run::<CascadesExample>();
 }
 
-struct CascadesExample<const N: u32 = 4>;
+// Its entities are read by the tests only.
+#[cfg_attr(not(test), allow(dead_code))]
+struct CascadesExample<const N: u32 = 4> {
+    floor: Entity,
+    /// From beside the camera to 50 units away.
+    pillars: Vec<Entity>,
+    /// Near the camera.
+    balls: Vec<Entity>,
+}
 
 impl<const N: u32> Example for CascadesExample<N> {
     const TITLE: &'static str = "shadow cascades";
@@ -48,15 +57,19 @@ impl<const N: u32> Example for CascadesExample<N> {
         sim.set(floor, Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)));
 
         // Pillars every 4 units, from beside the camera to 50 away.
+        let mut pillars = Vec::new();
         for i in 0..13 {
             let pillar = sim.spawn();
+            pillars.push(pillar);
             let z = 1.0 - 4.0 * i as f32;
             sim.set(pillar, MeshDraw::new(cube_mesh.clone(), flat.clone()).with_color(Vec4::new(0.55, 0.65, 0.8, 1.0)));
             sim.set(pillar, Transform::from_translation(Vec3::new(-1.5, 1.5, z)).with_scale(Vec3::new(0.4, 3.0, 0.4)));
         }
         // Small things near the camera: their shadows show the near map's detail.
+        let mut balls = Vec::new();
         for (i, x) in [1.2f32, 0.4, -0.4].into_iter().enumerate() {
             let ball = sim.spawn();
+            balls.push(ball);
             sim.set(ball, MeshDraw::new(ball_mesh.clone(), flat.clone()).with_color(Vec4::new(0.9, 0.45, 0.35, 1.0)));
             sim.set(ball, Transform::from_translation(Vec3::new(x, 0.35, 0.8 - i as f32 * 0.9)));
         }
@@ -67,7 +80,7 @@ impl<const N: u32> Example for CascadesExample<N> {
         let sun = sim.spawn();
         sim.set(sun, Light::directional(Vec3::new(1.0, 0.92, 0.8), 1.4).with_shadows());
         sim.set(sun, Transform::from_rotation(Quat::from_rotation_y(-1.2) * Quat::from_rotation_x(-0.45)));
-        Self
+        Self { floor, pillars, balls }
     }
 
     fn simulate(&mut self, _time: f64, _sim: &mut Sim<'_>) {}
@@ -88,5 +101,41 @@ mod tests {
     #[test]
     fn one_cascade_matches_golden_image() {
         assert_golden_image("shadow_cascades.one", &Headless::<crate::CascadesExample<1>>::new().image());
+    }
+
+    /// Every mesh has a box; each view (the camera, then the 4 cascades,
+    /// near to far) sees what's in it. The camera sees every pillar, the
+    /// balls and the floor; the near cascade the balls and the nearest
+    /// pillars, not the far ones; the far cascade the last pillar, 50 units
+    /// away. (The far cascade sees the balls too: its map is fitted around
+    /// a sphere of its slice, 60 units across, reaching back towards the
+    /// light, so it covers the camera's feet as well.)
+    #[test]
+    fn each_view_sees_its_part_of_the_scene() {
+        use okami_visual::{MAIN_VIEW, cascade_view};
+        let headless = Headless::<crate::CascadesExample>::new();
+        let x = headless.example();
+        let visible = headless.visible();
+        assert_eq!(headless.bounds_len(), 1 + 13 + 3);
+        assert_eq!(visible.views(), 1 + 4);
+        for view in 0..5 {
+            assert!(visible.sees(view, x.floor), "view {view} sees the floor");
+        }
+        for &ball in &x.balls {
+            assert!(visible.sees(MAIN_VIEW, ball) && visible.sees(cascade_view(0), ball), "a ball");
+        }
+        for (i, &pillar) in x.pillars.iter().enumerate() {
+            assert!(visible.sees(MAIN_VIEW, pillar), "the camera sees pillar {i}");
+            assert_eq!(visible.sees(cascade_view(0), pillar), i < 2, "the near cascade and pillar {i}");
+        }
+        let last = *x.pillars.last().unwrap();
+        assert!(visible.sees(cascade_view(3), last), "the far cascade sees the far pillar");
+        assert!(!visible.sees(cascade_view(1), last), "the second cascade doesn't");
+    }
+
+    /// One cascade: two views.
+    #[test]
+    fn one_cascade_is_one_more_view() {
+        assert_eq!(Headless::<crate::CascadesExample<1>>::new().visible().views(), 2);
     }
 }

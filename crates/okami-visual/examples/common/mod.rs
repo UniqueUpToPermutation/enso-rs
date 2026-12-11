@@ -357,6 +357,8 @@ struct Simulation<E> {
     /// The sim's entity with `RenderSceneGlobals` and `MaterialValues`.
     scene: Entity,
     engine: Engine,
+    /// The render workstream, in `engine`.
+    render: okami_block::WorkstreamId,
     frames: MailSender<RenderDelta>,
     /// The debug drawing's inbox (a sim's `CollectDebugDraw` mails it).
     debug: MailSender<DebugDraw>,
@@ -383,7 +385,7 @@ impl<E: Example> Simulation<E> {
             let setup = &mut Setup { sim: Sim { world: &mut world, scene }, assets: &mut assets };
             (E::init(setup), scene)
         };
-        Self { example, sim, scene, engine, frames, debug, assets }
+        Self { example, sim, scene, engine, render, frames, debug, assets }
     }
 
     /// Step to `time` (seconds): the example changes its scene, and what

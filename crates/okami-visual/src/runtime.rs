@@ -86,7 +86,7 @@ use okami_engine::{
 use serde::Deserialize;
 
 use crate::{
-    ColorPass, Frame, GpuUploader, IdPass, Picks, ShadowSettings, TonemapPass,
+    BoundsTree, ColorPass, Frame, GpuUploader, IdPass, Picks, ShadowSettings, TonemapPass, Visibility,
     debug::{AwaitDebugDraw, DebugRenderer}, RenderDelta, SkyRenderer, SpriteRenderer, Target, TextRenderer,
     skinned_mesh::SkinnedRenderer, static_mesh::MeshRenderer,
     target::{SURFACE, WindowSurface},
@@ -317,7 +317,8 @@ impl Default for Passes {
 /// thread pool.
 ///
 /// [`Frame`] works out what this frame needs (camera, lights, the shadow
-/// map), then one block per kind of thing (sky, meshes, skinned meshes,
+/// map), [`BoundsTree`] keeps the meshes' boxes in a tree and
+/// [`Visibility`] works out what each view sees, then one block per kind of thing (sky, meshes, skinned meshes,
 /// sprites, text, debug drawing), side by side, gets its draws ready and
 /// draws them in each pass it takes part in (a sub-block per pass);
 /// [`ColorPass`] plays the kinds' colour in HDR in one render pass,
@@ -329,6 +330,10 @@ pub struct RenderParallel {
     passes: Option<Passes>,
     shadows: ShadowSettings,
     pub frame: Child<Frame>,
+    /// Keeps the meshes' world boxes in a bounding volume tree.
+    pub bounds: Child<BoundsTree>,
+    /// What each view (the camera, each shadow cascade) sees.
+    pub visibility: Child<Visibility>,
     pub sky: Option<Child<SkyRenderer>>,
     pub meshes: Option<Child<MeshRenderer>>,
     pub skinned: Option<Child<SkinnedRenderer>>,
@@ -355,6 +360,8 @@ impl RenderParallel {
             passes: Some(passes),
             shadows: settings.shadows,
             frame: Child::default(),
+            bounds: Child::default(),
+            visibility: Child::default(),
             sky: None,
             meshes: None,
             skinned: None,
@@ -387,6 +394,8 @@ impl Block for RenderParallel {
     fn register(&mut self, r: &mut Registrar) {
         let Some(passes) = self.passes.take() else { return };
         self.frame = r.child("frame", Frame::new(self.shadows));
+        self.bounds = r.child("bounds tree", BoundsTree::default());
+        self.visibility = r.child("visibility", Visibility::default());
         self.sky = passes.sky.then(|| r.child("sky", SkyRenderer::default()));
         self.meshes = passes.meshes.then(|| r.child("meshes", MeshRenderer::default()));
         self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedRenderer::default()));
