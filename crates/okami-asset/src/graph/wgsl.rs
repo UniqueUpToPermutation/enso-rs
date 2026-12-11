@@ -16,8 +16,11 @@
 //! **Lights** are the renderer's: a graph that reads them uses
 //! `okami_light_count() -> u32`, `okami_light(i: u32) -> OkamiLight` and
 //! `struct OkamiLight { position: vec3<f32>, kind: u32, color: vec3<f32>,
-//! intensity: f32, direction: vec3<f32>, range: f32 }` (`kind` 0:
-//! directional, 1: point), which the renderer declares beside the globals.
+//! intensity: f32, direction: vec3<f32>, range: f32, shadow: u32 }` (`kind`
+//! 0: directional, 1: point; `shadow` 1: it casts the shadow map's
+//! shadows), and `okami_shadow(position) -> f32` (how much of that light
+//! reaches there), which the renderer declares beside the globals. Lights'
+//! attenuation multiplies the shadow in, so every lit graph has shadows.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -218,7 +221,8 @@ fn okami_light_direction(light: OkamiLight, position: vec3<f32>) -> vec3<f32> {
 
 fn okami_light_attenuation(light: OkamiLight, position: vec3<f32>) -> f32 {
     if light.kind == 0u {
-        return 1.0;
+        // The light casting the shadow map's shadows: what of it gets here.
+        return select(1.0, okami_shadow(position), light.shadow == 1u);
     }
     let d = length(light.position - position);
     let fade = saturate(1.0 - pow(d / max(light.range, 0.0001), 4.0));

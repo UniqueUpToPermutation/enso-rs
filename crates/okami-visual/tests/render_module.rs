@@ -135,7 +135,8 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
 
     // The passes read the scene through query pins, fed by database load.
     let parallel = engine.parallel::<RenderParallel>(render).unwrap();
-    let meshes = engine.get(parallel.meshes.unwrap()).unwrap().draws;
+    let prep = engine.get(parallel.meshes.unwrap()).unwrap().prep;
+    let meshes = engine.get(prep).unwrap().draws;
     let globals = engine.get(parallel.frame).unwrap().globals;
     let sim_root = engine.root::<Sim>(sim).unwrap();
     let (returned, all_cleared) = (sim_root.returned, sim_root.all_cleared);

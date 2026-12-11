@@ -54,6 +54,12 @@ pub struct MainPass {
     /// Debug drawing: last, over everything.
     #[input(requests = DEBUG_DRAWS)]
     pub debug: In<DrawList>,
+    /// Each kind's shadows, drawn into the shadow map: shaders read it,
+    /// so it's drawn first.
+    #[input(requests = crate::static_mesh::MESH_SHADOW)]
+    pub mesh_shadow: In<bool>,
+    #[input(requests = crate::skinned_mesh::SKINNED_SHADOW)]
+    pub skinned_shadow: In<bool>,
     #[output(provides = HDR)]
     pub hdr: Out<Option<HdrImage>>,
     /// The shared depth buffer, remade when the target's size changes.

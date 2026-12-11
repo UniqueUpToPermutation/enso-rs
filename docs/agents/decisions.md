@@ -2527,3 +2527,21 @@ without an sRGB surface format used to get linear values (too dark); the
 tone mapper now encodes itself there (`encode` in its settings), tested
 by drawing into a plain `Rgba8Unorm` target and matching the sRGB
 golden. Examples may pick their test target's format (`TARGET_FORMAT`).
+
+## 2026-12-10: shadows; a kind is a block with a sub-block per pass
+
+Owner: "Can we implement a very simple shadow mapping pass?", then, as it
+was being built with a `ShadowPass` block replaying every kind's list:
+"each subrenderer should implement a shadow/Z pass, rather than
+implementing it in a separate block" and "Every subrenderer is a block and
+should create a subblock for every pass it supports" (render-passes.md
+P5). So `MeshRenderer` and `SkinnedRenderer` are composites of the kind's
+prep and its shadow sub-block, each drawing its own render pass into the
+map (which `Frame` clears first; `MainPass` waits on their tags); sprites,
+text and the sky have none. One directional light (`Light.shadows`, the
+first) over a box around the camera's target (`shadow_extent`), texel
+snapped; the map and its matrix in group 0; `okami_light_attenuation`
+multiplies `okami_shadow` in, so every lit material gets shadows unchanged
+(the generator and shader importers' versions went up). The main and ID
+passes still replay the kinds' lists: moving them into the kinds too is
+the next step of P5, not done here.

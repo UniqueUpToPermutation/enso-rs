@@ -157,8 +157,8 @@ pub struct Pipelines {
     shader: ShaderBackend,
     blend: BlendMode,
     double_sided: bool,
-    /// Coverage, ID: `None` if it failed (said once).
-    variants: [OnceLock<Option<wgpu::RenderPipeline>>; 2],
+    /// Coverage, ID, shadow: `None` if it failed (said once).
+    variants: [OnceLock<Option<wgpu::RenderPipeline>>; 3],
 }
 
 impl Pipelines {
@@ -178,6 +178,7 @@ impl Pipelines {
             Variant::Main => return Some(&self.main),
             Variant::Coverage => 0,
             Variant::Id => 1,
+            Variant::Shadow => 2,
         };
         if !self.shader.variants {
             return None;

@@ -13,6 +13,7 @@
 //! The shader side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
 mod prep;
+mod renderer;
 mod skeleton;
 
 use okami_asset::{Material, Mesh, Resource, Skeleton as SkeletonAsset};
@@ -21,6 +22,7 @@ use glam::Vec4;
 pub use okami_asset::mesh::{SkinnedMeshData, SkinnedVertex};
 pub(crate) use prep::VERTEX_BUFFERS;
 pub use prep::SkinnedPrep;
+pub use renderer::{SKINNED_SHADOW, SkinnedRenderer, SkinnedShadow};
 pub(crate) use skeleton::Skeleton;
 
 /// The WGSL contract prepended to every `skinned` shader (after the

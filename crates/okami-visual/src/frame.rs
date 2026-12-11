@@ -13,6 +13,7 @@ use crate::{
     CameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
+    shadow::{SHADOW_FORMAT, SHADOW_MAP_SIZE, ShadowTarget, ShadowUniform, clear_shadow, light_camera},
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
@@ -37,6 +38,8 @@ pub struct FrameInfo {
     pub exposure: f32,
     pub tonemap: crate::Tonemap,
     pub gamma: f32,
+    /// The shadow map to draw, when a light casts shadows.
+    pub shadow: Option<ShadowTarget>,
 }
 
 /// Prepares what every block of this frame shares: where the camera is, the
@@ -75,6 +78,12 @@ struct FrameState {
     buffer: wgpu::Buffer,
     lights: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The shadow map, and what the shaders read about it.
+    shadow_map: wgpu::TextureView,
+    shadow: wgpu::Buffer,
+    /// The light's camera, for the shadow pass's group 0.
+    shadow_globals: wgpu::Buffer,
+    shadow_bind_group: wgpu::BindGroup,
     last_time: Option<f64>,
     /// What each material's buffer holds, to skip redundant uploads.
     uploaded: HashMap<AssetKey, Vec<u8>>,
@@ -94,15 +103,56 @@ impl FrameState {
             contents: bytemuck::bytes_of(&LightsUniform::zeroed()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("okami globals"),
-            layout: &context.globals_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
-            ],
-        });
-        Self { buffer, lights, bind_group, last_time: None, uploaded: HashMap::new(), scratch: Vec::new() }
+        let uniform = |label, contents: &[u8]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+        let shadow = uniform("okami shadow", bytemuck::bytes_of(&ShadowUniform::zeroed()));
+        let shadow_globals = uniform("okami shadow globals", bytemuck::bytes_of(&GlobalsUniform::zeroed()));
+        let shadow_map = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("okami shadow map"),
+                size: wgpu::Extent3d { width: SHADOW_MAP_SIZE, height: SHADOW_MAP_SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: SHADOW_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        // Group 0 for the passes (`globals`, the scene's camera) and for the
+        // shadow pass (`light`, its camera, the stand-in map).
+        let group = |label, globals: &wgpu::Buffer, map: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &context.globals_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: shadow.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(map) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&context.shadow_sampler) },
+                ],
+            })
+        };
+        let bind_group = group("okami globals", &buffer, &shadow_map);
+        let shadow_bind_group = group("okami shadow globals", &shadow_globals, &context.no_shadow_map);
+        Self {
+            buffer,
+            lights,
+            bind_group,
+            shadow_map,
+            shadow,
+            shadow_globals,
+            shadow_bind_group,
+            last_time: None,
+            uploaded: HashMap::new(),
+            scratch: Vec::new(),
+        }
     }
 }
 
@@ -143,10 +193,30 @@ impl Block for Frame {
         queue.write_buffer(&state.buffer, 0, bytemuck::bytes_of(&uniform));
         let lights = io.read(self.lights);
         let lights = lights.view();
-        let packed = LightsUniform::pack(
+        let (packed, caster) = LightsUniform::pack(
             lights.iter().map(|(_, (light, world))| (light, world.map_or(glam::Mat4::IDENTITY, |w| w.matrix()))),
         );
         queue.write_buffer(&state.lights, 0, bytemuck::bytes_of(&packed));
+
+        // The casting light's camera, over the box around where the scene's
+        // camera looks: the shadow pass draws through it, shaders read the
+        // map through it.
+        let shadow = caster.map(|(light, world)| {
+            let (light_view, light_view_proj) = light_camera(&light, world, camera.target);
+            queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(light_view_proj)));
+            let light_globals = GlobalsUniform {
+                view_proj: light_view_proj.to_cols_array_2d(),
+                inv_view_proj: light_view_proj.inverse().to_cols_array_2d(),
+                view: light_view.to_cols_array_2d(),
+                camera_position: light_view.inverse().w_axis.to_array(),
+                resolution: [SHADOW_MAP_SIZE as f32; 2],
+                ..uniform
+            };
+            queue.write_buffer(&state.shadow_globals, 0, bytemuck::bytes_of(&light_globals));
+            // Submitted before any kind's shadow (they wait for this frame).
+            clear_shadow(context.gpu(), &state.shadow_map);
+            ShadowTarget { view: state.shadow_map.clone(), globals: state.shadow_bind_group.clone() }
+        });
 
         // Materials: defaults, then what the scene set; uploaded if changed.
         let materials = io.read(self.materials);
@@ -172,6 +242,7 @@ impl Block for Frame {
             exposure: camera.exposure,
             tonemap: camera.tonemap,
             gamma: camera.gamma,
+            shadow,
         });
     }
 }

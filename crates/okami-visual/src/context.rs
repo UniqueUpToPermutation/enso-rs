@@ -57,6 +57,11 @@ pub struct Inner {
     pub(crate) font_layout: wgpu::BindGroupLayout,
     pub(crate) material_sampler: wgpu::Sampler,
     pub(crate) font_sampler: wgpu::Sampler,
+    /// A comparison sampler for the shadow map.
+    pub(crate) shadow_sampler: wgpu::Sampler,
+    /// A 1×1 depth texture in the shadow map's place, for the shadow pass's
+    /// own group 0 (a texture can't be drawn into and read in one pass).
+    pub(crate) no_shadow_map: wgpu::TextureView,
     /// Fills a material's empty texture slots.
     pub(crate) white: wgpu::TextureView,
     /// Stands in for a texture that failed to load: magenta and black
@@ -145,6 +150,23 @@ impl RenderContext {
             &[
                 uniform(0, both, wgpu::BufferSize::new(size_of::<GlobalsUniform>() as u64)),
                 uniform(1, both, wgpu::BufferSize::new(size_of::<crate::light::LightsUniform>() as u64)),
+                uniform(2, both, wgpu::BufferSize::new(size_of::<crate::shadow::ShadowUniform>() as u64)),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: both,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: both,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         );
         let material_layout = layout(
@@ -182,6 +204,29 @@ impl RenderContext {
             ..Default::default() // clamp to edge
         });
 
+        // Compares a depth against the shadow map's, filtering the four
+        // nearest answers (soft edges); outside it, clamped.
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        // Bound where the shadow map can't be: while it's drawn.
+        let no_shadow_map = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no shadow map"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::shadow::SHADOW_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+
         let white = solid_texture(&gpu, "white", 1, |_, _| [255, 255, 255, 255]);
         let checker = solid_texture(&gpu, "failed texture", 8, |x, y| {
             if (x / 4 + y / 4) % 2 == 0 { [255, 0, 255, 255] } else { [0, 0, 0, 255] }
@@ -214,6 +259,8 @@ impl RenderContext {
             font_layout,
             material_sampler,
             font_sampler,
+            shadow_sampler,
+            no_shadow_map,
             white,
             checker,
             pipeline_layouts,

@@ -24,6 +24,13 @@ P3. **Picking is an entity ID pass, run only when asked** (a click), not
 P4. **A click picks the nearest thing only** (O1: no cycling through
     what's behind), **the entity that draws** (O2: no Alt-click for the
     parent), and **no hover highlight for now** (O3: later).
+P5. **Every kind is a block with a sub-block per pass it takes part in**
+    (2026-12-10: "Every subrenderer is a block and should create a
+    subblock for every pass it supports"), not a pass block per pass
+    drawing every kind: a kind decides what it does in a pass, and a kind
+    that casts no shadows has no shadow sub-block. Built first for
+    shadows; the main and ID passes still replay the kinds' lists (see
+    "Shadows" under Built so far).
 
 ## Built so far
 
@@ -230,18 +237,38 @@ compiled per variant, sharing the vertex stage:
   transparent corner and gets what's behind; clicks nothing and gets
   none.
 
+- **Shadows (2026-12-10), the first pass split by kind (P5):** one
+  directional light's shadow map. `Light.shadows` (and `shadow_extent`):
+  the first directional light with it on casts. `Frame` owns the map
+  (2048², `Depth32Float`), works out the light's orthographic camera
+  (looking along it, over a box `shadow_extent` each way from the scene
+  camera's target, snapped to whole texels), uploads it, clears the map,
+  and hands a `ShadowTarget` (the map, and a group 0 through the light
+  with a 1×1 stand-in map: a texture can't be drawn into and read at
+  once) in `FrameInfo::shadow`. The mesh kinds are composites:
+  `MeshRenderer` = `MeshPrep` + `MeshShadow`, `SkinnedRenderer` =
+  `SkinnedPrep` + `SkinnedShadow` (the renderer links prep's list to its
+  shadow sub-block); each shadow sub-block draws its list into the map as
+  `Variant::Shadow` (coverage with a slope-scaled depth bias), its own
+  render pass, and provides `MESH_SHADOW` / `SKINNED_SHADOW`, which
+  `MainPass` requests, so it draws after. Sprites, text and the sky have
+  no shadow sub-block. Shaders read it through group 0 (`OkamiShadow` at
+  binding 2, the map at 3, a comparison sampler at 4) with
+  `okami_shadow(position)` (3×3 filtered samples), and the compiler's
+  `okami_light_attenuation` multiplies it in for the light whose
+  `shadow` flag is 1: **every lit material has shadows with no change.**
+  Example `shadow_pass` (golden). Every other golden unchanged.
+
 ## 6. Later passes (Proposal, for when they're built)
 
 - **Depth pre-pass:** the coverage variant of every opaque batch into
   the depth buffer before `MainPass`, which then tests `Equal` (or
   `LessEqual`) without writing depth: expensive fragment shaders run once
   per pixel.
-- **Shadows:** a shadow-casting `Light` gets a camera (directional: an
-  orthographic box fitted to the view, maybe cascades; point: six faces
-  or a cube map) and a slice of a shadow atlas; `ShadowPass` draws the
-  coverage variant of every caster into it; `MainPass` binds the atlas
-  and the lights' matrices (group 0, beside the lights), and
-  `okami_light(i)` gains a shadow lookup. Its own design when it comes.
+- **Shadows, further** (one directional light built, above): cascades
+  (several boxes, nearer ones sharper), point lights (six faces or a cube
+  map), several casting lights (an atlas), sprites casting (a shadow
+  sub-block facing them to the light).
 
 ## 7. Build order (Proposal)
 

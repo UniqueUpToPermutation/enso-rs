@@ -74,6 +74,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/debug/prep.rs`, `debug.wgsl` | `DebugPrep` (a prep block, `Passes::debug`): three growing vertex buffers, fixed pipelines (`DrawList::fixed_pipeline`: main variant only), per layer triangles → lines → points; the shader (screen-space line and point quads, antialiased) |
 | `src/id_pass.rs` | `IdPass` block (Parallel): only in a step with `PickRequest`s in its inbox (tag `PICK`): every kind but the sky with `Variant::Id`, through the frame's globals, into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
 | `src/main_pass.rs` | `MainPass` block (Parallel): one render pass into its own HDR image (`Rgba16Float`, state, with the depth buffer) through the frame's camera, each kind's list in draw order (globals bound at 0 before each; debug drawing last), submit; output `hdr` (tag `HDR`) |
+| `src/shadow.rs`, `src/<kind>/renderer.rs` | Shadows (design/render-passes.md, "Shadows"): the light's camera (`light_camera`, texel-snapped), `ShadowUniform`, `draw_shadow` (a kind's list into the map, `Variant::Shadow`), `clear_shadow` (by `Frame`); `MeshRenderer`/`SkinnedRenderer`: composites of the kind's prep and its shadow sub-block (`MeshShadow`, `SkinnedShadow`, tags `MESH_SHADOW`/`SKINNED_SHADOW`, which `MainPass` requests) |
 | `src/tonemap.rs`, `src/tonemap.wgsl` | `TonemapPass` block (Parallel, last): a fullscreen triangle reading the HDR image a texel per pixel, times 2^`Camera.exposure`, through `Camera.tonemap` (`none` clips, `reinhard`, `aces`, `agx`, `uncharted2`: Hable's filmic curve, its 2x bias and 11.2 white point), then to the power 1/`Camera.gamma` (1: as tone mapped), into the target, sRGB-encoded by the target if it's an sRGB format, else by the shader; submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
@@ -150,7 +151,9 @@ see [okami-sim.md](okami-sim.md)), like everything in the scene.
     pin: this frame includes them.
   - **Parallel, `RenderParallel`:** `Frame` → the kinds' prep blocks
     (side by side, each uploads its instances and lists its draws in a
-    `DrawList`) → `MainPass` (one render pass into the HDR image) →
+    `DrawList`; the mesh kinds' shadow sub-blocks then draw theirs into
+    the shadow map, which `Frame` cleared) → `MainPass` (one render pass
+    into the HDR image) →
     `TonemapPass` (into the target, submit, present), and
     `IdPass` beside it (draws only when a `PickRequest` waits). Linked
     by tags only. **The workstream steps only when a delta arrives**
@@ -526,7 +529,10 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    `mod.rs`, `prelude.wgsl`, and `prep.rs`: a block reading `FRAME`,
    its query and the backends it needs (`In<Assets<..>>`), listing its
    draws into a `DrawList` output that provides a new tag in `draws.rs`.
-   Mesh-like? Reuse `InstanceBatches`.
+   Mesh-like? Reuse `InstanceBatches`. If it casts shadows, make it a
+   renderer (design/render-passes.md P5: `static_mesh/renderer.rs`): a
+   composite of the prep block and a shadow sub-block (`draw_shadow`),
+   linked prep → shadow, the shadow output a tag `MainPass` requests.
 3. Add the draw component (`impl Component`, `scene.rs`) to `RenderSet`
    (at most 12 types; the order is the apply order) and a query alias.
 4. Add the prep block to `RenderParallel` and `Passes`, and to each

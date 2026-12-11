@@ -6,12 +6,14 @@
 //! side of the contract is [`PRELUDE`] (`prelude.wgsl`).
 
 mod prep;
+mod renderer;
 
 use okami_asset::{Material, Mesh, Resource};
 use glam::Vec4;
 
 pub use okami_asset::mesh::{MeshData, Vertex};
 pub use prep::MeshPrep;
+pub use renderer::{MESH_SHADOW, MeshRenderer, MeshShadow};
 pub(crate) use prep::VERTEX_BUFFERS;
 
 /// The WGSL contract prepended to every `mesh` shader (after the globals

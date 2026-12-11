@@ -39,7 +39,7 @@ impl Importer for ShaderImporter {
     /// None: shaders are generated (by the material compiler).
     const EXTENSIONS: &'static [&'static str] = &[];
     const OUTPUT: &'static str = "shader";
-    const VERSION: u32 = 3; // 3: the okami_cutoff override (the rename)
+    const VERSION: u32 = 4; // 3: the okami_cutoff override (the rename); 4: lights' attenuation with shadows
 
     fn compile(_source: &[u8], _params: &ShaderParams) -> Result<Vec<u8>, ContentError> {
         Err(ContentError::Invalid(

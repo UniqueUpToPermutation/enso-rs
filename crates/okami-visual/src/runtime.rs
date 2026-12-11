@@ -78,7 +78,8 @@ use serde::Deserialize;
 
 use crate::{
     Frame, GpuUploader, IdPass, MainPass, TonemapPass,
-    debug::{AwaitDebugDraw, DebugPrep}, MeshPrep, RenderDelta, SkinnedPrep, SkyPrep, SpritePrep, Target, TextPrep,
+    debug::{AwaitDebugDraw, DebugPrep}, RenderDelta, SkyPrep, SpritePrep, Target, TextPrep,
+    skinned_mesh::SkinnedRenderer, static_mesh::MeshRenderer,
     target::{SURFACE, WindowSurface},
 };
 
@@ -294,8 +295,8 @@ pub struct RenderParallel {
     passes: Option<Passes>,
     pub frame: Child<Frame>,
     pub sky: Option<Child<SkyPrep>>,
-    pub meshes: Option<Child<MeshPrep>>,
-    pub skinned: Option<Child<SkinnedPrep>>,
+    pub meshes: Option<Child<MeshRenderer>>,
+    pub skinned: Option<Child<SkinnedRenderer>>,
     pub sprites: Option<Child<SpritePrep>>,
     pub texts: Option<Child<TextPrep>>,
     pub debug: Option<Child<DebugPrep>>,
@@ -343,8 +344,8 @@ impl Block for RenderParallel {
         let Some(passes) = self.passes.take() else { return };
         self.frame = r.child("frame", Frame::default());
         self.sky = passes.sky.then(|| r.child("sky", SkyPrep::default()));
-        self.meshes = passes.meshes.then(|| r.child("meshes", MeshPrep::default()));
-        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedPrep::default()));
+        self.meshes = passes.meshes.then(|| r.child("meshes", MeshRenderer::default()));
+        self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedRenderer::default()));
         self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
         self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
         self.debug = passes.debug.then(|| r.child("debug drawing", DebugPrep::default()));

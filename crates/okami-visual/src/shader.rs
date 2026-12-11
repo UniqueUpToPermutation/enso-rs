@@ -38,6 +38,9 @@ pub enum Variant {
     /// `fs_id`: coverage, writing the drawing entity's index + 1 into an
     /// [`ID_FORMAT`] target.
     Id,
+    /// Coverage into the shadow map: depth only, pushed back a little
+    /// (depth bias) so a surface doesn't shadow itself.
+    Shadow,
 }
 
 /// The format of the [`Variant::Id`] target.
@@ -70,6 +73,7 @@ struct OkamiLight {
     intensity: f32,
     direction: vec3<f32>,  // where a directional light shines, length 1
     range: f32,            // a point light's reach
+    shadow: u32,           // 1: its shadows are in the shadow map
 };
 struct OkamiLights {
     count: u32,
@@ -83,6 +87,38 @@ fn okami_light_count() -> u32 {
 
 fn okami_light(i: u32) -> OkamiLight {
     return okami_lights.lights[i];
+}
+
+// The shadow map: depth seen from the light that casts shadows (the light
+// whose `shadow` is 1), over a box around the camera's target.
+struct OkamiShadow {
+    view_proj: mat4x4<f32>,  // world space -> the map's clip space
+    texel: f32,              // one texel, in the map's 0..1
+    bias: f32,               // depth subtracted before comparing
+};
+@group(0) @binding(2) var<uniform> okami_shadow_info: OkamiShadow;
+@group(0) @binding(3) var okami_shadow_map: texture_depth_2d;
+@group(0) @binding(4) var okami_shadow_sampler: sampler_comparison;
+
+// How much of the casting light reaches `position` (world space): 1 lit,
+// 0 in shadow, between at shadows' edges (3x3 samples, each filtered).
+// Outside the map's box: lit.
+fn okami_shadow(position: vec3<f32>) -> f32 {
+    let clip = okami_shadow_info.view_proj * vec4<f32>(position, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0 {
+        return 1.0;
+    }
+    let depth = ndc.z - okami_shadow_info.bias;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * okami_shadow_info.texel;
+            lit += textureSampleCompareLevel(okami_shadow_map, okami_shadow_sampler, at, depth);
+        }
+    }
+    return lit / 9.0;
 }
 "#;
 
@@ -306,7 +342,7 @@ pub(crate) fn pipeline(
             blend == BlendMode::Opaque,
             None,
         ),
-        Variant::Coverage => ("fs_coverage", vec![], true, Some(blend)),
+        Variant::Coverage | Variant::Shadow => ("fs_coverage", vec![], true, Some(blend)),
         Variant::Id => (
             "fs_id",
             vec![Some(wgpu::ColorTargetState { format: ID_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
@@ -340,7 +376,8 @@ pub(crate) fn pipeline(
                 depth_write_enabled: Some(depth_write),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
-                bias: Default::default(),
+                // Steeper surfaces, seen edge-on by the light, need more.
+                bias: if variant == Variant::Shadow { crate::shadow::DEPTH_BIAS } else { Default::default() },
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {

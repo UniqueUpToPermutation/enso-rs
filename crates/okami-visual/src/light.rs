@@ -23,7 +23,7 @@ pub const MAX_LIGHTS: usize = 16;
 ///
 /// In a scene file: `[entity.Light]` with `kind` (`"directional"` or
 /// `"point"`) and any of `color` (linear RGB), `intensity`, `range` (a
-/// point light's reach, in world units).
+/// point light's reach, in world units), `shadows`, `shadow_extent`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Light {
@@ -32,6 +32,13 @@ pub struct Light {
     pub intensity: f32,
     /// How far a point light reaches: it fades to nothing there.
     pub range: f32,
+    /// Casts shadows (the shadow pass, design/render-passes.md). Only the
+    /// first directional light with it on does, for now.
+    pub shadows: bool,
+    /// How far the shadows reach, in world units, every way from the
+    /// camera's target: the shadow map covers a box twice this wide. Smaller
+    /// is sharper.
+    pub shadow_extent: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
@@ -46,7 +53,7 @@ pub enum LightKind {
 
 impl Default for Light {
     fn default() -> Self {
-        Self { kind: LightKind::Directional, color: Vec3::ONE, intensity: 1.0, range: 10.0 }
+        Self { kind: LightKind::Directional, color: Vec3::ONE, intensity: 1.0, range: 10.0, shadows: false, shadow_extent: 10.0 }
     }
 }
 
@@ -56,12 +63,20 @@ impl Light {
     }
 
     pub fn point(color: Vec3, intensity: f32, range: f32) -> Self {
-        Self { kind: LightKind::Point, color, intensity, range }
+        Self { kind: LightKind::Point, color, intensity, range, ..Self::default() }
+    }
+
+    /// This light, casting shadows over a box `extent` each way from the
+    /// camera's target.
+    pub fn with_shadows(mut self, extent: f32) -> Self {
+        self.shadows = true;
+        self.shadow_extent = extent;
+        self
     }
 
     /// This light at `world` (its entity's world transform), as shaders get it.
     pub(crate) fn gpu(&self, world: Mat4) -> GpuLight {
-        let direction = (-world.z_axis.truncate()).normalize_or(Vec3::NEG_Z);
+        let direction = Self::direction(world);
         GpuLight {
             position: world.w_axis.truncate().to_array(),
             kind: match self.kind {
@@ -72,14 +87,22 @@ impl Light {
             intensity: self.intensity,
             direction: direction.to_array(),
             range: self.range,
+            shadow: 0,
+            _pad: [0; 3],
         }
+    }
+
+    /// Where a directional light shines, at `world`.
+    pub(crate) fn direction(world: Mat4) -> Vec3 {
+        (-world.z_axis.truncate()).normalize_or(Vec3::NEG_Z)
     }
 }
 
 impl Component for Light {}
 
 /// CPU mirror of `OkamiLight` in [`GLOBALS_WGSL`](crate::GLOBALS_WGSL):
-/// 48 bytes, each `vec3` followed by a scalar that fills its 16 bytes.
+/// 64 bytes, each `vec3` followed by a scalar that fills its 16 bytes, then
+/// the shadow flag (padded to 16, as WGSL rounds the struct).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuLight {
@@ -89,6 +112,9 @@ pub(crate) struct GpuLight {
     pub intensity: f32,
     pub direction: [f32; 3],
     pub range: f32,
+    /// 1: this light's shadows are in the shadow map.
+    pub shadow: u32,
+    pub _pad: [u32; 3],
 }
 
 /// CPU mirror of `OkamiLights`: the count (padded to 16 bytes), then a
@@ -103,17 +129,24 @@ pub(crate) struct LightsUniform {
 
 impl LightsUniform {
     /// The first [`MAX_LIGHTS`] of `lights` (each with its world transform),
-    /// directional ones first, otherwise in the order given.
-    pub(crate) fn pack<'a>(lights: impl Iterator<Item = (&'a Light, Mat4)>) -> Self {
+    /// directional ones first, otherwise in the order given; and the light
+    /// casting shadows, if any (the first directional one with `shadows`
+    /// on, marked in the uniform), with where it is.
+    pub(crate) fn pack<'a>(lights: impl Iterator<Item = (&'a Light, Mat4)>) -> (Self, Option<(Light, Mat4)>) {
         let mut all: Vec<(&Light, Mat4)> = lights.collect();
         // Stable: within a kind, the order given stays.
         all.sort_by_key(|(light, _)| light.kind != LightKind::Directional);
         let mut out = Self::zeroed();
+        let mut caster = None;
         for (slot, (light, world)) in out.lights.iter_mut().zip(&all) {
             *slot = light.gpu(*world);
+            if caster.is_none() && light.shadows && light.kind == LightKind::Directional {
+                slot.shadow = 1;
+                caster = Some((**light, *world));
+            }
         }
         out.count = all.len().min(MAX_LIGHTS) as u32;
-        out
+        (out, caster)
     }
 }
 
@@ -131,14 +164,30 @@ mod tests {
         lights.extend(std::iter::repeat_n((&lamp, Mat4::IDENTITY), 20));
         // Pointing straight down: -Z turned to -Y.
         lights.push((&sun, Mat4::from_quat(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))));
-        let packed = LightsUniform::pack(lights.into_iter());
+        let (packed, caster) = LightsUniform::pack(lights.into_iter());
+        assert!(caster.is_none(), "no light casts shadows");
         assert_eq!(packed.count, 16);
         assert_eq!(packed.lights[0].kind, 0, "the sun first");
         assert!((Vec3::from(packed.lights[0].direction) - Vec3::NEG_Y).length() < 1e-5);
         assert_eq!(packed.lights[1].position, [1.0, 2.0, 3.0], "then the points, in order");
         assert_eq!((packed.lights[1].kind, packed.lights[1].range), (1, 5.0));
-        assert_eq!(size_of::<GpuLight>(), 48);
-        assert_eq!(size_of::<LightsUniform>(), 16 + 48 * MAX_LIGHTS);
+        assert_eq!(size_of::<GpuLight>(), 64);
+        assert_eq!(size_of::<LightsUniform>(), 16 + 64 * MAX_LIGHTS);
+    }
+
+    /// The first directional light with shadows on casts them; point
+    /// lights don't (yet).
+    #[test]
+    fn the_first_directional_light_with_shadows_casts_them() {
+        let lamp = Light::point(Vec3::X, 1.0, 5.0).with_shadows(4.0);
+        let plain = Light::directional(Vec3::ONE, 1.0);
+        let sun = Light::directional(Vec3::ONE, 2.0).with_shadows(6.0);
+        let moon = Light::directional(Vec3::ONE, 0.5).with_shadows(6.0);
+        let lights = [(&lamp, Mat4::IDENTITY), (&plain, Mat4::IDENTITY), (&sun, Mat4::IDENTITY), (&moon, Mat4::IDENTITY)];
+        let (packed, caster) = LightsUniform::pack(lights.into_iter());
+        assert_eq!(caster.map(|(light, _)| light.intensity), Some(2.0), "the sun");
+        let flags: Vec<u32> = packed.lights[..4].iter().map(|l| l.shadow).collect();
+        assert_eq!(flags, [0, 1, 0, 0], "directional first: plain, sun, moon, then the lamp");
     }
 
     /// The CPU mirrors match `GLOBALS_WGSL` byte for byte, as naga lays it out.
@@ -155,6 +204,7 @@ mod tests {
         assert_eq!(size("OkamiLight"), size_of::<GpuLight>());
         assert_eq!(size("OkamiLights"), size_of::<LightsUniform>());
         assert_eq!(size("Globals"), size_of::<crate::context::GlobalsUniform>());
+        assert_eq!(size("OkamiShadow"), size_of::<crate::shadow::ShadowUniform>());
     }
 
     #[test]
@@ -162,7 +212,7 @@ mod tests {
         let light: Light = toml::from_str("kind = \"point\"\ncolor = [1.0, 0.5, 0.0]\nrange = 4.0").unwrap();
         assert_eq!(
             light,
-            Light { kind: LightKind::Point, color: Vec3::new(1.0, 0.5, 0.0), intensity: 1.0, range: 4.0 }
+            Light { kind: LightKind::Point, color: Vec3::new(1.0, 0.5, 0.0), intensity: 1.0, range: 4.0, ..Light::default() }
         );
     }
 }
