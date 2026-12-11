@@ -191,9 +191,18 @@ signals it gets in one step counts one.
    grouped), wired by dragging from pin to pin (`GraphCanvas::with_wiring`;
    wiring from an inline node first makes it a named one), moved (saved
    as `[behaviours.<name>.places]`), unwired and deleted; behaviours
-   added, renamed (entities' `graph` follow) and deleted; variables in
-   the bar. The selected node's pins are edited in Properties
-   (`BehaviourForm`). Every change is an edit of the scene file through
+   added, renamed (entities' `graph` follow) and deleted. **Nodes have no
+   names to show** (owner, 2026-12-10): each is titled by what it does to
+   what (an `on` node by its signal, `play`/`stop` by the animation, a
+   variable's node by the variable, `set` by `Component.field`); the
+   file's keys are made up (`get_var`, `branch2`) and only wires use
+   them; a node may have a `comment` (shown over it). **A variable is its
+   nodes:** *New variable* in the background menu makes one (starting at
+   0) and a node reading it; selected, Properties names it (renamed
+   everywhere) and sets its starting value; deleting its last node
+   removes it (`[variables]` only holds starting values; a variable no
+   table lists starts with none). The selected node's pins and comment
+   are edited in Properties (`BehaviourForm`). Every change is an edit of the scene file through
    `toml_edit` (undo, save), written only if the file hasn't changed under
    it.
 3. More nodes and events (timers, input, reading any component).

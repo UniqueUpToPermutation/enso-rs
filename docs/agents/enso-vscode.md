@@ -1557,11 +1557,20 @@ Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
   rename (entities' `Behaviour.graph` follow) and delete a behaviour; add
   a node (`OpInfo::new_table`, placed where the menu opened); wire (exec:
   appended to `then`; data: `"name.pin"` or `"name"`, an inline source
-  first hoisted to a named node); unwire; moves; variables (and their
-  `get_<var>`/`set_<var>` nodes, from the bar or the background menu's
-  Variables, `add_variable_node`); and the
-  Properties form's `BehaviourEdit`s (`set_pin`, `rename_node`,
-  `delete_node`, which rewrite every reference).
+  first hoisted to a named node); unwire; moves; variables' nodes (the
+  background menu's Variables: *New variable*, `new_variable`, a
+  variable and its get node in one change; each variable's Get/Set,
+  `add_variable_node`); and the Properties form's `BehaviourEdit`s
+  (`set_pin`, `delete_node`, which rewrite every reference;
+  `rename_variable` (starting value, `var`s, value pins naming it,
+  entities' values), `set_variable`, `set_comment`; `rename_node` is
+  still read but the form no longer names nodes). A variable is its
+  nodes: `build` lists those `get_var`/`set_var` nodes name as well as
+  `[variables]`, and `prune_variables` drops a variable (and entities'
+  values of it) once no node names it, after a pin edit or a delete.
+  Nodes are titled by `Node::title` (what they do to what; the name pins
+  it shows aren't listed again in the body) and show `comment` over
+  their left corner, a `then`'s order over the right.
 - **Properties:** `select { item }` (a `BehaviourItem`: the node, its op's
   doc, each pin's value or wire, and the names to suggest) goes to
   Properties as `behaviour`; its `BehaviourForm` asks `behaviour_edit

@@ -2466,3 +2466,17 @@ view's title has 3 px more above it (`TITLE_TOP`). `equals` is the op's
 name; `eq` is still read, so older files keep working. Tried and
 dropped: exec wires turning into their row at once and running straight
 (owner: "looks terrible, don't flatten"); wires stay smooth curves.
+
+## 2026-12-10: behaviour variables are their nodes; nodes have no names to show
+
+Owner: "I don't see why we need this variables panel... if there is a
+variable block in the graph, then that variable is defined"; "the user
+shouldn't be able to name these blocks. A signal block should be the name
+of the signal"; "the user should be able to have comments though". The
+bar's Variables menu is gone: *New variable* in the background menu makes
+a variable and a node reading it, Properties names it and sets its
+starting value, and deleting its last node removes it. The reader agrees:
+a `get_var`/`set_var` naming a variable no `[variables]` lists defines it,
+starting with no value. Nodes are titled by what they do to what; the
+file's keys are made up and only wires use them. A node's `comment` (read
+and ignored by the runtime) is shown over it and edited in Properties.

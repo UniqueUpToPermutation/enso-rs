@@ -91,7 +91,7 @@ pub enum BehavioursRequest {
     /// Write `text` over the scene's, if it's still `base`.
     Text { base: String, text: String },
     /// The selected node, for the Properties view (none: nothing).
-    Select { item: Option<BehaviourItem> },
+    Select { item: Option<Box<BehaviourItem>> },
 }
 
 /// A change the Properties view's form asks for. `node` is a node's path:
@@ -105,6 +105,20 @@ pub enum BehaviourEdit {
     SetPin { behaviour: String, node: String, pin: String, value: String },
     RenameNode { behaviour: String, node: String, to: String },
     DeleteNode { behaviour: String, node: String },
+    /// A variable renamed: its nodes, its starting value, entities' values.
+    RenameVariable { behaviour: String, from: String, to: String },
+    /// A variable's starting value (TOML: `0`, `true`, `[0, 1, 0]`).
+    SetVariable { behaviour: String, name: String, value: String },
+    /// A node's comment; empty: none.
+    SetComment { behaviour: String, node: String, text: String },
+}
+
+/// The variable a selected `get_var`/`set_var` node reads or sets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemVariable {
+    pub name: String,
+    /// Its starting value as the file has it; empty: none yet.
+    pub value: String,
 }
 
 /// The selected node, as the Properties view's form shows it.
@@ -126,6 +140,16 @@ pub struct BehaviourItem {
     /// The scene's state machines (for a `fire` node's `machine`).
     #[serde(default)]
     pub machines: Vec<String>,
+    /// A variable's node: the variable (named and given its starting value
+    /// in Properties; there's no other list of them).
+    #[serde(default)]
+    pub variable: Option<ItemVariable>,
+    /// What the view titles it (its signal, animation, variable…).
+    #[serde(default)]
+    pub title: String,
+    /// The author's note on it; empty: none.
+    #[serde(default)]
+    pub comment: String,
 }
 
 /// One pin of the selected node.
@@ -169,6 +193,32 @@ impl Node {
     /// Its value inputs, as rows.
     fn data_inputs(&self) -> Vec<&'static str> {
         self.info.map_or(Vec::new(), |i| i.inputs.iter().filter(|p| p.kind == PinKind::Data).map(|p| p.name).collect())
+    }
+
+    /// Its title, what it does (the subtitle), and the name pins the title
+    /// shows: a node has no name of its own to show; it's what it does to
+    /// what (the signal, the animation, the variable).
+    fn title(&self) -> (String, String, Vec<&'static str>) {
+        let text = |pin: &str| self.table.get(pin).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("?").to_owned();
+        let op = self.op.as_str();
+        match op {
+            _ if self.info.is_none() => (format!("{op} ?"), "no such node".into(), vec![]),
+            "on" => (text("signal"), "received".into(), vec!["signal"]),
+            "on_tick" => ("tick".into(), "every step".into(), vec![]),
+            "on_start" => ("start".into(), "on its first step".into(), vec![]),
+            "send" => (text("signal"), "send".into(), vec!["signal"]),
+            "play" | "stop" => (text("animation"), op.into(), vec!["animation"]),
+            "fire" => (text("trigger"), format!("fire · {}", text("machine")), vec!["trigger", "machine"]),
+            "set" | "get" => (format!("{}.{}", text("component"), text("field")), op.into(), vec!["component", "field"]),
+            "get_var" | "set_var" => (text("var"), (if op == "set_var" { "set" } else { "get" }).into(), vec!["var"]),
+            "entity" => (text("name"), "entity".into(), vec!["name"]),
+            _ => (op.into(), String::new(), vec![]),
+        }
+    }
+
+    /// The author's note on it (`comment = "..."`), if any.
+    fn comment(&self) -> Option<&str> {
+        self.table.get("comment").and_then(|c| c.as_str()).filter(|c| !c.trim().is_empty())
     }
 
     fn text_pins(&self) -> Vec<&'static str> {
@@ -380,6 +430,15 @@ impl BehavioursApp {
         let mut shown = Shown { error: Graph::read(table).err(), ..Shown::default() };
         if let Some(toml::Value::Table(variables)) = table.get("variables") {
             shown.variables = variables.iter().map(|(n, v)| (n.clone(), show(v))).collect();
+        }
+        // A variable node is its variable, listed in [variables] or not
+        // (then with no starting value yet).
+        if let Some(toml::Value::Table(nodes)) = table.get("nodes") {
+            for name in named_variables(nodes) {
+                if !shown.variables.iter().any(|(n, _)| *n == name) {
+                    shown.variables.push((name, String::new()));
+                }
+            }
         }
         let variables: Vec<&str> = shown.variables.iter().map(|(n, _)| n.as_str()).collect();
         let mut nodes_out = Vec::new();
@@ -596,6 +655,15 @@ impl BehavioursApp {
             entities: self.scene.entities.clone(),
             animations: self.scene.animations.clone(),
             machines: self.scene.machines.clone(),
+            title: node.title().0,
+            comment: node.comment().unwrap_or_default().to_owned(),
+            variable: matches!(node.op.as_str(), "get_var" | "set_var")
+                .then(|| node.table.get("var").and_then(|v| v.as_str()))
+                .flatten()
+                .map(|name| ItemVariable {
+                    name: name.to_owned(),
+                    value: self.shown.variables.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default(),
+                }),
         })
     }
 
@@ -615,7 +683,7 @@ impl BehavioursApp {
         let key = item.as_ref().map(json);
         if key != self.last_select {
             self.last_select = key;
-            self.outgoing.push(json(&BehavioursRequest::Select { item }));
+            self.outgoing.push(json(&BehavioursRequest::Select { item: item.map(Box::new) }));
         }
     }
 
@@ -653,6 +721,8 @@ impl BehavioursApp {
                     }
                     let parsed = if text_pin { toml_edit::Value::from(value.as_str()) } else { parse_value(&value) };
                     table.insert(&pin, toml_edit::Item::Value(parsed));
+                    // A variable no node names any more goes.
+                    prune_variables(doc, &behaviour);
                     Some(())
                 });
             }
@@ -671,7 +741,37 @@ impl BehavioursApp {
             }
             BehaviourEdit::DeleteNode { behaviour, node } => {
                 self.selected = None;
-                self.change(|doc| delete_node(doc, &behaviour, &node));
+                self.change(|doc| {
+                    delete_node(doc, &behaviour, &node)?;
+                    prune_variables(doc, &behaviour);
+                    Some(())
+                });
+            }
+            BehaviourEdit::RenameVariable { behaviour, from, to } => {
+                let to = to.trim().to_owned();
+                let reserved = ["self", "parent", "children"].contains(&to.as_str());
+                let taken = self.shown.variables.iter().any(|(n, _)| *n == to) || self.shown.nodes.iter().any(|n| n.path == to);
+                if to.is_empty() || to.contains('.') || reserved || taken {
+                    return;
+                }
+                self.change(|doc| rename_variable(doc, &behaviour, &from, &to));
+            }
+            BehaviourEdit::SetComment { behaviour, node, text } => {
+                let text = text.trim().to_owned();
+                self.change(|doc| {
+                    let table = node_mut(doc, &behaviour, &node)?;
+                    if text.is_empty() {
+                        table.remove("comment");
+                    } else {
+                        table.insert("comment", toml_edit::value(text.as_str()));
+                    }
+                    Some(())
+                });
+            }
+            BehaviourEdit::SetVariable { behaviour, name, value } => {
+                if Some(&behaviour) == self.shown_name.as_ref() {
+                    self.set_variable(&name, Some(value.trim()));
+                }
             }
         }
     }
@@ -731,7 +831,22 @@ impl BehavioursApp {
         }
     }
 
+    /// A new variable (`var`, `var2`…, starting at 0) and a node reading it.
+    fn new_variable(&mut self, at: Pos2) {
+        let taken: Vec<String> = self.shown.variables.iter().map(|(n, _)| n.clone()).chain(self.shown.nodes.iter().map(|n| n.path.clone())).collect();
+        let name = unique(&taken, "var");
+        if let Some(op) = catalogue::op("get_var") {
+            self.add_node_defining(op, at, Some(&name), true);
+        }
+    }
+
     fn add_node_with(&mut self, op: &'static OpInfo, at: Pos2, var: Option<&str>) {
+        self.add_node_defining(op, at, var, false);
+    }
+
+    /// A node; with `define`, its variable `var` too (starting at 0), in
+    /// the same change.
+    fn add_node_defining(&mut self, op: &'static OpInfo, at: Pos2, var: Option<&str>, define: bool) {
         let Some(behaviour) = self.shown_name.clone() else { return };
         let taken: Vec<String> = self.shown.nodes.iter().map(|n| n.path.clone()).chain(self.shown.variables.iter().map(|(n, _)| n.clone())).collect();
         let name = match var {
@@ -754,6 +869,12 @@ impl BehavioursApp {
             }
             if let Some(var) = var {
                 table.insert("var", var.into());
+                if define {
+                    if b.get("variables").is_none() {
+                        b.insert("variables", toml_edit::Item::Table(toml_edit::Table::new()));
+                    }
+                    b.get_mut("variables")?.as_table_like_mut()?.insert(var, toml_edit::value(0.0));
+                }
             }
             b.get_mut("nodes")?.as_table_like_mut()?.insert(&name, toml_edit::Item::Value(table.into()));
             set_place(b, &name, at);
@@ -980,73 +1101,12 @@ impl BehavioursApp {
             if delete.clicked() {
                 self.delete_behaviour(&shown);
             }
-            ui.separator();
-            self.variables(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("⛶").on_hover_text("Show the whole behaviour").clicked() {
                     self.fit_pending = true;
                 }
                 ui.weak("Right-click to add a node; drag from a pin to wire it");
             });
-        });
-    }
-
-    /// The bar's variables: each `name = value`, editable; one added.
-    fn variables(&mut self, ui: &mut Ui) {
-        let label = format!("Variables ({})", self.shown.variables.len());
-        ui.menu_button(label, |ui| {
-            ui.set_min_width(220.0);
-            let mut set = None;
-            let mut remove = None;
-            let mut add = None;
-            for (name, value) in self.shown.variables.clone() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&name).monospace());
-                    let id = egui::Id::unique(("enso-behaviour-variable", &name));
-                    let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
-                    let field = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(90.0));
-                    if field.lost_focus() && typed.trim() != value {
-                        set = Some((name.clone(), typed.trim().to_owned()));
-                    }
-                    // Asked first: `has_focus` takes the context's lock, which
-                    // `data_mut` holds (taken twice: a panic on WebAssembly).
-                    let focused = field.has_focus();
-                    ui.data_mut(|d| {
-                        if focused {
-                            d.insert_temp(id, typed);
-                        } else {
-                            d.remove::<String>(id);
-                        }
-                    });
-                    if ui.button("Get").on_hover_text("Add a node reading it").clicked() {
-                        add = Some((name.clone(), false));
-                        ui.close();
-                    }
-                    if ui.button("Set").on_hover_text("Add an action setting it").clicked() {
-                        add = Some((name.clone(), true));
-                        ui.close();
-                    }
-                    if ui.button(icons::TRASH.to_string()).on_hover_text("Remove it").clicked() {
-                        remove = Some(name.clone());
-                    }
-                });
-            }
-            if ui.button(format!("{} Add a variable", icons::ADD)).clicked() {
-                let taken: Vec<String> = self.shown.variables.iter().map(|(n, _)| n.clone()).chain(self.shown.nodes.iter().map(|n| n.path.clone())).collect();
-                set = Some((unique(&taken, "var"), "0".into()));
-            }
-            ui.weak("A number, true/false, or [x, y, z]");
-            if let Some((name, value)) = set {
-                self.set_variable(&name, Some(&value));
-            }
-            if let Some(name) = remove {
-                self.set_variable(&name, None);
-            }
-            if let Some((name, set)) = add {
-                // In the middle of the view.
-                let at = self.canvas.view_rect().center() - vec2(70.0, 30.0);
-                self.add_variable_node(&name, set, at);
-            }
         });
     }
 
@@ -1138,6 +1198,7 @@ impl BehavioursApp {
             match action {
                 Action::Add(op, at) => self.add_node(op, at),
                 Action::Variable(var, set, at) => self.add_variable_node(&var, set, at),
+                Action::NewVariable(at) => self.new_variable(at),
                 Action::Delete(node) => {
                     if let Some(behaviour) = self.shown_name.clone() {
                         self.apply(BehaviourEdit::DeleteNode { behaviour, node });
@@ -1155,6 +1216,8 @@ enum Action {
     Add(&'static OpInfo, Pos2),
     /// A variable's get (`false`) or set (`true`) node.
     Variable(String, bool, Pos2),
+    /// A new variable and a node reading it.
+    NewVariable(Pos2),
     Delete(String),
     Unwire(String, &'static str),
 }
@@ -1190,15 +1253,7 @@ impl CanvasViewer for Viewer<'_> {
 
     fn header(&mut self, node: usize, ui: &mut Ui, words: &CanvasText) {
         let n = &self.nodes[node];
-        let var = || n.table.get("var").and_then(|v| v.as_str()).unwrap_or("?").to_owned();
-        let (title, subtitle) = match n.info {
-            // A variable's: its name; what it does (and where, inline).
-            Some(_) if n.op == "get_var" => (var(), if n.inline() { format!("get · in {}", n.path) } else { format!("get · {}", n.path) }),
-            Some(_) if n.op == "set_var" => (format!("set {}", var()), n.path.clone()),
-            Some(_) if n.inline() => (n.op.clone(), format!("in {}", n.path)),
-            Some(_) => (n.path.clone(), n.op.clone()),
-            None => (format!("{} ?", n.path), n.op.clone()),
-        };
+        let (title, subtitle, _) = n.title();
         let icon = match n.kind() {
             _ if n.op == "get_var" || n.op == "set_var" => icons::SYMBOL_VARIABLE,
             NodeKind::Event => icons::PULSE,
@@ -1242,9 +1297,9 @@ impl CanvasViewer for Viewer<'_> {
 
     fn body(&mut self, node: usize, ui: &mut Ui, _words: &CanvasText) {
         let n = &self.nodes[node];
-        // A variable node's variable is its title.
-        let named = n.op == "get_var" || n.op == "set_var";
-        for pin in n.text_pins().into_iter().filter(|p| !(named && *p == "var")) {
+        // Those its title shows aren't listed again.
+        let (_, _, shown) = n.title();
+        for pin in n.text_pins().into_iter().filter(|p| !shown.contains(p)) {
             let value = n.table.get(pin).map(show).unwrap_or_default();
             ui.label(RichText::new(format!("{pin}: {value}")).size(12.0).weak());
         }
@@ -1254,15 +1309,27 @@ impl CanvasViewer for Viewer<'_> {
         // Its kind's colour, a strip across its top.
         let strip = egui::Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 3.0));
         ui.painter().rect_filled(strip, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, tint(self.nodes[node].kind()));
-        // A `then`'s order, beside each action it runs (one label per owner).
-        for &(_, order, owner) in self.numbers.iter().filter(|(t, ..)| *t == node) {
-            let label = if self.numbers.iter().filter(|(t, ..)| *t == node).count() > 1 {
-                format!("{order} · {}", self.nodes[owner].path)
+        // A `then`'s order, over its right corner (one label per owner).
+        let orders: Vec<String> = self
+            .numbers
+            .iter()
+            .filter(|(t, ..)| *t == node)
+            .map(|&(_, order, owner)| if self.numbers.iter().filter(|(t, ..)| *t == node).count() > 1 { format!("{order} · {}", self.nodes[owner].title().0) } else { order.to_string() })
+            .collect();
+        let font = egui::FontId::proportional(11.0);
+        if !orders.is_empty() {
+            words.text(rect.right_top() + vec2(-4.0, -8.0), egui::Align2::RIGHT_BOTTOM, orders.join(", "), font.clone(), ui.visuals().weak_text_color());
+        }
+        // Its comment, over its left corner (in full in Properties).
+        if let Some(comment) = self.nodes[node].comment() {
+            let line = comment.lines().next().unwrap_or_default();
+            let short: String = if line.chars().count() > 48 || comment.lines().count() > 1 {
+                format!("{}…", line.chars().take(47).collect::<String>())
             } else {
-                order.to_string()
+                line.to_owned()
             };
-            let font = egui::FontId::proportional(11.0);
-            words.text(rect.left_top() + vec2(4.0, -8.0), egui::Align2::LEFT_BOTTOM, label, font, ui.visuals().weak_text_color());
+            let color = ui.visuals().text_color();
+            words.text(rect.left_top() + vec2(4.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("{} {short}", icons::COMMENT), font, color);
         }
     }
 
@@ -1281,8 +1348,9 @@ impl CanvasViewer for Viewer<'_> {
             if group == "Variables" {
                 // Each variable's get and set nodes.
                 ui.menu_button(group, |ui| {
-                    if self.variables.is_empty() {
-                        ui.weak("No variables yet: add one in the bar");
+                    if ui.button(format!("{} New variable", icons::ADD)).on_hover_text("A node reading a new variable (name it and give it a starting value in Properties)").clicked() {
+                        self.actions.push(Action::NewVariable(at));
+                        ui.close();
                     }
                     for var in self.variables {
                         ui.horizontal(|ui| {
@@ -1572,6 +1640,133 @@ fn rename_node(doc: &mut toml_edit::DocumentMut, behaviour: &str, node: &str, to
     Some(())
 }
 
+/// The variables a behaviour's nodes name (`get_var`/`set_var`'s `var`),
+/// inline ones too, in the order met.
+fn named_variables(nodes: &toml::Table) -> Vec<String> {
+    fn visit(value: &toml::Value, out: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(t) => {
+                if matches!(t.get("op").and_then(|o| o.as_str()), Some("get_var" | "set_var"))
+                    && let Some(var) = t.get("var").and_then(|v| v.as_str())
+                    && !out.iter().any(|o| o == var)
+                {
+                    out.push(var.to_owned());
+                }
+                t.values().for_each(|v| visit(v, out));
+            }
+            toml::Value::Array(list) => list.iter().for_each(|v| visit(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    nodes.values().for_each(|v| visit(v, &mut out));
+    out
+}
+
+/// Every string in a behaviour's nodes (what might name a variable: a
+/// node's `var`, or a value pin reading one by name).
+fn strings_in(item: &toml_edit::Item, out: &mut Vec<String>) {
+    fn value(v: &toml_edit::Value, out: &mut Vec<String>) {
+        match v {
+            toml_edit::Value::String(s) => out.push(s.value().clone()),
+            toml_edit::Value::Array(list) => list.iter().for_each(|v| value(v, out)),
+            toml_edit::Value::InlineTable(t) => t.iter().for_each(|(_, v)| value(v, out)),
+            _ => {}
+        }
+    }
+    match item {
+        toml_edit::Item::Value(v) => value(v, out),
+        toml_edit::Item::Table(t) => t.iter().for_each(|(_, i)| strings_in(i, out)),
+        toml_edit::Item::ArrayOfTables(a) => a.iter().for_each(|t| t.iter().for_each(|(_, i)| strings_in(i, out))),
+        toml_edit::Item::None => {}
+    }
+}
+
+/// A variable is its nodes: one no node names any more leaves the file,
+/// and entities' own values of it with it.
+fn prune_variables(doc: &mut toml_edit::DocumentMut, behaviour: &str) -> Option<()> {
+    let b = doc.get_mut("behaviours")?.get_mut(behaviour)?.as_table_like_mut()?;
+    let mut named = Vec::new();
+    if let Some(nodes) = b.get("nodes") {
+        strings_in(nodes, &mut named);
+    }
+    let gone: Vec<String> = b
+        .get("variables")
+        .and_then(|v| v.as_table_like())
+        .map(|v| v.iter().map(|(k, _)| k.to_owned()).filter(|k| !named.contains(k)).collect())
+        .unwrap_or_default();
+    if gone.is_empty() {
+        return Some(());
+    }
+    if let Some(variables) = b.get_mut("variables").and_then(|v| v.as_table_like_mut()) {
+        for name in &gone {
+            variables.remove(name);
+        }
+    }
+    for entity in entities_mut(doc) {
+        each_run(entity, |run| {
+            if run.get("graph").and_then(|g| g.as_str()) == Some(behaviour) {
+                for name in &gone {
+                    if run.remove(name).is_some() {
+                        run.fmt();
+                    }
+                }
+            }
+            true
+        });
+    }
+    Some(())
+}
+
+/// Variable `from` renamed `to`: its starting value, every node naming it
+/// (a `var`, or a value pin reading it), entities' own values of it.
+fn rename_variable(doc: &mut toml_edit::DocumentMut, behaviour: &str, from: &str, to: &str) -> Option<()> {
+    /// In a node's table (and those inline in it): `var`, and value pins
+    /// naming it (not names of other things: an animation called the same).
+    fn node(table: &mut dyn toml_edit::TableLike, from: &str, to: &str) {
+        let info = table.get("op").and_then(|o| o.as_str()).and_then(catalogue::op);
+        let keys: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).collect();
+        for key in keys {
+            let data = key == "var" || info.is_some_and(|i| i.inputs.iter().any(|p| p.name == key && p.kind == PinKind::Data));
+            let Some(item) = table.get_mut(&key) else { continue };
+            if let Some(inner) = item.as_table_like_mut() {
+                node(inner, from, to);
+            } else if data
+                && let Some(value) = item.as_value_mut()
+                && value.as_str() == Some(from)
+            {
+                *value = to.into();
+            }
+        }
+    }
+    let b = doc.get_mut("behaviours")?.get_mut(behaviour)?.as_table_like_mut()?;
+    if let Some(variables) = b.get_mut("variables").and_then(|v| v.as_table_like_mut())
+        && let Some(start) = variables.remove(from)
+    {
+        variables.insert(to, start);
+    }
+    if let Some(nodes) = b.get_mut("nodes").and_then(|n| n.as_table_like_mut()) {
+        let names: Vec<String> = nodes.iter().map(|(k, _)| k.to_owned()).collect();
+        for name in names {
+            if let Some(table) = nodes.get_mut(&name).and_then(|t| t.as_table_like_mut()) {
+                node(table, from, to);
+            }
+        }
+    }
+    for entity in entities_mut(doc) {
+        each_run(entity, |run| {
+            if run.get("graph").and_then(|g| g.as_str()) == Some(behaviour)
+                && let Some(value) = run.remove(from)
+            {
+                run.insert(to, value);
+                run.fmt();
+            }
+            true
+        });
+    }
+    Some(())
+}
+
 fn delete_node(doc: &mut toml_edit::DocumentMut, behaviour: &str, node: &str) -> Option<()> {
     match node.rsplit_once('.') {
         // Inline: its owner's pin back to its default (or left out).
@@ -1693,48 +1888,66 @@ halt  = { op = "stop", animation = "spin" }
         assert!(at("mine").y >= at("end").y + INLINE_DROP);
     }
 
-    /// Where some text was drawn (a button's label), from a frame's shapes.
-    fn text_at(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<egui::Rect> {
-        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text().starts_with(wanted) => Some(t.visual_bounding_rect()),
-                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, wanted)),
-                _ => None,
-            }
-        }
-        shapes.iter().find_map(|c| find(&c.shape, wanted))
+    /// Variables are their nodes: made with one, renamed everywhere, gone
+    /// with the last; no list of them besides.
+    #[test]
+    fn a_variable_is_its_nodes() {
+        let mut app = app();
+        // New: a variable starting at 0 and a node reading it, one change.
+        app.new_variable(pos2(0.0, 0.0));
+        let text = written(&mut app);
+        assert!(text.contains("var = 0.0"), "{text}");
+        assert!(text.contains(r#"op = "get_var", var = "var""#), "{text}");
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        let item = app.item().unwrap();
+        assert_eq!(item.variable.as_ref().map(|v| (v.name.as_str(), v.value.as_str())), Some(("var", "0.0")));
+        assert_eq!(item.title, "var");
+
+        // Renamed: its starting value, every node of it, an entity's own value;
+        // not an animation that happens to share the name.
+        let text = text.replace("graph = \"door\"", "run = [{ graph = \"door\", open = true }]");
+        let text = text.replace("reply = {", "spin = { op = \"play\", animation = \"open\" }\nreply = {");
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        app.apply(BehaviourEdit::RenameVariable { behaviour: "door".into(), from: "open".into(), to: "shut".into() });
+        let renamed = written(&mut app);
+        assert!(renamed.contains("shut = false") && !renamed.contains("open = false"), "{renamed}");
+        assert!(renamed.contains(r#"x = "shut""#) && renamed.contains(r#"var = "shut""#), "{renamed}");
+        assert!(renamed.contains("shut = true"), "the entity's own value: {renamed}");
+        assert!(renamed.contains(r#"animation = "open""#), "{renamed}");
+
+        // The last node of `var` deleted: the variable goes with it.
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": renamed }).to_string());
+        app.apply(BehaviourEdit::DeleteNode { behaviour: "door".into(), node: "get_var".into() });
+        let pruned = written(&mut app);
+        assert!(!pruned.contains("var = 0.0"), "{pruned}");
+        assert!(pruned.contains("shut = false"), "one still named stays: {pruned}");
     }
 
-    /// The Variables menu opened with a variable in it: its value field's
-    /// focus was asked inside `data_mut`, the context's lock taken twice
-    /// (a panic on WebAssembly, "Parking not supported").
+    /// A variable no `[variables]` lists, only its nodes: listed, no value yet.
     #[test]
-    fn the_variables_menu_opens_with_variables_in_it() {
-        let ctx = egui::Context::default();
+    fn a_variable_named_only_by_its_nodes_is_listed() {
+        let text = "[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"s\" }\ns = { op = \"set_var\", var = \"n\", value = 1 }\n";
+        let mut app = BehavioursApp::new();
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        assert!(app.shown.error.is_none(), "{:?}", app.shown.error);
+        assert_eq!(app.shown.variables, [("n".to_owned(), String::new())]);
+    }
+
+    /// Nodes are titled by what they do, not a name; a comment is theirs.
+    #[test]
+    fn nodes_are_titled_by_what_they_do_and_take_comments() {
         let mut app = app();
-        assert!(!app.shown.variables.is_empty(), "the fixture has a variable");
-        let mut time = 0.0;
-        let mut frame = |app: &mut BehavioursApp, events: Vec<egui::Event>| {
-            time += 1.0 / 60.0;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))),
-                time: Some(time),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
-            out.textures_delta.clear();
-            out.shapes
-        };
-        let shapes = frame(&mut app, vec![]);
-        let at = text_at(&shapes, "Variables (").expect("the bar's Variables button").center();
-        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
-        frame(&mut app, vec![button(true)]);
-        frame(&mut app, vec![button(false)]);
-        let shapes = frame(&mut app, vec![]);
-        let name = app.shown.variables[0].0.clone();
-        assert!(text_at(&shapes, "Get").is_some(), "the menu is open, its {name} row drawn");
+        let title = |app: &BehavioursApp, p: &str| app.shown.nodes[node_index(app, p)].title().0;
+        assert_eq!(title(&app, "asked"), "open", "the signal it gets");
+        assert_eq!(title(&app, "mark"), "open", "the variable it sets");
+        assert_eq!(title(&app, "reply"), "opened", "the signal it sends");
+        assert_eq!(title(&app, "check"), "branch");
+        app.apply(BehaviourEdit::SetComment { behaviour: "door".into(), node: "check".into(), text: "only once".into() });
+        let text = written(&mut app);
+        assert!(text.contains(r#"comment = "only once""#), "{text}");
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        assert!(app.shown.error.is_none(), "the reader allows it: {:?}", app.shown.error);
+        assert_eq!(app.shown.nodes[node_index(&app, "check")].comment(), Some("only once"));
     }
 
     #[test]

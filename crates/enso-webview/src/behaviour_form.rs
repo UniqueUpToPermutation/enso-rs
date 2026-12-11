@@ -15,6 +15,11 @@ use crate::{
     inside::PartKind,
 };
 
+/// The variable section's fields (not pin names: those have no spaces).
+const VARIABLE: &str = "variable name";
+const START: &str = "starting value";
+const COMMENT: &str = "comment text";
+
 pub struct BehaviourForm {
     item: BehaviourItem,
     /// What's being typed, by field (`name`, or a pin's name).
@@ -31,7 +36,11 @@ impl BehaviourForm {
 
     fn typed_from_item(&mut self) {
         self.typed.clear();
-        self.typed.insert("name".into(), self.item.node.clone());
+        self.typed.insert(COMMENT.into(), self.item.comment.clone());
+        if let Some(variable) = &self.item.variable {
+            self.typed.insert(VARIABLE.into(), variable.name.clone());
+            self.typed.insert(START.into(), variable.value.clone());
+        }
         for pin in &self.item.pins {
             self.typed.insert(pin.name.clone(), pin.value.clone());
         }
@@ -46,6 +55,18 @@ impl BehaviourForm {
             return;
         }
         // Fields whose value changed in the file take it; the rest keep what's typed.
+        if old.comment != self.item.comment {
+            self.typed.insert(COMMENT.into(), self.item.comment.clone());
+        }
+        if let Some(variable) = &self.item.variable {
+            let before = old.variable.as_ref();
+            if before.is_none_or(|v| v.name != variable.name) {
+                self.typed.insert(VARIABLE.into(), variable.name.clone());
+            }
+            if before.is_none_or(|v| v.value != variable.value) {
+                self.typed.insert(START.into(), variable.value.clone());
+            }
+        }
         for pin in &self.item.pins {
             if old.pins.iter().find(|p| p.name == pin.name).is_none_or(|p| p.value != pin.value) {
                 self.typed.insert(pin.name.clone(), pin.value.clone());
@@ -74,27 +95,61 @@ impl BehaviourForm {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let item = self.item.clone();
-        ui.heading(format!("{} · {}", item.op, item.behaviour));
+        ui.heading(&item.title);
+        ui.weak(format!("{} · in {}", item.op, item.behaviour));
         ui.weak(&item.doc);
         ui.add_space(6.0);
+        // A note on the node (nodes have no names to show; this says why it's there).
+        let typed = self.typed.entry(COMMENT.into()).or_default();
+        let field = ui.add(egui::TextEdit::multiline(typed).hint_text("A comment, shown over the node").desired_rows(2).desired_width(f32::INFINITY));
+        if field.lost_focus() && typed.trim() != item.comment {
+            self.edits.push(BehaviourEdit::SetComment { behaviour: item.behaviour.clone(), node: item.node.clone(), text: typed.trim().to_owned() });
+        }
+        ui.add_space(6.0);
         egui::Grid::new("enso-behaviour-node").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Name");
-            if item.inline {
-                ui.weak(format!("{} (written inline: wire it out to name it)", item.node));
-            } else {
-                let typed = self.typed.entry("name".into()).or_default();
-                let field = ui.text_edit_singleline(typed);
-                if field.lost_focus() {
-                    let to = typed.trim().to_owned();
-                    if !to.is_empty() && to != item.node {
-                        self.edits.push(BehaviourEdit::RenameNode { behaviour: item.behaviour.clone(), node: item.node.clone(), to });
-                    } else {
-                        *typed = item.node.clone();
+            // A variable's node: the variable itself (there's no other list).
+            if let Some(variable) = &item.variable {
+                ui.label("Variable");
+                ui.horizontal(|ui| {
+                    let typed = self.typed.entry(VARIABLE.into()).or_default();
+                    let field = ui.add(egui::TextEdit::singleline(typed).desired_width(160.0)).on_hover_text("Renamed: every node of it too");
+                    if field.lost_focus() {
+                        let to = typed.trim().to_owned();
+                        if !to.is_empty() && to != variable.name {
+                            self.edits.push(BehaviourEdit::RenameVariable { behaviour: item.behaviour.clone(), from: variable.name.clone(), to });
+                        } else {
+                            *typed = variable.name.clone();
+                        }
                     }
+                    // This node another variable's instead.
+                    let others: Vec<String> = item.variables.iter().filter(|v| **v != variable.name).cloned().collect();
+                    if !others.is_empty() {
+                        ui.menu_button("▾", |ui| {
+                            for name in others {
+                                if ui.button(&name).clicked() {
+                                    self.set("var", name);
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Make this node another variable's");
+                    }
+                });
+                ui.end_row();
+                ui.label("Starting value");
+                let typed = self.typed.entry(START.into()).or_default();
+                let field = ui.add(egui::TextEdit::singleline(typed).hint_text("0, true, [0, 1, 0]").desired_width(160.0));
+                if field.lost_focus() && typed.trim() != variable.value && !typed.trim().is_empty() {
+                    self.edits.push(BehaviourEdit::SetVariable {
+                        behaviour: item.behaviour.clone(),
+                        name: variable.name.clone(),
+                        value: typed.trim().to_owned(),
+                    });
                 }
+                ui.end_row();
             }
-            ui.end_row();
-            for pin in &item.pins {
+            for pin in item.pins.iter().filter(|p| !(item.variable.is_some() && p.name == "var")) {
                 let label = if pin.optional { format!("{} (optional)", pin.name) } else { pin.name.clone() };
                 ui.label(label);
                 ui.horizontal(|ui| {

@@ -324,6 +324,21 @@ impl Reader {
         self.graph.variables.iter().position(|(n, _)| n == name)
     }
 
+    /// A variable a `get_var`/`set_var` node names: a node naming one
+    /// defines it (owner: a variable block in the graph is the variable);
+    /// one `[variables]` doesn't list starts with no value.
+    fn named_variable(&mut self, name: &str, at: &str) -> Result<usize, String> {
+        if let Some(i) = self.variable(name) {
+            return Ok(i);
+        }
+        check_name(name, "variable").map_err(|e| format!("{at}: {e}"))?;
+        if self.node_named(name).is_some() {
+            return Err(format!("{at}: `{name}` is a node's name"));
+        }
+        self.graph.variables.push((name.to_owned(), Value::None));
+        Ok(self.graph.variables.len() - 1)
+    }
+
     fn node_named(&self, name: &str) -> Option<usize> {
         self.graph.names.iter().position(|n| n == name)
     }
@@ -377,8 +392,7 @@ impl Reader {
                 "parent" => Kind::Pure(Pure::Parent(self.of(&mut pins)?)),
                 "entity" => Kind::Pure(Pure::Named(pins.text("name")?.into())),
                 "get_var" => {
-                    let var = pins.text("var")?;
-                    let var = self.variable(&var).ok_or_else(|| format!("{}: no variable is named `{var}`", at("var")))?;
+                    let var = self.named_variable(&pins.text("var")?, &at("var"))?;
                     Kind::Pure(Pure::Var(var))
                 }
                 _ if inline => return Err(format!("node `{here}`: `{op}` isn't a pure node (only those can be written inside a pin)")),
@@ -396,8 +410,7 @@ impl Reader {
                     Kind::Set { of, component: component.into(), field: field.into(), value }
                 }
                 "set_var" => {
-                    let var = pins.text("var")?;
-                    let var = self.variable(&var).ok_or_else(|| format!("{}: no variable is named `{var}`", at("var")))?;
+                    let var = self.named_variable(&pins.text("var")?, &at("var"))?;
                     Kind::SetVar { var, value: self.expr(&mut pins, "value")? }
                 }
                 "play" | "stop" => Kind::Play { animation: pins.text("animation")?.into(), stop: op == "stop" },
@@ -427,7 +440,8 @@ impl Reader {
             Kind::Pure(_) => Vec::new(),
             _ => self.then(&mut pins, "then")?,
         };
-        if let Some(key) = table.keys().find(|k| !pins.used.contains(&k.as_str())) {
+        // `comment`: the author's note on the node, for the editor only.
+        if let Some(key) = table.keys().find(|k| !pins.used.contains(&k.as_str()) && *k != "comment") {
             return Err(format!("node `{here}` ({op}): no pin `{key}`"));
         }
         Ok((kind, then))
@@ -599,11 +613,24 @@ mod tests {
         assert!(!graph.handles(&Event::Tick));
     }
 
+    /// A variable node is its variable: one `[variables]` doesn't list
+    /// starts with no value.
+    #[test]
+    fn a_variable_node_defines_its_variable() {
+        let graph = read("[nodes]\na = { op = \"get_var\", var = \"x\" }\nb = { op = \"on_tick\", then = \"c\" }\nc = { op = \"set_var\", var = \"x\", value = 1 }").unwrap();
+        assert_eq!(graph.variables(), [("x".to_owned(), Value::None)]);
+    }
+
+    #[test]
+    fn a_node_may_have_a_comment() {
+        read("[nodes]\na = { op = \"on_tick\", comment = \"every step\" }").unwrap();
+    }
+
     #[test]
     fn mistakes_say_where() {
         let err = |text: &str| read(text).unwrap_err();
         assert!(err("[nodes]\na = { op = \"spin\" }").contains("no node does `spin`"));
-        assert!(err("[nodes]\na = { op = \"get_var\", var = \"x\" }").contains("no variable is named `x`"));
+        assert!(err("[nodes]\na = { op = \"get_var\", var = \"a\" }").contains("`a` is a node's name"));
         assert!(err("[nodes]\na = { op = \"on_tick\", then = \"b\" }").contains("no node is named `b`"));
         assert!(err("[nodes]\na = { op = \"add\", a = 1, b = 2, c = 3 }").contains("no pin `c`"));
         assert!(err("[nodes]\na = { op = \"add\", a = 1 }").contains("`b`: not given"));
@@ -613,7 +640,6 @@ mod tests {
         assert!(err("[nodes]\na = { op = \"add\", a = { op = \"play\", animation = \"x\" }, b = 1 }").contains("isn't a pure node"));
         assert!(err("[nodes]\na = { op = \"set\", component = \"Transform\", field = \"colour\", value = 1 }").contains("translation"));
         assert!(err("[nodes]\nself = { op = \"on_tick\" }").contains("isn't self"));
-        assert!(err("[nodes]\na = { op = \"set_var\", var = \"x\", value = 1 }").contains("no variable"));
     }
 
     #[test]

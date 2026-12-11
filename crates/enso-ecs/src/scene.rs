@@ -320,6 +320,8 @@ fn run_values(graph: &Graph, run: &FileRun) -> Result<Vec<(usize, enso_behaviour
             let start = graph.variables()[i].1;
             match enso_behaviour::Value::from_toml(value) {
                 Some(v) if std::mem::discriminant(&v) == std::mem::discriminant(&start) => Ok((i, v)),
+                // A variable with no starting value (only its nodes name it): any.
+                Some(v) if matches!(start, enso_behaviour::Value::None) => Ok((i, v)),
                 _ => {
                     use enso_behaviour::Value as V;
                     let kind = match start {
