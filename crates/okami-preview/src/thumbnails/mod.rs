@@ -38,7 +38,7 @@ use okami_block::{Engine, Phase, Phased, Repeat, Workstream};
 use okami_visual::{
     okami_asset::{
         graph::GeneratorFile,
-        import::{GeneratorImporter, Importer, TextureImporter, has_extension},
+        import::{GeneratorImporter, GltfImporter, Importer, TextureImporter, has_extension},
     },
     glam::Vec4,
 };
@@ -63,7 +63,7 @@ pub const SIZE: u32 = 128;
 /// Pixels on a side drawn (made small after: smoother edges).
 pub const DRAWN: u32 = 256;
 /// Bump when thumbnails would look different: every one is drawn again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// What `index.json` holds: each asset's thumbnail, by its path
 /// (`textures/logo.png`, `scenes/main.scene.toml`,
@@ -81,7 +81,8 @@ pub struct Item {
     pub key: String,
     /// Its file, in the folder: `<md5 of the key>.png`.
     pub file: String,
-    /// `picture`, `texture`, `material`, `mesh` or `scene`.
+    /// `picture`, `texture`, `material`, `mesh` or `scene` (a glTF file's
+    /// too: its default scene is drawn).
     pub kind: String,
 }
 
@@ -94,6 +95,8 @@ pub enum How {
     Output,
     /// A scene, from the compiled content.
     Scene,
+    /// A glTF file: its default scene, from the compiled content.
+    Model,
 }
 
 /// An asset to draw.
@@ -131,7 +134,8 @@ pub fn read_index(out: &Path) -> Index {
 
 /// Every asset of the content folder `content` (built into `out`) and
 /// what it'd be drawn from now, in path order: pictures, each
-/// generator's outputs (a scene's or a library's, as built), scenes.
+/// generator's outputs (a scene's or a library's, as built), scenes, glTF
+/// files.
 pub fn plan(content: &Path, out: &Path) -> Vec<Job> {
     let mut files = Vec::new();
     scan(content, "", &mut files);
@@ -144,6 +148,16 @@ pub fn plan(content: &Path, out: &Path) -> Vec<Job> {
             let Ok(bytes) = std::fs::read(content.join(rel)) else { continue };
             let key = format!("picture {VERSION} {}", md5(&bytes));
             jobs.push(Job { path: rel.clone(), key, kind: "picture".into(), how: How::Picture });
+            continue;
+        }
+        if has_extension(name, GltfImporter::EXTENSIONS) {
+            // As built: what it made (meshes, textures, materials) is named
+            // by what it computes, so its compiled file changes when they do.
+            let Ok(model) = std::fs::read(okami_content::compiled_path(out, rel, GltfImporter::OUTPUT)) else {
+                continue; // not built (it failed)
+            };
+            let key = format!("model {VERSION} {}", md5(&model));
+            jobs.push(Job { path: rel.clone(), key, kind: "scene".into(), how: How::Model });
             continue;
         }
         if !GeneratorFile::holds(name) {

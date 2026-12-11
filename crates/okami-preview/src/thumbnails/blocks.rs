@@ -302,6 +302,7 @@ impl Thumbnails {
                 How::Output => Preview::new_in(self.registry.clone(), mail, &self.content, &job.path)
                     .map(|preview| Stage::Output(Box::new(preview))),
                 How::Scene => SceneView::new(&self.registry, &mail, &self.out, &job.path, self.clear).map(|scene| Stage::Scene(Box::new(scene))),
+                How::Model => SceneView::model(&self.registry, &mail, &self.out, &job.path, self.clear).map(|scene| Stage::Scene(Box::new(scene))),
             };
             match stage {
                 Ok(stage) => self.drawing = Some(Drawing { job, stage, back: 0, missed: 0 }),

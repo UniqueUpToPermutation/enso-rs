@@ -2640,3 +2640,13 @@ Sponza's licence, the CRYENGINE agreement, isn't an open one).
 - **Not in git:** 43 MB; `cargo xtask models` downloads it (curl) into a
   git-ignored folder, credits beside it. Its golden test passes, saying it
   skipped, without it.
+- **Scene thumbnails expand prefabs** (2026-12-11; the chess scene's
+  thumbnail was empty: its only content is a `Prefab` of its glTF file).
+  Nested scenes were loaded but not drawn; now they're expanded as a
+  running game expands them. Thumbnails' `VERSION` went to 2 so every
+  project's thumbnails are drawn again.
+- **glTF files get thumbnails** (owner, 2026-12-11: "a preview for the
+  gltf underneath"): drawn as their default scene placed by a prefab,
+  framed on the meshes' boxes, lit by a default key and fill when the
+  scene has no lights (a glTF file's never does: the importer takes
+  meshes, materials and nodes).
