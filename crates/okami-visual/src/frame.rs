@@ -13,7 +13,7 @@ use crate::{
     CameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
-    shadow::{SHADOW_FORMAT, SHADOW_MAP_SIZE, ShadowTarget, ShadowUniform, clear_shadow, light_camera},
+    shadow::{MAX_CASCADES, SHADOW_FORMAT, SHADOW_MAP_SIZE, ShadowTarget, ShadowUniform, cascades, clear_shadow},
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
@@ -78,12 +78,14 @@ struct FrameState {
     buffer: wgpu::Buffer,
     lights: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    /// The shadow map, and what the shaders read about it.
-    shadow_map: wgpu::TextureView,
+    /// What the shaders read about the shadow maps (bound with them, all
+    /// their layers, in `bind_group`).
     shadow: wgpu::Buffer,
-    /// The light's camera, for the shadow pass's group 0.
-    shadow_globals: wgpu::Buffer,
-    shadow_bind_group: wgpu::BindGroup,
+    /// Per cascade: its layer, its light camera, and the shadow pass's
+    /// group 0 through it.
+    shadow_layers: Vec<wgpu::TextureView>,
+    shadow_globals: Vec<wgpu::Buffer>,
+    shadow_bind_groups: Vec<wgpu::BindGroup>,
     last_time: Option<f64>,
     /// What each material's buffer holds, to skip redundant uploads.
     uploaded: HashMap<AssetKey, Vec<u8>>,
@@ -111,19 +113,38 @@ impl FrameState {
             })
         };
         let shadow = uniform("okami shadow", bytemuck::bytes_of(&ShadowUniform::zeroed()));
-        let shadow_globals = uniform("okami shadow globals", bytemuck::bytes_of(&GlobalsUniform::zeroed()));
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("okami shadow map"),
-                size: wgpu::Extent3d { width: SHADOW_MAP_SIZE, height: SHADOW_MAP_SIZE, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SHADOW_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+        let shadow_globals: Vec<wgpu::Buffer> = (0..MAX_CASCADES)
+            .map(|_| uniform("okami shadow globals", bytemuck::bytes_of(&GlobalsUniform::zeroed())))
+            .collect();
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("okami shadow maps"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: MAX_CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_map = shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let shadow_layers = (0..MAX_CASCADES as u32)
+            .map(|layer| {
+                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("okami shadow cascade"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
             })
-            .create_view(&Default::default());
+            .collect();
         // Group 0 for the passes (`globals`, the scene's camera) and for the
         // shadow pass (`light`, its camera, the stand-in map).
         let group = |label, globals: &wgpu::Buffer, map: &wgpu::TextureView| {
@@ -140,15 +161,16 @@ impl FrameState {
             })
         };
         let bind_group = group("okami globals", &buffer, &shadow_map);
-        let shadow_bind_group = group("okami shadow globals", &shadow_globals, &context.no_shadow_map);
+        let shadow_bind_groups =
+            shadow_globals.iter().map(|globals| group("okami shadow globals", globals, &context.no_shadow_map)).collect();
         Self {
             buffer,
             lights,
             bind_group,
-            shadow_map,
             shadow,
+            shadow_layers,
             shadow_globals,
-            shadow_bind_group,
+            shadow_bind_groups,
             last_time: None,
             uploaded: HashMap::new(),
             scratch: Vec::new(),
@@ -198,24 +220,29 @@ impl Block for Frame {
         );
         queue.write_buffer(&state.lights, 0, bytemuck::bytes_of(&packed));
 
-        // The casting light's camera, over the box around where the scene's
-        // camera looks: the shadow pass draws through it, shaders read the
-        // map through it.
+        // The casting light's cameras, one per slice of the scene camera's
+        // view: the shadow pass draws through them, shaders read the maps
+        // through them.
         let shadow = caster.map(|(light, world)| {
-            let (light_view, light_view_proj) = light_camera(&light, world, camera.target);
-            queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(light_view_proj)));
-            let light_globals = GlobalsUniform {
-                view_proj: light_view_proj.to_cols_array_2d(),
-                inv_view_proj: light_view_proj.inverse().to_cols_array_2d(),
-                view: light_view.to_cols_array_2d(),
-                camera_position: light_view.inverse().w_axis.to_array(),
-                resolution: [SHADOW_MAP_SIZE as f32; 2],
-                ..uniform
-            };
-            queue.write_buffer(&state.shadow_globals, 0, bytemuck::bytes_of(&light_globals));
+            let cascades = cascades(&light, world, &camera, aspect);
+            queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades)));
+            for (cascade, buffer) in cascades.iter().zip(&state.shadow_globals) {
+                let light_globals = GlobalsUniform {
+                    view_proj: cascade.view_proj.to_cols_array_2d(),
+                    inv_view_proj: cascade.view_proj.inverse().to_cols_array_2d(),
+                    view: cascade.view.to_cols_array_2d(),
+                    camera_position: cascade.view.inverse().w_axis.to_array(),
+                    resolution: [SHADOW_MAP_SIZE as f32; 2],
+                    ..uniform
+                };
+                queue.write_buffer(buffer, 0, bytemuck::bytes_of(&light_globals));
+            }
+            let layers = &state.shadow_layers[..cascades.len()];
             // Submitted before any kind's shadow (they wait for this frame).
-            clear_shadow(context.gpu(), &state.shadow_map);
-            ShadowTarget { view: state.shadow_map.clone(), globals: state.shadow_bind_group.clone() }
+            clear_shadow(context.gpu(), layers);
+            ShadowTarget {
+                cascades: layers.iter().cloned().zip(state.shadow_bind_groups.iter().cloned()).collect(),
+            }
         });
 
         // Materials: defaults, then what the scene set; uploaded if changed.

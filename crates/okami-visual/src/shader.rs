@@ -89,36 +89,53 @@ fn okami_light(i: u32) -> OkamiLight {
     return okami_lights.lights[i];
 }
 
-// The shadow map: depth seen from the light that casts shadows (the light
-// whose `shadow` is 1), over a box around the camera's target.
+// The shadow maps: depth seen from the light that casts shadows (the
+// light whose `shadow` is 1), one per cascade, each over a slice of the
+// camera's view (the nearest first).
 struct OkamiShadow {
-    view_proj: mat4x4<f32>,  // world space -> the map's clip space
-    texel: f32,              // one texel, in the map's 0..1
-    bias: f32,               // depth subtracted before comparing
+    view_proj: array<mat4x4<f32>, 4>,  // world space -> each map's clip space
+    splits: vec4<f32>,                 // each slice's far end, in front of the camera
+    bias: vec4<f32>,                   // each map's depth subtracted before comparing
+    texel: f32,                        // one texel, in a map's 0..1
+    count: u32,                        // cascades in use
 };
 @group(0) @binding(2) var<uniform> okami_shadow_info: OkamiShadow;
-@group(0) @binding(3) var okami_shadow_map: texture_depth_2d;
+@group(0) @binding(3) var okami_shadow_map: texture_depth_2d_array;
 @group(0) @binding(4) var okami_shadow_sampler: sampler_comparison;
 
 // How much of the casting light reaches `position` (world space): 1 lit,
-// 0 in shadow, between at shadows' edges (3x3 samples, each filtered).
-// Outside the map's box: lit.
+// 0 in shadow, between at shadows' edges (3x3 samples, each filtered), from
+// the map of the slice it's in. Beyond the last slice: lit (fading out over
+// its last tenth).
 fn okami_shadow(position: vec3<f32>) -> f32 {
-    let clip = okami_shadow_info.view_proj * vec4<f32>(position, 1.0);
+    let count = min(okami_shadow_info.count, 4u);
+    let distance = -(globals.view * vec4<f32>(position, 1.0)).z;
+    var cascade = 0u;
+    for (var i = 0u; i < count; i += 1u) {
+        if distance > okami_shadow_info.splits[i] {
+            cascade = i + 1u;
+        }
+    }
+    if cascade >= count {
+        return 1.0;
+    }
+    let clip = okami_shadow_info.view_proj[cascade] * vec4<f32>(position, 1.0);
     let ndc = clip.xyz / clip.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0 {
         return 1.0;
     }
-    let depth = ndc.z - okami_shadow_info.bias;
+    let depth = ndc.z - okami_shadow_info.bias[cascade];
     var lit = 0.0;
     for (var y = -1; y <= 1; y += 1) {
         for (var x = -1; x <= 1; x += 1) {
             let at = uv + vec2<f32>(f32(x), f32(y)) * okami_shadow_info.texel;
-            lit += textureSampleCompareLevel(okami_shadow_map, okami_shadow_sampler, at, depth);
+            lit += textureSampleCompareLevel(okami_shadow_map, okami_shadow_sampler, at, i32(cascade), depth);
         }
     }
-    return lit / 9.0;
+    let far = okami_shadow_info.splits[count - 1u];
+    let fade = smoothstep(far * 0.9, far, distance);
+    return mix(lit / 9.0, 1.0, fade);
 }
 "#;
 

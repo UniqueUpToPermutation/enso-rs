@@ -156,7 +156,7 @@ impl RenderContext {
                     visibility: both,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -225,7 +225,7 @@ impl RenderContext {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
-            .create_view(&Default::default());
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
 
         let white = solid_texture(&gpu, "white", 1, |_, _| [255, 255, 255, 255]);
         let checker = solid_texture(&gpu, "failed texture", 8, |x, y| {

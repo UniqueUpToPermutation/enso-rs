@@ -2561,3 +2561,22 @@ bundles because one only plays into the formats it was recorded for;
 with a sub-block per pass, each records its own.) The pick inbox moved to
 a small `Picks` block, so the ID sub-blocks know to record only on a
 click. Shadow sub-blocks still draw straight into the map.
+
+## 2026-12-10: cascaded shadow maps
+
+Owner: "Could you implement cascading?" `Light.shadow_extent` (a box
+around the camera's target) is replaced by `shadow_distance` (how far
+from the camera) and `shadow_cascades` (1–4, default 4): the camera's
+view is cut into slices (between even and logarithmic lengths, 0.75 of
+the way to logarithmic, as most engines do) and each gets a 2048² layer
+of one texture array, fitted as the sphere around the slice (its size
+fixed as the camera turns, so texel snapping keeps shadows from
+shimmering). The shader picks the layer by distance in front of the
+camera and fades shadows out over the last tenth. Each kind's shadow
+sub-block draws everything into every cascade: no culling per cascade
+yet. No importer version change: the globals' WGSL is prepended when a
+shader is composed, not stored in built content. Example
+`shadow_cascades` compares 4 cascades with 1. The `lights` example
+material tilts its normals by a fixed amount even with `bumps = 0`
+(cos 0 = 1): with a low sun from the +x side, its floors turn away from
+the light, so the example lights from −x.

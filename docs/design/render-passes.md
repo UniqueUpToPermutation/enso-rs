@@ -238,26 +238,32 @@ compiled per variant, sharing the vertex stage:
   none.
 
 - **Shadows (2026-12-10), the first pass split by kind (P5):** one
-  directional light's shadow map. `Light.shadows` (and `shadow_extent`):
-  the first directional light with it on casts. `Frame` owns the map
-  (2048², `Depth32Float`), works out the light's orthographic camera
-  (looking along it, over a box `shadow_extent` each way from the scene
-  camera's target, snapped to whole texels), uploads it, clears the map,
-  and hands a `ShadowTarget` (the map, and a group 0 through the light
-  with a 1×1 stand-in map: a texture can't be drawn into and read at
-  once) in `FrameInfo::shadow`. The mesh kinds are composites:
-  `MeshRenderer` = `MeshPrep` + `MeshShadow`, `SkinnedRenderer` =
-  `SkinnedPrep` + `SkinnedShadow` (the renderer links prep's list to its
-  shadow sub-block); each shadow sub-block draws its list into the map as
-  `Variant::Shadow` (coverage with a slope-scaled depth bias), its own
-  render pass, and provides `MESH_SHADOW` / `SKINNED_SHADOW`, which
-  `MainPass` requests, so it draws after. Sprites, text and the sky have
-  no shadow sub-block. Shaders read it through group 0 (`OkamiShadow` at
-  binding 2, the map at 3, a comparison sampler at 4) with
-  `okami_shadow(position)` (3×3 filtered samples), and the compiler's
-  `okami_light_attenuation` multiplies it in for the light whose
-  `shadow` flag is 1: **every lit material has shadows with no change.**
-  Example `shadow_pass` (golden). Every other golden unchanged.
+  directional light's cascaded shadow maps. `Light.shadows`,
+  `shadow_distance` (how far from the camera, default 30) and
+  `shadow_cascades` (1 to `MAX_CASCADES` = 4, default 4): the first
+  directional light with `shadows` on casts. `Frame` owns the maps (one
+  2048² `Depth32Float` texture array, a layer per cascade), cuts the
+  camera's view from its near plane to the shadow distance into slices
+  (`shadow::splits`: between even and logarithmic lengths), and fits each
+  with the light's orthographic camera over the sphere around the slice
+  (`shadow::cascade`: a size that doesn't change as the camera turns,
+  snapped to whole texels, reaching back the shadow distance for casters,
+  a depth bias of two of its texels), uploads them, clears the layers in
+  use, and hands a `ShadowTarget` (per cascade its layer and a group 0
+  through it, with a 1×1 stand-in map: a texture can't be drawn into and
+  read at once) in `FrameInfo::shadow`. The mesh kinds' shadow sub-blocks
+  draw their list into every cascade (`Variant::Shadow`, coverage with a
+  slope-scaled depth bias; a render pass per cascade, no culling per
+  cascade yet) and provide `MESH_SHADOW` / `SKINNED_SHADOW`, which
+  `ColorPass` requests, so it draws after. Sprites, text and the sky have
+  no shadow sub-block. Shaders read them through group 0 (`OkamiShadow` at
+  binding 2: the cascades' matrices, far ends and biases; the array at 3;
+  a comparison sampler at 4) with `okami_shadow(position)`: the cascade
+  by the point's distance in front of the camera, 3×3 filtered samples,
+  fading to lit over the last tenth of the distance. The compiler's
+  `okami_light_attenuation` multiplies it in for the light whose `shadow`
+  flag is 1: **every lit material has shadows with no change.** Examples
+  `shadow_pass` and `shadow_cascades` (golden with 4 cascades and with 1).
 
 - **Colour and ID passes by kind (P5, 2026-12-10):** every kind is a
   renderer composite (`SkyRenderer`, `MeshRenderer`, `SkinnedRenderer`,
@@ -284,8 +290,8 @@ compiled per variant, sharing the vertex stage:
   the depth buffer before `MainPass`, which then tests `Equal` (or
   `LessEqual`) without writing depth: expensive fragment shaders run once
   per pixel.
-- **Shadows, further** (one directional light built, above): cascades
-  (several boxes, nearer ones sharper), point lights (six faces or a cube
+- **Shadows, further** (one directional light's cascades built, above):
+  culling each cascade's draws, blending across a cascade's edge, point lights (six faces or a cube
   map), several casting lights (an atlas), sprites casting (a shadow
   sub-block facing them to the light).
 

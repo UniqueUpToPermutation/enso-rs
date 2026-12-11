@@ -1,20 +1,29 @@
-//! Shadows: a directional light's shadow map, cleared by
+//! Shadows: a directional light's cascaded shadow maps, cleared by
 //! [`Frame`](crate::Frame), drawn by each kind that casts shadows (its
 //! renderer's shadow sub-block: [`MeshShadow`](crate::static_mesh::MeshShadow),
-//! [`SkinnedShadow`](crate::skinned_mesh::SkinnedShadow)) before the main
+//! [`SkinnedShadow`](crate::skinned_mesh::SkinnedShadow)) before the colour
 //! pass, and read by every lit shader through `okami_shadow` (group 0,
 //! [`GLOBALS_WGSL`](crate::GLOBALS_WGSL)).
 //!
 //! The light that casts them is the first directional [`Light`] with
-//! `shadows` on. Its camera is orthographic, looking along the light, over a
-//! box `shadow_extent` each way from the scene camera's target, snapped to
-//! whole texels so the shadows don't shimmer as the camera moves.
+//! `shadows` on. The camera's view, from its near plane to the light's
+//! `shadow_distance`, is cut into `shadow_cascades` slices ([`splits`]:
+//! near ones short, far ones long), each with a map of its own: a layer of
+//! one texture array. A slice's map is the light's orthographic camera over
+//! the sphere around the slice ([`cascade`]): its size doesn't change as the
+//! camera turns, and it's snapped to whole texels, so shadows don't shimmer
+//! as the camera moves. A shader picks the map by how far the point is
+//! from the camera: every map has the same texels, so near shadows are
+//! sharp and far ones coarse.
 
-use glam::{Mat4, Vec3, camera};
-use crate::{Light, Variant, draws::DrawList, frame::FrameInfo};
+use glam::{Mat4, Vec3, Vec4Swizzles, camera};
+use crate::{Light, Variant, camera::Camera, draws::DrawList, frame::FrameInfo};
 
-/// The shadow map's size, in texels each way.
+/// Each shadow map's size, in texels each way.
 pub const SHADOW_MAP_SIZE: u32 = 2048;
+
+/// The most cascades a light has (the texture array's layers).
+pub const MAX_CASCADES: usize = 4;
 
 /// The shadow map's format.
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -23,57 +32,132 @@ pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth
 /// grazes needs most); the shader subtracts [`ShadowUniform::bias`] too.
 pub(crate) const DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 0, slope_scale: 2.0, clamp: 0.0 };
 
+/// How the cascades' lengths grow: 0 even slices, 1 each as much longer as
+/// it's further (logarithmic: the same detail on screen at every distance,
+/// but a first slice too short to be useful). Between, as most engines do.
+const SPLIT_BLEND: f32 = 0.75;
+
 /// CPU mirror of `OkamiShadow` in [`GLOBALS_WGSL`](crate::GLOBALS_WGSL).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct ShadowUniform {
-    pub view_proj: [[f32; 4]; 4],
+    pub view_proj: [[[f32; 4]; 4]; MAX_CASCADES],
+    /// Each cascade's far end, as a distance in front of the camera.
+    pub splits: [f32; MAX_CASCADES],
+    /// Each cascade's depth bias, in its map's depth (0..1).
+    pub bias: [f32; MAX_CASCADES],
     pub texel: f32,
-    pub bias: f32,
+    pub count: u32,
     pub _pad: [f32; 2],
 }
 
+/// One cascade: a slice of the camera's view and the light's camera over it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cascade {
+    /// Where the slice ends, in front of the camera.
+    pub far: f32,
+    pub view: Mat4,
+    pub view_proj: Mat4,
+    pub bias: f32,
+}
+
 impl ShadowUniform {
-    pub(crate) fn new(view_proj: Mat4) -> Self {
-        Self { view_proj: view_proj.to_cols_array_2d(), texel: 1.0 / SHADOW_MAP_SIZE as f32, bias: 0.0005, _pad: [0.0; 2] }
+    pub(crate) fn new(cascades: &[Cascade]) -> Self {
+        let mut uniform = Self::zeroed_with(cascades.len().min(MAX_CASCADES) as u32);
+        for (i, c) in cascades.iter().take(MAX_CASCADES).enumerate() {
+            uniform.view_proj[i] = c.view_proj.to_cols_array_2d();
+            uniform.splits[i] = c.far;
+            uniform.bias[i] = c.bias;
+        }
+        uniform
+    }
+
+    fn zeroed_with(count: u32) -> Self {
+        Self { count, texel: 1.0 / SHADOW_MAP_SIZE as f32, ..bytemuck::Zeroable::zeroed() }
     }
 }
 
-/// The casting `light`'s camera, placed by its world transform `world`,
-/// over the box around `center`: its view, and view-projection (depth
-/// 0..1, wgpu's).
-pub(crate) fn light_camera(light: &Light, world: Mat4, center: Vec3) -> (Mat4, Mat4) {
+/// Where the camera's view from `near` to `far` is cut into `count`
+/// slices: each slice's far end, the last `far`.
+pub(crate) fn splits(near: f32, far: f32, count: usize) -> Vec<f32> {
+    let near = near.max(0.001);
+    let far = far.max(near * 1.01);
+    (1..=count)
+        .map(|i| {
+            let t = i as f32 / count as f32;
+            let even = near + (far - near) * t;
+            let log = near * (far / near).powf(t);
+            even + (log - even) * SPLIT_BLEND
+        })
+        .collect()
+}
+
+/// The cascades of the casting `light` (at `world`, its entity's world
+/// transform), for `camera` drawing at `aspect`.
+pub(crate) fn cascades(light: &Light, world: Mat4, camera: &Camera, aspect: f32) -> Vec<Cascade> {
+    let count = (light.shadow_cascades as usize).clamp(1, MAX_CASCADES);
+    let far = light.shadow_distance.min(camera.far).max(camera.near * 2.0);
+    let ends = splits(camera.near, far, count);
+    let mut near = camera.near;
+    ends.into_iter()
+        .map(|far| {
+            let c = cascade(light, world, camera, aspect, near, far);
+            near = far;
+            c
+        })
+        .collect()
+}
+
+/// The light's camera over the slice of `camera`'s view from `near` to
+/// `far`: the sphere around the slice's corners, the light looking at its
+/// middle from far enough back to see casters behind it (up to the
+/// shadow distance), snapped to whole texels.
+pub(crate) fn cascade(light: &Light, world: Mat4, camera: &Camera, aspect: f32, near: f32, far: f32) -> Cascade {
     let direction = Light::direction(world);
-    let extent = light.shadow_extent.max(0.01);
-    // Far enough back that the whole box is in front of it.
-    let eye = center - direction * extent * 2.0;
+    let to_world = camera.view().inverse();
+    let tan = (camera.fov_y * 0.5).tan();
+    let corners: Vec<Vec3> = [near, far]
+        .into_iter()
+        .flat_map(|d| {
+            let (h, w) = (d * tan, d * tan * aspect);
+            [(-w, -h), (w, -h), (-w, h), (w, h)].map(|(x, y)| (to_world * glam::Vec4::new(x, y, -d, 1.0)).xyz())
+        })
+        .collect();
+    let center = corners.iter().copied().sum::<Vec3>() / corners.len() as f32;
+    // Rounded up, so it doesn't change size as the camera turns.
+    let radius = corners.iter().map(|c| c.distance(center)).fold(0.0, f32::max);
+    let radius = (radius * 16.0).ceil() / 16.0;
+    // Casters up to the shadow distance behind the slice, towards the light.
+    let back = light.shadow_distance.max(radius);
+    let eye = center - direction * (radius + back);
     let up = if direction.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
     let view = camera::rh::view::look_at_mat4(eye, center, up);
+    let depth = 2.0 * radius + back;
     // wgpu's clip space: DirectX's (depth 0..1), as `Camera::projection`.
-    let projection = camera::rh::proj::directx::orthographic(-extent, extent, -extent, extent, 0.0, extent * 4.0);
+    let projection = camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, depth);
     // Snap to whole texels: the world's origin lands on a texel corner, so
-    // moving the box slides the map by whole texels (no shimmering edges).
+    // moving the sphere slides the map by whole texels (no shimmering edges).
     let origin = (projection * view).project_point3(Vec3::ZERO);
     let half = SHADOW_MAP_SIZE as f32 / 2.0;
     let snap = |v: f32| ((v * half).round() - v * half) / half;
     let projection = Mat4::from_translation(Vec3::new(snap(origin.x), snap(origin.y), 0.0)) * projection;
-    (view, projection * view)
+    // Two texels' worth of world, in the map's depth: bigger maps need more.
+    let texel = 2.0 * radius / SHADOW_MAP_SIZE as f32;
+    Cascade { far, view, view_proj: projection * view, bias: 2.0 * texel / depth }
 }
 
-/// The shadow map to draw into this frame, made (and cleared) by
-/// [`Frame`](crate::Frame) when a light casts shadows.
+/// This frame's shadow maps, made (and cleared) by [`Frame`](crate::Frame)
+/// when a light casts shadows: per cascade, its layer and group 0 through
+/// its camera (with a stand-in shadow map: the real one is being drawn).
 #[derive(Clone, Debug)]
 pub struct ShadowTarget {
-    pub(crate) view: wgpu::TextureView,
-    /// Group 0 through the light's camera (with a stand-in shadow map: the
-    /// real one is being drawn).
-    pub(crate) globals: wgpu::BindGroup,
+    pub(crate) cascades: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
-/// Draw `list` into this frame's shadow map, if it has one: one depth-only
-/// render pass through the light's camera, the list replayed as
-/// [`Variant::Shadow`], submitted. The map was cleared by `Frame`, so every
-/// kind's shadow block adds to it, in any order. Whether it drew.
+/// Draw `list` into this frame's shadow maps, if it has them: a depth-only
+/// render pass per cascade through its camera, the list replayed as
+/// [`Variant::Shadow`], submitted. The maps were cleared by `Frame`, so
+/// every kind's shadow block adds to them, in any order. Whether it drew.
 pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bool {
     let Some(shadow) = &frame.shadow else { return false };
     if list.is_empty() {
@@ -81,12 +165,12 @@ pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bo
     }
     let gpu = frame.context.gpu();
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-    {
+    for (view, globals) in &shadow.cascades {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &shadow.view,
+                view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
@@ -94,18 +178,19 @@ pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bo
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &shadow.globals, &[]);
+        pass.set_bind_group(0, globals, &[]);
         list.replay(&mut pass, Variant::Shadow);
     }
     gpu.queue.submit([encoder.finish()]);
     true
 }
 
-/// Clear the shadow map (depth 1: nothing in the way) before the kinds draw
-/// into it.
-pub(crate) fn clear_shadow(gpu: &crate::Gpu, view: &wgpu::TextureView) {
+/// Clear the cascades' maps (depth 1: nothing in the way) before the kinds
+/// draw into them.
+pub(crate) fn clear_shadow(gpu: &crate::Gpu, views: &[wgpu::TextureView]) {
     let mut encoder =
         gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("okami shadow clear") });
+    for view in views {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("okami shadow clear"),
         color_attachments: &[],
@@ -118,6 +203,7 @@ pub(crate) fn clear_shadow(gpu: &crate::Gpu, view: &wgpu::TextureView) {
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    }
     gpu.queue.submit([encoder.finish()]);
 }
 
@@ -125,25 +211,40 @@ pub(crate) fn clear_shadow(gpu: &crate::Gpu, view: &wgpu::TextureView) {
 mod tests {
     use super::*;
 
-    /// The light's camera sees the box around the target: its centre in
-    /// the middle of the map, its corners inside, depth increasing along
-    /// the light.
+    /// The slices cover the camera's near plane to the shadow distance,
+    /// each longer than the one before.
     #[test]
-    fn the_light_camera_covers_the_box() {
-        let light = Light::directional(Vec3::ONE, 1.0).with_shadows(5.0);
-        // -Z turned to point down and forward.
-        let world = Mat4::from_rotation_x(-1.0);
-        let center = Vec3::new(1.0, 0.0, -2.0);
-        let (_, view_proj) = light_camera(&light, world, center);
-        let middle = view_proj.project_point3(center);
-        assert!(middle.x.abs() < 2.0 / SHADOW_MAP_SIZE as f32 && middle.y.abs() < 2.0 / SHADOW_MAP_SIZE as f32, "{middle}");
-        for corner in [Vec3::new(4.0, 0.0, 0.0), Vec3::new(-4.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 4.0)] {
-            let p = view_proj.project_point3(center + corner);
-            assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z), "{corner}: {p}");
+    fn the_splits_grow_to_the_distance() {
+        let ends = splits(0.1, 40.0, 4);
+        assert_eq!(ends.len(), 4);
+        assert!((ends[3] - 40.0).abs() < 1e-3, "{ends:?}");
+        let lengths: Vec<f32> = [0.1].iter().chain(&ends).collect::<Vec<_>>().windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(lengths.windows(2).all(|w| w[1] > w[0]), "{lengths:?}");
+    }
+
+    /// Each cascade's map sees the whole of its slice: every corner of the
+    /// slice inside the map, in front of the light's near plane.
+    #[test]
+    fn each_cascade_covers_its_slice() {
+        let light = Light::directional(Vec3::ONE, 1.0).with_shadows(30.0);
+        let world = Mat4::from_rotation_y(0.6) * Mat4::from_rotation_x(-0.9);
+        let camera = Camera { eye: Vec3::new(3.0, 2.0, 8.0), target: Vec3::new(0.0, 0.5, 0.0), ..Camera::default() };
+        let aspect = 16.0 / 9.0;
+        let all = cascades(&light, world, &camera, aspect);
+        assert_eq!(all.len(), 4);
+        let to_world = camera.view().inverse();
+        let tan = (camera.fov_y * 0.5).tan();
+        let mut near = camera.near;
+        for c in &all {
+            for d in [near, c.far] {
+                let (h, w) = (d * tan, d * tan * aspect);
+                for (x, y) in [(-w, -h), (w, -h), (-w, h), (w, h)] {
+                    let p = c.view_proj.project_point3((to_world * glam::Vec4::new(x, y, -d, 1.0)).xyz());
+                    assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z), "{p} in {c:?}");
+                }
+            }
+            near = c.far;
         }
-        let along = Light::direction(world);
-        let near = view_proj.project_point3(center - along).z;
-        let far = view_proj.project_point3(center + along).z;
-        assert!(near < far, "further along the light is deeper");
+        assert!(all.windows(2).all(|w| w[1].bias > w[0].bias), "bigger maps, more bias");
     }
 }

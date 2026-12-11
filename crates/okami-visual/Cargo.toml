@@ -55,6 +55,10 @@ name = "shadow_pass"
 test = true
 
 [[example]]
+name = "shadow_cascades"
+test = true
+
+[[example]]
 name = "mesh_pass"
 test = true
 

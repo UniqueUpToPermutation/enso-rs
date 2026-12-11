@@ -23,7 +23,8 @@ pub const MAX_LIGHTS: usize = 16;
 ///
 /// In a scene file: `[entity.Light]` with `kind` (`"directional"` or
 /// `"point"`) and any of `color` (linear RGB), `intensity`, `range` (a
-/// point light's reach, in world units), `shadows`, `shadow_extent`.
+/// point light's reach, in world units), `shadows`, `shadow_distance`,
+/// `shadow_cascades`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Light {
@@ -35,10 +36,13 @@ pub struct Light {
     /// Casts shadows (the shadow pass, design/render-passes.md). Only the
     /// first directional light with it on does, for now.
     pub shadows: bool,
-    /// How far the shadows reach, in world units, every way from the
-    /// camera's target: the shadow map covers a box twice this wide. Smaller
-    /// is sharper.
-    pub shadow_extent: f32,
+    /// How far from the camera shadows reach, in world units: beyond it,
+    /// things are lit (fading out over the last tenth). Smaller is sharper.
+    pub shadow_distance: f32,
+    /// How many shadow maps share that distance (1 to
+    /// [`MAX_CASCADES`](crate::MAX_CASCADES)): each covers a slice of the
+    /// view, near ones small and sharp, far ones large and coarse.
+    pub shadow_cascades: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
@@ -53,7 +57,7 @@ pub enum LightKind {
 
 impl Default for Light {
     fn default() -> Self {
-        Self { kind: LightKind::Directional, color: Vec3::ONE, intensity: 1.0, range: 10.0, shadows: false, shadow_extent: 10.0 }
+        Self { kind: LightKind::Directional, color: Vec3::ONE, intensity: 1.0, range: 10.0, shadows: false, shadow_distance: 30.0, shadow_cascades: 4 }
     }
 }
 
@@ -66,11 +70,16 @@ impl Light {
         Self { kind: LightKind::Point, color, intensity, range, ..Self::default() }
     }
 
-    /// This light, casting shadows over a box `extent` each way from the
-    /// camera's target.
-    pub fn with_shadows(mut self, extent: f32) -> Self {
+    /// This light, casting shadows up to `distance` from the camera.
+    pub fn with_shadows(mut self, distance: f32) -> Self {
         self.shadows = true;
-        self.shadow_extent = extent;
+        self.shadow_distance = distance;
+        self
+    }
+
+    /// This light's shadows in `cascades` maps.
+    pub fn with_cascades(mut self, cascades: u32) -> Self {
+        self.shadow_cascades = cascades;
         self
     }
 
