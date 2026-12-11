@@ -31,7 +31,14 @@ struct CascadesExample<const N: u32 = 4>;
 impl<const N: u32> Example for CascadesExample<N> {
     const TITLE: &'static str = "shadow cascades";
     const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };
-    const SHADOWS: ShadowSettings = ShadowSettings { distance: 60.0, cascades: N, ..ShadowSettings::DEFAULT };
+    // One cascade keeps the old default map size, 2048 (owner's pick):
+    // at 1024, stretched over the whole distance, the shadows near the
+    // camera lose touch with what casts them.
+    const SHADOWS: ShadowSettings = ShadowSettings {
+        distance: 60.0,
+        cascades: N,
+        map_size: if N == 1 { 2048 } else { ShadowSettings::DEFAULT.map_size },
+    };
 
     fn init(setup: &mut Setup<'_>) -> Self {
         let floor_mesh = setup.mesh("floor", MeshData::quad(120.0));

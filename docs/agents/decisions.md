@@ -2640,3 +2640,8 @@ Sponza's licence, the CRYENGINE agreement, isn't an open one).
 - **Not in git:** 43 MB; `cargo xtask models` downloads it (curl) into a
   git-ignored folder, credits beside it. Its golden test passes, saying it
   skipped, without it.
+- **Shadow maps default to 1024 texels a side** (owner, 2026-12-11: "2048 is
+  high for default shadow resolution"; was 2048), in `ShadowSettings::DEFAULT`
+  and the project template. The `shadow_cascades` example's one-cascade
+  test keeps 2048 (owner's pick): one 1024 map over 60 units loses contact
+  shadows near the camera (a lit gap under the front pillar).
