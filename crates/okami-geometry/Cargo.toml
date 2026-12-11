@@ -1,0 +1,10 @@
+[package]
+name = "okami-geometry"
+description = "Geometric primitives and the tests between them (boxes, frustums), and a dynamic bounding volume hierarchy."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Vectors and matrices: the workspace's math (WorldTransform is a glam Mat4).
+glam.workspace = true

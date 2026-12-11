@@ -3274,6 +3274,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "okami-geometry"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.2",
+]
+
+[[package]]
 name = "okami-io"
 version = "0.1.0"
 dependencies = [

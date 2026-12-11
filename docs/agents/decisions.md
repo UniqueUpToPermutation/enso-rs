@@ -2640,3 +2640,31 @@ Sponza's licence, the CRYENGINE agreement, isn't an open one).
 - **Not in git:** 43 MB; `cargo xtask models` downloads it (curl) into a
   git-ignored folder, credits beside it. Its golden test passes, saying it
   skipped, without it.
+
+## 2026-12-11: visibility: a dynamic BVH in the renderer, a slice per view
+
+Owner: a new crate `okami-geometry` (boxes first) with a dynamic BVH as in
+Erin Catto's GDC 2019 talk; "the tree should live in the renderer, there
+should be a block that handles the updating of the tree and then a block
+that handles visibility for each requested view (and for right now
+visibility just means determining what objects are in the frustum)".
+Design: [visibility](../design/visibility.md).
+
+- **Branch and bound builds the tree, it doesn't query it:** it picks the
+  sibling that adds the least surface area when a leaf is inserted.
+  Frustum queries are a plain walk.
+- **A slice per view** (owner chose (a)): each view's visible instances
+  in their own section of the instance buffer, so shaders don't change
+  and nothing moves to the GPU yet. A draw seen by several views is
+  copied per view, cheap at our scale. Not chosen: (b) an index buffer
+  per view read by every shader, (c) culling in a compute pass.
+- **One `Visibility` block for every view**, not one per view: the number
+  of cascades is a runtime setting, and blocks are fixed at build.
+- **Change tracking is the ECS's, generic** (owner: "a generic mechanism
+  in database load for tracking changes to components"): any block may
+  ask for `In<Changed<T>>`, the entities whose `T` was set or removed
+  since the previous step, from database store's writes and database
+  load's deltas alike. Database load drains its deltas, so without this a
+  block could see only the whole world, not what changed in it.
+  Owner confirmed it covers the workstream's own writes too, not only
+  incoming deltas: otherwise a block would miss changes made beside it.
