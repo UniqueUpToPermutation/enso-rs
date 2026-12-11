@@ -2511,3 +2511,10 @@ draw brighter than 1.0 (the glows) now blends its real colour, where the
 8-bit target clipped it per channel first. Six golden images changed
 only there (checked by eye) and were accepted; `tonemap_pass` draws a
 ramp of light through each tone mapping.
+
+Later the same day, owner: "Can we use Uncharted 2's tonemapping?":
+`tonemap = "uncharted2"`, John Hable's filmic curve as shipped (the light
+doubled, white at 11.2). Asked after the others looked washed out; they
+were checked first: every curve's pixels match its formula through one
+sRGB encode, so gamma is right, and the flatness is the curves putting
+1.0 below white (raise `exposure` for scenes lit for clipping).
