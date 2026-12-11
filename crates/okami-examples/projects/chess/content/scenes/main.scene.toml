@@ -37,7 +37,7 @@ intensity = 0.6
 name = "ambient"
 [entity.Ambient]
 color = [0.8, 0.85, 1.0]
-intensity = 0.25
+intensity = 0.1
 
 # The game: the glTF file's scene, its 33 nodes made children of this one.
 [[entity]]
