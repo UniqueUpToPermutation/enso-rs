@@ -66,6 +66,8 @@ pub trait Example: 'static {
     const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
     /// How it draws shadows: a project's `[modules.render.shadows]`.
     const SHADOWS: okami_visual::ShadowSettings = okami_visual::ShadowSettings::DEFAULT;
+    /// Culling, and drawing the bounds: a project's `[modules.render.visibility]`.
+    const VISIBILITY: okami_visual::VisibilitySettings = okami_visual::VisibilitySettings::DEFAULT;
 
     /// Make the assets, and put in [`Setup::sim`] what the scene starts
     /// with. Called once.
@@ -369,7 +371,8 @@ impl<E: Example> Simulation<E> {
     /// The example, set up by `init`, drawing into `target`.
     fn new(target: Target) -> Self {
         let mut engine = Engine::new();
-        let settings = okami_visual::runtime::RenderSettings { shadows: E::SHADOWS, ..Default::default() };
+        let settings =
+            okami_visual::runtime::RenderSettings { shadows: E::SHADOWS, visibility: E::VISIBILITY, ..Default::default() };
         let root = okami_visual::runtime::root(&Ecs::new(), target, E::PASSES, &settings);
         let render = engine.add("render", Workstream::build(root).expect("the render workstream builds"));
         let frames = engine.sender_tag(FRAME_DELTA).unwrap();

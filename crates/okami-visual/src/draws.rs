@@ -9,7 +9,9 @@
 //! at group 0 and replays the list as one [`Variant`] of every material's
 //! shader, into the shadow map (`draw_shadow`) or into a [`PassBundle`]
 //! ([`record`]) that the pass block plays in its render pass. Nothing in a
-//! list depends on a camera: instances carry object → world matrices.
+//! list depends on a camera: instances carry object → world matrices. What
+//! a camera sees does: each draw has its instances per view (`Visible`,
+//! docs/design/visibility.md), and a pass replays its view's.
 
 use std::{ops::Range, sync::Arc};
 
@@ -18,7 +20,7 @@ use okami_ecs::Entity;
 
 use wgpu::util::RenderEncoder;
 
-use crate::{Variant, backend::Pipelines, frame::FrameInfo};
+use crate::{MAIN_VIEW, Variant, backend::Pipelines, frame::FrameInfo, instancing::ViewRanges};
 
 /// What an instance's `entity` holds (and the ID pass writes) for `entity`:
 /// its index + 1, so 0 is nothing. Generations stay out of shaders.
@@ -59,13 +61,25 @@ enum Command {
     VertexBuffer { slot: u32, buffer: wgpu::Buffer },
     /// 32-bit indices.
     IndexBuffer { buffer: wgpu::Buffer },
-    DrawIndexed { indices: Range<u32>, instances: Range<u32> },
-    Draw { vertices: Range<u32>, instances: Range<u32> },
+    DrawIndexed { indices: Range<u32>, instances: ViewRanges },
+    Draw { vertices: Range<u32>, instances: ViewRanges },
 }
 
 impl DrawList {
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+
+    /// How many instances a pass drawing `view` draws (all its draws'),
+    /// for statistics and tests.
+    pub fn instances(&self, view: usize) -> u32 {
+        self.commands
+            .iter()
+            .map(|c| match c {
+                Command::DrawIndexed { instances, .. } | Command::Draw { instances, .. } => instances.get(view).len() as u32,
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Empty it for this frame's draws (keeping its memory).
@@ -99,19 +113,22 @@ impl DrawList {
         self.commands.push(Command::IndexBuffer { buffer: buffer.clone() });
     }
 
-    pub(crate) fn draw_indexed(&mut self, indices: Range<u32>, instances: Range<u32>) {
-        self.commands.push(Command::DrawIndexed { indices, instances });
+    /// `instances`: per view ([`ViewRanges`]), or one range for every view.
+    pub(crate) fn draw_indexed(&mut self, indices: Range<u32>, instances: impl Into<ViewRanges>) {
+        self.commands.push(Command::DrawIndexed { indices, instances: instances.into() });
     }
 
-    pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
-        self.commands.push(Command::Draw { vertices, instances });
+    /// `instances`: per view ([`ViewRanges`]), or one range for every view.
+    pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: impl Into<ViewRanges>) {
+        self.commands.push(Command::Draw { vertices, instances: instances.into() });
     }
 
     /// Replay it into `pass` (a render pass or a bundle's encoder: both
     /// are wgpu's `RenderEncoder`), whose group 0 (the globals) is bound
-    /// already, each material drawn as `variant`. A material without it
-    /// (the sky's, for any but the main one) draws nothing.
-    pub(crate) fn replay<'a>(&'a self, pass: &mut impl RenderEncoder<'a>, variant: Variant) {
+    /// already, each material drawn as `variant`, each draw's instances
+    /// `view` sees. A material without the variant (the sky's, for any but
+    /// the main one) draws nothing.
+    pub(crate) fn replay<'a>(&'a self, pass: &mut impl RenderEncoder<'a>, variant: Variant, view: usize) {
         let mut drawing = false;
         for command in &self.commands {
             match command {
@@ -132,8 +149,18 @@ impl DrawList {
                 Command::BindGroup { index, group } => pass.set_bind_group(*index, Some(group), &[]),
                 Command::VertexBuffer { slot, buffer } => pass.set_vertex_buffer(*slot, Some(buffer.slice(..))),
                 Command::IndexBuffer { buffer } => pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32),
-                Command::DrawIndexed { indices, instances } => pass.draw_indexed(indices.clone(), 0, instances.clone()),
-                Command::Draw { vertices, instances } => pass.draw(vertices.clone(), instances.clone()),
+                Command::DrawIndexed { indices, instances } => {
+                    let instances = instances.get(view);
+                    if !instances.is_empty() {
+                        pass.draw_indexed(indices.clone(), 0, instances);
+                    }
+                }
+                Command::Draw { vertices, instances } => {
+                    let instances = instances.get(view);
+                    if !instances.is_empty() {
+                        pass.draw(vertices.clone(), instances);
+                    }
+                }
             }
         }
     }
@@ -154,7 +181,8 @@ pub struct PassBundle {
 
 /// `list` recorded as a bundle for a pass drawing `variant` into a
 /// `color_format` image with the context's depth buffer, through `globals`
-/// (the pass's camera at group 0).
+/// (the pass's camera at group 0): what the scene camera sees
+/// ([`MAIN_VIEW`]).
 pub(crate) fn record(
     frame: &FrameInfo,
     list: &DrawList,
@@ -179,7 +207,7 @@ pub(crate) fn record(
         multiview: None,
     });
     encoder.set_bind_group(0, Some(globals), &[]);
-    list.replay(&mut encoder, variant);
+    list.replay(&mut encoder, variant, MAIN_VIEW);
     PassBundle {
         bundle: Some(encoder.finish(&wgpu::RenderBundleDescriptor { label: Some(label) })),
         covers_target: list.covers_target,

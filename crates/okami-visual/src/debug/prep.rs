@@ -35,6 +35,9 @@ pub struct DebugPrep {
     pub frame: In<Option<FrameInfo>>,
     #[input(requests = DEBUG_FRAME)]
     pub draw: In<DebugDraw>,
+    /// The renderer's own: the bounds tree, when shown.
+    #[input(requests = crate::BOUNDS_DRAW)]
+    pub bounds: In<DebugDraw>,
     #[output(provides = DEBUG_DRAWS)]
     pub list: Out<DrawList>,
     /// Made with the first frame (for its target's formats).
@@ -60,8 +63,8 @@ impl Block for DebugPrep {
         list.clear();
         let frame = io.read(self.frame);
         let Some(frame) = &*frame else { return };
-        let draw = io.read(self.draw);
-        if draw.is_empty() {
+        let (draw, bounds) = (io.read(self.draw), io.read(self.bounds));
+        if draw.is_empty() && bounds.is_empty() {
             return;
         }
         let context = &frame.context;
@@ -77,7 +80,8 @@ impl Block for DebugPrep {
         }
         let pipelines = self.pipelines.as_ref().expect("made above");
 
-        let layers: [&DebugLayer; 2] = [&draw.depth_tested, &draw.on_top];
+        // Depth-tested, then on top: the sim's and the renderer's each.
+        let layers: [&DebugLayer; 4] = [&draw.depth_tested, &bounds.depth_tested, &draw.on_top, &bounds.on_top];
         let gpu = context.gpu();
         let mut upload = |slot: usize, bytes: Vec<u8>| -> Option<wgpu::Buffer> {
             if bytes.is_empty() {
@@ -106,7 +110,7 @@ impl Block for DebugPrep {
 
         // Each layer's range in each buffer.
         let mut starts = [0u32; 3];
-        for (layer, on_top) in layers.iter().zip([0, 1]) {
+        for (layer, on_top) in layers.iter().zip([0, 0, 1, 1]) {
             let (p, l, v) = (layer.points.len() as u32, layer.lines.len() as u32, layer.vertices.len() as u32);
             if let Some(buffer) = vertices.as_ref().filter(|_| v > 0) {
                 list.fixed_pipeline(&pipelines.triangles[on_top]);

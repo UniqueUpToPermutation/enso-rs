@@ -7,7 +7,7 @@ use okami_ecs::Assets;
 
 use super::Vertex;
 use crate::{
-    MaterialBackend, MeshBackend, MeshQuery,
+    MaterialBackend, MeshBackend, MeshQuery, VISIBLE, Visible,
     draws::{DrawList, MESH_DRAWS},
     frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
@@ -67,7 +67,9 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 2] 
 /// material and mesh (opaque first), uploaded, and listed as draws for
 /// the passes (output `list`, linked by [`MeshRenderer`](super::MeshRenderer)
 /// to its pass sub-blocks). Draws whose mesh or material has no backend yet, or
-/// whose material isn't of kind `mesh`, are skipped.
+/// whose material isn't of kind `mesh`, are skipped, and so are those no
+/// view sees ([`Visible`](crate::Visible)): each view (the camera, each
+/// shadow cascade) gets the instances it sees.
 #[derive(Ports, Default)]
 pub struct MeshPrep {
     #[input(requests = FRAME)]
@@ -78,6 +80,8 @@ pub struct MeshPrep {
     pub meshes: In<Assets<MeshBackend>>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
+    #[input(requests = VISIBLE)]
+    pub visible: In<Visible>,
     #[output(provides = MESH_DRAWS)]
     pub list: Out<DrawList>,
     /// This frame's instances (buffers reused from frame to frame).
@@ -98,7 +102,14 @@ impl Block for MeshPrep {
         instances.clear();
         let (draws, meshes, materials) = (io.read(self.draws), io.read(self.meshes), io.read(self.materials));
         let (meshes, materials) = (meshes.view(), materials.view());
+        let visible = io.read(self.visible);
+        let views = frame.views.len().max(1);
+        let wanted = ((1u16 << views) - 1) as u8;
         for (entity, (draw, transform, values)) in draws.view().iter() {
+            let seen = visible.mask(entity) & wanted;
+            if seen == 0 {
+                continue;
+            }
             let (mesh_key, material_key) = (draw.mesh.key(), draw.material.key());
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Mesh) else { continue };
             if !meshes.get(mesh_key).is_some_and(|m| !m.skinned) {
@@ -113,9 +124,9 @@ impl Block for MeshPrep {
                 param_slot: 0, // assigned in upload
                 entity: crate::draws::entity_id(entity),
             };
-            instances.push(key, instance, |out| material.pack_instance(values, out));
+            instances.push_seen(key, instance, seen, |out| material.pack_instance(values, out));
         }
-        instances.upload(context.gpu());
+        instances.upload(context.gpu(), views);
         if instances.batches().is_empty() {
             return;
         }

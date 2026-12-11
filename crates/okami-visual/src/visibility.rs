@@ -22,7 +22,7 @@ use okami_geometry::{Aabb, DynamicTree, Frustum, ProxyId, QueryStack};
 use rayon::prelude::*;
 
 use crate::{
-    MeshBackend, MeshQuery, SkinnedQuery,
+    DebugDraw, MeshBackend, MeshQuery, SkinnedQuery,
     frame::{FRAME, FrameInfo},
     skinned_mesh::SkinnedDraw,
     static_mesh::MeshDraw,
@@ -32,6 +32,8 @@ use crate::{
 pub const BOUNDS: Tag<SceneBounds> = Tag::named("okami_visual::render::bounds");
 /// The tag of [`Visibility`]'s output: the prep blocks request it.
 pub const VISIBLE: Tag<Visible> = Tag::named("okami_visual::render::visible");
+/// The tag of [`ShowBounds`]'s drawing: the debug drawing's prep requests it.
+pub const BOUNDS_DRAW: Tag<DebugDraw> = Tag::named("okami_visual::render::bounds_draw");
 
 /// The scene camera's view: the colour and ID passes draw it.
 pub const MAIN_VIEW: usize = 0;
@@ -43,6 +45,31 @@ pub const fn cascade_view(i: usize) -> usize {
 
 /// The most views a frame has: the camera and every cascade.
 pub const MAX_VIEWS: usize = 1 + crate::MAX_CASCADES;
+
+/// How visibility works: `[modules.render.visibility]` in the project's
+/// `config/engine.toml`, changeable while running (the scene editor's
+/// Properties).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct VisibilitySettings {
+    /// Draw in each view only what it sees. Off: every view draws
+    /// everything (to compare: the picture is the same, only slower).
+    pub cull: bool,
+    /// Draw the bounding volume tree as debug drawing: its inner boxes
+    /// tinted by height, the meshes' boxes in green.
+    pub show_bounds: bool,
+}
+
+impl VisibilitySettings {
+    /// The defaults, usable in a `const`: culling on, the tree not shown.
+    pub const DEFAULT: Self = Self { cull: true, show_bounds: false };
+}
+
+impl Default for VisibilitySettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// How much bigger than its rest pose a skinned mesh's box is taken to be,
 /// on every side: this fraction of the rest box's longest side. A pose can
@@ -275,6 +302,12 @@ impl Visible {
         view < 8 && self.mask(entity) & (1 << view) != 0
     }
 
+    /// Every entity seen by all `views` views (culling off).
+    pub fn everything(&mut self, views: usize) {
+        self.views = views.min(MAX_VIEWS);
+        self.masks.clear();
+    }
+
     /// Recompute for `views` from `bounds`: each view's query results in
     /// `hits` (one list per view, kept between frames), then the masks.
     pub fn compute(&mut self, bounds: &SceneBounds, views: &[Frustum], scratch: &mut VisibilityScratch) {
@@ -318,7 +351,8 @@ pub struct VisibilityScratch {
 /// camera, each shadow cascade): walks the bounds tree once per view, the
 /// views side by side, and outputs [`Visible`] (tag [`VISIBLE`]). One block
 /// for every view: how many cascades there are is a setting that can
-/// change while running.
+/// change while running. With culling off ([`VisibilitySettings::cull`]),
+/// every view sees everything.
 #[derive(Ports, Default)]
 pub struct Visibility {
     #[input(requests = FRAME)]
@@ -335,7 +369,48 @@ impl Block for Visibility {
     fn process(&mut self, io: &Io) {
         let frame = io.read(self.frame);
         let views = frame.as_ref().map_or(&[][..], |f| &f.views[..]);
-        io.write(self.visible).compute(&io.read(self.bounds), views, &mut self.scratch);
+        let mut visible = io.write(self.visible);
+        if frame.as_ref().is_some_and(|f| !f.visibility.cull) {
+            visible.everything(views.len());
+        } else {
+            visible.compute(&io.read(self.bounds), views, &mut self.scratch);
+        }
+    }
+}
+
+/// Draws the bounding volume tree, when the project asks
+/// ([`VisibilitySettings::show_bounds`]): every inner box, tinted by its
+/// height (blue low, magenta high), and every mesh's box in green, as
+/// debug drawing (output tag [`BOUNDS_DRAW`], drawn with the sim's).
+#[derive(Ports, Default)]
+pub struct ShowBounds {
+    #[input(requests = FRAME)]
+    pub frame: In<Option<FrameInfo>>,
+    #[input(requests = BOUNDS)]
+    pub bounds: In<SceneBounds>,
+    #[output(provides = BOUNDS_DRAW)]
+    pub draw: Out<DebugDraw>,
+}
+
+impl Block for ShowBounds {
+    fn process(&mut self, io: &Io) {
+        let mut draw = io.write(self.draw);
+        *draw = DebugDraw::default();
+        let frame = io.read(self.frame);
+        if !frame.as_ref().is_some_and(|f| f.visibility.show_bounds) {
+            return;
+        }
+        let bounds = io.read(self.bounds);
+        let tallest = bounds.tree().height().max(1) as f32;
+        bounds.tree().for_each_node(|aabb, height| {
+            let color = if height == 0 {
+                glam::Vec4::new(0.2, 1.0, 0.3, 1.0)
+            } else {
+                let t = height as f32 / tallest;
+                glam::Vec4::new(0.3 + 0.7 * t, 0.4 * (1.0 - t), 1.0, 0.35 + 0.4 * t)
+            };
+            draw.aabb(aabb.min, aabb.max, color);
+        });
     }
 }
 

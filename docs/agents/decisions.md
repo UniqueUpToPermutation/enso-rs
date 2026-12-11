@@ -2668,3 +2668,10 @@ Design: [visibility](../design/visibility.md).
   block could see only the whole world, not what changed in it.
   Owner confirmed it covers the workstream's own writes too, not only
   incoming deltas: otherwise a block would miss changes made beside it.
+- **Culling can be switched off** (`[modules.render.visibility] cull`,
+  live), and the tree drawn (`show_bounds`): to compare and to look, and
+  so a test can check that culling changes nothing on screen (the
+  `culling` example's pictures are pixel-identical either way).
+- **The far cascades see a lot:** a cascade's box is fitted around a
+  sphere of its slice, reaching back to the light, so it is culled only as
+  tightly as the map is fitted. Tighter fitting is a shadows change.

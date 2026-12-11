@@ -188,7 +188,8 @@ pub struct ShadowTarget {
 
 /// Draw `list` into this frame's shadow maps, if it has them: a depth-only
 /// render pass per cascade through its camera, the list replayed as
-/// [`Variant::Shadow`], submitted. The maps were cleared by `Frame`, so
+/// [`Variant::Shadow`] with what that cascade sees
+/// ([`cascade_view`](crate::cascade_view)), submitted. The maps were cleared by `Frame`, so
 /// every kind's shadow block adds to them, in any order. Whether it drew.
 pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bool {
     let Some(shadow) = &frame.shadow else { return false };
@@ -197,7 +198,7 @@ pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bo
     }
     let gpu = frame.context.gpu();
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-    for (view, globals) in &shadow.cascades {
+    for (cascade, (view, globals)) in shadow.cascades.iter().enumerate() {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[],
@@ -211,7 +212,7 @@ pub(crate) fn draw_shadow(frame: &FrameInfo, list: &DrawList, label: &str) -> bo
             multiview_mask: None,
         });
         pass.set_bind_group(0, globals, &[]);
-        list.replay(&mut pass, Variant::Shadow);
+        list.replay(&mut pass, Variant::Shadow, crate::cascade_view(cascade));
     }
     gpu.queue.submit([encoder.finish()]);
     true

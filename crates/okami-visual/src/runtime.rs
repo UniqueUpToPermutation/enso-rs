@@ -86,7 +86,8 @@ use okami_engine::{
 use serde::Deserialize;
 
 use crate::{
-    BoundsTree, ColorPass, Frame, GpuUploader, IdPass, Picks, ShadowSettings, TonemapPass, Visibility,
+    BoundsTree, ColorPass, Frame, GpuUploader, IdPass, Picks, ShadowSettings, ShowBounds, TonemapPass, Visibility,
+    VisibilitySettings,
     debug::{AwaitDebugDraw, DebugRenderer}, RenderDelta, SkyRenderer, SpriteRenderer, Target, TextRenderer,
     skinned_mesh::SkinnedRenderer, static_mesh::MeshRenderer,
     target::{SURFACE, WindowSurface},
@@ -122,18 +123,20 @@ pub struct RenderSettings {
     pub vsync: bool,
     /// How shadows are drawn (`[modules.render.shadows]`).
     pub shadows: ShadowSettings,
+    /// Culling, and drawing the bounds (`[modules.render.visibility]`).
+    pub visibility: VisibilitySettings,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        Self { vsync: true, shadows: ShadowSettings::default() }
+        Self { vsync: true, shadows: ShadowSettings::default(), visibility: VisibilitySettings::default() }
     }
 }
 
 impl RenderSettings {
     /// The settings that can change while it runs.
     pub fn live(&self) -> LiveRenderSettings {
-        LiveRenderSettings { shadows: self.shadows }
+        LiveRenderSettings { shadows: self.shadows, visibility: self.visibility }
     }
 }
 
@@ -148,6 +151,7 @@ pub const RENDER_SETTINGS: Tag<LiveRenderSettings> = Tag::named("okami_visual::r
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LiveRenderSettings {
     pub shadows: ShadowSettings,
+    pub visibility: VisibilitySettings,
 }
 
 /// Gets the graphics card ready, once, at startup: the `render` module's
@@ -328,12 +332,14 @@ impl Default for Passes {
 #[derive(okami_block::BlockDoc)]
 pub struct RenderParallel {
     passes: Option<Passes>,
-    shadows: ShadowSettings,
+    live: LiveRenderSettings,
     pub frame: Child<Frame>,
     /// Keeps the meshes' world boxes in a bounding volume tree.
     pub bounds: Child<BoundsTree>,
     /// What each view (the camera, each shadow cascade) sees.
     pub visibility: Child<Visibility>,
+    /// Draws the tree, when the project's settings ask.
+    pub show_bounds: Child<ShowBounds>,
     pub sky: Option<Child<SkyRenderer>>,
     pub meshes: Option<Child<MeshRenderer>>,
     pub skinned: Option<Child<SkinnedRenderer>>,
@@ -358,10 +364,11 @@ impl RenderParallel {
     pub fn with_settings(passes: Passes, settings: &RenderSettings) -> Self {
         Self {
             passes: Some(passes),
-            shadows: settings.shadows,
+            live: settings.live(),
             frame: Child::default(),
             bounds: Child::default(),
             visibility: Child::default(),
+            show_bounds: Child::default(),
             sky: None,
             meshes: None,
             skinned: None,
@@ -393,9 +400,10 @@ impl Ports for RenderParallel {
 impl Block for RenderParallel {
     fn register(&mut self, r: &mut Registrar) {
         let Some(passes) = self.passes.take() else { return };
-        self.frame = r.child("frame", Frame::new(self.shadows));
+        self.frame = r.child("frame", Frame::with_settings(self.live));
         self.bounds = r.child("bounds tree", BoundsTree::default());
         self.visibility = r.child("visibility", Visibility::default());
+        self.show_bounds = r.child("show bounds", ShowBounds::default());
         self.sky = passes.sky.then(|| r.child("sky", SkyRenderer::default()));
         self.meshes = passes.meshes.then(|| r.child("meshes", MeshRenderer::default()));
         self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedRenderer::default()));

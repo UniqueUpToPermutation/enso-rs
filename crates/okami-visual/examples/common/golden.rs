@@ -80,6 +80,16 @@ impl<E: Example> Headless<E> {
         render.read(visibility.visible).expect("its output").clone()
     }
 
+    /// How many static mesh instances a pass drawing `view` drew in the last
+    /// frame (the mesh prep's list).
+    pub fn mesh_instances(&self, view: usize) -> u32 {
+        let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");
+        let parallel = render.parallel::<RenderParallel>().expect("a render workstream");
+        let meshes = render.get(parallel.meshes.expect("a mesh kind")).expect("its mesh renderer");
+        let prep = render.get(meshes.prep).expect("its prep");
+        render.read(prep.list).expect("its output").instances(view)
+    }
+
     /// How many entities have a box in the bounds tree.
     pub fn bounds_len(&self) -> usize {
         let render = self.sim.engine.workstream(self.sim.render).expect("the render workstream");

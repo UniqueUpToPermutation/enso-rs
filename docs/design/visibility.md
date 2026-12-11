@@ -1,6 +1,6 @@
 # Design: visibility (a dynamic BVH, frustum culling per view)
 
-Status: **decided; steps 1–3 built** (2026-12-11: `okami-geometry`; `Changed<T>` in okami-ecs; `BoundsTree` and `Visibility` in the renderer, not yet used by the passes). Owner: "create a new crate
+Status: **built** (2026-12-11, steps 1–4: `okami-geometry`; `Changed<T>` in okami-ecs; `BoundsTree` and `Visibility` in the renderer; each pass drawing what its view sees; the `culling` example). Owner: "create a new crate
 okami-geometry where we build primitives for object–object intersection
 etc. We'll start with only boxes and create a dynamic BVH", following
 Erin Catto's *Dynamic Bounding Volume Hierarchies* (GDC 2019,
@@ -289,9 +289,13 @@ mask, and puts its instance into the section of every view that sees it:
   other into the one instance buffer. A draw seen by three views is three
   instances. The per-shader parameter segments stay shared: copies of an
   instance point at the same parameter slot.
-- `DrawList` gets a range per view (its commands per view, or one list
-  with each draw's instance range per view); a pass replays only its
-  view's.
+- `DrawList` gets a range per view: each draw's instances per view
+  (`ViewRanges`, one range for every view for kinds that aren't culled);
+  `replay` takes the view, and skips a draw with none in it.
+- **As built:** an instance no view sees isn't pushed at all (a culled
+  skinned mesh isn't skinned either). When every instance is seen by
+  every view, there's one section, shared: sprites and text (drawn by the
+  camera only) upload one view, so nothing is copied for them.
 - The colour and ID sub-blocks record view 0; the shadow sub-block
   records cascade `i` from view `1 + i`.
 - Blended draws keep their order within a view (storage order).
@@ -303,13 +307,23 @@ now. They join when their prep blocks give them boxes.
 
 ## 5. Seeing it work
 
-- **Counts in tests**: the render workstream stepped by hand (as the
-  examples' golden harness does) with a camera seeing half of a grid of
-  meshes: `Visible` has the right half, and the image is the same as
-  without culling.
-- **Drawing the tree**: a render setting draws the tree's boxes (by depth,
-  coloured) and the culled objects' boxes as debug drawing, for checking
-  by eye; an example with many moving objects gets a golden image of it.
+**Settings** (`[modules.render.visibility]`, live: the scene editor's
+Properties shows them as "Visibility"): `cull` (default on; off, every
+view draws everything, the same picture) and `show_bounds` (default off:
+the `ShowBounds` block draws the tree as debug drawing, inner boxes tinted
+by height, mesh boxes green; `DebugPrep` draws it with the sim's).
+Culled boxes aren't drawn apart: what the camera culls is off its screen.
+
+- **The `culling` example** (okami-visual): 24 × 24 pillars on a floor,
+  the camera in the middle looking to one side, 4 shadow cascades, every
+  fourth pillar turning. Its tests: the picture with culling on and off is
+  the same, pixel for pixel; the camera's pass draws exactly what
+  `Visible` says it sees; a golden image of the tree (`culling.bounds`).
+  Measured (the golden frame): the camera draws 153 of 577 meshes, the
+  cascades 11, 50, 234 and 563, so 1011 instances instead of 2885.
+- **Every other golden image is unchanged** with culling on.
+- **`DrawList::instances(view)`**: how many instances a view draws (the
+  tests count with it; a frame statistic later).
 - **The block graph**: `BoundsTree` and `Visibility` appear in VS Code's
   workstream view with their links, like every block.
 

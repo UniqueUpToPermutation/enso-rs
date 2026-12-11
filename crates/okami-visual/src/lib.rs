@@ -102,8 +102,8 @@ pub use color_pass::{ColorPass, HDR, HdrImage};
 pub use shadow::{MAX_CASCADES, ShadowSettings, ShadowTarget};
 pub use tonemap::TonemapPass;
 pub use visibility::{
-    BOUNDS, BoundsTree, DrawnMesh, MAIN_VIEW, MAX_VIEWS, SKINNED_MARGIN, SceneBounds, VISIBLE, Visibility, Visible,
-    VisibilityScratch, cascade_view,
+    BOUNDS, BOUNDS_DRAW, BoundsTree, DrawnMesh, MAIN_VIEW, MAX_VIEWS, SKINNED_MARGIN, SceneBounds, ShowBounds, VISIBLE,
+    Visibility, VisibilityScratch, VisibilitySettings, Visible, cascade_view,
 };
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};

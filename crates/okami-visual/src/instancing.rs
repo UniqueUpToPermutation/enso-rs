@@ -13,12 +13,42 @@
 //!   buffer is split into one *segment* per shader, each starting at an
 //!   aligned offset with its own bind group. An instance's `param_slot` is
 //!   its index within its shader's segment.
+//!
+//! **Views** (docs/design/visibility.md): each instance says which views
+//! see it (a mask from `Visible`). The instance buffer holds a section per
+//! view, each with every batch's instances that view sees, in the same
+//! order; a batch has an instance range per view ([`ViewRanges`]), and a
+//! pass draws its view's. An instance seen by several views is copied
+//! into each section, its parameter block written once (the copies share
+//! its slot). When every instance is seen by every view (sprites, text:
+//! not culled), there's one section, shared.
 
 use std::ops::Range;
 
 use okami_asset::AssetKey;
 
-use crate::Gpu;
+use crate::{Gpu, MAX_VIEWS};
+
+/// A draw's instances in each view (the same for a kind that isn't
+/// culled): `get(view)` is the range a pass drawing `view` draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ViewRanges([Range<u32>; MAX_VIEWS]);
+
+impl ViewRanges {
+    pub(crate) fn get(&self, view: usize) -> Range<u32> {
+        self.0.get(view).cloned().unwrap_or_default()
+    }
+}
+
+/// The same instances in every view.
+impl From<Range<u32>> for ViewRanges {
+    fn from(range: Range<u32>) -> Self {
+        Self(std::array::from_fn(|_| range.clone()))
+    }
+}
+
+/// Every view's bit.
+pub(crate) const ALL_VIEWS: u8 = (1 << MAX_VIEWS) - 1;
 
 /// Draw order: opaque before blended (blended ones don't write depth), then
 /// grouped by shader -> material -> mesh to minimise GPU state changes.
@@ -33,7 +63,10 @@ pub(crate) struct BatchKey<S, M> {
 
 pub(crate) struct Batch<S, M> {
     pub key: BatchKey<S, M>,
-    pub instances: Range<u32>,
+    /// Its instances in each view's section.
+    pub instances: ViewRanges,
+    /// Its entries (sorted), in `InstanceBatches::entries`.
+    entries: Range<usize>,
     /// Index into [`InstanceBatches::segments`]: bind it before drawing.
     pub segment: usize,
 }
@@ -46,6 +79,8 @@ pub(crate) trait InstanceData: bytemuck::Pod {
 struct Entry<S, M, I> {
     key: BatchKey<S, M>,
     instance: I,
+    /// The views that see it, a bit each.
+    views: u8,
     /// This instance's parameter block, in `InstanceBatches::blocks`.
     block: Range<usize>,
 }
@@ -61,6 +96,8 @@ pub(crate) struct InstanceBatches<S, M, I> {
     batches: Vec<Batch<S, M>>,
     segment_ranges: Vec<Range<usize>>,
     segments: Vec<wgpu::BindGroup>,
+    /// Each sorted entry's slot in its shader's parameter segment.
+    slots: Vec<u32>,
 
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
@@ -86,6 +123,7 @@ impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
             batches: Vec::new(),
             segment_ranges: Vec::new(),
             segments: Vec::new(),
+            slots: Vec::new(),
             instance_buffer: create_buffer(device, label, instance_capacity * size_of::<I>(), wgpu::BufferUsages::VERTEX),
             instance_capacity,
             param_buffer: create_buffer(device, label, param_capacity, wgpu::BufferUsages::STORAGE),
@@ -101,26 +139,46 @@ impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
         self.blocks.clear();
     }
 
-    /// Queue one instance. `write_block` appends its parameter block (the
-    /// shader's `struct Instance`, `size` bytes) to the given buffer.
+    /// Queue one instance, seen by every view. `write_block` appends its
+    /// parameter block (the shader's `struct Instance`, `size` bytes) to the
+    /// given buffer.
     pub(crate) fn push(&mut self, key: BatchKey<S, M>, instance: I, write_block: impl FnOnce(&mut Vec<u8>)) {
-        let start = self.blocks.len();
-        write_block(&mut self.blocks);
-        self.entries.push(Entry { key, instance, block: start..self.blocks.len() });
+        self.push_seen(key, instance, ALL_VIEWS, write_block);
     }
 
-    /// Sort, merge into batches, lay out parameter segments, and upload.
-    pub(crate) fn upload(&mut self, gpu: &Gpu) {
+    /// Queue one instance seen by the views in `views` (a bit each; none:
+    /// it isn't queued).
+    pub(crate) fn push_seen(
+        &mut self,
+        key: BatchKey<S, M>,
+        instance: I,
+        views: u8,
+        write_block: impl FnOnce(&mut Vec<u8>),
+    ) {
+        if views == 0 {
+            return;
+        }
+        let start = self.blocks.len();
+        write_block(&mut self.blocks);
+        self.entries.push(Entry { key, instance, views, block: start..self.blocks.len() });
+    }
+
+    /// Sort, merge into batches, lay out parameter segments and a section
+    /// of instances per view (the first `views`; one, shared, if every
+    /// instance is seen by all of them), and upload.
+    pub(crate) fn upload(&mut self, gpu: &Gpu, views: usize) {
         self.entries.sort_by_key(|e| e.key);
 
         self.staging.clear();
         self.params.clear();
         self.batches.clear();
         self.segment_ranges.clear();
+        self.slots.clear();
 
+        // Parameter segments and batches, over every entry.
         let mut segment_shader = None;
         let mut slot = 0;
-        for entry in &self.entries {
+        for (i, entry) in self.entries.iter().enumerate() {
             // Entries are sorted by shader, so each shader's are contiguous.
             if segment_shader != Some(entry.key.shader) {
                 segment_shader = Some(entry.key.shader);
@@ -131,17 +189,42 @@ impl<S: Ord + Copy, M: Ord + Copy, I: InstanceData> InstanceBatches<S, M, I> {
             }
             self.params.extend_from_slice(&self.blocks[entry.block.clone()]);
             self.segment_ranges.last_mut().unwrap().end = self.params.len();
-
-            let mut instance = entry.instance;
-            instance.set_param_slot(slot);
+            self.slots.push(slot);
             slot += 1;
 
-            let index = self.staging.len() as u32;
-            self.staging.push(instance);
             let segment = self.segment_ranges.len() - 1;
             match self.batches.last_mut() {
-                Some(batch) if batch.key == entry.key => batch.instances.end = index + 1,
-                _ => self.batches.push(Batch { key: entry.key, instances: index..index + 1, segment }),
+                Some(batch) if batch.key == entry.key => batch.entries.end = i + 1,
+                _ => self.batches.push(Batch {
+                    key: entry.key,
+                    instances: ViewRanges::default(),
+                    entries: i..i + 1,
+                    segment,
+                }),
+            }
+        }
+
+        // The instances, a section per view (in batch order in each).
+        let views = views.clamp(1, MAX_VIEWS);
+        let wanted = ((1u16 << views) - 1) as u8;
+        let shared = self.entries.iter().all(|e| e.views & wanted == wanted);
+        for view in 0..if shared { 1 } else { views } {
+            for batch in &mut self.batches {
+                let start = self.staging.len() as u32;
+                for i in batch.entries.clone() {
+                    let entry = &self.entries[i];
+                    if shared || entry.views & (1 << view) != 0 {
+                        let mut instance = entry.instance;
+                        instance.set_param_slot(self.slots[i]);
+                        self.staging.push(instance);
+                    }
+                }
+                let range = start..self.staging.len() as u32;
+                if shared {
+                    batch.instances = range.into();
+                } else {
+                    batch.instances.0[view] = range;
+                }
             }
         }
 

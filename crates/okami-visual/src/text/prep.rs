@@ -124,7 +124,8 @@ impl Block for TextPrep {
                 b.instances.push(key, instance, |out| material.pack_instance(values, out));
             }
         }
-        b.instances.upload(context.gpu());
+        // Drawn by the camera only (not culled yet): one view.
+        b.instances.upload(context.gpu(), 1);
         if b.instances.batches().is_empty() {
             return;
         }

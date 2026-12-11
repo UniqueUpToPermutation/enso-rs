@@ -116,7 +116,8 @@ impl Block for SpritePrep {
             let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()), crate::draws::entity_id(entity));
             instances.push(key, instance, |out| material.pack_instance(values, out));
         }
-        instances.upload(context.gpu());
+        // Drawn by the camera only (not culled yet): one view.
+        instances.upload(context.gpu(), 1);
         if instances.batches().is_empty() {
             return;
         }

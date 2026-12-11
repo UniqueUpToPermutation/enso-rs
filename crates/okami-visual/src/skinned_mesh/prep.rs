@@ -7,7 +7,7 @@ use glam::Mat4;
 
 use super::SkinnedVertex;
 use crate::{
-    Gpu, MaterialBackend, MeshBackend, SkeletonBackend, SkinnedQuery,
+    Gpu, MaterialBackend, MeshBackend, SkeletonBackend, SkinnedQuery, VISIBLE, Visible,
     draws::{DrawList, SKINNED_DRAWS},
     frame::{FRAME, FrameInfo},
     instancing::{BatchKey, InstanceBatches, InstanceData},
@@ -127,7 +127,8 @@ struct Buffers {
 /// (one per joint) and uploaded together, then instanced and batched like
 /// [`MeshPrep`](crate::MeshPrep). Output `list` (tag [`SKINNED_DRAWS`]).
 /// Draws missing a backend, or whose material isn't of kind `skinned`, are
-/// skipped.
+/// skipped, and so are those no view sees ([`Visible`](crate::Visible):
+/// they aren't skinned either); each view gets the instances it sees.
 #[derive(Ports, Default)]
 pub struct SkinnedPrep {
     #[input(requests = FRAME)]
@@ -140,6 +141,8 @@ pub struct SkinnedPrep {
     pub skeletons: In<Assets<SkeletonBackend>>,
     #[input]
     pub materials: In<Assets<MaterialBackend>>,
+    #[input(requests = VISIBLE)]
+    pub visible: In<Visible>,
     #[output(provides = SKINNED_DRAWS)]
     pub list: Out<DrawList>,
     #[state]
@@ -168,7 +171,14 @@ impl Block for SkinnedPrep {
         let (draws, meshes, skeletons, materials) =
             (io.read(self.draws), io.read(self.meshes), io.read(self.skeletons), io.read(self.materials));
         let (meshes, skeletons, materials) = (meshes.view(), skeletons.view(), materials.view());
+        let visible = io.read(self.visible);
+        let views = frame.views.len().max(1);
+        let wanted = ((1u16 << views) - 1) as u8;
         for (entity, (draw, transform, pose, values)) in draws.view().iter() {
+            let seen = visible.mask(entity) & wanted;
+            if seen == 0 {
+                continue;
+            }
             let (mesh_key, material_key) = (draw.mesh.key(), draw.material.key());
             let Some(material) = materials.get(material_key).filter(|m| m.kind == ShaderKind::Skinned) else {
                 continue;
@@ -191,9 +201,9 @@ impl Block for SkinnedPrep {
                 param_slot: 0, // assigned in upload
                 entity: crate::draws::entity_id(entity),
             };
-            b.instances.push(key, instance, |out| material.pack_instance(values, out));
+            b.instances.push_seen(key, instance, seen, |out| material.pack_instance(values, out));
         }
-        b.instances.upload(context.gpu());
+        b.instances.upload(context.gpu(), views);
         b.joints.upload(context.gpu(), &b.joint_matrices);
         if b.instances.batches().is_empty() {
             return;

@@ -41,6 +41,8 @@ pub struct FrameInfo {
     pub gamma: f32,
     /// The shadow map to draw, when a light casts shadows.
     pub shadow: Option<ShadowTarget>,
+    /// How visibility works (culling on or off, the tree drawn).
+    pub visibility: crate::VisibilitySettings,
     /// What each view sees, as a frustum (docs/design/visibility.md):
     /// [`MAIN_VIEW`](crate::MAIN_VIEW) the scene camera's (the colour and ID
     /// passes), then one per shadow cascade
@@ -82,6 +84,8 @@ pub struct Frame {
     pub frame: Out<Option<FrameInfo>>,
     /// The project's shadow settings (`[modules.render.shadows]`).
     shadows: ShadowSettings,
+    /// And its visibility settings (`[modules.render.visibility]`).
+    visibility: crate::VisibilitySettings,
     #[state]
     state: Option<FrameState>,
 }
@@ -90,6 +94,12 @@ impl Frame {
     /// A frame block drawing shadows as `shadows` say.
     pub fn new(shadows: ShadowSettings) -> Self {
         Self { shadows, ..Self::default() }
+    }
+
+    /// A frame block with the project's settings that can change while
+    /// running (shadows, visibility).
+    pub fn with_settings(settings: LiveRenderSettings) -> Self {
+        Self { shadows: settings.shadows, visibility: settings.visibility, ..Self::default() }
     }
 }
 
@@ -213,6 +223,7 @@ impl Block for Frame {
                 self.state = None;
             }
             self.shadows = settings.shadows;
+            self.visibility = settings.visibility;
         }
         let state = self.state.get_or_insert_with(|| FrameState::new(context, map_size(&self.shadows, context)));
 
@@ -302,6 +313,7 @@ impl Block for Frame {
             tonemap: camera.tonemap,
             gamma: camera.gamma,
             shadow,
+            visibility: self.visibility,
             views,
         });
     }

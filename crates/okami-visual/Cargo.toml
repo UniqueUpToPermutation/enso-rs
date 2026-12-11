@@ -64,6 +64,10 @@ name = "shadow_cascades"
 test = true
 
 [[example]]
+name = "culling"
+test = true
+
+[[example]]
 name = "mesh_pass"
 test = true
 
