@@ -19,8 +19,9 @@ The VS Code extension (`tools/okami-vscode`) does two things:
   the window's first folder that is a project, or okami's own repository
   (`engine: true`, one project). *okami: Open Project…* and the page's
   **Open** use `vscode.openFolder` in this window; the window's own is
-  revealed instead. The Projects view shows the current project, then its
-  okami (`projects.okamiSourceOf`: `.okami` checked out and not a link) as
+  revealed instead. The Projects view shows the current project; inside
+  it, after its content folders, its okami (`okamiItem`:
+  `projects.okamiSourceOf`, `.okami` checked out and not a link) as
   *okami*, or a `fetchOkami` warning item.
 - **okami is the project's `.okami` submodule** (owner, 2026-12-11; was a
   git-ignored link until then). `okamiState(dir)`: `ready`,

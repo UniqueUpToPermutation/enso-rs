@@ -627,16 +627,16 @@ class ProjectTree {
         item.command = { command: "okami.openContent", title: "Browse Content", arguments: [arg] };
         return Object.assign(item, arg);
       });
-      return [...settings, ...folders];
+      return [...settings, ...folders, ...(parent.project.engine ? [] : [okamiItem(parent.project)])];
     }
     return this.topLevel();
   }
 
   /**
-   * This window's project (expanded: its Project Settings and content
-   * folders), then the okami it builds against (its `.okami` submodule:
-   * the engine's own content folders), or a warning to fetch it. okami's
-   * own repository is one project: its content folders, nothing else.
+   * This window's project, expanded: its Project Settings, its content
+   * folders, and last the okami it builds against (its `.okami`
+   * submodule). okami's own repository is one project: its content
+   * folders, nothing else.
    */
   topLevel() {
     const current = currentProject();
@@ -647,35 +647,36 @@ class ProjectTree {
     item.tooltip = `${current.path}\n${current.engine ? "okami itself: the engine's content and the example projects'." : `modules: ${current.modules.join(", ") || "none"}`}`;
     item.iconPath = new vscode.ThemeIcon(current.engine ? "library" : "folder-active");
     item.contextValue = current.engine ? "engine" : "project";
-    /** @type {vscode.TreeItem[]} */
-    const items = [Object.assign(item, { project: current })];
-    if (current.engine) return items;
-    const source = projects.okamiSourceOf(current.path);
-    if (source) {
-      const project = { ...projects.describe(source), path: path.resolve(source), engine: true };
-      const engine = new vscode.TreeItem("okami", vscode.TreeItemCollapsibleState.Collapsed);
-      engine.id = `engine::${project.path}`;
-      engine.description = "engine";
-      engine.tooltip = `${project.path}\nThe project's okami (its .okami submodule): the engine's content (\`engine:\` functions) and the example projects'. Edit okami here; commit in .okami, then the project.`;
-      engine.iconPath = new vscode.ThemeIcon("library");
-      engine.contextValue = "engine";
-      items.push(Object.assign(engine, { project }));
-    } else {
-      const state = projects.okamiState(current.path);
-      const warning = new vscode.TreeItem(
-        state === "notCheckedOut" ? "okami isn't checked out" : "No okami submodule",
-        vscode.TreeItemCollapsibleState.None,
-      );
-      warning.id = `fetch::${current.path}`;
-      warning.description = "click to fetch";
-      warning.tooltip = `The project builds against okami in its .okami git submodule. Click to run:\n${projects.fetchOkamiCommand(state)}`;
-      warning.iconPath = new vscode.ThemeIcon("warning");
-      warning.contextValue = "fetchOkami";
-      warning.command = { command: "okami.fetchOkami", title: "Fetch okami", arguments: [{ project: current }] };
-      items.push(Object.assign(warning, { project: current }));
-    }
-    return items;
+    return [Object.assign(item, { project: current })];
   }
+}
+
+/**
+ * A project's okami, shown inside it: its `.okami` submodule (the
+ * engine's content folders), or a warning to fetch it.
+ * @param {any} owner the project
+ */
+function okamiItem(owner) {
+  const source = projects.okamiSourceOf(owner.path);
+  if (source) {
+    const project = { ...projects.describe(source), path: path.resolve(source), engine: true };
+    const engine = new vscode.TreeItem("okami", vscode.TreeItemCollapsibleState.Collapsed);
+    engine.id = `engine::${project.path}`;
+    engine.description = ".okami";
+    engine.tooltip = `${project.path}\nThe project's okami (its .okami submodule): the engine's content (\`engine:\` functions) and the example projects'. Edit okami here; commit in .okami, then the project.`;
+    engine.iconPath = new vscode.ThemeIcon("library");
+    engine.contextValue = "engine";
+    return Object.assign(engine, { project });
+  }
+  const state = projects.okamiState(owner.path);
+  const warning = new vscode.TreeItem(state === "notCheckedOut" ? "okami isn't checked out" : "No okami submodule", vscode.TreeItemCollapsibleState.None);
+  warning.id = `fetch::${owner.path}`;
+  warning.description = "click to fetch";
+  warning.tooltip = `The project builds against okami in its .okami git submodule. Click to run:\n${projects.fetchOkamiCommand(state)}`;
+  warning.iconPath = new vscode.ThemeIcon("warning");
+  warning.contextValue = "fetchOkami";
+  warning.command = { command: "okami.fetchOkami", title: "Fetch okami", arguments: [{ project: owner }] };
+  return Object.assign(warning, { project: owner });
 }
 
 /** Collapsed if `dir` has folders or content files in it, else a leaf. @param {string} dir */

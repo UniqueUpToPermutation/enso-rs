@@ -57,8 +57,9 @@ A project's `target/` compiles okami again, apart from okami's own.
 
 ## The extension
 
-- **Projects view:** the window's project (expanded: Project Settings,
-  content folders), then **okami** (the project's `.okami`: the engine's
+- **Projects view:** the window's project, and inside it (owner: the
+  engine "underneath the project it's a part of") its Project Settings,
+  content folders, then **okami** (the project's `.okami`: the engine's
   content folders) or, if it isn't checked out, a warning item that runs
   *okami: Fetch okami*. okami's own repository shows itself only. No
   project open: a welcome with New Project, Open Project… and the page.
