@@ -108,7 +108,12 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 ## The `render` engine module
 
 `src/runtime.rs`; `okami_visual::register(&mut registry)` adds the kind.
-Settings: `vsync` (`AutoVsync` / `AutoNoVsync`). No `rate`: it draws
+Settings (`RenderSettings`): `vsync` (`AutoVsync` / `AutoNoVsync`) and
+`[modules.render.shadows]` (`ShadowSettings`: `distance`, `cascades`,
+`map_size`; given to `Frame` when the workstream is built, so every
+builder (`runtime::root`, `root_with_end`, okami-preview's `add_render`)
+takes the settings; the editor and the examples' headless harness parse
+the project's `[modules.render]` though they don't run the module). No `rate`: it draws
 when a delta comes. No `clear_color`: that's the sim's (`[modules.sim]`,
 see [okami-sim.md](okami-sim.md)), like everything in the scene.
 

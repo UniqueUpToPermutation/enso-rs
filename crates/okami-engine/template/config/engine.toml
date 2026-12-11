@@ -33,6 +33,11 @@ rate = 60              # steps per second: how often load requests are served
 [modules.render]
 vsync = true         # wait for the display: no tearing, up to a frame more latency
 
+[modules.render.shadows]   # how a light with `shadows = true` draws them
+distance = 30.0      # how far from the camera shadows reach
+cascades = 4         # shadow maps sharing that distance (1 to 4): near ones sharp, far ones coarse
+map_size = 2048      # each map's size, in texels each way
+
 [modules.audio]
 device = "default"   # an output whose name contains this, "default", or "none"
 patch = "synth"      # "synth": any MIDI input → test synth → speakers; "empty"

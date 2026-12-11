@@ -49,7 +49,7 @@ impl Previewing {
 fn preview(content: &Path, output: &str) -> Result<Previewing, String> {
     let mut engine = Engine::new();
     let viewport = Viewport::new(SIZE)?;
-    let (render, readback) = add_render(&mut engine, &viewport)?;
+    let (render, readback) = add_render(&mut engine, &viewport, &okami_visual::runtime::RenderSettings::default())?;
     let deltas = engine.sender_tag(FRAME_DELTA).map_err(|err| err.to_string())?;
     let frames = engine.listen(readback, okami_block::Delivery::default()).map_err(|err| err.to_string())?;
     let preview = Preview::new(AssetMail::to_uploader(&engine, render)?, content, output)?;

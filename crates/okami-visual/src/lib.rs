@@ -98,7 +98,7 @@ pub use gpu::{Gpu, GpuError};
 pub use light::{Light, LightKind, MAX_LIGHTS};
 pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked, Picks};
 pub use color_pass::{ColorPass, HDR, HdrImage};
-pub use shadow::{MAX_CASCADES, SHADOW_MAP_SIZE, ShadowTarget};
+pub use shadow::{MAX_CASCADES, ShadowSettings, ShadowTarget};
 pub use tonemap::TonemapPass;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
 pub use runtime::{Passes, RenderBegin, RenderParallel};

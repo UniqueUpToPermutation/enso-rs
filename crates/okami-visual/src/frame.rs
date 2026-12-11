@@ -13,7 +13,7 @@ use crate::{
     CameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
-    shadow::{MAX_CASCADES, SHADOW_FORMAT, SHADOW_MAP_SIZE, ShadowTarget, ShadowUniform, cascades, clear_shadow},
+    shadow::{MAX_CASCADES, SHADOW_FORMAT, ShadowSettings, ShadowTarget, ShadowUniform, cascades, clear_shadow},
     target::{CONTEXT, FrameTarget, TARGET},
 };
 
@@ -70,8 +70,17 @@ pub struct Frame {
     pub materials: In<Assets<MaterialBackend>>,
     #[output(provides = FRAME)]
     pub frame: Out<Option<FrameInfo>>,
+    /// The project's shadow settings (`[modules.render.shadows]`).
+    shadows: ShadowSettings,
     #[state]
     state: Option<FrameState>,
+}
+
+impl Frame {
+    /// A frame block drawing shadows as `shadows` say.
+    pub fn new(shadows: ShadowSettings) -> Self {
+        Self { shadows, ..Self::default() }
+    }
 }
 
 struct FrameState {
@@ -81,6 +90,8 @@ struct FrameState {
     /// What the shaders read about the shadow maps (bound with them, all
     /// their layers, in `bind_group`).
     shadow: wgpu::Buffer,
+    /// Each shadow map's size, kept to what the GPU allows.
+    map_size: u32,
     /// Per cascade: its layer, its light camera, and the shadow pass's
     /// group 0 through it.
     shadow_layers: Vec<wgpu::TextureView>,
@@ -93,7 +104,7 @@ struct FrameState {
 }
 
 impl FrameState {
-    fn new(context: &RenderContext) -> Self {
+    fn new(context: &RenderContext, map_size: u32) -> Self {
         let device = &context.gpu().device;
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("okami globals"),
@@ -119,8 +130,8 @@ impl FrameState {
         let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("okami shadow maps"),
             size: wgpu::Extent3d {
-                width: SHADOW_MAP_SIZE,
-                height: SHADOW_MAP_SIZE,
+                width: map_size,
+                height: map_size,
                 depth_or_array_layers: MAX_CASCADES as u32,
             },
             mip_level_count: 1,
@@ -167,6 +178,7 @@ impl FrameState {
             buffer,
             lights,
             bind_group,
+            map_size,
             shadow,
             shadow_layers,
             shadow_globals,
@@ -185,7 +197,7 @@ impl Block for Frame {
             *io.write(self.frame) = None;
             return;
         };
-        let state = self.state.get_or_insert_with(|| FrameState::new(context));
+        let state = self.state.get_or_insert_with(|| FrameState::new(context, map_size(&self.shadows, context)));
 
         // Frame-wide values: the scene's one entity with globals.
         let globals = io.read(self.globals);
@@ -223,16 +235,17 @@ impl Block for Frame {
         // The casting light's cameras, one per slice of the scene camera's
         // view: the shadow pass draws through them, shaders read the maps
         // through them.
-        let shadow = caster.map(|(light, world)| {
-            let cascades = cascades(&light, world, &camera, aspect);
-            queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades)));
+        let shadow = caster.map(|(_, world)| {
+            let settings = ShadowSettings { map_size: state.map_size, ..self.shadows };
+            let cascades = cascades(&settings, world, &camera, aspect);
+            queue.write_buffer(&state.shadow, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, state.map_size)));
             for (cascade, buffer) in cascades.iter().zip(&state.shadow_globals) {
                 let light_globals = GlobalsUniform {
                     view_proj: cascade.view_proj.to_cols_array_2d(),
                     inv_view_proj: cascade.view_proj.inverse().to_cols_array_2d(),
                     view: cascade.view.to_cols_array_2d(),
                     camera_position: cascade.view.inverse().w_axis.to_array(),
-                    resolution: [SHADOW_MAP_SIZE as f32; 2],
+                    resolution: [state.map_size as f32; 2],
                     ..uniform
                 };
                 queue.write_buffer(buffer, 0, bytemuck::bytes_of(&light_globals));
@@ -272,4 +285,11 @@ impl Block for Frame {
             shadow,
         });
     }
+}
+
+/// The shadow maps' size `shadows` asks for, kept to 256..8192 and what the
+/// GPU allows.
+fn map_size(shadows: &ShadowSettings, context: &RenderContext) -> u32 {
+    let most = context.gpu().device.limits().max_texture_dimension_2d.min(8192);
+    shadows.map_size.clamp(256, most.max(256))
 }

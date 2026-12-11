@@ -5,6 +5,11 @@
 //! ```toml
 //! [modules.render]
 //! vsync = true                 # wait for the display (no tearing; may add up to a frame of latency)
+//!
+//! [modules.render.shadows]     # how the scene's shadow-casting light draws them
+//! distance = 30.0              # how far from the camera shadows reach
+//! cascades = 4                 # shadow maps sharing that distance (1 to 4): near ones sharp
+//! map_size = 2048              # each map's size, in texels each way
 //! ```
 //!
 //! ```text
@@ -81,7 +86,7 @@ use okami_engine::{
 use serde::Deserialize;
 
 use crate::{
-    ColorPass, Frame, GpuUploader, IdPass, Picks, TonemapPass,
+    ColorPass, Frame, GpuUploader, IdPass, Picks, ShadowSettings, TonemapPass,
     debug::{AwaitDebugDraw, DebugRenderer}, RenderDelta, SkyRenderer, SpriteRenderer, Target, TextRenderer,
     skinned_mesh::SkinnedRenderer, static_mesh::MeshRenderer,
     target::{SURFACE, WindowSurface},
@@ -115,11 +120,13 @@ pub struct RenderSettings {
     /// Wait for the display's refresh: no tearing, but up to a frame more
     /// latency. Off: present at once.
     pub vsync: bool,
+    /// How shadows are drawn (`[modules.render.shadows]`).
+    pub shadows: ShadowSettings,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        Self { vsync: true }
+        Self { vsync: true, shadows: ShadowSettings::default() }
     }
 }
 
@@ -300,6 +307,7 @@ impl Default for Passes {
 #[derive(okami_block::BlockDoc)]
 pub struct RenderParallel {
     passes: Option<Passes>,
+    shadows: ShadowSettings,
     pub frame: Child<Frame>,
     pub sky: Option<Child<SkyRenderer>>,
     pub meshes: Option<Child<MeshRenderer>>,
@@ -318,8 +326,14 @@ pub struct RenderParallel {
 
 impl RenderParallel {
     pub fn new(passes: Passes) -> Self {
+        Self::with_settings(passes, &RenderSettings::default())
+    }
+
+    /// Drawing the kinds in `passes`, as the project's `settings` say.
+    pub fn with_settings(passes: Passes, settings: &RenderSettings) -> Self {
         Self {
             passes: Some(passes),
+            shadows: settings.shadows,
             frame: Child::default(),
             sky: None,
             meshes: None,
@@ -352,7 +366,7 @@ impl Ports for RenderParallel {
 impl Block for RenderParallel {
     fn register(&mut self, r: &mut Registrar) {
         let Some(passes) = self.passes.take() else { return };
-        self.frame = r.child("frame", Frame::default());
+        self.frame = r.child("frame", Frame::new(self.shadows));
         self.sky = passes.sky.then(|| r.child("sky", SkyRenderer::default()));
         self.meshes = passes.meshes.then(|| r.child("meshes", MeshRenderer::default()));
         self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedRenderer::default()));
@@ -370,14 +384,14 @@ impl Block for RenderParallel {
 /// the window mailed to it: Begin parks until a delta arrives, Parallel
 /// applies it and draws, End keeps it looping (until the engine shuts
 /// down, which wakes it).
-pub fn workstream() -> Result<Workstream, ModuleError> {
-    workstream_with(&Ecs::new())
+pub fn workstream(settings: &RenderSettings) -> Result<Workstream, ModuleError> {
+    workstream_with(&Ecs::new(), settings)
 }
 
 /// The render workstream on `scene`, which becomes the workstream's ECS.
 /// Rebuilding with the same ECS keeps what the deltas so far described.
-pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
-    Ok(Workstream::build(root(scene, Target::window(), Passes::ALL))?)
+pub fn workstream_with(scene: &Ecs, settings: &RenderSettings) -> Result<Workstream, ModuleError> {
+    Ok(Workstream::build(root(scene, Target::window(), Passes::ALL, settings))?)
 }
 
 /// A render workstream's root: its blocks are reached from it by handle
@@ -385,9 +399,10 @@ pub fn workstream_with(scene: &Ecs) -> Result<Workstream, ModuleError> {
 pub type RenderRoot = Phased<RenderBegin, EcsParallel<RenderParallel>, Repeat>;
 
 /// A render workstream's root, on `scene`, drawing into `target` with
-/// `passes`: for examples and tests (an offscreen target, one pass).
-pub fn root(scene: &Ecs, target: Target, passes: Passes) -> RenderRoot {
-    root_with_end(scene, target, passes, Repeat::default())
+/// `passes`, as `settings` say (a project's `[modules.render]`): for
+/// examples and tests (an offscreen target, one pass).
+pub fn root(scene: &Ecs, target: Target, passes: Passes, settings: &RenderSettings) -> RenderRoot {
+    root_with_end(scene, target, passes, settings, Repeat::default())
 }
 
 /// [`root`] with an End phase of the caller's: a block that runs on the
@@ -398,9 +413,10 @@ pub fn root_with_end<E: Block>(
     scene: &Ecs,
     target: Target,
     passes: Passes,
+    settings: &RenderSettings,
     end: E,
 ) -> Phased<RenderBegin, EcsParallel<RenderParallel>, E> {
-    okami_ecs::phased(scene, RenderBegin::new(target), RenderParallel::new(passes), end)
+    okami_ecs::phased(scene, RenderBegin::new(target), RenderParallel::with_settings(passes, settings), end)
         .named(Phase::Begin, "prepare frame")
         .named(Phase::Parallel, "draw frame")
 }
@@ -418,9 +434,26 @@ impl RenderModule {
 
 impl Module for RenderModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
-        let id = cx.add_workstream(WORKSTREAM, workstream()?, Schedule::Thread)?;
+        let id = cx.add_workstream(WORKSTREAM, workstream(&self.settings)?, Schedule::Thread)?;
         cx.engine().set_icon(id, "device-camera-video")?;
         cx.add_startup(OpenGpu::new(&self.settings));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `[modules.render]` with its `shadows` table, as a project writes it;
+    /// what's left out keeps its default.
+    #[test]
+    fn render_settings_read_their_shadows() {
+        let settings: RenderSettings = toml::from_str("vsync = false\n[shadows]\ndistance = 50.0\ncascades = 2\n").unwrap();
+        assert!(!settings.vsync);
+        assert_eq!(settings.shadows, ShadowSettings { distance: 50.0, cascades: 2, ..ShadowSettings::DEFAULT });
+        let empty: RenderSettings = toml::from_str("").unwrap();
+        assert_eq!(empty.shadows, ShadowSettings::DEFAULT);
+        assert!(toml::from_str::<RenderSettings>("[shadows]\nradius = 3.0\n").is_err(), "a misspelt setting is an error");
     }
 }

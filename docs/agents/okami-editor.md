@@ -22,7 +22,9 @@ blocks?"):
   true`**: the sim's `configure` runs the game's setup (its components
   registered) and adds only its `play` workstream, which sleeps until the
   scene editor's ▶ (E6; okami-sim.md, *Play*). Its `clear_color` is kept for
-  the editor.
+  the editor, and so is `[modules.render]` (not run: its settings, the
+  shadows, go to the editor's own render workstream, so the view's
+  shadows are the game's).
 - The `editor` module (`EditorModule`, `module::KIND`) is registered and
   appended to the config. Its `configure` adds the workstreams below and
   links them; the runtime runs each on a thread of its own

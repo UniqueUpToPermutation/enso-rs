@@ -125,7 +125,7 @@ fn the_render_workstream_applies_every_delta_in_order_and_hands_them_back() {
     };
     let scene = Ecs::new();
     let mut engine = Engine::new();
-    let render = engine.add("render", workstream_with(&scene).unwrap());
+    let render = engine.add("render", workstream_with(&scene, &Default::default()).unwrap());
     let sim = engine.add("sim", Workstream::build(Sim::default()).unwrap());
     engine.check_tags().unwrap();
     // Only the uploader's asset inboxes wait for a provider (content, in a

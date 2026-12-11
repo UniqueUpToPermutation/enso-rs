@@ -60,6 +60,8 @@ pub struct EditorIo {
     pub scene: String,
     /// The scenes' background (linear RGB): the sim's `clear_color`.
     pub clear_color: [f32; 3],
+    /// The project's render settings (`[modules.render]`: its shadows).
+    pub render: okami_visual::runtime::RenderSettings,
     /// Set when the scene editor says `quit` (or stdin closes).
     pub quit: Arc<AtomicBool>,
 }
@@ -94,7 +96,7 @@ impl Module for EditorModule {
         let io = self.io.take().ok_or("configured twice")?;
         let viewport = Viewport::new(SIZE)?;
         let mut engine = cx.engine();
-        let (render, readback) = add_render(&mut engine, &viewport)?;
+        let (render, readback) = add_render(&mut engine, &viewport, &io.render)?;
         let network = add_network::<SceneCommand>(&mut engine, io.output, io.app)?;
         let encoder = add_encoder(&mut engine, JPEG_QUALITY, network.inbox)?;
         if let Some(input) = io.input {

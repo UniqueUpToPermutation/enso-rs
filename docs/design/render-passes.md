@@ -238,11 +238,17 @@ compiled per variant, sharing the vertex stage:
   none.
 
 - **Shadows (2026-12-10), the first pass split by kind (P5):** one
-  directional light's cascaded shadow maps. `Light.shadows`,
-  `shadow_distance` (how far from the camera, default 30) and
-  `shadow_cascades` (1 to `MAX_CASCADES` = 4, default 4): the first
-  directional light with `shadows` on casts. `Frame` owns the maps (one
-  2048² `Depth32Float` texture array, a layer per cascade), cuts the
+  directional light's cascaded shadow maps. The scene says which light
+  casts (`Light.shadows`: the first directional one with it on); the
+  project says how (`[modules.render.shadows]`, `ShadowSettings`, owner
+  2026-12-10: "shadow cascades settings should be in the configuration,
+  not in the light"): `distance` (how far from the camera, default 30),
+  `cascades` (1 to `MAX_CASCADES` = 4, default 4) and `map_size` (default
+  2048, 256 to 8192 and the GPU's limit). They reach `Frame` when the
+  render workstream is built (`runtime::root(.., &RenderSettings)`; the
+  scene editor and the examples' golden harness read the project's
+  `[modules.render]` too). `Frame` owns the maps (one `Depth32Float`
+  texture array, a layer per cascade), cuts the
   camera's view from its near plane to the shadow distance into slices
   (`shadow::splits`: between even and logarithmic lengths), and fits each
   with the light's orthographic camera over the sphere around the slice

@@ -66,7 +66,7 @@ pub fn build(
     let err = |err: okami_block::EngineError| err.to_string();
     let mut engine = Engine::new();
     let viewport = Viewport::new((SIZE, SIZE))?;
-    let (render, readback) = add_render(&mut engine, &viewport)?;
+    let (render, readback) = add_render(&mut engine, &viewport, &okami_visual::runtime::RenderSettings::default())?;
     let network = add_network::<crate::Command>(&mut engine, output, app)?;
     let encoder = add_encoder(&mut engine, JPEG_QUALITY, network.inbox)?;
     let stdin = match input {

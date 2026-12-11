@@ -12,7 +12,7 @@ mod common;
 use common::{Example, Setup, Sim};
 use okami_ecs::Entity;
 use okami_visual::{
-    Camera, Light, Passes, Transform,
+    Camera, Light, Passes, ShadowSettings, Transform,
     glam::{Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -29,6 +29,7 @@ struct ShadowExample {
 impl Example for ShadowExample {
     const TITLE: &'static str = "shadows";
     const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };
+    const SHADOWS: ShadowSettings = ShadowSettings { distance: 16.0, ..ShadowSettings::DEFAULT };
 
     fn init(setup: &mut Setup<'_>) -> Self {
         let floor_mesh = setup.mesh("floor", MeshData::quad(10.0));
@@ -55,10 +56,10 @@ impl Example for ShadowExample {
         let cube = sim.spawn();
         sim.set(cube, MeshDraw::new(cube_mesh, flat).with_color(Vec4::new(1.0, 0.85, 0.5, 1.0)));
 
-        // A low sun from the back left, casting shadows up to 16 units from
-        // the camera (in 4 cascades, the default).
+        // A low sun from the back left, casting shadows (up to 16 units from
+        // the camera: `SHADOWS`).
         let sun = sim.spawn();
-        sim.set(sun, Light::directional(Vec3::new(1.0, 0.95, 0.85), 1.2).with_shadows(16.0));
+        sim.set(sun, Light::directional(Vec3::new(1.0, 0.95, 0.85), 1.2).with_shadows());
         sim.set(sun, Transform::from_rotation(Quat::from_rotation_y(-0.7) * Quat::from_rotation_x(-0.6)));
 
         let lamp = sim.spawn();

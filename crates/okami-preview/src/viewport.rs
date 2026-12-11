@@ -6,7 +6,11 @@
 use std::sync::Arc;
 
 use okami_block::{Block, Engine, Io, Out, Outbox, Ports, SHOULD_LOOP, Workstream, WorkstreamId};
-use okami_visual::{Gpu, OffscreenTarget, Passes, Target, runtime::root_with_end, wgpu};
+use okami_visual::{
+    Gpu, OffscreenTarget, Passes, Target,
+    runtime::{RenderSettings, root_with_end},
+    wgpu,
+};
 
 use crate::Image;
 
@@ -85,12 +89,17 @@ pub type RenderRoot = okami_block::Phased<
 >;
 
 /// Add the `render` workstream drawing into `viewport` to `engine` (its
-/// scene its own ECS, fed by deltas tagged `FRAME_DELTA`); its id and the
-/// outbox its frames come out of.
-pub fn add_render(engine: &mut Engine, viewport: &Viewport) -> Result<(WorkstreamId, Outbox<Image>), String> {
+/// scene its own ECS, fed by deltas tagged `FRAME_DELTA`), as `settings`
+/// say (a project's `[modules.render]`); its id and the outbox its frames
+/// come out of.
+pub fn add_render(
+    engine: &mut Engine,
+    viewport: &Viewport,
+    settings: &RenderSettings,
+) -> Result<(WorkstreamId, Outbox<Image>), String> {
     let scene = okami_ecs::Ecs::new();
     let target = Target::offscreen(viewport.gpu.clone(), viewport.offscreen.clone());
-    let root = root_with_end(&scene, target, Passes::ALL, Readback::new(viewport.clone()));
+    let root = root_with_end(&scene, target, Passes::ALL, settings, Readback::new(viewport.clone()));
     let id = engine.add(okami_visual::runtime::WORKSTREAM, Workstream::build(root).map_err(|err| err.to_string())?);
     engine.set_icon(id, "device-camera").map_err(|err| err.to_string())?;
     let frames = engine.get(engine.root::<RenderRoot>(id).map_err(|err| err.to_string())?.end).map_err(|err| err.to_string())?.frames;

@@ -255,7 +255,7 @@ pub fn run(content: &Path, out: &Path) -> Result<Report, String> {
     let err = |err: okami_block::EngineError| err.to_string();
     let mut engine = Engine::new();
     let viewport = Viewport::new((DRAWN, DRAWN))?;
-    let (render, readback) = add_render(&mut engine, &viewport)?;
+    let (render, readback) = add_render(&mut engine, &viewport, &okami_visual::runtime::RenderSettings::default())?;
 
     let done = Arc::new(AtomicBool::new(false));
     let report = Arc::new(std::sync::Mutex::new(Report::default()));

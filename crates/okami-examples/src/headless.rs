@@ -14,7 +14,7 @@ use std::{path::Path, sync::Arc};
 use okami_block::Workstream;
 use okami_ecs::Ecs;
 use okami_engine::{Project, Runtime, Settings};
-use okami_visual::{Gpu, OffscreenTarget, Passes, RenderSceneGlobals, Target, wgpu};
+use okami_visual::{Gpu, OffscreenTarget, Passes, RenderSceneGlobals, Target, runtime::RenderSettings, wgpu};
 
 use crate::GameFn;
 
@@ -39,6 +39,12 @@ pub fn render(name: &str, game: GameFn, time: f64, (width, height): (u32, u32), 
     let project = Project::load(crate::project_dir(name)).map_err(|err| err.to_string())?;
     let mut config = project.engine().clone();
     config.vscode = None;
+    // The render module isn't run (the harness draws offscreen), but its
+    // settings are the project's, as in a window.
+    let render_settings = match config.modules.iter().find(|m| m.kind == "render") {
+        Some(module) => module.settings.parse::<RenderSettings>().map_err(|err| format!("[modules.render]: {err}"))?,
+        None => RenderSettings::default(),
+    };
     config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
     for module in &mut config.modules {
         let mut table = module.settings.table().clone();
@@ -71,7 +77,8 @@ pub fn render(name: &str, game: GameFn, time: f64, (width, height): (u32, u32), 
     let gpu = Gpu::new_blocking(Gpu::create_instance(), None).map_err(|err| format!("no GPU adapter: {err}"))?;
     let offscreen = Arc::new(OffscreenTarget::new(&gpu, width, height, wgpu::TextureFormat::Rgba8UnormSrgb));
     let scene = Ecs::new();
-    let root = okami_visual::runtime::root(&scene, Target::offscreen(gpu.clone(), offscreen.clone()), Passes::ALL);
+    let target = Target::offscreen(gpu.clone(), offscreen.clone());
+    let root = okami_visual::runtime::root(&scene, target, Passes::ALL, &render_settings);
     let render = Workstream::build(root).map_err(|err| err.to_string())?;
 
     let mut workstreams = {

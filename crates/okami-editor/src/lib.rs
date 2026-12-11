@@ -51,7 +51,7 @@ use std::{
 use okami_block::{Engine, MailReceiver, MailSender};
 use okami_engine::{EngineConfig, ModuleConfig, Project, Registry, Runtime, Settings};
 use okami_preview::network::{ErrorLog, Threads};
-use okami_visual::{DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta, okami_asset::Asset, runtime::FRAME_DELTA};
+use okami_visual::{DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta, okami_asset::Asset, runtime::{FRAME_DELTA, RenderSettings}};
 
 pub use blocks::{AwaitEditor, EditScene, EditorParallel, SendFrame};
 pub use camera::OrbitCamera;
@@ -116,7 +116,7 @@ pub fn run_helper(
     input: Option<Box<dyn BufRead + Send>>,
     output: Box<dyn Write + Send>,
 ) -> ExitCode {
-    let (project, clear_color) = match editor_project(start, out) {
+    let (project, clear_color, render) = match editor_project(start, out) {
         Ok(found) => found,
         Err(message) => {
             eprintln!("error: the scene editor's helper didn't start: {message}");
@@ -125,7 +125,7 @@ pub fn run_helper(
     };
     let quit = Arc::new(AtomicBool::new(false));
     let app = format!("{} · scene editor · {scene}", project.name());
-    let io = EditorIo { input, output, app, scene: scene.to_owned(), clear_color, quit: quit.clone() };
+    let io = EditorIo { input, output, app, scene: scene.to_owned(), clear_color, render, quit: quit.clone() };
     registry.add(module::KIND, EditorModule::factory(io));
     let mut config = project.engine().clone();
     config.modules.push(ModuleConfig { name: module::KIND.into(), kind: module::KIND.into(), settings: Settings::default() });
@@ -153,10 +153,15 @@ pub fn run_helper(
 /// game registers its components, but never run), the sim's scene
 /// left out (the scene is the editor's); never connecting to VS Code
 /// itself (the helper speaks through its pipes). And the sim's
-/// `clear_color`, for the editor.
-fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3]), String> {
+/// `clear_color` and the render module's settings (`[modules.render]`:
+/// its shadows), for the editor's view to draw as the game does.
+fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3], RenderSettings), String> {
     let project = Project::find(start).map_err(|err| err.to_string())?;
     let mut config: EngineConfig = project.engine().clone();
+    let render = match config.modules.iter().find(|m| m.kind == "render") {
+        Some(module) => module.settings.parse::<RenderSettings>().map_err(|err| format!("[modules.render]: {err}"))?,
+        None => RenderSettings::default(),
+    };
     config.modules.retain(|m| m.kind == "content" || m.kind == "sim");
     let mut clear_color = [0.0; 3];
     for module in &mut config.modules {
@@ -177,7 +182,7 @@ fn editor_project(start: &Path, out: Option<&Path>) -> Result<(Project, [f32; 3]
         }
         module.settings = Settings::new(table);
     }
-    Ok((Project::in_memory(project.root(), project.name(), config).without_vscode(), clear_color))
+    Ok((Project::in_memory(project.root(), project.name(), config).without_vscode(), clear_color, render))
 }
 
 /// Every component name scene files can use in this program, sorted.
@@ -261,7 +266,7 @@ impl Session {
     /// into `out` if given, else where its settings say), with a render
     /// workstream and an [`Editor`].
     pub fn start(start: &Path, registry: &Registry, out: Option<&Path>) -> Result<Self, String> {
-        let (project, clear_color) = editor_project(start, out)?;
+        let (project, clear_color, render_settings) = editor_project(start, out)?;
         let name = project.name().to_owned();
         let mut runtime = Runtime::start(project, registry);
         if let Some(failure) = runtime.failed().first() {
@@ -274,7 +279,7 @@ impl Session {
         let parts = (|| {
             let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
             let viewport = Viewport::new(SIZE)?;
-            let (render, readback) = okami_preview::viewport::add_render(&mut engine, &viewport)?;
+            let (render, readback) = okami_preview::viewport::add_render(&mut engine, &viewport, &render_settings)?;
             let delivery = okami_block::Delivery::default();
             let err = |err: okami_block::EngineError| err.to_string();
             let deltas = engine.sender_tag(FRAME_DELTA).map_err(err)?;

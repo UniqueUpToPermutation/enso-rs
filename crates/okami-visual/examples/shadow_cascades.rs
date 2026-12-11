@@ -1,6 +1,7 @@
 //! Cascaded shadows: a row of pillars running 50 units away from a low
-//! camera, a low sun casting their shadows across a long floor. The sun's
-//! shadows reach 60 units from the camera, in 4 cascades: a shadow map per
+//! camera, a low sun casting their shadows across a long floor. Shadows
+//! reach 60 units from the camera, in 4 cascades (the render settings,
+//! `SHADOWS`: a project's `[modules.render.shadows]`): a shadow map per
 //! slice of the view, the near ones small (sharp shadows at your feet), the
 //! far ones large. The tests draw it with 4 cascades and with 1 (one map
 //! over the whole distance: the near shadows blurred and blocky), to
@@ -16,7 +17,7 @@ mod common;
 
 use common::{Example, Setup, Sim};
 use okami_visual::{
-    Camera, Light, Passes, Transform,
+    Camera, Light, Passes, ShadowSettings, Transform,
     glam::{Quat, Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -30,6 +31,7 @@ struct CascadesExample<const N: u32 = 4>;
 impl<const N: u32> Example for CascadesExample<N> {
     const TITLE: &'static str = "shadow cascades";
     const PASSES: Passes = Passes { meshes: true, ..Passes::NONE };
+    const SHADOWS: ShadowSettings = ShadowSettings { distance: 60.0, cascades: N, ..ShadowSettings::DEFAULT };
 
     fn init(setup: &mut Setup<'_>) -> Self {
         let floor_mesh = setup.mesh("floor", MeshData::quad(120.0));
@@ -63,7 +65,7 @@ impl<const N: u32> Example for CascadesExample<N> {
         // floor in front of the camera. (From the right, the `lights`
         // material's fixed tilt of its normals turns the floor away from it.)
         let sun = sim.spawn();
-        sim.set(sun, Light::directional(Vec3::new(1.0, 0.92, 0.8), 1.4).with_shadows(60.0).with_cascades(N));
+        sim.set(sun, Light::directional(Vec3::new(1.0, 0.92, 0.8), 1.4).with_shadows());
         sim.set(sun, Transform::from_rotation(Quat::from_rotation_y(-1.2) * Quat::from_rotation_x(-0.45)));
         Self
     }

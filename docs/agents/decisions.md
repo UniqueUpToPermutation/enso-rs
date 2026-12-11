@@ -2580,3 +2580,15 @@ shader is composed, not stored in built content. Example
 material tilts its normals by a fixed amount even with `bumps = 0`
 (cos 0 = 1): with a low sun from the +x side, its floors turn away from
 the light, so the example lights from −x.
+
+## 2026-12-10: shadow settings in the project's configuration
+
+Owner: "shadow cascades settings should be in the configuration, not in
+the light." `Light` keeps only `shadows` (which light casts: the scene's);
+`distance`, `cascades` and `map_size` are `[modules.render.shadows]`
+(`ShadowSettings` in `RenderSettings`), given to `Frame` when the render
+workstream is built. The render workstream's builders take the settings;
+the scene editor and the examples' golden harness read the project's
+`[modules.render]` (neither runs the module), so they draw shadows as the
+game does. The renderer's own examples set theirs with
+`Example::SHADOWS`. Every golden image unchanged.
