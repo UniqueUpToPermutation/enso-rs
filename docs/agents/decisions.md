@@ -2615,3 +2615,28 @@ the Explorer, shown at once in the editor's view (a running game later).
 - **Into the renderer by mail:** `Frame` takes `LiveRenderSettings` on
   `RENDER_SETTINGS` (the last of a step wins; a new map size remakes the
   maps). The same inbox is how a game block could change them later.
+
+## 2026-12-11: glTF scenes, imported not edited
+
+Owner: "We should be able to import a GLTF scene (but just not edit it)";
+the example is the Khronos "A Beautiful Game" chess set (the Crytek
+Sponza's licence, the CRYENGINE agreement, isn't an open one).
+
+- **Like a generator file:** a `.glb` compiles into shared meshes,
+  textures and materials and a redirect naming them, its whole the file's
+  default scene as a scene file's TOML. So it's loaded by part
+  (`chess.glb#material.3`) and placed by a `Prefab`, with nothing new in
+  the scene, content or editor: the editor shows the prefab's entities,
+  and there's no text of theirs to edit.
+- **One engine material:** `engine:materials/gltf.gen.toml#pbr.material`
+  (Cook-Torrance, four maps), each glTF material its parameters' values.
+  Every imported material shares its shader. A material binds four
+  textures, so emissive maps are left out (the colour kept).
+- **`.glb`, not loose files:** a compile knows only its own bytes (no
+  path), and loose images in the content folder would also be built as
+  textures of their own. A `.gltf` must embed everything.
+- **Textures capped at 1024** by default: KTX2 is stored uncompressed, and
+  the set's 33 images at 2048² would be 740 MB.
+- **Not in git:** 43 MB; `cargo xtask models` downloads it (curl) into a
+  git-ignored folder, credits beside it. Its golden test passes, saying it
+  skipped, without it.

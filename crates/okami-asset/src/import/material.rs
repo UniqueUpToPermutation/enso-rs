@@ -60,9 +60,9 @@ pub(crate) struct MaterialFile {
     #[serde(default)]
     textures: Vec<String>,
     #[serde(default)]
-    blend: BlendMode,
+    pub(crate) blend: BlendMode,
     #[serde(default)]
-    double_sided: bool,
+    pub(crate) double_sided: bool,
     #[serde(default)]
     defaults: BTreeMap<String, toml::Value>,
     /// A graph material's: each parameter's slot (`tint` → `s1`,

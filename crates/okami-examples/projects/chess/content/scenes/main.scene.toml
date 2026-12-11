@@ -1,0 +1,38 @@
+# A chess set imported from glTF (models/ABeautifulGame.glb, see
+# models/CREDITS.md), placed whole as a prefab: its board and pieces are
+# the file's, shown here but not edited. A low sun casts their shadows.
+
+[[entity]]
+name = "camera"
+[entity.Camera]
+eye = [0.3, 0.24, 0.42]
+target = [0.0, 0.03, 0.02]
+tonemap = "agx"
+exposure = 1.0
+
+# The sun: low, from the left, casting shadows across the board.
+[[entity]]
+name = "sun"
+[entity.Transform]
+rotation_degrees = [-30.0, -60.0, 0.0]
+[entity.Light]
+kind = "directional"
+color = [1.0, 0.95, 0.85]
+intensity = 3.0
+shadows = true
+
+# A cool fill from the other side, so the shadows aren't black.
+[[entity]]
+name = "fill"
+[entity.Transform]
+rotation_degrees = [-50.0, 140.0, 0.0]
+[entity.Light]
+kind = "directional"
+color = [0.55, 0.65, 1.0]
+intensity = 0.6
+
+# The game: the glTF file's scene, its 33 nodes made children of this one.
+[[entity]]
+name = "game"
+[entity.Prefab]
+scene = "models/ABeautifulGame.glb"

@@ -1,0 +1,23 @@
+# A chess set imported from glTF, under a low sun.
+# Its model isn't in the repository: `cargo xtask models` downloads it.
+# cargo run -p okami-examples --example chess
+
+[engine]
+modules = ["winit", "content", "render", "sim"]
+
+[modules.winit]
+title = "chess"
+width = 1280
+height = 720
+
+[modules.content]
+out = "target/content"
+
+[modules.sim]
+clear_color = [0.02, 0.02, 0.03]
+scene = "scenes/main.scene.toml"
+
+# The board is half a unit across: shadows over a short distance, so sharp.
+[modules.render.shadows]
+distance = 2.0
+cascades = 2

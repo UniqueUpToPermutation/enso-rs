@@ -9,6 +9,7 @@ mod context;
 pub mod engine;
 pub mod font;
 pub mod generator;
+pub mod gltf;
 pub mod ktx;
 pub mod material;
 pub mod mesh;
@@ -27,6 +28,7 @@ pub use compile_context::{CompileContext, CompileExtras};
 pub use context::LoadContext;
 pub use font::{FontImporter, FontParams};
 pub use generator::{Built, GeneratorBuild, GeneratorImporter, GeneratorParams, Generators};
+pub use gltf::{GltfImporter, GltfParams, Model};
 pub use material::{MaterialImporter, MaterialParams};
 pub use mesh::{MeshImporter, MeshParams};
 pub use params::{apply_overrides, params_for};
@@ -314,8 +316,16 @@ pub fn reads_generators(file: &str, part: Option<&str>, kind: &str) -> bool {
 /// named) when loading an `I`: its generators' (`gen`) for one of theirs,
 /// else `I`'s own. A scene compiles to both: `main.scene.toml` →
 /// `main.scene` (its entities) and `main.scene.toml.gen` (its generators).
+/// A glTF file's everything is its redirect (`chess.glb.model`): its
+/// scene, meshes and materials.
 pub fn compiled_extension<I: Importer>(file: &str, part: Option<&str>) -> &'static str {
-    if reads_generators(file, part, I::KIND) { GeneratorImporter::OUTPUT } else { I::OUTPUT }
+    if gltf::takes(file) {
+        GltfImporter::OUTPUT
+    } else if reads_generators(file, part, I::KIND) {
+        GeneratorImporter::OUTPUT
+    } else {
+        I::OUTPUT
+    }
 }
 
 /// `Ok` if `path` names a file in the content folder: relative, not

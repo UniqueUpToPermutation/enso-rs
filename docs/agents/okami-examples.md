@@ -9,7 +9,11 @@ behaviours, no game blocks), and
 `lights` (materials.md step 4: a sun (casting shadows: the only engine example that does, drawn as its `config/engine.toml`'s `[modules.render.shadows]` says) and three lamps, all
 `[entity.Light]`s in the scene file; each lamp an entity with a bulb
 `MeshDraw` and a point `Light`, circled by the game; ridged shapes lit
-along their tangents). Each is a project folder (content: a scene file, materials,
+along their tangents), and `chess` (a glTF scene, `models/ABeautifulGame.glb`,
+placed whole by a `Prefab` under a low sun with shadows; the model isn't in
+the repository: `cargo xtask models` downloads it into the git-ignored
+`content/models/`, credits in `CREDITS.md` there; without it the golden
+test says it skipped and passes). Each is a project folder (content: a scene file, materials,
 meshes, skeletons, textures, fonts, material functions) plus a module of
 **game blocks** in the sim.
 
@@ -79,6 +83,11 @@ cargo xtask golden                             # review failures (examples/golde
   `examples/golden/<scene>.png` (tolerances as okami-visual's).
 
 ## Gotchas
+
+- **A golden test that renders nothing** usually means content failed to
+  load something, which is logged, not an error: the harness sets up
+  `env_logger` (warnings), so `cargo test -p okami-examples --test <name>
+  -- --nocapture` shows content's `ERROR` lines.
 
 - **Lights are scene entities** too (`[entity.Light]`): placed by their
   entity's transform (a directional one shines along its `-Z`, so

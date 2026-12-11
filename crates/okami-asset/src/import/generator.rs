@@ -428,7 +428,7 @@ fn bind_baked(graph: &mut MaterialGraph, baked: &HashMap<Part, Baked>) {
 }
 
 /// A material file shared by its text's hash: `@materials/<key>.material`.
-fn share_material(file: &MaterialFile, cx: &CompileContext) -> Result<String, ContentError> {
+pub(crate) fn share_material(file: &MaterialFile, cx: &CompileContext) -> Result<String, ContentError> {
     let text = toml::to_string(file).map_err(|err| ContentError::Invalid(err.to_string()))?;
     let path = format!("{MATERIALS}/{:016x}.material", graph::fnv1a(text.as_bytes()));
     cx.share(&path, text.into_bytes())?;

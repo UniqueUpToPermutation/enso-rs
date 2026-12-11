@@ -86,8 +86,33 @@ depend on this crate and find each other by its tags.
     (add a new one to the list). A `content/` folder, so the VS Code
     Projects view lists them under its *okami* entry: `engine:functions/x`
     is `content/functions/x.function.toml`.
+  - `import/gltf.rs`: **glTF scenes** (`.glb`; a `.gltf` only with its
+    buffers and images embedded, `data:` URIs: a compile knows no path of
+    its own, so files beside it can't be read; the error says to pack a
+    `.glb`), imported, not edited. Compiles like a generator file: shared
+    outputs and a redirect (`<file>.model`) whose whole is its default
+    scene (`@scenes/<key>.scene`, a scene file's TOML: an entity per node,
+    `Transform` with a quaternion `rotation`, `MeshDraw` naming
+    `#mesh.<m>.<p>` and `#material.<i>`, a child per primitive when a mesh
+    has several; names made unique) and whose parts are the meshes
+    (`@meshes/`, triangles only, normals and tangents made when missing)
+    and materials (the engine's `GLTF_MATERIAL`, `engine:materials/
+    gltf.gen.toml#pbr.material`: Cook-Torrance with base colour, normal,
+    metal/roughness and occlusion maps; its graph's parameter defaults set
+    per glTF material, then `compile_parsed` + `share_material`, so every
+    glTF material shares one shader). Images become `@textures/<key>.ktx2`
+    in parallel (rayon), base colour sRGB, the rest linear, capped by
+    `GltfParams::max_texture_size` (1024: uncompressed KTX2, a 2048²
+    texture is 22 MB). Loaded as itself it's a `Model` (its parts), an
+    asset of its own so content has one loader per type. A `#part` in its
+    scene resolves to the file (`LoadContext::resolve` takes glTF files
+    as it does generator files) and `compiled_extension` sends every load
+    of a glTF file, any kind, to its `.model`. Not drawn: skins,
+    animations, cameras, lights, points/lines, emissive maps (a material
+    binds four textures), glass (`KHR_materials_transmission`: opaque).
   - `import/engine.rs`: other engine files under `engine:` paths
-    (`ENGINE_FILES`, `include_str!` of `content/`): `DEFAULT_MATERIAL`,
+    (`ENGINE_FILES`, `include_str!` of `content/`): `GLTF_MATERIAL` (the
+    glTF importer's), `DEFAULT_MATERIAL`,
     `engine:materials/default.gen.toml#default.material`, a purple and
     orange checker (lambert) worn by a `MeshDraw` with no `material`.
     Built on first load from the engine alone (`GeneratorBuild`,

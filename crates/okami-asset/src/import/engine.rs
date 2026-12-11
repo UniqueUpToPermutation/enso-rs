@@ -13,8 +13,14 @@ use super::{CompileContext, ContentError, GeneratorBuild, Importer, LoadContext,
 use crate::graph::{ENGINE, Part};
 
 /// The engine's generator files, by path (without `engine:`).
-pub static ENGINE_FILES: &[(&str, &str)] =
-    &[("materials/default.gen.toml", include_str!("../../content/materials/default.gen.toml"))];
+pub static ENGINE_FILES: &[(&str, &str)] = &[
+    ("materials/default.gen.toml", include_str!("../../content/materials/default.gen.toml")),
+    ("materials/gltf.gen.toml", include_str!("../../content/materials/gltf.gen.toml")),
+];
+
+/// The material every glTF scene's materials are made from (its textures
+/// and factors set per material: [`super::gltf`]).
+pub const GLTF_MATERIAL: &str = "engine:materials/gltf.gen.toml#pbr.material";
 
 /// The default material: what a mesh with no material of its own is drawn
 /// in (a purple and orange checker).
@@ -81,5 +87,12 @@ mod tests {
         assert!(material.shader.path().contains("@shaders/"), "{}", material.shader.path());
         assert!(load::<MaterialImporter>("engine:nothing.gen.toml#a.b", &cx).is_err());
         assert!(is_engine(DEFAULT_MATERIAL) && !is_engine("materials/a.gen.toml"));
+        // The glTF material too: its five maps, its factors as parameters.
+        let (gltf, _) = load::<MaterialImporter>(GLTF_MATERIAL, &cx).expect("the glTF material builds");
+        assert_eq!(gltf.parameters.iter().filter(|(_, slot)| slot.starts_with("texture")).count(), 4, "{:?}", gltf.parameters);
+        let names: Vec<_> = gltf.parameters.iter().map(|(n, _)| n.as_str()).collect();
+        for name in ["base_color_map", "normal_map", "base_color", "roughness", "alpha_cutoff"] {
+            assert!(names.contains(&name), "no {name} in {names:?}");
+        }
     }
 }

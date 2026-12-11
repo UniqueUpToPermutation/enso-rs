@@ -18,6 +18,18 @@ impl ImporterProperties for MeshImporter {}
 impl ImporterProperties for SkeletonImporter {}
 impl ImporterProperties for okami_ecs::SceneImporter {}
 
+impl ImporterProperties for okami_asset::import::GltfImporter {
+    fn properties() -> Vec<PropertySchema> {
+        infer_properties(&Self::Params::default())
+            .doc(
+                "max_texture_size",
+                "Its images scaled down, keeping their shape, so neither side is longer than this (0: as they are). Uncompressed, a 2048² texture is 22 MB.",
+            )
+            .doc("mips", "Make each texture's smaller copies, for when it's drawn small (a third more memory).")
+            .editor("max_texture_size", PropertyEditor::Int { min: Some(0), max: Some(8192) })
+    }
+}
+
 use crate::Importers;
 
 /// An [`Importer`]'s parameters, described for editors (the content
@@ -168,7 +180,7 @@ mod tests {
     fn builtin_schema() {
         let schema = Importers::builtin().schema();
         let kinds: Vec<_> = schema.kinds.iter().map(|k| k.kind.as_str()).collect();
-        assert_eq!(kinds, ["texture", "font", "shader", "material", "generator", "mesh", "skeleton", "scene"]);
+        assert_eq!(kinds, ["texture", "font", "shader", "material", "generator", "mesh", "skeleton", "scene", "gltf"]);
         for kind in &schema.kinds {
             for p in &kind.properties {
                 assert!(!p.doc.is_empty(), "{}.{} has no doc", kind.kind, p.name);
@@ -176,6 +188,7 @@ mod tests {
         }
         assert_eq!(schema.kind_for_extension("PNG").unwrap().config, "textures.toml");
         assert_eq!(schema.kind_for_file("rock.gen.toml").unwrap().kind, "generator");
+        assert_eq!(schema.kind_for_file("models/Chess.glb").unwrap().config, "gltf.toml");
         assert!(schema.kind_for_file("crate.mesh.toml").is_none(), "meshes are generators' outputs");
         assert!(schema.kind_for_file("generators.toml").is_none(), "a folder's settings");
         assert!(schema.kind_for_file("a.gen.toml.toml").is_none(), "a file's settings");

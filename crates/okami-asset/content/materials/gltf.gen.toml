@@ -1,0 +1,45 @@
+# The engine's glTF material (`engine:materials/gltf.gen.toml#pbr.material`):
+# what every material of an imported glTF scene is drawn in, its textures
+# and factors set per material by the importer (import/gltf.rs). glTF's
+# metallic-roughness model: Cook-Torrance, its base colour, normal,
+# occlusion and metal/roughness maps (no emissive map: a material binds at
+# most four; its emissive colour is a constant). An unset map is white (so its factor
+# alone counts), except the normal map, whose strength is 0 without one.
+
+[generators.pbr]
+
+[generators.pbr.parameters]
+base_color_map  = { type = "texture" }                       # sRGB; rgb colour, a opacity
+normal_map      = { type = "texture" }                       # linear, green up
+orm_map         = { type = "texture" }                       # linear: g roughness, b metal
+occlusion_map   = { type = "texture" }                       # linear: r occlusion
+base_color      = { type = "vec4", default = [1.0, 1.0, 1.0, 1.0] }
+metallic        = { type = "f32", default = 1.0, range = [0.0, 1.0] }
+roughness       = { type = "f32", default = 1.0, range = [0.0, 1.0] }
+normal_strength = { type = "f32", default = 0.0, range = [0.0, 2.0] }
+occlusion       = { type = "f32", default = 1.0, range = [0.0, 1.0] }
+emissive        = { type = "vec3", default = [0.0, 0.0, 0.0] }
+alpha_cutoff    = { type = "f32", default = 0.0, range = [0.0, 1.0] }  # 0: nothing cut
+
+[generators.pbr.nodes]
+base    = { op = "sample", texture = "base_color_map", uv = "uv" }
+orm     = { op = "sample", texture = "orm_map", uv = "uv" }
+ao_map  = { op = "sample", texture = "occlusion_map", uv = "uv" }
+bumps   = { op = "sample", texture = "normal_map", uv = "uv" }
+albedo  = { op = "mul", a = "base.rgb", b = "base_color.rgb" }
+alpha   = { op = "mul", a = "base.a", b = "base_color.a" }
+n       = { op = "engine:functions/normal_from_map", texel = "bumps.rgb", strength = "normal_strength" }
+lit     = { op = "engine:functions/cook_torrance", base_color = "albedo", metallic = { op = "mul", a = "orm.b", b = "metallic" }, roughness = { op = "mul", a = "orm.g", b = "roughness" }, normal = "n.normal" }
+ao      = { op = "mix", a = 1.0, b = "ao_map.r", t = "occlusion" }
+ambient = { op = "mul", a = "albedo", b = { op = "mul", a = "ao", b = 0.2 } }
+
+[generators.pbr.comments]
+what = { text = "glTF's metallic-roughness material: Cook-Torrance over the scene's lights, its maps and factors set per material by the glTF importer." }
+ambient = { text = "Never quite dark: a fifth of its colour, darkened by the occlusion map.", node = "ambient" }
+
+[generators.pbr.outputs.material]
+kind = "material"
+domain = "mesh"
+color   = { op = "add", a = { op = "add", a = "lit.color", b = "ambient" }, b = "emissive" }
+opacity = "alpha"
+discard = { op = "lt", a = "alpha", b = "alpha_cutoff" }

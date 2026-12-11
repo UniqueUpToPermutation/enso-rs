@@ -187,15 +187,16 @@ impl LoadContext {
     }
 
     /// `#gen.out` as the full path it names, inside [`within`](Self::within):
-    /// a part of the scene or generator library being loaded.
+    /// a part of the scene, generator library or glTF file being loaded
+    /// (a glTF's scene names its meshes and materials so: `#mesh.0.0`).
     pub fn resolve(part: &str) -> Result<String, ContentError> {
         let file = WITHIN.with(|w| w.borrow().clone()).ok_or_else(|| {
             ContentError::Invalid(format!("{part}: a part of which file? (`#` names one of the file being loaded)"))
         })?;
         let file = super::split_part(&file).0;
-        if !crate::graph::GeneratorFile::holds(file) {
+        if !crate::graph::GeneratorFile::holds(file) && !super::gltf::takes(file) {
             return Err(ContentError::Invalid(format!(
-                "{part}: `{file}` has no generators (a scene or a `.gen.toml` library has)"
+                "{part}: `{file}` has no generators (a scene, a `.gen.toml` library or a glTF file has)"
             )));
         }
         Ok(format!("{file}{part}"))

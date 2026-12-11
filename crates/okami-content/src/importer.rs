@@ -28,8 +28,8 @@ impl Importers {
     /// okami's importers: textures (`png`, `jpg`, `jpeg`), fonts (`ttf`,
     /// `otf`), shaders (no sources: the registry's, `@shaders/`), materials
     /// (`material.toml`, graphs), meshes
-    /// (`mesh.toml`), skeletons (`skeleton.toml`) and scenes
-    /// (`scene.toml`).
+    /// (`mesh.toml`), skeletons (`skeleton.toml`), scenes
+    /// (`scene.toml`) and glTF scenes (`glb`, `gltf`).
     pub fn builtin() -> Self {
         let mut importers = Self::new();
         importers.add::<okami_asset::import::TextureImporter>();
@@ -40,6 +40,7 @@ impl Importers {
         importers.add::<okami_asset::import::MeshImporter>();
         importers.add::<okami_asset::import::SkeletonImporter>();
         importers.add::<okami_ecs::SceneImporter>();
+        importers.add::<okami_asset::import::GltfImporter>();
         importers
     }
 

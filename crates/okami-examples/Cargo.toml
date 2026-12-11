@@ -30,3 +30,5 @@ image.workspace = true
 # The scene editor's helper test: its commands and events.
 okami-protocol.workspace = true
 serde_json.workspace = true
+# The golden tests' log (content's load errors), shown with --nocapture.
+env_logger.workspace = true

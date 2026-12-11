@@ -21,6 +21,7 @@ use okami_sim::Game;
 use glam::Vec4;
 
 pub mod headless;
+pub mod chess;
 pub mod lights;
 pub mod notes;
 pub mod signals;

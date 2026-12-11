@@ -4,6 +4,7 @@
 //! workspace instead of shell scripts, so they work the same on every OS.
 
 mod golden;
+mod models;
 mod webview;
 
 use std::process::ExitCode;
@@ -19,6 +20,8 @@ commands:
   golden clean           delete leftover .actual.png / .diff.png files
   webview                build the VS Code graph viewer (WebAssembly) into
                          tools/okami-vscode/media/webview
+  models                 download the example projects' models that aren't
+                         in the repository (the chess set)
 ";
 
 fn main() -> ExitCode {
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
         ["golden", "accept", names @ ..] if !names.is_empty() => golden::accept(names),
         ["golden", "clean"] => golden::clean(),
         ["webview"] => webview::build(),
+        ["models"] => models::fetch(),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;

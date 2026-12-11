@@ -22,6 +22,8 @@ const CHANNEL_TOLERANCE: u8 = 3;
 const MAX_DIFFERENT_FRACTION: f64 = 0.001;
 
 pub fn assert_golden(name: &str, game: GameFn) {
+    // What went wrong loading (content's errors): seen with --nocapture.
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).is_test(true).try_init();
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/golden");
     let golden_path = dir.join(format!("{name}.png"));
     let actual_path = dir.join(format!("{name}.actual.png"));
