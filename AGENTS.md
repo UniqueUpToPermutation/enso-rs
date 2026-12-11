@@ -12,7 +12,7 @@ behind Rust/Cargo choices briefly when you make them.
 
 | Crate | State |
 |---|---|
-| `crates/okami-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one prep block per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each uploads its instances and lists its draws, a `DrawList` with no camera; a kind is a block with a sub-block per pass it takes part in: `MeshRenderer` = `MeshPrep` + `MeshShadow`), **shadows** (one directional `Light` with `shadows`: `Frame` owns and clears the map, each mesh kind's shadow sub-block draws into it, lit shaders read it through `okami_shadow` in the lights' attenuation) and `MainPass` (binds its camera, draws the lists into an HDR image; [render-passes](docs/design/render-passes.md)); **HDR and tone mapping** (`TonemapPass`, last: the HDR image into the target through the camera's `exposure`, `tonemap` (`none`, `reinhard`, `aces`, `agx`, `uncharted2`) and `gamma`; the editor's orbit view takes the scene camera's); materials' coverage and ID variants; `IdPass` (which entity is drawn where, only on a `PickRequest`: a `Picked` back); **debug drawing** (`DebugDraw`: points, lines, triangles for one frame, mailed every step to `AwaitDebugDraw`, drawn last by `DebugPrep`; [debug-draw](docs/design/debug-draw.md)). Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per kind (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
+| `crates/okami-visual` | Working: the wgpu renderer as blocks of the `render` workstream (its own ECS): Begin waits for deltas (`AwaitDeltas`), acquires the target (`Target`) and turns mailed assets into GPU backends (`GpuUploader`); database load applies both deltas in Parallel; then `Frame`, one prep block per kind (sky, static mesh, skinned mesh, sprite/billboard, MSDF text: each uploads its instances and lists its draws, a `DrawList` with no camera; a kind is a block with a sub-block per pass it takes part in: `MeshRenderer` = `MeshPrep` + `MeshColorPass` + `MeshIdPass` + `MeshShadow`; the colour and ID ones record render bundles), **shadows** (one directional `Light` with `shadows`: `Frame` owns and clears the map, each mesh kind's shadow sub-block draws into it, lit shaders read it through `okami_shadow` in the lights' attenuation) and `ColorPass` (plays the kinds' colour bundles into an HDR image in one render pass; [render-passes](docs/design/render-passes.md)); **HDR and tone mapping** (`TonemapPass`, last: the HDR image into the target through the camera's `exposure`, `tonemap` (`none`, `reinhard`, `aces`, `agx`, `uncharted2`) and `gamma`; the editor's orbit view takes the scene camera's); materials' coverage and ID variants; `IdPass` (which entity is drawn where, only on a `PickRequest`: a `Picked` back); **debug drawing** (`DebugDraw`: points, lines, triangles for one frame, mailed every step to `AwaitDebugDraw`, drawn last by `DebugPrep`; [debug-draw](docs/design/debug-draw.md)). Named shader parameters; the scene as plain-data ECS components (`RenderSet`) naming assets by `Resource`, sent as `RenderDelta`s (`DatabaseDelta<RenderSet>`: only what changed); `Camera`, `Sky` and `Light` components (lights in a group 0 uniform every shader can read); draw components readable from scene files; one example per kind (a sim world, a hand-stepped render workstream) with golden tests; `render` engine module |
 | `crates/okami-examples` | The example scenes as engine projects (`projects/<name>`: scene file, graph materials and functions, meshes, textures) with game blocks in the sim; `cargo run -p okami-examples --example <name>`; golden-tested headless (content, sim and an offscreen render workstream stepped by hand at a fixed step) |
 | `crates/okami-core` | Working: `Clock`/`Timestamp`, MIDI message types (parse/encode), keyboard/mouse/window event types |
 | `crates/okami-io` | Working: hot-pluggable timestamped MIDI inputs, MIDI output; `MidiDevices`, the inputs as a `midi` workstream's block (each input's callback sends through its outbox, linked to audio by the `MIDI_IN` tag). Asset loading planned |
@@ -73,7 +73,7 @@ cargo doc -p okami-visual --no-deps --open           # browse the public API
   workstream, by the `okami_engine::window::WINDOW` tag.
 - **The renderer is blocks** (render-blocks.md): one block per job
   (`Target`, `GpuUploader`, `Frame`, a block per kind with a sub-block
-  per pass it takes part in (render-passes.md P5), `MainPass`), linked by tags, reading the scene and the backends
+  per pass it takes part in (render-passes.md P5), `ColorPass`), linked by tags, reading the scene and the backends
   through ECS pins. A new kind is a new prep block every pass draws
   (docs/agents/okami-visual.md, "Adding a kind"); a kind's `DrawList`
   never binds group 0 (the pass's camera).
@@ -152,16 +152,16 @@ cargo doc -p okami-visual --no-deps --open           # browse the public API
   only what changed; the render workstream keeps the scene in its ECS and its blocks query it
   (first slice built; resources in deltas and a retained GPU side still to come)
 - [design/render-blocks.md](docs/design/render-blocks.md): **the renderer as blocks** (built):
-  pass blocks recording render bundles (now prep blocks and `MainPass`, render-passes.md), `GpuUploader`, every kind an asset, examples per block,
+  pass blocks recording render bundles (now prep blocks and `ColorPass`, render-passes.md), `GpuUploader`, every kind an asset, examples per block,
   engine examples in `okami-examples`
 - [design/render-passes.md](docs/design/render-passes.md): **kinds and passes** (decided,
-  2026-12-09; steps 1–3 built: prep blocks, `DrawList`, `MainPass`; shader variants; `IdPass`): each kind prepared once per frame (a draw list), drawn by several passes (main,
+  2026-12-09; steps 1–3 built: prep blocks, `DrawList`, `ColorPass`; shader variants; `IdPass`): each kind prepared once per frame (a draw list), drawn by several passes (main,
   entity ID, later depth pre-pass and shadows), each its own camera, targets and shader variant
   (main, coverage, id) from the same material graph; picking as an ID pass run on a click
 - [design/debug-draw.md](docs/design/debug-draw.md): **immediate-mode debug drawing** (built,
   2026-12-10): points, lines, triangles (and boxes, axes, circles, grids) drawn for one frame,
   depth-tested or on top; any block's `Out<DebugDraw>` collected by the sim's aggregator and
-  mailed to the renderer every step (not the ECS), drawn last by the main pass
+  mailed to the renderer every step (not the ECS), drawn last by the colour pass
 - [design/assets.md](docs/design/assets.md): **assets by path** (built): front-end structs in
   counted `Resource<T>`s from a global content registry, the ECS's asset section, `GpuUploader`
 - [design/materials.md](docs/design/materials.md): **materials as shader graphs** (draft): one graph

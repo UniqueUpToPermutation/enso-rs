@@ -1,0 +1,83 @@
+//! The sub-blocks a kind's renderer has for the colour and ID passes
+//! (design/render-passes.md P5): each records the kind's draw list as a
+//! [`PassBundle`](crate::draws::PassBundle) for its pass.
+//!
+//! Every kind's are the same but for their tag (a pass block requests one
+//! tag per kind, to play them in draw order), so they're made by these
+//! macros: `color_pass!(MeshColorPass, MESH_COLOR, "mesh", "the meshes")`
+//! defines the tag and the block. (A `macro_rules!` macro writes Rust code
+//! from a pattern at compile time; each block is still a struct of its
+//! own, shown in VS Code's graph like any other.)
+
+/// Defines a kind's colour pass sub-block and its tag.
+macro_rules! color_pass {
+    ($name:ident, $tag:ident, $kind:literal, $what:literal) => {
+        #[doc = concat!("The tag of [`", stringify!($name), "`]'s bundle: the colour pass plays it.")]
+        pub const $tag: okami_block::Tag<$crate::draws::PassBundle> =
+            okami_block::Tag::named(concat!("okami_visual::render::color::", $kind));
+
+        #[doc = concat!("Draws ", $what, " in the colour pass: records the kind's list (input `list`, \
+            linked by its renderer) as a render bundle for [`ColorPass`](crate::ColorPass) \
+            (the HDR image and the depth buffer, through the scene's camera, each material's \
+            main shader). Output `bundle`.")]
+        #[derive(okami_block::Ports, Default)]
+        pub struct $name {
+            #[input(requests = $crate::frame::FRAME)]
+            pub frame: okami_block::In<Option<$crate::frame::FrameInfo>>,
+            #[input]
+            pub list: okami_block::In<$crate::draws::DrawList>,
+            #[output(provides = $tag)]
+            pub bundle: okami_block::Out<$crate::draws::PassBundle>,
+        }
+
+        impl okami_block::Block for $name {
+            fn process(&mut self, io: &okami_block::Io) {
+                let frame = io.read(self.frame);
+                let bundle = frame.as_ref().map(|frame| {
+                    let label = concat!("okami ", $kind, " colour");
+                    let format = frame.context.color_format;
+                    $crate::draws::record(frame, &io.read(self.list), &frame.globals, $crate::Variant::Main, format, label)
+                });
+                *io.write(self.bundle) = bundle.unwrap_or_default();
+            }
+        }
+    };
+}
+
+/// Defines a kind's ID pass sub-block and its tag.
+macro_rules! id_pass {
+    ($name:ident, $tag:ident, $kind:literal, $what:literal) => {
+        #[doc = concat!("The tag of [`", stringify!($name), "`]'s bundle: the ID pass plays it.")]
+        pub const $tag: okami_block::Tag<$crate::draws::PassBundle> =
+            okami_block::Tag::named(concat!("okami_visual::render::id::", $kind));
+
+        #[doc = concat!("Draws ", $what, " in the ID pass, only in a frame with a click to \
+            answer (input `picks`): records the kind's list (input `list`, linked by its \
+            renderer) as a render bundle for [`IdPass`](crate::IdPass) (the ID image, \
+            through the scene's camera, each material's ID shader). Output `bundle`.")]
+        #[derive(okami_block::Ports, Default)]
+        pub struct $name {
+            #[input(requests = $crate::frame::FRAME)]
+            pub frame: okami_block::In<Option<$crate::frame::FrameInfo>>,
+            #[input(requests = $crate::id_pass::PICKS)]
+            pub picks: okami_block::In<Vec<$crate::PickRequest>>,
+            #[input]
+            pub list: okami_block::In<$crate::draws::DrawList>,
+            #[output(provides = $tag)]
+            pub bundle: okami_block::Out<$crate::draws::PassBundle>,
+        }
+
+        impl okami_block::Block for $name {
+            fn process(&mut self, io: &okami_block::Io) {
+                let frame = io.read(self.frame);
+                let bundle = frame.as_ref().filter(|_| !io.read(self.picks).is_empty()).map(|frame| {
+                    let label = concat!("okami ", $kind, " ids");
+                    $crate::draws::record(frame, &io.read(self.list), &frame.globals, $crate::Variant::Id, $crate::ID_FORMAT, label)
+                });
+                *io.write(self.bundle) = bundle.unwrap_or_default();
+            }
+        }
+    };
+}
+
+pub(crate) use {color_pass, id_pass};

@@ -7,27 +7,37 @@ use super::SkinnedPrep;
 use crate::{
     draws::DrawList,
     frame::{FRAME, FrameInfo},
+    kind_pass::{color_pass, id_pass},
     shadow::draw_shadow,
 };
 
-/// The tag of [`SkinnedShadow`]'s output: the main pass waits for it.
+color_pass!(SkinnedColorPass, SKINNED_COLOR, "skinned", "the skinned meshes");
+id_pass!(SkinnedIdPass, SKINNED_ID, "skinned", "the skinned meshes");
+
+/// The tag of [`SkinnedShadow`]'s output: the colour pass waits for it.
 pub const SKINNED_SHADOW: Tag<bool> = Tag::named("okami_visual::render::shadow::skinned");
 
 /// Draws the scene's bending 3D objects (meshes on a skeleton, in their current pose), once a frame, into every pass they take part in.
 ///
-/// [`SkinnedPrep`] gets them ready (output `list`, tag
-/// [`SKINNED_DRAWS`](crate::SKINNED_DRAWS), for the main and ID passes);
-/// [`SkinnedShadow`] draws that list into the shadow map.
+/// [`SkinnedPrep`] gets them ready (output `list`); each pass's sub-block
+/// draws that list: [`SkinnedColorPass`] (the picture), [`SkinnedIdPass`] (which
+/// entity is where, on a click) and [`SkinnedShadow`] (into the shadow map).
 #[derive(Ports, Default)]
 pub struct SkinnedRenderer {
     #[child(name = "prep", init = SkinnedPrep::default())]
     pub prep: Child<SkinnedPrep>,
-    #[child(name = "shadow", init = SkinnedShadow::default())]
+    #[child(name = "color pass", init = SkinnedColorPass::default())]
+    pub color: Child<SkinnedColorPass>,
+    #[child(name = "id pass", init = SkinnedIdPass::default())]
+    pub id: Child<SkinnedIdPass>,
+    #[child(name = "shadow pass", init = SkinnedShadow::default())]
     pub shadow: Child<SkinnedShadow>,
 }
 
 impl Block for SkinnedRenderer {
     fn link(&mut self, l: &mut Linker) -> Result<(), LinkError> {
+        l.connect(l[self.prep].list, l[self.color].list)?;
+        l.connect(l[self.prep].list, l[self.id].list)?;
         l.connect(l[self.prep].list, l[self.shadow].list)
     }
 }

@@ -215,7 +215,7 @@ drawn, and the handle held).
 - **`OffscreenTarget::resize`** (okami-visual): `resize` swaps in a
   texture of another size behind a lock, so GPU backends survive a
   viewport resize (a new render workstream wouldn't get the assets
-  already mailed). MainPass remakes its depth buffer when the size
+  already mailed). ColorPass remakes its depth buffer when the size
   changes, as for a window. The `Viewport` (GPU + target, okami-preview's `viewport.rs`, shared
   with the material preview)
   is shared by the editor (resizes it between frames), the renderer and

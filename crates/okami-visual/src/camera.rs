@@ -9,7 +9,7 @@ use glam::{Mat4, Vec3, camera};
 ///
 /// The scene is drawn in HDR (light may go past 1.0); `exposure` scales it
 /// (in stops: +1 doubles it) and `tonemap` brings it into what the screen
-/// shows (the `Tonemap` block, after the main pass).
+/// shows (the `Tonemap` block, after the colour pass).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {

@@ -1,4 +1,4 @@
-//! [`SkyPrep`]: the sky's draw, for the main pass.
+//! [`SkyPrep`]: the sky's draw, for the colour pass.
 
 use okami_asset::ShaderKind;
 use okami_block::{Block, In, Io, Out, Ports};

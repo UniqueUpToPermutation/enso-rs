@@ -10,8 +10,10 @@
 //!    changed)                ▼                                     ▼
 //!   render  Begin:    AwaitDeltas ─▶ Target ─▶ GpuUploader (backends, by asset key)
 //!           Parallel: database load (the scene and the backends, into the render ECS)
-//!                     Frame ─▶ SkyPrep, MeshPrep, SkinnedPrep, SpritePrep, TextPrep
-//!                           ─▶ MainPass (one render pass, present)
+//!                     Frame ─▶ a renderer per kind (SkyRenderer, MeshRenderer, ...):
+//!                              its prep, then a sub-block per pass it takes part in
+//!                           ─▶ ColorPass (the kinds' bundles, one render pass, HDR)
+//!                           ─▶ TonemapPass (to the target, present)
 //! ```
 //!
 //! * **The scene is ECS components** ([`WorldTransform`](okami_ecs::WorldTransform),
@@ -28,13 +30,17 @@
 //!   asset section by key; a `Release<T>` drops it. A failed texture is a
 //!   magenta/black checker; a draw whose assets have no backend yet isn't
 //!   drawn.
-//! * **Each kind is prepared once a frame, for every pass** ([`SkyPrep`],
-//!   [`MeshPrep`], ...): a block reads its draws and the backends through
-//!   pins, uploads its instances and lists its draws ([`DrawList`]); a
-//!   **pass** draws those lists through its own camera into its own
-//!   target: [`MainPass`], the picture, in draw order; [`IdPass`], which
-//!   entity is drawn where, only when asked ([`PickRequest`])
-//!   (design/render-passes.md). A workstream may have only some kinds
+//! * **Each kind is a block with a sub-block per pass it takes part in**
+//!   ([`MeshRenderer`], ...; design/render-passes.md P5): its prep
+//!   ([`MeshPrep`], ...) reads its draws and the backends through pins,
+//!   uploads its instances and lists its draws ([`DrawList`]) once a
+//!   frame; each pass's sub-block draws that list through the pass's
+//!   camera: the colour pass's and the ID pass's record it as a render
+//!   bundle ([`MeshColorPass`], [`MeshIdPass`]) which the pass block plays
+//!   in its one render pass, in draw order ([`ColorPass`], the picture;
+//!   [`IdPass`], which entity is drawn where, only when asked
+//!   ([`PickRequest`])); the shadow pass's draws into the shadow map
+//!   ([`MeshShadow`]). A workstream may have only some kinds
 //!   ([`runtime::Passes`]).
 //! * **Shaders** are written against their kind's contract, a WGSL
 //!   prelude prepended to your code (see [`static_mesh::PRELUDE`],
@@ -53,13 +59,14 @@ mod camera;
 mod context;
 pub mod debug;
 mod draws;
+mod kind_pass;
 mod error;
 mod frame;
 mod id_pass;
 mod gpu;
 mod instancing;
 mod light;
-mod main_pass;
+mod color_pass;
 mod params;
 pub mod runtime;
 mod scene;
@@ -84,12 +91,13 @@ pub use context::{DEPTH_FORMAT, HDR_FORMAT, MAX_TEXTURES, RenderContext};
 pub use okami_asset::{BlendMode, Transform};
 pub use error::RenderError;
 pub use debug::{DEBUG_DRAW, DebugDraw, DebugLayer};
-pub use draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS};
+pub use draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, PassBundle, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS};
+pub use debug::{DEBUG_COLOR, DebugColorPass, DebugRenderer};
 pub use frame::{FRAME, Frame, FrameInfo};
 pub use gpu::{Gpu, GpuError};
 pub use light::{Light, LightKind, MAX_LIGHTS};
-pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked};
-pub use main_pass::{HDR, HdrImage, MainPass};
+pub use id_pass::{IdPass, IdRegion, PICK, PICKED, PickRequest, Picked, Picks};
+pub use color_pass::{ColorPass, HDR, HdrImage};
 pub use shadow::{SHADOW_MAP_SIZE, ShadowTarget};
 pub use tonemap::TonemapPass;
 pub use params::{Param, ParamInfo, ParamKind, ParamType};
@@ -99,12 +107,14 @@ pub use scene::{
     RenderSet, SkinnedQuery, Sky, SkyQuery, SpriteQuery, TextQuery, TextString, register_components,
 };
 pub use shader::{GLOBALS_WGSL, ID_FORMAT, Variant, compose_shader};
-pub use skinned_mesh::SkinnedPrep;
-pub use sky::SkyPrep;
-pub use sprite::SpritePrep;
-pub use static_mesh::MeshPrep;
+pub use skinned_mesh::{
+    SKINNED_COLOR, SKINNED_ID, SKINNED_SHADOW, SkinnedColorPass, SkinnedIdPass, SkinnedPrep, SkinnedRenderer, SkinnedShadow,
+};
+pub use sky::{SKY_COLOR, SkyColorPass, SkyPrep, SkyRenderer};
+pub use sprite::{SPRITE_COLOR, SPRITE_ID, SpriteColorPass, SpriteIdPass, SpritePrep, SpriteRenderer};
+pub use static_mesh::{MESH_COLOR, MESH_ID, MESH_SHADOW, MeshColorPass, MeshIdPass, MeshPrep, MeshRenderer, MeshShadow};
 pub use target::{CONTEXT, FrameTarget, OffscreenTarget, SURFACE, TARGET, Target, WindowSurface};
-pub use text::TextPrep;
+pub use text::{TEXT_COLOR, TEXT_ID, TextColorPass, TextIdPass, TextPrep, TextRenderer};
 
 /// Make the `render` module available to `config/engine.toml` (see
 /// [`runtime`]).

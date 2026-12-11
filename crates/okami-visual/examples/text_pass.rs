@@ -1,4 +1,4 @@
-//! Text on its own (`TextPrep`, drawn by `MainPass`): MSDF text in three alignments,
+//! Text on its own (`TextPrep`, drawn by `ColorPass`): MSDF text in three alignments,
 //! across several lines and sizes, one line lit by an instance parameter.
 //!
 //! Run with:   cargo run -p okami-visual --example text_pass

@@ -11,12 +11,14 @@
 //! against [`PRELUDE`], whose `sprite_corner()` does the billboard maths.
 
 mod prep;
+mod renderer;
 
 use okami_asset::{Material, Resource};
 use glam::{Vec2, Vec4};
 
 pub(crate) use prep::VERTEX_BUFFERS;
 pub use prep::SpritePrep;
+pub use renderer::{SPRITE_COLOR, SPRITE_ID, SpriteColorPass, SpriteIdPass, SpriteRenderer};
 
 /// The WGSL contract prepended to every sprite shader (after the globals
 /// and material declarations).

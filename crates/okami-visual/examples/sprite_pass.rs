@@ -1,4 +1,4 @@
-//! Sprites on their own (`SpritePrep`, drawn by `MainPass`), seen from slightly above:
+//! Sprites on their own (`SpritePrep`, drawn by `ColorPass`), seen from slightly above:
 //!
 //! * **Fixed**: a ring decal lying flat, spinning (`spin`), and an upright
 //!   card showing one frame of a sprite sheet (`uv_rect`);

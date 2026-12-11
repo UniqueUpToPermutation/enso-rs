@@ -25,7 +25,7 @@ pub const FRAME: Tag<Option<FrameInfo>> = Tag::named("okami_visual::render::fram
 #[derive(Clone, Debug)]
 pub struct FrameInfo {
     pub(crate) context: RenderContext,
-    /// The scene camera's globals, and the lights: the main pass binds
+    /// The scene camera's globals, and the lights: the colour pass binds
     /// them at `@group(0)`.
     pub(crate) globals: wgpu::BindGroup,
     pub width: u32,

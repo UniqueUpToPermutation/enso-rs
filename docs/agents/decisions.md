@@ -2545,3 +2545,19 @@ multiplies `okami_shadow` in, so every lit material gets shadows unchanged
 (the generator and shader importers' versions went up). The main and ID
 passes still replay the kinds' lists: moving them into the kinds too is
 the next step of P5, not done here.
+
+## 2026-12-10: the colour and ID passes by kind, as render bundles
+
+Owner, asked whether the main and ID drawing should move into the kinds
+too: "Yes. Call them color and id pass." Every kind is now a renderer
+composite with a sub-block per pass (`MeshColorPass`, `MeshIdPass`,
+`MeshShadow`, ...); `MainPass` is renamed `ColorPass`. The colour and ID
+sub-blocks record render bundles, which `ColorPass` / `IdPass` play in
+draw order in their one render pass: drawing each kind as a render pass
+of its own would load and store the HDR image once per kind (costly on
+tile-based GPUs) and chain the kinds one after another; bundles are
+recorded in parallel and keep one pass. (Render-passes step 1 dropped
+bundles because one only plays into the formats it was recorded for;
+with a sub-block per pass, each records its own.) The pick inbox moved to
+a small `Picks` block, so the ID sub-blocks know to record only on a
+click. Shadow sub-blocks still draw straight into the map.

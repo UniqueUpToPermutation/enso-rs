@@ -3,18 +3,22 @@
 //! (design/render-passes.md §2).
 //!
 //! A list is what a render bundle would record, kept as commands instead:
-//! the pipelines, bind groups, buffers and draw calls, in order. A pass
-//! binds its own globals (its camera) at group 0, then replays the list
-//! into its render pass as one [`Variant`] of every material's shader.
-//! Nothing in a list depends on a camera: instances carry object → world
-//! matrices.
+//! the pipelines, bind groups, buffers and draw calls, in order. Each pass
+//! a kind takes part in is a sub-block of the kind's renderer
+//! (design/render-passes.md P5): it binds that pass's globals (its camera)
+//! at group 0 and replays the list as one [`Variant`] of every material's
+//! shader, into the shadow map (`draw_shadow`) or into a [`PassBundle`]
+//! ([`record`]) that the pass block plays in its render pass. Nothing in a
+//! list depends on a camera: instances carry object → world matrices.
 
 use std::{ops::Range, sync::Arc};
 
 use okami_block::Tag;
 use okami_ecs::Entity;
 
-use crate::{Variant, backend::Pipelines};
+use wgpu::util::RenderEncoder;
+
+use crate::{Variant, backend::Pipelines, frame::FrameInfo};
 
 /// What an instance's `entity` holds (and the ID pass writes) for `entity`:
 /// its index + 1, so 0 is nothing. Generations stay out of shaders.
@@ -29,7 +33,7 @@ pub const MESH_DRAWS: Tag<DrawList> = Tag::named("okami_visual::render::draws::m
 pub const SKINNED_DRAWS: Tag<DrawList> = Tag::named("okami_visual::render::draws::skinned");
 pub const SPRITE_DRAWS: Tag<DrawList> = Tag::named("okami_visual::render::draws::sprite");
 pub const TEXT_DRAWS: Tag<DrawList> = Tag::named("okami_visual::render::draws::text");
-/// The debug drawing's (design/debug-draw.md): the main pass draws it last.
+/// The debug drawing's (design/debug-draw.md): the colour pass draws it last.
 pub const DEBUG_DRAWS: Tag<DrawList> = Tag::named("okami_visual::render::draws::debug");
 
 /// One kind's draws this frame, as commands to replay in a pass. Empty:
@@ -75,7 +79,7 @@ impl DrawList {
         self.commands.push(Command::Pipeline(pipelines.clone()));
     }
 
-    /// Draw with `pipeline` from here on, in the main pass only (other
+    /// Draw with `pipeline` from here on, in the colour pass only (other
     /// passes skip what follows, until the next pipeline).
     pub(crate) fn fixed_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
         self.commands.push(Command::Fixed(pipeline.clone()));
@@ -103,10 +107,11 @@ impl DrawList {
         self.commands.push(Command::Draw { vertices, instances });
     }
 
-    /// Replay it into `pass`, whose group 0 (the globals) is bound already,
-    /// each material drawn as `variant`. A material without it (the sky's,
-    /// for any but the main one) draws nothing.
-    pub(crate) fn replay(&self, pass: &mut wgpu::RenderPass<'_>, variant: Variant) {
+    /// Replay it into `pass` (a render pass or a bundle's encoder: both
+    /// are wgpu's `RenderEncoder`), whose group 0 (the globals) is bound
+    /// already, each material drawn as `variant`. A material without it
+    /// (the sky's, for any but the main one) draws nothing.
+    pub(crate) fn replay<'a>(&'a self, pass: &mut impl RenderEncoder<'a>, variant: Variant) {
         let mut drawing = false;
         for command in &self.commands {
             match command {
@@ -124,12 +129,59 @@ impl DrawList {
                     }
                 }
                 Command::DrawIndexed { .. } | Command::Draw { .. } if !drawing => {}
-                Command::BindGroup { index, group } => pass.set_bind_group(*index, group, &[]),
-                Command::VertexBuffer { slot, buffer } => pass.set_vertex_buffer(*slot, buffer.slice(..)),
+                Command::BindGroup { index, group } => pass.set_bind_group(*index, Some(group), &[]),
+                Command::VertexBuffer { slot, buffer } => pass.set_vertex_buffer(*slot, Some(buffer.slice(..))),
                 Command::IndexBuffer { buffer } => pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32),
                 Command::DrawIndexed { indices, instances } => pass.draw_indexed(indices.clone(), 0, instances.clone()),
                 Command::Draw { vertices, instances } => pass.draw(vertices.clone(), instances.clone()),
             }
         }
+    }
+}
+
+/// One kind's draws in one pass this frame, recorded by the kind's
+/// sub-block for that pass (its colour or ID pass) as a render bundle: the
+/// pass block ([`ColorPass`](crate::ColorPass), [`IdPass`](crate::IdPass))
+/// plays the kinds' bundles in its one render pass, in draw order. A
+/// bundle only plays into a pass with the formats it was recorded for,
+/// so each pass's sub-block records its own. `None`: nothing to draw.
+#[derive(Clone, Debug, Default)]
+pub struct PassBundle {
+    pub(crate) bundle: Option<wgpu::RenderBundle>,
+    /// It writes every pixel (the sky): the target needn't be cleared.
+    pub(crate) covers_target: bool,
+}
+
+/// `list` recorded as a bundle for a pass drawing `variant` into a
+/// `color_format` image with the context's depth buffer, through `globals`
+/// (the pass's camera at group 0).
+pub(crate) fn record(
+    frame: &FrameInfo,
+    list: &DrawList,
+    globals: &wgpu::BindGroup,
+    variant: Variant,
+    color_format: wgpu::TextureFormat,
+    label: &str,
+) -> PassBundle {
+    if list.is_empty() {
+        return PassBundle::default();
+    }
+    let device = &frame.context.gpu().device;
+    let mut encoder = device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+        label: Some(label),
+        color_formats: &[Some(color_format)],
+        depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+            format: frame.context.depth_format,
+            depth_read_only: false,
+            stencil_read_only: true,
+        }),
+        sample_count: 1,
+        multiview: None,
+    });
+    encoder.set_bind_group(0, Some(globals), &[]);
+    list.replay(&mut encoder, variant);
+    PassBundle {
+        bundle: Some(encoder.finish(&wgpu::RenderBundleDescriptor { label: Some(label) })),
+        covers_target: list.covers_target,
     }
 }

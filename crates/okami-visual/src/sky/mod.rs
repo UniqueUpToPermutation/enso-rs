@@ -10,8 +10,10 @@
 //! @location(0) vec4<f32>`, and may declare `struct Material { .. }`.
 
 mod prep;
+mod renderer;
 
 pub use prep::SkyPrep;
+pub use renderer::{SKY_COLOR, SkyColorPass, SkyRenderer};
 
 /// The WGSL contract prepended to every sky shader (after the globals and
 /// material declarations). It provides the vertex shader; you write `fs_main`.

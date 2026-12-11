@@ -20,6 +20,7 @@
 
 mod font;
 mod prep;
+mod renderer;
 
 use okami_asset::{Font, Material, Resource};
 use glam::Vec4;
@@ -28,6 +29,7 @@ pub use okami_core::{FontAtlas, Glyph};
 pub(crate) use font::FontLayout;
 pub(crate) use prep::VERTEX_BUFFERS;
 pub use prep::TextPrep;
+pub use renderer::{TEXT_COLOR, TEXT_ID, TextColorPass, TextIdPass, TextRenderer};
 
 /// The WGSL contract prepended to every text shader (after the globals and
 /// material declarations).

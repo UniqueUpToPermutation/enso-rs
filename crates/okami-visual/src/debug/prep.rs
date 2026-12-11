@@ -1,5 +1,5 @@
 //! [`DebugPrep`]: this frame's debug drawing on the GPU, listed for the
-//! main pass.
+//! colour pass.
 
 use okami_block::{Block, In, Io, Out, Ports};
 
@@ -24,9 +24,8 @@ const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
 
 /// The debug drawing this frame shows ([`AwaitDebugDraw`](super::AwaitDebugDraw)'s):
-/// its points, lines and triangles uploaded, listed for
-/// [`MainPass`](crate::MainPass) (output `list`, tag [`DEBUG_DRAWS`]),
-/// which draws it last, over the scene. The depth-tested layer, then the
+/// its points, lines and triangles uploaded, listed for its colour pass sub-block (output `list`, linked by
+/// [`DebugRenderer`](super::DebugRenderer)); [`ColorPass`](crate::ColorPass) draws it last, over the scene. The depth-tested layer, then the
 /// one on top; in each, triangles, then lines, then points. Blended by
 /// their alpha, writing no depth. Shaders of the renderer's own, not
 /// materials; not in the ID pass (nothing to pick).

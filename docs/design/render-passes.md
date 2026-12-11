@@ -28,9 +28,9 @@ P5. **Every kind is a block with a sub-block per pass it takes part in**
     (2026-12-10: "Every subrenderer is a block and should create a
     subblock for every pass it supports"), not a pass block per pass
     drawing every kind: a kind decides what it does in a pass, and a kind
-    that casts no shadows has no shadow sub-block. Built first for
-    shadows; the main and ID passes still replay the kinds' lists (see
-    "Shadows" under Built so far).
+    that casts no shadows has no shadow sub-block. Built for shadows,
+    then for the colour (was "main") and ID passes, 2026-12-10 (owner:
+    "Call them color and id pass"; see "Built so far").
 
 ## Built so far
 
@@ -258,6 +258,25 @@ compiled per variant, sharing the vertex stage:
   `okami_light_attenuation` multiplies it in for the light whose
   `shadow` flag is 1: **every lit material has shadows with no change.**
   Example `shadow_pass` (golden). Every other golden unchanged.
+
+- **Colour and ID passes by kind (P5, 2026-12-10):** every kind is a
+  renderer composite (`SkyRenderer`, `MeshRenderer`, `SkinnedRenderer`,
+  `SpriteRenderer`, `TextRenderer`, `DebugRenderer`): its prep and a
+  sub-block per pass, `<Kind>ColorPass` (all), `<Kind>IdPass` (meshes,
+  skinned meshes, sprites, text) and `<Kind>Shadow` (the mesh kinds),
+  each linked from the prep's list by the renderer. The colour and ID
+  sub-blocks record the list as a **render bundle** for their pass's
+  formats (`PassBundle`, tags `<KIND>_COLOR` / `<KIND>_ID`), side by
+  side; `ColorPass` (was `MainPass`) and `IdPass` only open their one
+  render pass and play the bundles in draw order. A bundle, unlike a
+  render pass of its own per kind, keeps one pass (no load and store of
+  the image per kind) and lets the kinds record in parallel; the
+  earlier reason against bundles (a bundle only plays into the formats
+  it was recorded for) no longer holds, since each pass's sub-block
+  records its own. The shadow sub-blocks still draw straight into the
+  map, a render pass each: depth only, any order. `Picks` (new) takes
+  the pick requests (tag `PICK`) and outputs them (`PICKS`), so the ID
+  sub-blocks record only on a click. Every golden image unchanged.
 
 ## 6. Later passes (Proposal, for when they're built)
 

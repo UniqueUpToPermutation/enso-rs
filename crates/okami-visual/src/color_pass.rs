@@ -1,18 +1,18 @@
-//! [`MainPass`]: the picture, into the HDR image.
+//! [`ColorPass`]: the picture, into the HDR image.
 
 use okami_block::{Block, In, Io, Out, Ports, Tag};
 
 use crate::{
-    Variant,
-    draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS},
+    DEBUG_COLOR, MESH_COLOR, SKINNED_COLOR, SKY_COLOR, SPRITE_COLOR, TEXT_COLOR,
+    draws::PassBundle,
     frame::{FRAME, FrameInfo},
     target::{FrameTarget, TARGET},
 };
 
-/// The tag of [`MainPass`]'s output: the frame drawn in HDR.
+/// The tag of [`ColorPass`]'s output: the frame drawn in HDR.
 pub const HDR: Tag<Option<HdrImage>> = Tag::named("okami_visual::render::hdr");
 
-/// The frame as the main pass drew it: linear light in
+/// The frame as the colour pass drew it: linear light in
 /// [`HDR_FORMAT`](crate::HDR_FORMAT), the target's size. `None` when
 /// nothing was drawn.
 #[derive(Clone, Debug)]
@@ -23,37 +23,39 @@ pub struct HdrImage {
     pub(crate) generation: u64,
 }
 
-/// Draws the picture: every kind's draws, in HDR.
+/// Draws the picture: every kind's colour, in HDR.
 ///
-/// In Parallel, once the prep blocks are done: one render pass into an HDR
-/// image of its own (the target's size), through the scene's camera (the
-/// frame's globals at group 0), drawing each kind's prepared draws in
-/// draw order (sky, meshes, skinned meshes, sprites, text: blended ones
-/// land on top; then debug drawing), and submits. Output `hdr` (tag
+/// In Parallel, once each kind's colour pass sub-block
+/// ([`MeshColorPass`](crate::MeshColorPass), ...) has recorded its draws as
+/// a render bundle (design/render-passes.md P5): one render pass into an
+/// HDR image of its own (the target's size) and the depth buffer, playing
+/// the bundles in draw order (sky, meshes, skinned meshes, sprites, text:
+/// blended ones land on top; then debug drawing), and submits. The
+/// bundles are recorded side by side; only their order is this block's. Output `hdr` (tag
 /// [`HDR`]): [`TonemapPass`](crate::TonemapPass) brings it to the target.
 /// Kinds not linked (an example testing one) draw nothing.
 ///
 /// When the sky covers the target, its pixels replace whatever was there,
 /// so the target isn't cleared first (the fastest load op on every GPU).
 #[derive(Ports, Default)]
-pub struct MainPass {
+pub struct ColorPass {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input(requests = TARGET)]
     pub target: In<Option<FrameTarget>>,
-    #[input(requests = SKY_DRAWS)]
-    pub sky: In<DrawList>,
-    #[input(requests = MESH_DRAWS)]
-    pub meshes: In<DrawList>,
-    #[input(requests = SKINNED_DRAWS)]
-    pub skinned: In<DrawList>,
-    #[input(requests = SPRITE_DRAWS)]
-    pub sprites: In<DrawList>,
-    #[input(requests = TEXT_DRAWS)]
-    pub texts: In<DrawList>,
+    #[input(requests = SKY_COLOR)]
+    pub sky: In<PassBundle>,
+    #[input(requests = MESH_COLOR)]
+    pub meshes: In<PassBundle>,
+    #[input(requests = SKINNED_COLOR)]
+    pub skinned: In<PassBundle>,
+    #[input(requests = SPRITE_COLOR)]
+    pub sprites: In<PassBundle>,
+    #[input(requests = TEXT_COLOR)]
+    pub texts: In<PassBundle>,
     /// Debug drawing: last, over everything.
-    #[input(requests = DEBUG_DRAWS)]
-    pub debug: In<DrawList>,
+    #[input(requests = DEBUG_COLOR)]
+    pub debug: In<PassBundle>,
     /// Each kind's shadows, drawn into the shadow map: shaders read it,
     /// so it's drawn first.
     #[input(requests = crate::static_mesh::MESH_SHADOW)]
@@ -70,7 +72,7 @@ pub struct MainPass {
     image: Option<HdrImage>,
 }
 
-impl Block for MainPass {
+impl Block for ColorPass {
     fn process(&mut self, io: &Io) {
         let (frame, target) = (io.read(self.frame), io.read(self.target));
         let (Some(frame), Some(target)) = (&*frame, &*target) else {
@@ -104,8 +106,8 @@ impl Block for MainPass {
         let depth = &self.depth.as_ref().expect("made above").1;
         let image = self.image.as_ref().expect("made with the depth buffer");
 
-        let lists = [self.sky, self.meshes, self.skinned, self.sprites, self.texts, self.debug].map(|list| io.read(list));
-        let color_load = if lists[0].covers_target {
+        let bundles = [self.sky, self.meshes, self.skinned, self.sprites, self.texts, self.debug].map(|b| io.read(b));
+        let color_load = if bundles[0].bundle.is_some() && bundles[0].covers_target {
             // SAFETY: the sky draws first, as a fullscreen triangle with
             // REPLACE blending, from a shader without `discard`, so every
             // pixel is written before anything reads, blends with or stores it.
@@ -119,7 +121,7 @@ impl Block for MainPass {
             gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("okami frame") });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("okami main pass"),
+                label: Some("okami colour pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &image.view,
                     depth_slice: None,
@@ -135,10 +137,7 @@ impl Block for MainPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for list in lists.iter().filter(|list| !list.is_empty()) {
-                pass.set_bind_group(0, &frame.globals, &[]);
-                list.replay(&mut pass, Variant::Main);
-            }
+            pass.execute_bundles(bundles.iter().filter_map(|b| b.bundle.as_ref()));
         }
         gpu.queue.submit([encoder.finish()]);
         *io.write(self.hdr) = Some(image.clone());

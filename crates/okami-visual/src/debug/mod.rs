@@ -6,7 +6,7 @@
 //!  sim Parallel:  game blocks ── Out<DebugDraw> ──┐  (linked by the late DebugDrawLinks)
 //!                                                 ▼
 //!                 CollectDebugDraw: drains them all into one ──DEBUG_DRAW──▶ render
-//!  render Begin:  AwaitDebugDraw: the newest, every step ─▶ Parallel: DebugPrep ─▶ MainPass
+//!  render Begin:  AwaitDebugDraw: the newest, every step ─▶ Parallel: DebugPrep ─▶ ColorPass
 //! ```
 //!
 //! A game block writes what it wants drawn this step:
@@ -25,6 +25,7 @@
 //! drawn; [`on_top`](DebugDraw::on_top) shows through everything.
 
 mod prep;
+mod renderer;
 
 use std::{
     any::TypeId,
@@ -39,6 +40,7 @@ use okami_block::{
 use glam::{Mat4, Vec3, Vec4};
 
 pub use prep::DebugPrep;
+pub use renderer::{DEBUG_COLOR, DebugColorPass, DebugRenderer};
 
 /// The collected drawing of a step, mailed from [`CollectDebugDraw`] to
 /// the renderer's [`AwaitDebugDraw`].

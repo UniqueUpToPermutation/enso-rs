@@ -65,8 +65,8 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 2] 
 ///
 /// The scene's [`MeshDraw`](super::MeshDraw)s: instanced, batched by
 /// material and mesh (opaque first), uploaded, and listed as draws for
-/// the passes ([`MainPass`](crate::MainPass); output `list`, tag
-/// [`MESH_DRAWS`]). Draws whose mesh or material has no backend yet, or
+/// the passes (output `list`, linked by [`MeshRenderer`](super::MeshRenderer)
+/// to its pass sub-blocks). Draws whose mesh or material has no backend yet, or
 /// whose material isn't of kind `mesh`, are skipped.
 #[derive(Ports, Default)]
 pub struct MeshPrep {

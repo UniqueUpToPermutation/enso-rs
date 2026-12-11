@@ -47,7 +47,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
   `Param::checked(backend.material_params(), "name")` where a
   `ShaderBackend` is at hand (render side). Unknown names are ignored.
 - **Crate root**: the blocks (`Target`, `GpuUploader`, `Frame`, `SkyPrep`,
-  `MeshPrep`, `SkinnedPrep`, `SpritePrep`, `TextPrep`, `MainPass`,
+  `MeshPrep`, `SkinnedPrep`, `SpritePrep`, `TextPrep`, `ColorPass`,
   `TonemapPass`, `RenderBegin`, `RenderParallel`, `Passes`), their tags (`CONTEXT`,
   `TARGET`, `SURFACE`, `FRAME`, `*_DRAWS`, `HDR`), the backends
   (`TextureBackend`, ..., `Backends`, `BackendDelta`), `RenderContext`,
@@ -69,12 +69,13 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/uploader.rs` | `GpuUploader` block (Begin): 12 inboxes (`Loaded`/`Release` per kind), output `delta: Out<BackendDelta>`; builds backends; materials once their shader and textures are known, rebuilt when one is replaced; pipelines cached per (shader, blend, double-sided) |
 | `src/backend.rs` | The backends (components of the render ECS's asset section), `Backends`, `BackendDelta`; `Pipelines` (a material's: the main pipeline, and the variants built the first time a pass asks, in `OnceLock`s; shared by materials with the same shader, blend and culling) |
 | `src/frame.rs` | `Frame` block (Parallel): globals uniform, lights uniform (from `LightQuery`), material params packed + uploaded when changed; `FrameInfo`; tag `FRAME` |
-| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(pass, variant)` (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS`, `DEBUG_DRAWS`; `Command::Fixed` (a pipeline that isn't a material's: drawn by the main variant only) |
+| `src/draws.rs` | `DrawList`: a kind's draws as recorded commands (pipeline, bind groups 1+, buffers, draws), group 0 left to the pass; `replay(encoder, variant)` (a render pass or a bundle's encoder); `PassBundle` and `record` (a list as a bundle for one pass) (a material without the variant draws nothing); `covers_target` (the sky); `entity_id`; tags `SKY_DRAWS`..`TEXT_DRAWS`, `DEBUG_DRAWS`; `Command::Fixed` (a pipeline that isn't a material's: drawn by the main variant only) |
 | `src/debug/mod.rs` | Debug drawing (design/debug-draw.md): `DebugDraw` (layers `depth_tested`, `on_top`), `DebugLayer` (points, lines, triangles; aabb, box, axes, circle, sphere, grid), the raw GPU structs; `CollectDebugDraw` (the aggregator: a drained `In<DebugDraw>`, mailed to `DEBUG_DRAW` every step), `DebugDrawLinks` (late: links Parallel `Out<DebugDraw>`s to it), `AwaitDebugDraw` (render Begin: the newest drawing, tag `DEBUG_FRAME`) |
 | `src/debug/prep.rs`, `debug.wgsl` | `DebugPrep` (a prep block, `Passes::debug`): three growing vertex buffers, fixed pipelines (`DrawList::fixed_pipeline`: main variant only), per layer triangles → lines → points; the shader (screen-space line and point quads, antialiased) |
-| `src/id_pass.rs` | `IdPass` block (Parallel): only in a step with `PickRequest`s in its inbox (tag `PICK`): every kind but the sky with `Variant::Id`, through the frame's globals, into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
-| `src/main_pass.rs` | `MainPass` block (Parallel): one render pass into its own HDR image (`Rgba16Float`, state, with the depth buffer) through the frame's camera, each kind's list in draw order (globals bound at 0 before each; debug drawing last), submit; output `hdr` (tag `HDR`) |
-| `src/shadow.rs`, `src/<kind>/renderer.rs` | Shadows (design/render-passes.md, "Shadows"): the light's camera (`light_camera`, texel-snapped), `ShadowUniform`, `draw_shadow` (a kind's list into the map, `Variant::Shadow`), `clear_shadow` (by `Frame`); `MeshRenderer`/`SkinnedRenderer`: composites of the kind's prep and its shadow sub-block (`MeshShadow`, `SkinnedShadow`, tags `MESH_SHADOW`/`SKINNED_SHADOW`, which `MainPass` requests) |
+| `src/id_pass.rs` | `Picks` block (Parallel): the `PickRequest`s in its inbox (tag `PICK`) as output `picks` (tag `PICKS`; left waiting while there's no frame). `IdPass` block: only with picks: every kind's ID bundle (`MESH_ID`..`TEXT_ID`), into its own `ID_FORMAT` image + depth (state, remade on resize); each request's square (`radius` around the pixel, clipped) copied back, mapped and waited for in the step; the nearest non-zero ID mapped to an entity through the draw queries; a `Picked { request, entity, region: IdRegion }` per request (outbox, tag `PICKED`). Requests wait while there's no frame |
+| `src/color_pass.rs` | `ColorPass` block (Parallel): one render pass into its own HDR image (`Rgba16Float`, state, with the depth buffer), playing each kind's colour bundle in draw order (debug drawing last), submit; output `hdr` (tag `HDR`) |
+| `src/kind_pass.rs` | `color_pass!` / `id_pass!`: define a kind's colour / ID pass sub-block and its tag (each records the kind's list with `draws::record` as a `PassBundle` for its pass's formats; the ID one only when `Picks` has requests) |
+| `src/shadow.rs`, `src/<kind>/renderer.rs` | Shadows (design/render-passes.md, "Shadows"): the light's camera (`light_camera`, texel-snapped), `ShadowUniform`, `draw_shadow` (a kind's list into the map, `Variant::Shadow`), `clear_shadow` (by `Frame`); `<Kind>Renderer` (every kind): a composite of the kind's prep and a sub-block per pass it takes part in (`<Kind>ColorPass`, `<Kind>IdPass`, and for the mesh kinds `MeshShadow`/`SkinnedShadow`, tags `MESH_SHADOW`/`SKINNED_SHADOW`, which `ColorPass` requests) |
 | `src/tonemap.rs`, `src/tonemap.wgsl` | `TonemapPass` block (Parallel, last): a fullscreen triangle reading the HDR image a texel per pixel, times 2^`Camera.exposure`, through `Camera.tonemap` (`none` clips, `reinhard`, `aces`, `agx`, `uncharted2`: Hable's filmic curve, its 2x bias and 11.2 white point), then to the power 1/`Camera.gamma` (1: as tone mapped), into the target, sRGB-encoded by the target if it's an sRGB format, else by the shader; submit, present |
 | `src/runtime.rs` | The `render` engine module (`register`, `RenderModule`, `RenderSettings`), startup block `OpenGpu`, `AwaitDeltas`, `RenderBegin`, `RenderParallel` + `Passes`, `RenderRoot`, `root`, `workstream`/`workstream_with`, `FRAME_DELTA`, `DRAWN` |
 | `src/scene.rs` | The scene as components (draws, `Pose`, `TextString`, `InstanceValues`, `RenderSceneGlobals` (time, clear colour), `Sky`, `Light`, `MaterialValues` by `(AssetKey, ParamName)`), `RenderSet`, `RenderDelta`, query aliases; `register_components` (scene files: `MeshDraw`, `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`, `Camera`, `Sky`, `Light` by their names, serde with defaults as their `new`; `register` does it for the global registry) |
@@ -152,14 +153,14 @@ see [okami-sim.md](okami-sim.md)), like everything in the scene.
   - **Parallel, `RenderParallel`:** `Frame` → the kinds' prep blocks
     (side by side, each uploads its instances and lists its draws in a
     `DrawList`; the mesh kinds' shadow sub-blocks then draw theirs into
-    the shadow map, which `Frame` cleared) → `MainPass` (one render pass
+    the shadow map, which `Frame` cleared) → `ColorPass` (one render pass
     into the HDR image) →
     `TonemapPass` (into the target, submit, present), and
     `IdPass` beside it (draws only when a `PickRequest` waits). Linked
     by tags only. **The workstream steps only when a delta arrives**
     (`AwaitDeltas`): whoever sends a `PickRequest` mails a delta too (an
     empty one will do), or it waits for the next frame. A `Passes` set leaves kinds out (examples testing one):
-    MainPass's request for a missing kind is an unresolved tag (a
+    ColorPass's request for a missing kind is an unresolved tag (a
     warning) and reads an empty `DrawList`.
 - `Target`'s window output drops the surface before the window.
 - Tested headless (`tests/render_module.rs`); the window path by running
@@ -381,7 +382,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
      mesh buffers / font bind group (on a change), one instanced draw.
      wgpu's buffers, bind groups and pipelines are reference-counted
      handles, so a list holds clones, not borrows.
-5. **`MainPass`:** colour load op `DontCare` if the sky's list covers the
+5. **`ColorPass`:** colour load op `DontCare` if the sky's list covers the
    target (unsafe token; sound because the sky REPLACE-writes every pixel
    first), else `Clear(clear_color)`; depth cleared to 1.0. One render
    pass replaying the lists in draw order, its globals bound at 0
@@ -529,15 +530,19 @@ globals + parts length. Mapping them back to the user file is a known TODO.
    `mod.rs`, `prelude.wgsl`, and `prep.rs`: a block reading `FRAME`,
    its query and the backends it needs (`In<Assets<..>>`), listing its
    draws into a `DrawList` output that provides a new tag in `draws.rs`.
-   Mesh-like? Reuse `InstanceBatches`. If it casts shadows, make it a
-   renderer (design/render-passes.md P5: `static_mesh/renderer.rs`): a
-   composite of the prep block and a shadow sub-block (`draw_shadow`),
-   linked prep → shadow, the shadow output a tag `MainPass` requests.
+   Mesh-like? Reuse `InstanceBatches`. Then `renderer.rs`
+   (design/render-passes.md P5; copy `sprite/renderer.rs`, or
+   `static_mesh/renderer.rs` if it casts shadows): `<Kind>Renderer`, a
+   composite of the prep and a sub-block per pass it takes part in,
+   linked prep → each: `color_pass!(<Kind>ColorPass, <KIND>_COLOR, ..)`
+   and `id_pass!(..)` (`kind_pass.rs`) define the colour and ID ones,
+   a shadow one calls `draw_shadow` and outputs a tag `ColorPass`
+   requests.
 3. Add the draw component (`impl Component`, `scene.rs`) to `RenderSet`
    (at most 12 types; the order is the apply order) and a query alias.
-4. Add the prep block to `RenderParallel` and `Passes`, and to each
-   pass that draws it (`MainPass`: an input requesting its tag, in draw
-   order).
+4. Add the renderer to `RenderParallel` and `Passes`, and its bundles to
+   each pass block that plays them (`ColorPass`, `IdPass`: an input
+   requesting its tag, in draw order).
 5. New asset kinds: a backend in `backend.rs` (and `Backends`), inboxes
    in `GpuUploader`.
 6. Add an example (with golden test) that exercises it.

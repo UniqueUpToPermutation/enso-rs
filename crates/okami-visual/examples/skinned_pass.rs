@@ -1,4 +1,4 @@
-//! Skinned meshes on their own (`SkinnedPrep`, drawn by `MainPass`): three tubes on the
+//! Skinned meshes on their own (`SkinnedPrep`, drawn by `ColorPass`): three tubes on the
 //! same chain skeleton. The left one is in its rest pose (undeformed:
 //! skinning with the rest pose is the identity); the others bend, one
 //! joint at a time, in two different poses.

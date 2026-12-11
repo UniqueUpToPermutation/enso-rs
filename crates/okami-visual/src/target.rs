@@ -14,7 +14,7 @@ use crate::{Gpu, RenderContext, RenderError};
 pub const CONTEXT: Tag<Option<RenderContext>> = Tag::named("okami_visual::render::context");
 
 /// The tag of [`Target`]'s `target` output (this frame's), requested by
-/// [`Frame`](crate::Frame) and [`MainPass`](crate::MainPass).
+/// [`Frame`](crate::Frame) and [`ColorPass`](crate::ColorPass).
 pub const TARGET: Tag<Option<FrameTarget>> = Tag::named("okami_visual::render::target");
 
 /// The tag of the render workstream's inbox for [`WindowSurface`]s.
@@ -59,7 +59,7 @@ impl WindowSurface {
 }
 
 /// This frame's target: a view to draw into and its size. A window's
-/// surface texture rides along, for [`MainPass`](crate::MainPass) to present.
+/// surface texture rides along, for [`ColorPass`](crate::ColorPass) to present.
 pub struct FrameTarget {
     pub view: wgpu::TextureView,
     pub width: u32,

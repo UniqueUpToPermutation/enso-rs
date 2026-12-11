@@ -1,4 +1,4 @@
-//! Static meshes on their own (`MeshPrep`, drawn by `MainPass`), and the GPU uploader's
+//! Static meshes on their own (`MeshPrep`, drawn by `ColorPass`), and the GPU uploader's
 //! materials:
 //!
 //! * a row of **opaque** textured cubes (`lit` in `materials.gen.toml`, a checkerboard made

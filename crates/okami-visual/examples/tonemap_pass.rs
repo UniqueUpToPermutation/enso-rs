@@ -1,4 +1,4 @@
-//! Tone mapping on its own (`TonemapPass`, after `MainPass`): a sky of
+//! Tone mapping on its own (`TonemapPass`, after `ColorPass`): a sky of
 //! patches of light from 1/16 to 64, a stop apart, in white, orange, green
 //! and blue, through each of the camera's [`Tonemap`]s.
 //!

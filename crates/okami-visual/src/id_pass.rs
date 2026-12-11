@@ -3,17 +3,17 @@
 
 use std::sync::{Arc, mpsc};
 
-use okami_block::{Block, In, Inbox, Io, Outbox, Ports, Tag};
+use okami_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Tag};
 use okami_ecs::Entity;
 
 use crate::{
-    ID_FORMAT, MeshQuery, SkinnedQuery, SpriteQuery, TextQuery, Variant,
-    draws::{DrawList, MESH_DRAWS, SKINNED_DRAWS, SPRITE_DRAWS, TEXT_DRAWS, entity_id},
+    ID_FORMAT, MESH_ID, MeshQuery, SKINNED_ID, SPRITE_ID, SkinnedQuery, SpriteQuery, TEXT_ID, TextQuery,
+    draws::{PassBundle, entity_id},
     frame::{FRAME, FrameInfo},
     target::{FrameTarget, TARGET},
 };
 
-/// The tag of [`IdPass`]'s inbox: an asker's outbox requests it.
+/// The tag of [`Picks`]'s inbox: an asker's outbox requests it.
 pub const PICK: Tag<PickRequest> = Tag::named("okami_visual::render::pick");
 /// The tag of [`IdPass`]'s answers: an asker's inbox requests it.
 pub const PICKED: Tag<Picked> = Tag::named("okami_visual::render::picked");
@@ -61,32 +61,65 @@ impl IdRegion {
     }
 }
 
-/// Draws entity IDs, only in a step with a [`PickRequest`] waiting, and
-/// answers each with a [`Picked`].
+/// The tag of [`Picks`]' output: this frame's clicks to answer.
+pub(crate) const PICKS: Tag<Vec<PickRequest>> = Tag::named("okami_visual::render::picks");
+
+/// Takes the clicks to answer this frame: the [`PickRequest`]s mailed
+/// (inbox `requests`, tag [`PICK`]), output `picks` for the kinds' ID pass
+/// sub-blocks (they record only when there are some) and [`IdPass`].
+/// Without a frame to draw (no window yet, minimised) they wait for one.
+#[derive(Ports, Default)]
+pub struct Picks {
+    #[input(requests = FRAME)]
+    pub frame: In<Option<FrameInfo>>,
+    #[input(requests = TARGET)]
+    pub target: In<Option<FrameTarget>>,
+    #[inbox(capacity = 16, provides = PICK)]
+    pub requests: Inbox<PickRequest>,
+    #[output(provides = PICKS)]
+    pub picks: Out<Vec<PickRequest>>,
+}
+
+impl Block for Picks {
+    fn process(&mut self, io: &Io) {
+        let ready = io.read(self.frame).is_some() && io.read(self.target).is_some();
+        let mut picks = io.write(self.picks);
+        picks.clear();
+        if ready {
+            picks.extend(io.receive(self.requests));
+        }
+    }
+}
+
+/// Draws entity IDs, only in a step with a [`PickRequest`] waiting (input
+/// `picks`, from [`Picks`]), and answers each with a [`Picked`].
 ///
-/// Every kind but the sky (it's no entity to pick), from the same draw
-/// lists and through the same camera as [`MainPass`](crate::MainPass), so
-/// it lines up with the picture, but with each material's
-/// [`Variant::Id`]: only what covers a pixel (a blended material's
-/// fragments below half opacity are left out: a sprite's transparent
-/// corners pick what's behind). Into an [`ID_FORMAT`] image the size of the
-/// target, with its own depth buffer; then only the squares asked about
-/// are copied back. It waits for them in the same step (a few
-/// milliseconds), so the answer is mailed in the step that drew it.
+/// Each kind's ID pass sub-block ([`MeshIdPass`](crate::MeshIdPass), ...;
+/// every kind but the sky and debug drawing) records its draws as a
+/// render bundle through the same camera as the picture, so it lines up,
+/// but with each material's [`Variant::Id`](crate::Variant::Id): only what
+/// covers a pixel (a blended material's fragments below half opacity are
+/// left out: a sprite's transparent corners pick what's behind). This
+/// block plays them into an [`ID_FORMAT`] image the size of the target,
+/// with its own depth buffer; then only the squares asked about are copied
+/// back. It waits for them in the same step (a few milliseconds), so the
+/// answer is mailed in the step that drew it.
 #[derive(Ports, Default)]
 pub struct IdPass {
     #[input(requests = FRAME)]
     pub frame: In<Option<FrameInfo>>,
     #[input(requests = TARGET)]
     pub target: In<Option<FrameTarget>>,
-    #[input(requests = MESH_DRAWS)]
-    pub meshes: In<DrawList>,
-    #[input(requests = SKINNED_DRAWS)]
-    pub skinned: In<DrawList>,
-    #[input(requests = SPRITE_DRAWS)]
-    pub sprites: In<DrawList>,
-    #[input(requests = TEXT_DRAWS)]
-    pub texts: In<DrawList>,
+    #[input(requests = PICKS)]
+    pub picks: In<Vec<PickRequest>>,
+    #[input(requests = MESH_ID)]
+    pub meshes: In<PassBundle>,
+    #[input(requests = SKINNED_ID)]
+    pub skinned: In<PassBundle>,
+    #[input(requests = SPRITE_ID)]
+    pub sprites: In<PassBundle>,
+    #[input(requests = TEXT_ID)]
+    pub texts: In<PassBundle>,
     /// The drawing entities, to turn an ID back into one.
     #[input]
     pub mesh_draws: In<MeshQuery>,
@@ -96,8 +129,6 @@ pub struct IdPass {
     pub sprite_draws: In<SpriteQuery>,
     #[input]
     pub text_draws: In<TextQuery>,
-    #[inbox(capacity = 16, provides = PICK)]
-    pub requests: Inbox<PickRequest>,
     #[outbox(provides = PICKED)]
     pub picked: Outbox<Picked>,
     /// The ID image and its depth buffer, remade when the target's size
@@ -122,7 +153,7 @@ impl Block for IdPass {
         let (frame, target) = (io.read(self.frame), io.read(self.target));
         // No frame (no window yet, minimised): requests wait for one.
         let (Some(frame), Some(target)) = (&*frame, &*target) else { return };
-        let requests: Vec<PickRequest> = io.receive(self.requests).collect();
+        let requests: Vec<PickRequest> = io.read(self.picks).clone();
         if requests.is_empty() {
             return;
         }
@@ -153,12 +184,8 @@ impl Block for IdPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for list in [self.meshes, self.skinned, self.sprites, self.texts].map(|list| io.read(list)) {
-                if !list.is_empty() {
-                    pass.set_bind_group(0, &frame.globals, &[]);
-                    list.replay(&mut pass, Variant::Id);
-                }
-            }
+            let bundles = [self.meshes, self.skinned, self.sprites, self.texts].map(|b| io.read(b));
+            pass.execute_bundles(bundles.iter().filter_map(|b| b.bundle.as_ref()));
         }
 
         // Each request's square, clipped, copied into a buffer of its own.

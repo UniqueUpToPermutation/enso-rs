@@ -49,7 +49,7 @@ impl Block for ShowBounds {
 
 ```
 game block ─Out<DebugDraw>─┐
-game block ─Out<DebugDraw>─┼─▶ CollectDebugDraw ─mail DEBUG_DRAW─▶ AwaitDebugDraw ─▶ DebugPrep ─▶ MainPass
+game block ─Out<DebugDraw>─┼─▶ CollectDebugDraw ─mail DEBUG_DRAW─▶ AwaitDebugDraw ─▶ DebugPrep ─▶ ColorPass
 animate…   ─Out<DebugDraw>─┘     (sim Parallel)                      (render Begin)    (Parallel)   (last)
 ```
 
@@ -74,7 +74,7 @@ animate…   ─Out<DebugDraw>─┘     (sim Parallel)                      (re
   writes the points, lines and triangle vertices into three growing
   vertex buffers and lists the draws (`DEBUG_DRAWS`): per layer,
   triangles, then lines, then points.
-- **`MainPass`** draws the list **last**, over everything else.
+- **`ColorPass`** draws the list **last**, over everything else.
 
 A workstream other than the sim can collect its own: add a
 `CollectDebugDraw` and a `DebugDrawLinks` to its Parallel phase; its mail

@@ -21,9 +21,13 @@
 //!                                                       GpuUploader: backends made and dropped (a delta)
 //!                                                     Parallel (RenderParallel): database load applies
 //!                                                       both deltas and refreshes the pins; then
-//!                                                       Frame ─▶ Sky/Mesh/Skinned/Sprite/TextPrep
-//!                                                       (side by side, each lists its draws)
-//!                                                       ─▶ MainPass: one render pass, submit, present
+//!                                                       Frame, Picks ─▶ a renderer per kind
+//!                                                       (side by side: its prep lists its draws, its
+//!                                                       colour/ID sub-blocks record them as bundles,
+//!                                                       its shadow sub-block draws into the map)
+//!                                                       ─▶ ColorPass: the bundles, one render pass (HDR)
+//!                                                       ─▶ TonemapPass: to the target, present
+//!                                                       ─▶ IdPass (on a click): the ID bundles, read back
 //!                                                     End: Repeat
 //! ```
 //!
@@ -77,8 +81,8 @@ use okami_engine::{
 use serde::Deserialize;
 
 use crate::{
-    Frame, GpuUploader, IdPass, MainPass, TonemapPass,
-    debug::{AwaitDebugDraw, DebugPrep}, RenderDelta, SkyPrep, SpritePrep, Target, TextPrep,
+    ColorPass, Frame, GpuUploader, IdPass, Picks, TonemapPass,
+    debug::{AwaitDebugDraw, DebugRenderer}, RenderDelta, SkyRenderer, SpriteRenderer, Target, TextRenderer,
     skinned_mesh::SkinnedRenderer, static_mesh::MeshRenderer,
     target::{SURFACE, WindowSurface},
 };
@@ -285,25 +289,30 @@ impl Default for Passes {
 /// The render workstream's Parallel phase: draws the frame, on the shared
 /// thread pool.
 ///
-/// [`Frame`] works out what this frame needs (camera, lights), then one
-/// block per kind of thing (sky, meshes, skinned meshes, sprites, text)
-/// gets its draws ready, side by side, [`MainPass`] draws them all in
-/// HDR in one render pass, and [`TonemapPass`] brings that to the target. They're linked by tag, so each
-/// runs as soon as what it reads is ready.
+/// [`Frame`] works out what this frame needs (camera, lights, the shadow
+/// map), then one block per kind of thing (sky, meshes, skinned meshes,
+/// sprites, text, debug drawing), side by side, gets its draws ready and
+/// draws them in each pass it takes part in (a sub-block per pass);
+/// [`ColorPass`] plays the kinds' colour in HDR in one render pass,
+/// [`TonemapPass`] brings that to the target, and on a click ([`Picks`])
+/// [`IdPass`] plays their IDs. They're linked by tag, so each runs as soon
+/// as what it reads is ready.
 #[derive(okami_block::BlockDoc)]
 pub struct RenderParallel {
     passes: Option<Passes>,
     pub frame: Child<Frame>,
-    pub sky: Option<Child<SkyPrep>>,
+    pub sky: Option<Child<SkyRenderer>>,
     pub meshes: Option<Child<MeshRenderer>>,
     pub skinned: Option<Child<SkinnedRenderer>>,
-    pub sprites: Option<Child<SpritePrep>>,
-    pub texts: Option<Child<TextPrep>>,
-    pub debug: Option<Child<DebugPrep>>,
-    pub main: Child<MainPass>,
-    /// Brings the main pass's HDR picture to the target, and shows it.
+    pub sprites: Option<Child<SpriteRenderer>>,
+    pub texts: Option<Child<TextRenderer>>,
+    pub debug: Option<Child<DebugRenderer>>,
+    pub color: Child<ColorPass>,
+    /// Brings the colour pass's HDR picture to the target, and shows it.
     pub tonemap: Child<TonemapPass>,
-    /// Draws entity IDs when a `PickRequest` arrives (tag `PICK`).
+    /// Takes the `PickRequest`s mailed (tag `PICK`).
+    pub picks: Child<Picks>,
+    /// Draws entity IDs when a `PickRequest` arrives.
     pub ids: Child<IdPass>,
 }
 
@@ -318,8 +327,9 @@ impl RenderParallel {
             sprites: None,
             texts: None,
             debug: None,
-            main: Child::default(),
+            color: Child::default(),
             tonemap: Child::default(),
+            picks: Child::default(),
             ids: Child::default(),
         }
     }
@@ -343,14 +353,15 @@ impl Block for RenderParallel {
     fn register(&mut self, r: &mut Registrar) {
         let Some(passes) = self.passes.take() else { return };
         self.frame = r.child("frame", Frame::default());
-        self.sky = passes.sky.then(|| r.child("sky", SkyPrep::default()));
+        self.sky = passes.sky.then(|| r.child("sky", SkyRenderer::default()));
         self.meshes = passes.meshes.then(|| r.child("meshes", MeshRenderer::default()));
         self.skinned = passes.skinned.then(|| r.child("skinned meshes", SkinnedRenderer::default()));
-        self.sprites = passes.sprites.then(|| r.child("sprites", SpritePrep::default()));
-        self.texts = passes.texts.then(|| r.child("text", TextPrep::default()));
-        self.debug = passes.debug.then(|| r.child("debug drawing", DebugPrep::default()));
-        self.main = r.child("main pass", MainPass::default());
+        self.sprites = passes.sprites.then(|| r.child("sprites", SpriteRenderer::default()));
+        self.texts = passes.texts.then(|| r.child("text", TextRenderer::default()));
+        self.debug = passes.debug.then(|| r.child("debug drawing", DebugRenderer::default()));
+        self.color = r.child("color pass", ColorPass::default());
         self.tonemap = r.child("tone mapping", TonemapPass::default());
+        self.picks = r.child("picks", Picks::default());
         self.ids = r.child("id pass", IdPass::default());
     }
 }
