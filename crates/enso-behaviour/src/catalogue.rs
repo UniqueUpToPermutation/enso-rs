@@ -102,7 +102,7 @@ pub const OPS: &[OpInfo] = &[
     pure("le", AB, "Logic", "a ≤ b."),
     pure("gt", AB, "Logic", "a > b."),
     pure("ge", AB, "Logic", "a ≥ b."),
-    pure("eq", AB, "Logic", "a equals b (numbers, vectors, entities, bools)."),
+    pure("equals", AB, "Logic", "a equals b (numbers, vectors, entities, bools)."),
     pure("ne", AB, "Logic", "a differs from b."),
     pure("and", AB, "Logic", "Both true."),
     pure("or", AB, "Logic", "Either true."),
@@ -122,6 +122,11 @@ pub const OPS: &[OpInfo] = &[
 
 /// The node `op` does, if any.
 pub fn op(op: &str) -> Option<&'static OpInfo> {
+    // Old names, still read.
+    let op = match op {
+        "eq" => "equals",
+        op => op,
+    };
     OPS.iter().find(|o| o.op == op)
 }
 

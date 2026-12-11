@@ -50,12 +50,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::history::{self, HistoryRequest};
 
+/// Exec wires and pins: plain, but clear of the background either way.
+fn exec_color(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode { Color32::from_gray(200) } else { Color32::from_gray(125) }
+}
+
+/// Value wires and pins.
+fn data_color(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode { Color32::from_rgb(150, 200, 230) } else { Color32::from_rgb(70, 145, 205) }
+}
+
 /// Columns and rows a node with no place is laid out by; the room an
 /// inline node takes left of its owner, and under the one before.
 const COLUMN: f32 = 260.0;
 const ROW: f32 = 140.0;
 const INLINE_WIDTH: f32 = 200.0;
 const INLINE_ROW: f32 = 115.0;
+/// How far below its owner's top an inline node starts: under the exec wire
+/// coming into the owner (its first row), so the wire never runs across it.
+const INLINE_DROP: f32 = 68.0;
 
 /// What the extension posts.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -393,8 +406,8 @@ impl BehavioursApp {
 
     /// Each node's place: the file's, or laid out: a column per step of
     /// exec wires from the events (left), each column's nodes one under
-    /// another; a node's inline ones in room left of it, stacked, deeper
-    /// ones further left.
+    /// another; a node's inline ones in room left of it, below the exec wire
+    /// coming in (`INLINE_DROP`), stacked, deeper ones further left.
     fn lay_out(&mut self) {
         let nodes = &self.shown.nodes;
         let index: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.as_str(), i)).collect();
@@ -418,11 +431,50 @@ impl BehavioursApp {
             inline.entry(root(&node.path)).or_default().push(i);
         }
         let depth = |i: usize| nodes[i].path.matches('.').count();
+        let inner = |i: usize| inline.get(&nodes[i].path).map_or(0, |list| list.iter().map(|&k| depth(k)).max().unwrap_or(0));
+        // A named value node (no exec wires) sits as if written inside the
+        // pin first reading it: left of that action, one deeper than the pin.
+        let pure = |i: usize| !nodes[i].inline() && !nodes[i].exec_in() && nodes[i].exec_outputs().is_empty();
+        let mut readers: Vec<Option<usize>> = vec![None; nodes.len()];
+        for (c, node) in nodes.iter().enumerate() {
+            for pin in node.data_inputs() {
+                if let Some(toml::Value::String(s)) = node.table.get(pin)
+                    && let Some(&p) = index.get(s.split('.').next().unwrap_or(s))
+                    && pure(p)
+                    && p != index[root(&node.path).as_str()]
+                {
+                    readers[p].get_or_insert(c);
+                }
+            }
+        }
+        // (anchor: the exec node it sits by, how deep left of it); a chain of
+        // them resolved a link a pass.
+        let mut anchor: Vec<Option<(usize, usize)>> = vec![None; nodes.len()];
+        for _ in 0..nodes.len().min(16) {
+            for p in 0..nodes.len() {
+                let Some(c) = readers[p] else { continue };
+                let r = index[root(&nodes[c].path).as_str()];
+                anchor[p] = if pure(r) { anchor[r].map(|(a, d)| (a, d + depth(c) + 1)) } else { Some((r, depth(c) + 1)) };
+            }
+        }
+        for (p, at) in anchor.iter().enumerate() {
+            if let Some((a, _)) = *at {
+                column[p] = column[a];
+            }
+        }
         let columns = column.iter().copied().max().map_or(0, |c| c + 1);
         let mut deepest = vec![0usize; columns];
-        for (i, node) in nodes.iter().enumerate().filter(|(_, n)| !n.inline()) {
-            let d = inline.get(&node.path).map_or(0, |list| list.iter().map(|&k| depth(k)).max().unwrap_or(0));
+        for i in (0..nodes.len()).filter(|&i| !nodes[i].inline()) {
+            let d = anchor[i].map_or(0, |(_, d)| d) + inner(i);
             deepest[column[i]] = deepest[column[i]].max(d);
+        }
+        // Rows each exec node's value nodes take below it.
+        let rows_of = |i: usize| inline.get(&nodes[i].path).map_or(0, Vec::len);
+        let mut rows: Vec<usize> = (0..nodes.len()).map(rows_of).collect();
+        for (p, at) in anchor.iter().enumerate() {
+            if let Some((a, _)) = *at {
+                rows[a] += 1 + rows_of(p);
+            }
         }
         let mut x = Vec::with_capacity(columns);
         let mut at = 0.0;
@@ -432,21 +484,72 @@ impl BehavioursApp {
             at += COLUMN;
         }
         let mut places: Vec<Option<Pos2>> = nodes.iter().map(|n| self.shown.places.get(&n.path).map(|&[x, y]| pos2(x, y))).collect();
-        let mut cursor = vec![0.0f32; columns];
-        for (i, node) in nodes.iter().enumerate().filter(|(_, n)| !n.inline()) {
-            let c = column[i];
-            let stacked = inline.get(&node.path).map_or(0, Vec::len) as f32 * INLINE_ROW;
-            if places[i].is_none() {
-                places[i] = Some(pos2(x[c], cursor[c]));
-                cursor[c] += ROW.max(stacked);
+        // In the order they run: each event, then what it runs, its first
+        // wire's (`1`) before its second's, depth first, so a chain reads
+        // along one row and a fan-out's rows go down in order.
+        let mut order = Vec::new();
+        let mut from: Vec<Option<usize>> = vec![None; nodes.len()];
+        let mut seen = vec![false; nodes.len()];
+        fn visit(
+            i: usize,
+            nodes: &[Node],
+            index: &HashMap<&str, usize>,
+            seen: &mut [bool],
+            from: &mut [Option<usize>],
+            order: &mut Vec<usize>,
+        ) {
+            if std::mem::replace(&mut seen[i], true) {
+                return;
             }
+            order.push(i);
+            for pin in nodes[i].exec_outputs() {
+                for target in nodes[i].targets(pin) {
+                    if let Some(&t) = index.get(target.as_str())
+                        && !seen[t]
+                    {
+                        from[t].get_or_insert(i);
+                        visit(t, nodes, index, seen, from, order);
+                    }
+                }
+            }
+        }
+        let heads: Vec<usize> = (0..nodes.len()).filter(|&i| !nodes[i].inline() && column[i] == 0).collect();
+        for i in heads.into_iter().chain(0..nodes.len()) {
+            if !nodes[i].inline() && anchor[i].is_none() {
+                visit(i, nodes, &index, &mut seen, &mut from, &mut order);
+            }
+        }
+        // Each in its column, no higher than what runs it (so a chain is
+        // level), under what's already there.
+        let mut cursor = vec![0.0f32; columns];
+        for i in order {
+            let c = column[i];
+            let stacked = if rows[i] == 0 { 0.0 } else { INLINE_DROP + rows[i] as f32 * INLINE_ROW };
+            if places[i].is_none() {
+                let level = from[i].and_then(|f| places[f]).map_or(0.0, |p| p.y);
+                places[i] = Some(pos2(x[c], cursor[c].max(level)));
+            }
+            if let Some(p) = places[i] {
+                cursor[c] = cursor[c].max(p.y + ROW.max(stacked));
+            }
+        }
+        // Named value nodes under their action's own inline ones, in order.
+        let mut next: Vec<usize> = (0..nodes.len()).map(rows_of).collect();
+        for p in 0..nodes.len() {
+            let Some((a, d)) = anchor[p] else { continue };
+            if places[p].is_none()
+                && let Some(base) = places[a]
+            {
+                places[p] = Some(base + vec2(-(d as f32) * INLINE_WIDTH, INLINE_DROP + next[a] as f32 * INLINE_ROW));
+            }
+            next[a] += 1 + rows_of(p);
         }
         // Inline ones from their named node's place (an owner's own place may be the file's).
         for (owner, list) in &inline {
             let Some(base) = index.get(owner.as_str()).and_then(|&o| places[o]) else { continue };
             for (k, &i) in list.iter().enumerate() {
                 if places[i].is_none() {
-                    places[i] = Some(base + vec2(-(depth(i) as f32) * INLINE_WIDTH, k as f32 * INLINE_ROW));
+                    places[i] = Some(base + vec2(-(depth(i) as f32) * INLINE_WIDTH, INLINE_DROP + k as f32 * INLINE_ROW));
                 }
             }
         }
@@ -968,7 +1071,7 @@ impl BehavioursApp {
                 ..CanvasNode::new(egui::Id::unique(("enso-behaviour-node", &self.shown_name, &n.path)), self.places[i], n.inputs(), n.outputs())
             })
             .collect();
-        let exec_color = Color32::from_gray(225);
+        let exec_color = exec_color(ui.visuals());
         let mut wires = Vec::new();
         // Where to number a `then`'s wires (more than one: the order they run).
         let mut numbers: Vec<(usize, usize, usize)> = Vec::new();
@@ -981,6 +1084,9 @@ impl BehavioursApp {
                     {
                         let mut wire = CanvasWire::pins((i, k), (t, 0));
                         wire.stroke = Some(Stroke::new(2.2, exec_color));
+                        // Into its row at once, then level: clear of the
+                        // value nodes left of the actions it runs.
+                        wire.bend_early = true;
                         wires.push(wire);
                         if targets.len() > 1 {
                             numbers.push((t, order + 1, i));
@@ -1107,7 +1213,7 @@ impl CanvasViewer for Viewer<'_> {
         let weak = ui.visuals().weak_text_color();
         if n.exec_in() && input == 0 {
             ui.allocate_exact_size(vec2(10.0, ROW_HEIGHT), Sense::hover());
-            return PinLook::filled(PinShape::Triangle, Color32::from_gray(225)).with_tip("Runs when an exec wire reaches it");
+            return PinLook::filled(PinShape::Triangle, exec_color(ui.visuals())).with_tip("Runs when an exec wire reaches it");
         }
         let pin = n.data_inputs()[input - usize::from(n.exec_in())];
         let shown = match n.table.get(pin) {
@@ -1117,7 +1223,7 @@ impl CanvasViewer for Viewer<'_> {
             None => " (self)".to_owned(),
         };
         ui.label(RichText::new(format!("{pin}{shown}")).size(12.0));
-        let color = Color32::from_rgb(150, 200, 230);
+        let color = data_color(ui.visuals());
         if wired { PinLook::filled(PinShape::Circle, color) } else { PinLook::hollow(PinShape::Circle, weak) }
     }
 
@@ -1126,10 +1232,10 @@ impl CanvasViewer for Viewer<'_> {
         let exec = n.exec_outputs();
         if output < exec.len() {
             ui.label(RichText::new(exec[output]).size(12.0));
-            return PinLook::filled(PinShape::Triangle, Color32::from_gray(225)).with_tip("Drag to an action: it runs next");
+            return PinLook::filled(PinShape::Triangle, exec_color(ui.visuals())).with_tip("Drag to an action: it runs next");
         }
         ui.label(RichText::new(n.data_outputs()[output - exec.len()]).size(12.0));
-        PinLook::filled(PinShape::Circle, Color32::from_rgb(150, 200, 230)).with_tip("Drag to a value input")
+        PinLook::filled(PinShape::Circle, data_color(ui.visuals())).with_tip("Drag to a value input")
     }
 
     fn body(&mut self, node: usize, ui: &mut Ui, _words: &CanvasText) {
@@ -1557,6 +1663,32 @@ reply = { op = "send", signal = "opened", to = "asked.from" }
         assert!(x("asked") < x("check") && x("check") < x("mark") && x("mark") == x("reply"));
         assert!(x("check.if") < x("check"));
         assert!(x("check.if.x") < x("check.if"));
+    }
+
+    #[test]
+    fn fan_outs_go_down_in_order_chains_are_level_and_values_sit_below() {
+        let text = r#"
+[behaviours.ball.nodes]
+beat  = { op = "on", signal = "beat", then = ["start", "end"] }
+mine  = { op = "equals", a = "beat.value", b = 3 }
+end   = { op = "branch", if = "mine", then = "halt" }
+start = { op = "branch", if = { op = "equals", a = "beat.value", b = 0 }, then = "play" }
+play  = { op = "play", animation = "spin" }
+halt  = { op = "stop", animation = "spin" }
+"#;
+        let mut app = BehavioursApp::new();
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": text }).to_string());
+        let at = |p: &str| app.places[node_index(&app, p)];
+        // The first wire's row above the second's, whatever the file's order.
+        assert!(at("start").y < at("end").y);
+        // A chain along one row.
+        assert_eq!(at("play").y, at("start").y);
+        assert_eq!(at("halt").y, at("end").y);
+        // Value nodes left of their action, below the exec wire coming in.
+        assert!(at("start.if").x < at("start").x && at("start.if").y >= at("start").y + INLINE_DROP);
+        // A named one too, by the action reading it, not under the event.
+        assert!(at("mine").x < at("end").x && at("mine").x > at("beat").x);
+        assert!(at("mine").y >= at("end").y + INLINE_DROP);
     }
 
     #[test]

@@ -47,7 +47,9 @@ The patch editor (egui-snarl) and the `enso` desktop app were removed on
     changes it when `movable`), pin counts, a `min_size` and `selected`. A
     `CanvasWire` runs from an `End` (`Pin { node, pin }`, or `At(pos)`: a
     closed lane's title bar) to another, its stroke given or its output
-    pin's colour.
+    pin's colour; `bend_early` turns it into the input's row just after
+    the output, then runs straight (the Behaviours view's exec wires),
+    instead of bending halfway.
   - **The viewer** (`CanvasViewer`) says what's in each node: `frame`
     (`NodeFrame`: fill, stroke, rounding, `side`/`top`/`bottom` margins;
     `standard` is the shared box), `header`, `input`/`output` (a row's

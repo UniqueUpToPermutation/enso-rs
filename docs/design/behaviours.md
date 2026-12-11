@@ -110,7 +110,7 @@ what it can when it loads (unknown ops, pins, nodes, signals' shapes).
 |---|---|
 | Events (start exec) | `on_tick` (`dt`, `time`, `step`), `on_start` (the first step an entity has the behaviour), `on { signal }` (`value`, `from`) |
 | Actions (exec) | `set { of?, component, field, value }`, `set_var { var, value }`, `play`/`stop { animation }`, `fire { machine, trigger }`, `send { signal, to, value? }`, `branch { if }`, `sequence` |
-| Pure | `add` `sub` `mul` `div` `min` `max` `mod` (`a`, `b`), `neg` `abs` `sin` `cos` `floor` `fract` `not` (`x`), `lt` `le` `gt` `ge` `eq` `ne` `and` `or` (`a`, `b`), `select { if, a, b }`, `vec3 { x, y, z }`, `x`/`y`/`z`/`w { of }`, `get { of?, component, field }`, `parent { of? }`, `entity { name }`, `get_var { var }` |
+| Pure | `add` `sub` `mul` `div` `min` `max` `mod` (`a`, `b`), `neg` `abs` `sin` `cos` `floor` `fract` `not` (`x`), `lt` `le` `gt` `ge` `equals` `ne` `and` `or` (`a`, `b`), `select { if, a, b }`, `vec3 { x, y, z }`, `x`/`y`/`z`/`w { of }`, `get { of?, component, field }`, `parent { of? }`, `entity { name }`, `get_var { var }` |
 
 A variable is read by a `get_var` node (owner, 2026-12-10: "variables
 should be blocks", as Blueprint's get nodes), or by its bare name in a

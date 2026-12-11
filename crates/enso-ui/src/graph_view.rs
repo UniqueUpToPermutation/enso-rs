@@ -232,6 +232,7 @@ impl GraphView {
                     to: end(edge.to_id.as_deref(), edge.to, true),
                     stroke: Some(Stroke::new(if highlight { 3.0 } else { 1.6 }, color)),
                     dashed: edge.kind != EdgeKind::Port,
+                    bend_early: false,
                 }
             })
             .collect();

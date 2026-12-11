@@ -152,7 +152,8 @@ impl BinOp {
             "le" => Le,
             "gt" => Gt,
             "ge" => Ge,
-            "eq" => Eq,
+            // `eq`: its old name, still read.
+            "equals" | "eq" => Eq,
             "ne" => Ne,
             "and" => And,
             "or" => Or,
@@ -275,6 +276,13 @@ mod tests {
         assert_eq!(UnOp::Not.apply(V::Bool(true)), V::Bool(false));
         assert_eq!(UnOp::Fract.apply(V::Number(2.25)), V::Number(0.25));
         assert_eq!(UnOp::Neg.apply(V::Entity(1)), V::None);
+    }
+
+    #[test]
+    fn equals_is_still_read_as_eq() {
+        assert!(BinOp::by_name("equals").is_some());
+        assert_eq!(BinOp::by_name("eq"), BinOp::by_name("equals"));
+        assert_eq!(crate::catalogue::op("eq").map(|o| o.op), Some("equals"));
     }
 
     #[test]

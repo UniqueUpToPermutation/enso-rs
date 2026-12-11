@@ -41,11 +41,11 @@ pub const PAD: f32 = 8.0;
 /// node's title is indented, so the title and the pin labels line up.
 pub const NODE_INSET: f32 = 10.0;
 /// From a node's top to its title's.
-pub const TITLE_TOP: f32 = 5.0;
+pub const TITLE_TOP: f32 = 8.0;
 /// From the title's top to the subtitle's.
 pub const SUBTITLE_TOP: f32 = 17.0;
 /// From a node's top to its first pin row.
-pub const HEADER_HEIGHT: f32 = 38.0;
+pub const HEADER_HEIGHT: f32 = 41.0;
 /// A pin row's height.
 pub const ROW_HEIGHT: f32 = 18.0;
 
@@ -188,6 +188,26 @@ fn curve(from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) -> Vec<Shape> {
     if dashed { Shape::dashed_line(&curve.flatten(Some(0.5)), stroke, 6.0, 4.0) } else { vec![curve.into()] }
 }
 
+/// A wire turning just after its output and running level into its input
+/// (forwards only; backwards it loops as [`curve`] does).
+fn early(from: Pos2, to: Pos2, stroke: Stroke, dashed: bool) -> Vec<Shape> {
+    if to.x < from.x || (to.y - from.y).abs() < 1.0 {
+        return curve(from, to, stroke, dashed);
+    }
+    // An S-bend into the input's level within `2 × turn`, then straight.
+    let turn = ((to.x - from.x) * 0.15).clamp(15.0, 55.0);
+    let level = pos2(from.x + 2.0 * turn, to.y);
+    let bend = CubicBezierShape::from_points_stroke(
+        [from, from + vec2(turn, 0.0), pos2(from.x + turn, to.y), level],
+        false,
+        Color32::TRANSPARENT,
+        stroke,
+    );
+    let mut points = bend.flatten(Some(0.5));
+    points.push(to);
+    if dashed { Shape::dashed_line(&points, stroke, 6.0, 4.0) } else { vec![Shape::line(points, stroke)] }
+}
+
 /// A polyline, solid or dashed.
 pub fn line(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
     if dashed {
@@ -257,6 +277,10 @@ pub struct CanvasWire {
     /// `None`: its output pin's colour, [`WIRE_WIDTH`] wide.
     pub stroke: Option<Stroke>,
     pub dashed: bool,
+    /// Turn up or down just after leaving the output, then run level into
+    /// the input (a fan-out's wires each to its own row, clear of what sits
+    /// between), rather than bending halfway.
+    pub bend_early: bool,
 }
 
 impl CanvasWire {
@@ -267,6 +291,7 @@ impl CanvasWire {
             to: End::Pin { node: to.0, pin: to.1 },
             stroke: None,
             dashed: false,
+            bend_early: false,
         }
     }
 }
@@ -758,7 +783,7 @@ impl GraphCanvas {
                 let stroke = wire
                     .stroke
                     .unwrap_or_else(|| Stroke::new(WIRE_WIDTH, color.unwrap_or(visuals.weak_text_color())));
-                shapes.extend(curve(from, to, stroke, wire.dashed));
+                shapes.extend(if wire.bend_early { early(from, to, stroke, wire.dashed) } else { curve(from, to, stroke, wire.dashed) });
             }
             // The wire being dragged, from its pin to the pointer; let go on a
             // pin of the other side, it's reported.
