@@ -135,7 +135,7 @@ drawn, and the handle held).
   the playhead, so a camera track plays in the viewport; turning,
   panning or zooming leaves it for the orbit camera from there
   (`OrbitCamera::looking`). Off when the scene has no camera. The
-  orbit camera takes the scene camera's `exposure` and `tonemap`, so
+  orbit camera takes the scene camera's `exposure`, `tonemap` and `gamma`, so
   the viewport is tone mapped as the game is from anywhere.
   `EditScene` says `camera { through, available }` whenever either
   changes (the page's button).
