@@ -15,7 +15,7 @@ use common::{Example, Setup, Sim};
 use okami_visual::{Camera, Passes, Tonemap, glam::Vec3};
 
 /// Every tone mapping, in the order the window shows them.
-const ALL: [Tonemap; 4] = [Tonemap::None, Tonemap::Reinhard, Tonemap::Aces, Tonemap::Agx];
+const ALL: [Tonemap; 5] = [Tonemap::None, Tonemap::Reinhard, Tonemap::Aces, Tonemap::Agx, Tonemap::Uncharted2];
 
 /// Cycles through [`ALL`] (the window).
 const CYCLE: usize = usize::MAX;
@@ -75,5 +75,10 @@ mod tests {
     #[test]
     fn agx_matches_golden_image() {
         assert_golden_image("tonemap_pass.agx", &Headless::<crate::TonemapExample<3>>::new().image());
+    }
+
+    #[test]
+    fn uncharted2_matches_golden_image() {
+        assert_golden_image("tonemap_pass.uncharted2", &Headless::<crate::TonemapExample<4>>::new().image());
     }
 }

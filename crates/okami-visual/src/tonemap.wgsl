@@ -5,7 +5,7 @@
 struct Settings {
     // 2^exposure.
     scale: f32,
-    // 0 none (clipped), 1 Reinhard, 2 ACES (fitted), 3 AgX.
+    // 0 none (clipped), 1 Reinhard, 2 ACES (fitted), 3 AgX, 4 Uncharted 2.
     curve: u32,
     _pad: vec2<u32>,
 }
@@ -54,6 +54,25 @@ fn agx(color: vec3<f32>) -> vec3<f32> {
     return pow(max(outset * v, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// Hable's filmic curve (Uncharted 2): shoulder strength, linear strength,
+// linear angle, toe strength, toe numerator, toe denominator.
+fn hable(x: vec3<f32>) -> vec3<f32> {
+    let a = 0.15;
+    let b = 0.50;
+    let c = 0.10;
+    let d = 0.20;
+    let e = 0.02;
+    let f = 0.30;
+    return (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f;
+}
+
+// Uncharted 2 as shipped: the light doubled (its exposure bias), the curve,
+// then scaled so the white point (11.2) lands on 1.
+fn uncharted2(x: vec3<f32>) -> vec3<f32> {
+    let white = 11.2;
+    return hable(x * 2.0) / hable(vec3<f32>(white));
+}
+
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(hdr, vec2<i32>(position.xy), 0);
@@ -62,6 +81,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         case 1u: { rgb = rgb / (1.0 + rgb); }
         case 2u: { rgb = aces(rgb); }
         case 3u: { rgb = agx(rgb); }
+        case 4u: { rgb = uncharted2(rgb); }
         default: {}
     }
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(texel.a, 0.0, 1.0));

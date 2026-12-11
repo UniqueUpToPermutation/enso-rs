@@ -44,6 +44,10 @@ pub enum Tonemap {
     /// AgX (Blender's default): gentle, keeps bright colours' hue as they
     /// go to white.
     Agx,
+    /// John Hable's filmic curve from Uncharted 2: a toe that deepens the
+    /// darks and a long shoulder, white at 11.2 (after its built-in
+    /// doubling: 5.6 as drawn). `tonemap = "uncharted2"`.
+    Uncharted2,
 }
 
 impl Tonemap {
