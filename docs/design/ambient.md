@@ -100,6 +100,9 @@ the direct lights' GGX, so the table follows `cook_torrance`.
     counterpart for light from everywhere).
 - **The glTF material** passes its occlusion map to `cook_torrance` and
   lost its own `0.2 · albedo`; the chess scene has an `Ambient` instead.
+- **The `lights` example's `ridged` function** starts its light loop from
+  `ambient` instead of a fixed 2%; its scene's sun has an `Ambient` of
+  0.02 (the same picture).
 - **Previews:** the generator preview's stand-in scenes and thumbnails of
   scenes without lights get the default `Ambient` (thumbnails' `VERSION`
   went to 3).

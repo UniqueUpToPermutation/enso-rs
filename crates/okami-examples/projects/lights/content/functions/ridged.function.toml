@@ -1,6 +1,7 @@
 # Lit by the scene's lights, with ridges across u that tilt the normal
 # along the mesh's tangent only (wrong tangents would light them wrongly).
-# Diffuse plus a sharp highlight, over a faint ambient.
+# Diffuse plus a sharp highlight, over the scene's ambient light (its
+# `Ambient`).
 
 [inputs]
 bumps = "f32"   # how many ridges across u's 0..1
@@ -15,7 +16,7 @@ normal = { op = "normalize", x = { op = "sub", a = "world_normal", b = { op = "m
 [nodes.light]
 op   = "for_each"
 over = "lights"
-init = [0.02, 0.02, 0.02]
+init = "ambient"
 
 [nodes.light.body]
 dir      = { op = "light_direction", light = "item", position = "world_position" }
@@ -32,9 +33,9 @@ color = { op = "mul", a = "vertex_color.rgb", b = "light" }
 
 # Notes shown in the material inspector: on a node, or free.
 [comments]
-what = { text = "Lit by the scene's lights, with ridges across u. Diffuse plus a sharp highlight, over a faint ambient, tinted by the draw's colour." }
+what = { text = "Lit by the scene's lights, with ridges across u. Diffuse plus a sharp highlight, over the scene's ambient light, tinted by the draw's colour." }
 ridges = { text = "The ridges' slope across u: bumps whole waves over 0..1.", node = "slope" }
 tilt = { text = "The normal tilted along the tangent only, so the mesh's tangents must be right for the ridges to light correctly.", node = "normal" }
-ambient = { text = "Starts from a faint ambient, then adds each light.", node = "light" }
+ambient = { text = "Starts from the scene's ambient light (its Ambient), then adds each light.", node = "light" }
 highlight = { text = "A sharp highlight (power 48) from the half vector.", node = "light/specular" }
 falloff = { text = "Each light's intensity, fading with distance.", node = "light/fade" }

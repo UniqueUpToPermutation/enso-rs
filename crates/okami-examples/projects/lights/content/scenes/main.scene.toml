@@ -11,7 +11,8 @@ target = [0.0, 0.6, 0.0]
 
 # A sun, cold and low, casting shadows: it shines along its -Z, turned to
 # point down from the left, so the shadows fall to the right. How they're
-# drawn: config/engine.toml.
+# drawn: config/engine.toml. With it, a faint ambient light (`ridged`
+# starts from it): what no light reaches isn't black.
 [[entity]]
 name = "sun"
 [entity.Transform]
@@ -21,6 +22,9 @@ kind = "directional"
 color = [0.6, 0.7, 1.0]
 intensity = 0.6
 shadows = true
+[entity.Ambient]
+color = [1.0, 1.0, 1.0]
+intensity = 0.02
 
 [[entity]]
 name = "floor"
