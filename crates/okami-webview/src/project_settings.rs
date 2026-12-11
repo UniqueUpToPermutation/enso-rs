@@ -187,16 +187,27 @@ fn edit(doc: &mut DocumentMut, section: &SettingsSection, change: &PropertyChang
             }
         }
         PropertyChange::Reset { name } => {
-            let mut table = doc.as_table_mut();
-            for key in &path {
-                match table.get_mut(key).and_then(Item::as_table_mut) {
-                    Some(t) => table = t,
-                    None => return,
-                }
-            }
-            table.remove(name);
+            remove(doc.as_table_mut(), &path, name);
         }
     }
+}
+
+/// Removes `name` from the table at `path`, and then any table on the way
+/// it leaves empty (an empty `[modules.render.shadows]` isn't left
+/// behind). Returns whether `table` itself is empty now.
+fn remove(table: &mut Table, path: &[String], name: &str) -> bool {
+    match path.split_first() {
+        None => {
+            table.remove(name);
+        }
+        Some((key, rest)) => {
+            let Some(inner) = table.get_mut(key).and_then(Item::as_table_mut) else { return false };
+            if remove(inner, rest, name) {
+                table.remove(key);
+            }
+        }
+    }
+    table.is_empty()
 }
 
 #[cfg(test)]
@@ -247,6 +258,21 @@ mod tests {
         let mut doc: DocumentMut = text.parse().unwrap();
         edit(&mut doc, &shadows(), &PropertyChange::Reset { name: "cascades".to_owned() });
         assert_eq!(doc.to_string(), "[modules.render.shadows]\ndistance = 30.0 # how far\n");
+    }
+
+    #[test]
+    fn resetting_the_last_value_removes_the_tables_it_leaves_empty() {
+        let reset = |text: &str| {
+            let mut doc: DocumentMut = text.parse().unwrap();
+            edit(&mut doc, &shadows(), &PropertyChange::Reset { name: "distance".to_owned() });
+            doc.to_string()
+        };
+        assert_eq!(reset("[engine]\nmodules = []\n\n[modules.render.shadows]\ndistance = 40.0\n"), "[engine]\nmodules = []\n");
+        // A table with something else in it stays.
+        assert_eq!(
+            reset("[modules.render]\nvsync = true\n\n[modules.render.shadows]\ndistance = 40.0\n"),
+            "[modules.render]\nvsync = true\n"
+        );
     }
 
     #[test]

@@ -9,15 +9,18 @@ name = "camera"
 eye = [0.0, 3.6, 7.0]
 target = [0.0, 0.6, 0.0]
 
-# A sun, dim and cold: it shines along its -Z, turned to point down and away.
+# A sun, cold and low, casting shadows: it shines along its -Z, turned to
+# point down from the left, so the shadows fall to the right. How they're
+# drawn: config/engine.toml.
 [[entity]]
 name = "sun"
 [entity.Transform]
-rotation_degrees = [-55.0, 20.0, 0.0]
+rotation_degrees = [-35.0, -70.0, 0.0]
 [entity.Light]
 kind = "directional"
 color = [0.6, 0.7, 1.0]
-intensity = 0.3
+intensity = 0.6
+shadows = true
 
 [[entity]]
 name = "floor"
