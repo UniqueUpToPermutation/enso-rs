@@ -44,7 +44,7 @@ pub struct ShadowSettings {
 
 impl ShadowSettings {
     /// The defaults, usable in a `const` (`Default::default` isn't).
-    pub const DEFAULT: Self = Self { distance: 30.0, cascades: 4, map_size: 2048 };
+    pub const DEFAULT: Self = Self { distance: 30.0, cascades: 4, map_size: 1024 };
 
     /// The cascades, kept to 1 to [`MAX_CASCADES`].
     pub(crate) fn cascade_count(&self) -> usize {
