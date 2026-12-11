@@ -39,21 +39,15 @@
       },
       {
         "command": "okami.openProject",
-        "title": "Add Project to Workspace\u2026",
+        "title": "Open Project\u2026",
         "category": "okami",
-        "icon": "$(root-folder-opened)"
+        "icon": "$(folder-opened)"
       },
       {
-        "command": "okami.openProjectInNewWindow",
-        "title": "Open Project in New Window\u2026",
+        "command": "okami.fetchOkami",
+        "title": "Fetch okami (the Project's Submodule)",
         "category": "okami",
-        "icon": "$(empty-window)"
-      },
-      {
-        "command": "okami.removeProjectFromWorkspace",
-        "title": "Remove Project from Workspace",
-        "category": "okami",
-        "icon": "$(close)"
+        "icon": "$(cloud-download)"
       },
       {
         "command": "okami.runProject",
@@ -140,12 +134,6 @@
         "title": "Delete",
         "category": "okami",
         "icon": "$(trash)"
-      },
-      {
-        "command": "okami.linkProject",
-        "title": "Link Project to okami on This Machine\u2026",
-        "category": "okami",
-        "icon": "$(link)"
       },
       {
         "command": "okami.showGraph",
@@ -296,7 +284,7 @@
     "viewsWelcome": [
       {
         "view": "okami.projects",
-        "contents": "No okami projects yet.\n[New Project](command:okami.newProject)\n[Show Projects Page](command:okami.showProjects)"
+        "contents": "No okami project is open in this window.\n[New Project](command:okami.newProject)\n[Open Project\u2026](command:okami.openProject)\n[Show Projects Page](command:okami.showProjects)"
       },
       {
         "view": "okami.sessions",
@@ -382,19 +370,9 @@
           "group": "inline"
         },
         {
-          "command": "okami.openProjectInNewWindow",
-          "when": "view == okami.projects && viewItem =~ /^project/",
-          "group": "1_open"
-        },
-        {
-          "command": "okami.removeProjectFromWorkspace",
-          "when": "view == okami.projects && viewItem == project.inWorkspace",
-          "group": "1_open"
-        },
-        {
-          "command": "okami.linkProject",
-          "when": "view == okami.projects && viewItem =~ /^project/",
-          "group": "2_link"
+          "command": "okami.fetchOkami",
+          "when": "view == okami.projects && viewItem == fetchOkami",
+          "group": "inline"
         },
         {
           "command": "okami.sceneAddChild",
@@ -488,10 +466,6 @@
           "when": "false"
         },
         {
-          "command": "okami.removeProjectFromWorkspace",
-          "when": "false"
-        },
-        {
           "command": "okami.sceneAddChild",
           "when": "false"
         },
@@ -553,12 +527,7 @@
         "okami.sourceFolder": {
           "type": "string",
           "default": "",
-          "markdownDescription": "This machine's okami source folder (the repository with `crates/okami-engine`): what new projects, and projects without a working `.okami` link, are linked to. Empty: an open workspace folder that is okami, or you'll be asked."
-        },
-        "okami.addSourceToWorkspace": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "When an okami project is in the workspace, also add the okami source folder it's linked to (its `.okami` link), so okami's code and tasks are at hand."
+          "markdownDescription": "An okami source folder (a checkout with `crates/okami-engine`) to run okami's project tool from when creating a project in a window without one (an open project's `.okami` is used first). New projects get their own okami from GitHub, as their `.okami` submodule, whichever folder this is. Empty: you'll be asked."
         },
         "okami.properties.revealOnSelect": {
           "type": "boolean",

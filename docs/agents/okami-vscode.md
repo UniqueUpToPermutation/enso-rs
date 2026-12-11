@@ -7,27 +7,30 @@ The VS Code extension (`tools/okami-vscode`) does two things:
   the Projects view, *okami: New/Open/Run Project*, *okami: Build Content*
   (a terminal in the project running `projects.buildContentCommand()`:
   `cargo run --manifest-path .okami/Cargo.toml -p okami-content --bin
-  okami-content-builder`; unlinked → offers *Link*). `projects.js` (no
-  `vscode` import, tested) finds and describes projects (reading
-  `okami.toml`/`engine.toml` loosely, display only) and creates them by
-  running `okami-project new` in the okami source folder (`okami.sourceFolder`,
-  else an open workspace folder that is okami, else it asks). Recents live
-  in `globalState`. See [design/engine.md](../design/engine.md).
-  **Opening adds the project to the current workspace**
-  (`updateWorkspaceFolders`, appended: changing the *first* folder would
-  restart the extension host); already there → `revealInExplorer`. "Open
-  in New Window" (opens the project's `okami.code-workspace`) and "Remove
-  from Workspace" also exist.
-- **No machine paths in projects (owner's rule).** A project reaches okami
-  through `.okami`, a git-ignored link (symlink; junction on Windows,
-  `fs.symlinkSync(.., "junction")`) to this machine's okami source.
-  `projects.okamiSourceOf(dir)` resolves it; `linkOkami` makes it (never
-  replacing a real folder). When a project is in or *added* to the
-  workspace (not on every change, so removing okami sticks), an unlinked
-  project is linked (`okami.sourceFolder` / an open okami folder / ask) and
-  its okami is appended as a folder named `okami` (setting
-  `okami.addSourceToWorkspace`). Command *okami: Link Project to okami on
-  This Machine…*; the page shows unlinked projects with a Link button.
+  okami-content-builder`; okami not checked out → offers *Fetch okami*).
+  `projects.js` (no `vscode` import, tested) finds and describes projects
+  (reading `okami.toml`/`engine.toml` loosely, display only; `okami`:
+  `okamiState`) and creates them by running `okami-project new` from an
+  okami source folder (the open project's `.okami`, else
+  `okami.sourceFolder`, else it asks). Recents live in `globalState`. See
+  [design/engine.md](../design/engine.md) and
+  [design/projects.md](../design/projects.md).
+- **One project per window** (owner, 2026-12-11). `currentProject()` is
+  the window's first folder that is a project, or okami's own repository
+  (`engine: true`, one project). *okami: Open Project…* and the page's
+  **Open** use `vscode.openFolder` in this window; the window's own is
+  revealed instead. The Projects view shows the current project, then its
+  okami (`projects.okamiSourceOf`: `.okami` checked out and not a link) as
+  *okami*, or a `fetchOkami` warning item.
+- **okami is the project's `.okami` submodule** (owner, 2026-12-11; was a
+  git-ignored link until then). `okamiState(dir)`: `ready`,
+  `notCheckedOut` (`.gitmodules` names `path = .okami`), `missing` (no
+  submodule, or an old link). *okami: Fetch okami* (`fetchOkami`) unlinks
+  an old link, then in a terminal: `git init` if needed,
+  `fetchOkamiCommand(state)` (`git submodule update --init`, or `git
+  submodule add <OKAMI_REPOSITORY> .okami`), and the two git settings.
+  The file watcher on `.okami/crates/okami-engine/Cargo.toml` and
+  `.gitmodules` refreshes the view when it lands.
 - **Installing per folder:** VS Code has no per-folder installs; a profile
   (`okami`) associated with the repository does it. `code --profile okami
   --install-extension <vsix>` installs into that profile only, but the
@@ -514,9 +517,9 @@ in a project. Builds go to `target/<rel>` of the okami folder
 - **The schema comes from Rust:** `okami-content-builder --describe`
   prints `okami_protocol::content::ContentSchema` (kinds, config file
   names, extensions, properties with docs, defaults and editors), run
-  through the project's `.okami` link (first time: compiles the builder;
-  cached per project for the session, "Try again" re-runs it). Not linked
-  → a `schema_error` saying so. A file's kind is found by **name
+  through the project's `.okami` (first time: compiles the builder;
+  cached per project for the session, "Try again" re-runs it). okami not
+  checked out → a `schema_error` saying so. A file's kind is found by **name
   suffix** (`kind_for_file`: `main.gen.toml` is a generator file, not a
   stray settings file), as the build does; `kind_for_extension` is for
   single-part extensions only.
@@ -642,7 +645,7 @@ in a project. Builds go to `target/<rel>` of the okami folder
   `okami-thumbnails`): `contentPanel.js` draws them itself, as a child
   process (`content.drawThumbnails`: `cargo run -p okami-preview --bin
   okami-thumbnails -- <rel> target/<rel>` in the project, through its
-  `.okami` link), whenever the folder is built and they're missing or
+  `.okami`), whenever the folder is built and they're missing or
   older than the build (`content.thumbnailsStale`: the index against
   `content-manifest.toml`), checked when the browser opens, when it
   becomes visible and when the manifest changes (sent to it when a run

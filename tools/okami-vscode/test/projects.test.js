@@ -1,6 +1,7 @@
 // @ts-check
 // `npm test`. The create test runs cargo (compiling okami's project tool
-// on first use), so it only runs with OKAMI_TEST_CREATE=1.
+// on first use) and clones okami from GitHub, so it only runs with
+// OKAMI_TEST_CREATE=1.
 "use strict";
 
 const test = require("node:test");
@@ -182,23 +183,33 @@ test("names and folders", () => {
 
 const source = path.resolve(__dirname, "..", "..", "..");
 
-test("links a project to okami, never by a path in its files", () => {
+test("a project's okami: its submodule, checked out or not, or missing", () => {
   const root = scratch();
   const dir = path.join(root, "show");
   fakeProject(dir, "Show", []);
-  assert.strictEqual(projects.okamiSourceOf(dir), null); // not linked yet
-  projects.linkOkami(dir, source);
-  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
-  projects.linkOkami(dir, source); // relinking replaces the link
-  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
-  assert.throws(() => projects.linkOkami(dir, root), /isn't the okami source/);
-  // A real folder in the way is never replaced.
-  fs.unlinkSync(path.join(dir, projects.OKAMI_LINK));
-  fs.mkdirSync(path.join(dir, projects.OKAMI_LINK));
-  assert.throws(() => projects.linkOkami(dir, source), /real folder/);
+  // No submodule: missing (fixed by adding one).
+  assert.strictEqual(projects.okamiState(dir), "missing");
+  assert.strictEqual(projects.okamiSourceOf(dir), null);
+  assert.strictEqual(projects.fetchOkamiCommand("missing"), `git submodule add ${projects.OKAMI_REPOSITORY} .okami`);
+  // Recorded but not fetched (a clone without --recurse-submodules): an
+  // empty .okami, as git leaves it.
+  fs.writeFileSync(path.join(dir, ".gitmodules"), '[submodule ".okami"]\n\tpath = .okami\n\turl = x\n');
+  fs.mkdirSync(path.join(dir, ".okami"));
+  assert.strictEqual(projects.okamiState(dir), "notCheckedOut");
+  assert.strictEqual(projects.fetchOkamiCommand("notCheckedOut"), "git submodule update --init");
+  // Checked out: okami's source is there.
+  fs.mkdirSync(path.join(dir, ".okami", "crates", "okami-engine"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".okami", "crates", "okami-engine", "Cargo.toml"), "");
+  assert.strictEqual(projects.okamiState(dir), "ready");
+  assert.strictEqual(projects.okamiSourceOf(dir), path.join(dir, ".okami"));
+  assert.strictEqual(projects.describe(dir).okami, "ready");
+  assert.strictEqual(projects.cargoManifest(dir), ".okami/Cargo.toml");
+  // An old project's .okami link to a checkout isn't a submodule: missing.
+  fs.rmSync(path.join(dir, ".okami"), { recursive: true });
+  fs.symlinkSync(source, path.join(dir, ".okami"), "junction");
+  assert.ok(projects.isLink(path.join(dir, ".okami")));
+  assert.strictEqual(projects.okamiState(dir), "missing");
   // Removing the project removes the link, not okami.
-  fs.rmdirSync(path.join(dir, projects.OKAMI_LINK));
-  projects.linkOkami(dir, source);
   fs.rmSync(root, { recursive: true });
   assert.ok(projects.isOkamiSource(source));
 });
@@ -211,13 +222,14 @@ test("creates a project with okami's tool", { skip: process.env.OKAMI_TEST_CREAT
   assert.ok(projects.isProject(dir));
   const described = projects.describe(dir);
   assert.strictEqual(described.name, "New Show");
-  assert.deepStrictEqual(described.modules, ["audio", "pulse"]);
-  // Linked to this okami; no file in it names this machine's folders.
-  assert.strictEqual(projects.okamiSourceOf(dir), fs.realpathSync(source));
-  assert.ok(fs.existsSync(path.join(dir, projects.WORKSPACE_FILE)));
+  assert.deepStrictEqual(described.modules, ["winit", "content", "render", "audio", "midi", "sim"]);
+  // okami is its submodule (cloned from GitHub); no file in it names this
+  // machine's folders.
+  assert.strictEqual(described.okami, "ready");
+  assert.strictEqual(projects.okamiSourceOf(dir), path.join(dir, projects.OKAMI_FOLDER));
   const walk = (d) =>
     fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
-      e.name === projects.OKAMI_LINK ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)],
+      e.name === projects.OKAMI_FOLDER || e.name === ".git" ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)],
     );
   for (const file of walk(dir)) {
     const text = fs.readFileSync(file, "utf8");

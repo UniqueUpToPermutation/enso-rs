@@ -32,8 +32,8 @@ my-show/
 ├── Cargo.toml         [workspace] members = ["crates/*"], exclude = [".okami"];
 │                      okami as path = ".okami/crates/..." (relative)
 ├── Cargo.lock         copied from okami at creation (same versions)
-├── .okami              link to this machine's okami source (git-ignored)
-├── okami.code-workspace  the project + .okami, for VS Code
+├── .okami/            okami, a git submodule (projects.md)
+├── .gitmodules
 ├── config/engine.toml which modules, in order, and their settings
 ├── content/           assets, found by modules via cx.content_dir()
 └── crates/
@@ -47,12 +47,12 @@ my-show/
   `cargo run -p app`. Hot-reloading project code is a later question.
 - **No project file names a path on the machine** (owner, 2026-11-29).
   okami isn't published, so a project depends on it by path, but only by
-  the relative path `.okami/...`. `.okami` is a git-ignored link (symlink, or
-  a junction on Windows) to the machine's okami checkout, made by
-  `okami-project link` or the extension. A clone on another machine, or a
-  moved checkout, just needs relinking. Where okami is gets found at run
-  time (`--okami`, `OKAMI_SOURCE`, the tool's own location), never compiled
-  in.
+  the relative path `.okami/...`. `.okami` is a git submodule (owner,
+  2026-12-11, [projects.md](projects.md); a git-ignored link to the
+  machine's checkout until then). A clone needs `--recurse-submodules`
+  (or `git submodule update --init`). Where okami is, for the tools, gets
+  found at run time (`OKAMI_SOURCE`, the tool's own location), never
+  compiled in.
 - **The template lives in Rust** (`crates/okami-engine/template/`,
   compiled in), and the extension creates projects by running
   `okami-project new`, so the format is defined in one place. okami's
@@ -224,9 +224,10 @@ host thread (main): module start/update, engine.collect_garbage, VS Code snapsho
 ## 5. The VS Code extension (`tools/okami-vscode`)
 
 - **Projects page** (*okami: Show Projects*): a new-project form (name,
-  folder, defaulting to the projects folder) and the projects found (open,
-  open in new window, run, reveal, forget). **Projects view** in the okami
-  sidebar; *okami: New Project…* also in **File → New File…**.
+  folder, defaulting to the projects folder) and the projects found (open
+  in this window, run, build, fetch okami, reveal, forget). One project
+  per window ([projects.md](projects.md)). **Projects view** in the okami
+  sidebar: the window's project and its okami; *okami: New Project…* also in **File → New File…**.
 - **Inspection** as before: running engines connect and show their
   workstreams and graphs (a project's app connects under the project's
   name).

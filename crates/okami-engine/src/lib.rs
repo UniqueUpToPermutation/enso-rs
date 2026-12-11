@@ -45,7 +45,8 @@ pub use project::{ENGINE_CONFIG, EngineConfig, MANIFEST, ModuleConfig, Project, 
 pub use pace::{Every, TICK, Tick};
 pub use runtime::{Host, ModuleFailure, Runtime, SHUTDOWN, STARTUP, StopHandle};
 pub use template::{
-    CreateError, OKAMI_LINK, SOURCE_VAR, create_project, find_okami_source, is_okami_source, link_okami, linked_okami,
+    CreateError, OKAMI_FOLDER, OKAMI_REPOSITORY, SOURCE_VAR, create_project, find_okami_source, is_okami_source,
+    okami_commit, project_okami,
 };
 
 /// The environment variable naming the project folder to run.

@@ -1,26 +1,28 @@
 //! Creating a project from the template in `crates/okami-engine/template/`
-//! (see [`crate::project`] for the layout), and linking it to okami.
+//! (see [`crate::project`] for the layout), as a git repository with okami
+//! as a submodule (docs/design/projects.md).
 //!
-//! **No project file names a machine's paths.** A project reaches okami
-//! through `.okami`, a link inside the project to the okami source folder
-//! (a symlink; on Windows a directory junction, which needs no special
-//! rights). The link is git-ignored and made per machine ([`link_okami`]),
-//! so the same project builds wherever it's cloned, against whichever
-//! okami checkout that machine has. Cargo can't take a dependency path from
-//! a variable, so this is how the location stays out of `Cargo.toml`.
+//! **A project carries its okami.** `.okami` is a git submodule of okami's
+//! repository: the project pins the okami commit it builds against, a clone
+//! (`git clone --recurse-submodules`) builds the same engine anywhere, and
+//! the engine can be changed right there (commit in `.okami`, then the
+//! project's new pointer). `Cargo.toml` names okami's crates by
+//! `.okami/crates/...`, so no file names a machine's folders.
 //!
 //! The template's files are compiled into this crate (`include_str!`).
 //! `{{name}}` is replaced; `.in` suffixes (which keep Cargo from treating
 //! template manifests as real ones) are dropped. `tests/template.rs`
 //! creates a project and runs its modules.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const FILES: &[(&str, &str)] = &[
     ("okami.toml", include_str!("../template/okami.toml")),
     ("Cargo.toml.in", include_str!("../template/Cargo.toml.in")),
     ("README.md", include_str!("../template/README.md")),
-    ("okami.code-workspace", include_str!("../template/okami.code-workspace")),
     (".gitignore", include_str!("../template/.gitignore")),
     (".vscode/tasks.json", include_str!("../template/.vscode/tasks.json")),
     ("config/engine.toml", include_str!("../template/config/engine.toml")),
@@ -29,11 +31,19 @@ const FILES: &[(&str, &str)] = &[
     ("crates/app/src/main.rs", include_str!("../template/crates/app/src/main.rs")),
 ];
 
-/// The link inside a project to the okami source folder.
-pub const OKAMI_LINK: &str = ".okami";
+/// The folder inside a project holding okami: a git submodule.
+pub const OKAMI_FOLDER: &str = ".okami";
+
+/// okami's repository: where a new project's submodule comes from.
+pub const OKAMI_REPOSITORY: &str = "https://github.com/UniqueUpToPermutation/okami-rs.git";
 
 /// The environment variable naming the okami source folder.
 pub const SOURCE_VAR: &str = "OKAMI_SOURCE";
+
+/// The project's own git settings, so working on okami inside it takes no
+/// extra steps: pulls and checkouts update `.okami` too, and pushing the
+/// project first pushes the okami commits it points at.
+const GIT_SETTINGS: &[(&str, &str)] = &[("submodule.recurse", "true"), ("push.recurseSubmodules", "on-demand")];
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateError {
@@ -41,12 +51,10 @@ pub enum CreateError {
     NotEmpty(PathBuf),
     #[error("a project name can't be empty, or contain quotes, backslashes or line breaks")]
     BadName,
-    #[error("{0} doesn't look like the okami source folder (no crates/okami-engine)")]
-    NotOkami(PathBuf),
-    #[error("{0} isn't an okami project (no okami.toml)")]
-    NotProject(PathBuf),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
+    #[error("`git {command}` failed: {message}")]
+    Git { command: String, message: String },
 }
 
 /// Whether `dir` is the okami source folder.
@@ -69,77 +77,42 @@ pub fn find_okami_source() -> Option<PathBuf> {
         .find_map(|start| start.ancestors().find(|dir| is_okami_source(dir)).map(Path::to_path_buf))
 }
 
-/// The okami source folder `project` is linked to, if its `.okami` link
-/// exists and leads to one.
-pub fn linked_okami(project: &Path) -> Option<PathBuf> {
-    let target = project.join(OKAMI_LINK).canonicalize().ok()?;
-    is_okami_source(&target).then_some(target)
+/// `project`'s okami: its `.okami` folder, if it holds the okami source
+/// (the submodule is checked out).
+pub fn project_okami(project: &Path) -> Option<PathBuf> {
+    let okami = project.join(OKAMI_FOLDER);
+    is_okami_source(&okami).then_some(okami)
 }
 
-/// Point `project`'s `.okami` link at `okami` (replacing an old link; never
-/// a real folder).
-pub fn link_okami(project: &Path, okami: &Path) -> Result<(), CreateError> {
-    if !is_okami_source(okami) {
-        return Err(CreateError::NotOkami(okami.to_owned()));
+/// The okami commit `project` builds against (its submodule's, short), if
+/// it's checked out.
+pub fn okami_commit(project: &Path) -> Option<String> {
+    let okami = project_okami(project)?;
+    let out = Command::new("git").arg("-C").arg(okami).args(["rev-parse", "--short", "HEAD"]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Run `git <args>` in `dir`.
+fn git(dir: &Path, args: &[&str]) -> Result<(), CreateError> {
+    let failed = |message: String| CreateError::Git { command: args.join(" "), message };
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| failed(e.to_string()))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(failed(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
     }
-    if !project.join(crate::MANIFEST).is_file() {
-        return Err(CreateError::NotProject(project.to_owned()));
-    }
-    let link = project.join(OKAMI_LINK);
-    let io = |source| CreateError::Io { path: link.clone(), source };
-    if let Ok(meta) = std::fs::symlink_metadata(&link) {
-        if meta.file_type().is_dir() {
-            // A real folder (or a Windows junction, which also reports as a
-            // directory here): only a junction may be replaced.
-            if linked_okami(project).is_none() && link.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
-                return Err(io(std::io::Error::other(".okami is a real folder, not a link; move it away first")));
-            }
-            std::fs::remove_dir(&link).map_err(io)?;
-        } else {
-            remove_link(&link).map_err(io)?;
-        }
-    }
-    let target = okami.canonicalize().unwrap_or_else(|_| okami.to_owned());
-    make_dir_link(&target, &link).map_err(io)
-}
-
-#[cfg(unix)]
-fn make_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-/// A directory symlink needs Developer Mode or admin rights on Windows; a
-/// junction needs neither, so fall back to one (`mklink /J`, which the
-/// standard library can't make).
-#[cfg(windows)]
-fn make_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
-    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-        return Ok(());
-    }
-    let status = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).status()?;
-    if status.success() { Ok(()) } else { Err(std::io::Error::other("mklink /J failed")) }
-}
-
-#[cfg(unix)]
-fn remove_link(link: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(link)
-}
-
-#[cfg(windows)]
-fn remove_link(link: &Path) -> std::io::Result<()> {
-    std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link))
 }
 
 /// Create a project called `name` in `dir` (created if missing; must be
-/// empty if it exists) and link it to `okami` (the okami source folder).
-/// Copies okami's `Cargo.lock`, so the project starts on the same dependency
-/// versions okami is tested with.
-pub fn create_project(dir: &Path, name: &str, okami: &Path) -> Result<(), CreateError> {
+/// empty if it exists): the template's files, in a new git repository
+/// (branch `main`) with okami's `repository` (usually [`OKAMI_REPOSITORY`];
+/// a URL or a folder) as the submodule `.okami`, at its default branch. The
+/// project's git settings ([`GIT_SETTINGS`]) are set and everything is
+/// staged, ready for a first commit. Copies okami's `Cargo.lock`, so the
+/// project starts on the same dependency versions okami is tested with.
+pub fn create_project(dir: &Path, name: &str, repository: &str) -> Result<(), CreateError> {
     if name.trim().is_empty() || name.contains(['"', '\\', '\n', '\r']) {
         return Err(CreateError::BadName);
-    }
-    if !is_okami_source(okami) {
-        return Err(CreateError::NotOkami(okami.to_owned()));
     }
     let io = |path: &Path| {
         let path = path.to_owned();
@@ -155,9 +128,16 @@ pub fn create_project(dir: &Path, name: &str, okami: &Path) -> Result<(), Create
         }
         std::fs::write(&path, text.replace("{{name}}", name.trim())).map_err(io(&path))?;
     }
-    let lock = okami.join("Cargo.lock");
+    git(dir, &["init", "--quiet", "--initial-branch=main"])?;
+    // A folder as the repository (tests, an offline clone) needs git's
+    // file transport, which submodules don't allow by default.
+    git(dir, &["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", repository, OKAMI_FOLDER])?;
+    for (key, value) in GIT_SETTINGS {
+        git(dir, &["config", key, value])?;
+    }
+    let lock = dir.join(OKAMI_FOLDER).join("Cargo.lock");
     if lock.is_file() {
         std::fs::copy(&lock, dir.join("Cargo.lock")).map_err(io(&lock))?;
     }
-    link_okami(dir, okami)
+    git(dir, &["add", "--all"])
 }

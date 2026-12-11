@@ -7,26 +7,39 @@ use std::{
 };
 
 use okami_block::{Delivery, InterfaceKind};
-use okami_engine::{OKAMI_LINK, Project, Registry, Runtime, create_project, find_okami_source, link_okami, linked_okami};
+use okami_engine::{OKAMI_FOLDER, Project, Registry, Runtime, create_project, find_okami_source, okami_commit, project_okami};
 
-/// This checkout, found at run time (the test runs inside it).
+/// This checkout, found at run time (the test runs inside it): the
+/// repository new projects take okami from here (a real project takes it
+/// from GitHub), cloned locally, so the tests need no network.
 fn okami() -> PathBuf {
     find_okami_source().expect("tests run inside the okami repository").canonicalize().unwrap()
 }
 
-/// Every file under `dir`, not following links (so not into `.okami`).
+fn repository() -> String {
+    okami().to_string_lossy().into_owned()
+}
+
+/// Every file under `dir`, not inside okami's checkout or git's own folder.
 fn files(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
-        if kind.is_dir() && !kind.is_symlink() && entry.file_name() != OKAMI_LINK {
+        if kind.is_dir() && entry.file_name() != OKAMI_FOLDER && entry.file_name() != ".git" {
             out.extend(files(&entry.path()));
         } else if kind.is_file() {
             out.push(entry.path());
         }
     }
     out
+}
+
+/// `git <args>` in `dir`, its output.
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -37,7 +50,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn creates_a_loadable_project() {
     let dir = scratch("project");
-    create_project(&dir, "My Show", &okami()).unwrap();
+    create_project(&dir, "My Show", &repository()).unwrap();
 
     for file in [
         "okami.toml",
@@ -48,27 +61,41 @@ fn creates_a_loadable_project() {
         "crates/app/Cargo.toml",
         "crates/app/src/main.rs",
         ".vscode/tasks.json",
-        "okami.code-workspace",
+        ".gitmodules",
     ] {
         assert!(dir.join(file).is_file(), "{file} missing");
     }
     assert!(!dir.join("Cargo.toml.in").exists());
-    // okami is reached through the .okami link, by a relative path...
+    // okami is the submodule .okami, reached by a relative path...
     let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
     assert!(cargo.contains(r#"path = ".okami/crates/okami-engine""#), "{cargo}");
     assert!(cargo.contains(r#"exclude = [".okami"]"#), "okami's crates must keep their own workspace: {cargo}");
-    assert_eq!(linked_okami(&dir), Some(okami()));
-    // ...and no file names this machine's folders (Cargo.lock is okami's own,
-    // copied; it holds no paths either).
+    assert_eq!(project_okami(&dir), Some(dir.join(OKAMI_FOLDER)));
+    assert!(okami_commit(&dir).is_some_and(|c| !c.is_empty()));
+    let modules = std::fs::read_to_string(dir.join(".gitmodules")).unwrap();
+    assert!(modules.contains("path = .okami") && modules.contains(&repository()), "{modules}");
+    assert!(!std::fs::read_to_string(dir.join(".gitignore")).unwrap().contains(".okami"), "the submodule is committed");
+    // ...and no other file names this machine's folders (Cargo.lock is
+    // okami's own, copied; it holds no paths either). `.gitmodules` names
+    // where okami came from: here this checkout, for a real project GitHub.
     let here = okami().to_string_lossy().into_owned();
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
-    for file in files(&dir) {
+    for file in files(&dir).into_iter().filter(|f| !f.ends_with(".gitmodules")) {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains(&here), "{} names the okami folder", file.display());
         assert!(home.is_empty() || !text.contains(&home), "{} names the home folder", file.display());
         assert!(!text.contains("{{"), "{} has a placeholder left", file.display());
     }
-    assert!(std::fs::read_to_string(dir.join(".gitignore")).unwrap().contains("/.okami"));
+
+    // A git repository on `main`, everything staged for a first commit,
+    // set up so working on okami inside it takes no extra steps.
+    assert_eq!(git(&dir, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    let staged = git(&dir, &["status", "--porcelain"]);
+    for path in ["okami.toml", "Cargo.lock", ".okami", ".gitmodules", "crates/app/src/main.rs"] {
+        assert!(staged.lines().any(|l| l.starts_with("A ") && l.ends_with(path)), "{path} isn't staged:\n{staged}");
+    }
+    assert_eq!(git(&dir, &["config", "submodule.recurse"]).trim(), "true");
+    assert_eq!(git(&dir, &["config", "push.recurseSubmodules"]).trim(), "on-demand");
 
     let project = Project::load(&dir).unwrap();
     assert_eq!(project.name(), "My Show");
@@ -78,18 +105,16 @@ fn creates_a_loadable_project() {
     assert_eq!(Project::find(&dir.join("crates/app/src")).unwrap().name(), "My Show");
 
     // Not over an existing project.
-    assert!(create_project(&dir, "Again", &okami()).unwrap_err().to_string().contains("isn't empty"));
-    assert!(create_project(&scratch("bad"), "a\"b", &okami()).is_err());
+    assert!(create_project(&dir, "Again", &repository()).unwrap_err().to_string().contains("isn't empty"));
+    assert!(create_project(&scratch("bad"), "a\"b", &repository()).is_err());
+    // A repository that isn't one: git's error, not a half-made project
+    // passed off as done.
+    let broken = scratch("broken");
+    let err = create_project(&broken, "Broken", &scratch("nowhere").to_string_lossy()).unwrap_err();
+    assert!(err.to_string().contains("submodule add"), "{err}");
+    let _ = std::fs::remove_dir_all(&broken);
 
-    // A fresh clone has no link; linking makes it (and relinking replaces it).
-    std::fs::remove_file(dir.join(OKAMI_LINK)).or_else(|_| std::fs::remove_dir(dir.join(OKAMI_LINK))).unwrap();
-    assert_eq!(linked_okami(&dir), None);
-    link_okami(&dir, &okami()).unwrap();
-    link_okami(&dir, &okami()).unwrap();
-    assert_eq!(linked_okami(&dir), Some(okami()));
-    assert!(link_okami(&dir, &dir).is_err(), "only an okami source folder can be linked");
-
-    // Cleaning up removes the link, not what it points at.
+    // Cleaning up removes the project and its clone of okami, not okami.
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(okami().join("crates/okami-engine/Cargo.toml").is_file());
 }
@@ -97,7 +122,7 @@ fn creates_a_loadable_project() {
 #[test]
 fn the_template_sim_runs() {
     let dir = scratch("sim");
-    create_project(&dir, "Sim test", &okami()).unwrap();
+    create_project(&dir, "Sim test", &repository()).unwrap();
     // Only the sim (no sound card or window in tests), no VS Code.
     let config = std::fs::read_to_string(dir.join("config/engine.toml"))
         .unwrap()

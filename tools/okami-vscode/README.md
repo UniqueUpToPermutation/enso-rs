@@ -23,34 +23,34 @@ my-show/
 └── crates/            the project's code: app (the binary), and any modules of its own
 ```
 
-Creating one runs okami's own tool from the okami source folder (setting
-`okami.sourceFolder`; if it's not set and no open folder is okami, you're
-asked once). The first time, that compiles the tool, so it takes a minute.
-New projects go in `okami.projectsFolder` (default `~/source/repos/okami-projects` if `~/source/repos` exists, else `~/okami-projects`),
-which the page also lists, along with projects opened recently.
+A new project is a git repository (branch `main`) with okami as a git
+submodule at `.okami`, cloned from GitHub's okami (`main`), everything
+staged for your first commit. Creating one runs okami's own tool from an okami
+source folder: the open project's `.okami`, else setting
+`okami.sourceFolder` (you're asked once if neither). The first time, that
+compiles the tool, so it takes a minute. New projects go in
+`okami.projectsFolder` (default `~/source/repos/okami-projects` if
+`~/source/repos` exists, else `~/okami-projects`), which the page also
+lists, along with projects opened recently.
 
-**Opening a project adds it to the current workspace** (*Add to
-Workspace*), next to okami itself, so the extension, its inspection server
-and your profile stay with you. A single-folder window becomes an untitled
-multi-root workspace; *File → Save Workspace As…* keeps that set of
-folders. *Open in New Window* is still there, and *Remove from Workspace*
-takes a project out again (nothing is deleted).
+**One project per window.** **Open** (on the page, *okami: Open
+Project…*, or the Projects view's welcome) opens a project in this window,
+in place of what's open; VS Code asks to save first. The window's project
+is its first folder that is an okami project, or okami's own repository,
+which counts as one project (its content folders: the engine's and the
+example projects').
 
-**No project names a path on your machine.** A project reaches okami
-through `.okami`, a git-ignored link inside it to this machine's okami
-source folder. When a project joins the workspace (or a window starts
-with one) and its link is missing or broken (a fresh clone, another
-machine, a moved checkout), the extension makes it, from
-`okami.sourceFolder` or an open okami folder, or asks you. *okami: Link
-Project to okami on This Machine…* (and **Link to okami…** on the page,
-shown for unlinked projects) does it by hand.
-
-**okami comes along.** The okami a project is linked to is also added to
-the workspace, as a folder named `okami`, unless it's already there
-(setting `okami.addSourceToWorkspace`). Removing it again sticks until the
-next project is added. *Open in New Window* opens the project's
-`okami.code-workspace` (the project and `.okami`, both relative), which
-works even where this extension isn't installed.
+**The engine is the project's own.** A project builds against the okami
+in its `.okami` submodule, pinned to a commit the project records. The
+Projects view shows it as *okami* under the project; change okami there
+(its content and its code, in `.okami`), commit in `.okami`, then commit
+the project (the new pointer). New projects set `submodule.recurse` (pull
+and checkout update `.okami`) and `push.recurseSubmodules=on-demand`
+(pushing the project pushes okami's new commits first). A project cloned
+without `--recurse-submodules`, or an old one with a `.okami` link to a
+checkout, shows a warning instead: click it (*okami: Fetch okami*) to run
+`git submodule update --init`, or add the submodule (removing the old
+link; the checkout it pointed at stays).
 
 Run a project with **Run** on the page, the inline ▶ in the Projects view,
 or `cargo run -p app` in the project. It connects here, and its graph
@@ -69,7 +69,7 @@ needed here; onto a file: next to it). They can be undone (Ctrl/Cmd+Z, or *okami
 `content/`) compiles what changed into the same path under `target/`
 (`content/` → `target/content/`, `crates/app/content/` →
 `target/crates/app/content/`), in a terminal (`okami-content-builder`, run
-through the project's `.okami` link). Running the project builds
+through the project's `.okami`). Running the project builds
 `content/` too, when it starts; crates' content isn't loaded at run time
 yet.
 
@@ -211,7 +211,7 @@ again without bringing it in front of the Timeline.
   **Build** compiles what changed.
 
 The settings each importer has come from `okami-content-builder
---describe`, run through the project's `.okami` link (the first time
+--describe`, run through the project's `.okami` (the first time
 compiles it, which can take a minute).
 
 ## The Timeline
@@ -359,7 +359,7 @@ like asset fields: click one to choose from the scene's.
 | `okami.host` | `127.0.0.1` | Loopback only by default. |
 | `okami.openGraphOnConnect` | `false` | Open the graph when okami connects (otherwise: click a workstream). |
 | `okami.projectsFolder` | `~/source/repos/okami-projects` (if `~/source/repos` exists), else `~/okami-projects` | Where new projects go, and where the page looks. |
-| `okami.sourceFolder` | (detected) | The okami repository new projects link against. |
+| `okami.sourceFolder` | (asked) | An okami checkout to run the project tool from when no project is open (new projects get their own okami from GitHub). |
 | `okami.properties.revealOnSelect` | `true` | Open the Properties tab when you select something in the Content view or a compute graph. |
 
 `OKAMI_VSCODE=off` stops okami connecting at all.

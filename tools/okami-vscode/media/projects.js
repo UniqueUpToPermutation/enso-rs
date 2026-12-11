@@ -40,9 +40,9 @@ function render() {
   $("create").toggleAttribute("disabled", state.busy || !nameInput.value.trim());
   $("busy").style.display = state.busy ? "inline" : "none";
   $("error").textContent = state.error || "";
-  $("source").textContent = state.source
-    ? `Projects link okami from ${state.source}`
-    : "The okami source folder isn't set: you'll be asked for it when creating a project.";
+  $("source").textContent =
+    "A new project is a git repository with okami (from GitHub) as its .okami submodule." +
+    (state.source ? ` Created with okami's tool in ${state.source}.` : " You'll be asked for an okami folder to run okami's tool from.");
   suggestLocation();
 
   const list = $("projects");
@@ -57,31 +57,33 @@ function render() {
       b.addEventListener("click", () => vscode.postMessage({ type: action, path: p.path }));
       actions.append(b);
     };
-    const inWorkspace = p.inWorkspace;
+    const current = p.current;
+    const fetchable = p.exists && p.okami !== "ready";
     if (p.exists) {
-      if (inWorkspace) {
+      if (current) {
         button("Show in Explorer", "open", "Reveal it in the Explorer", true);
-        button("Remove from Workspace", "remove", "Remove the folder from this workspace (nothing is deleted)");
+        button("Run", "run", "cargo run -p app in a terminal");
+        button("Build Content", "buildContent", "Compile what changed in content/ into target/content/, in a terminal");
+        if (fetchable) button("Fetch okami", "fetchOkami", "Check out (or add) its .okami submodule, in a terminal");
       } else {
-        button("Add to Workspace", "open", "Open it as a folder of this workspace", true);
+        button("Open", "open", "Open it in this window (one project per window)", true);
       }
-      button("Open in New Window", "openNew", "Open this project in a window of its own");
-      button("Run", "run", "cargo run -p app in a terminal");
-      button("Build Content", "buildContent", "Compile what changed in content/ into target/content/, in a terminal");
       button("Reveal", "reveal", "Show the folder in the file manager");
     }
-    if (p.exists && !p.linked) button("Link to okami…", "link", "Make its .okami link point at this machine's okami source folder");
-    if (p.recent) button("Forget", "forget", "Remove from the recent projects list");
+    if (p.recent && !current) button("Forget", "forget", "Remove from the recent projects list");
     const modules = p.modules.length ? p.modules.join(" · ") : "no modules";
-    const current = inWorkspace;
+    const warning =
+      p.okami === "notCheckedOut"
+        ? "Its okami (the .okami submodule) isn't checked out: it won't build until it is."
+        : "It has no okami submodule: it won't build until it has one.";
     list.append(
       el(
         "div",
         { className: "project" + (p.exists ? "" : " missing") + (current ? " current" : "") },
-        el("div", { className: "title" }, el("span", { textContent: p.name }), current ? el("span", { className: "badge", textContent: "in workspace" }) : ""),
+        el("div", { className: "title" }, el("span", { textContent: p.name }), current ? el("span", { className: "badge", textContent: "open" }) : ""),
         el("div", { className: "path", textContent: p.exists ? p.path : `${p.path} (missing)` }),
         el("div", { className: "modules", textContent: p.exists ? `modules: ${modules}` : "" }),
-        p.exists && !p.linked ? el("div", { className: "warning", textContent: "Not linked to okami on this machine: it won't build until it is." }) : "",
+        fetchable ? el("div", { className: "warning", textContent: warning }) : "",
         actions,
       ),
     );

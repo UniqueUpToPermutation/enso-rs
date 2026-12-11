@@ -94,15 +94,21 @@ runtime and its threads, the project template.
   input's callback sends through its `events` outbox, linked by tag to
   audio. Was the audio module's `update` (host thread) until 2026-12-05.
   In the template's module list after `audio`.
-- `template.rs` + `template/`: `create_project(dir, name, okami)`.
-  `{{name}}` substituted; `*.toml.in` → `*.toml`; copies okami's
-  `Cargo.lock` (no paths in it). **No file in a project names a path on
-  the machine** (owner's rule; `tests/template.rs` scans every generated
-  file for the okami and home folders). okami is reached through `.okami`,
-  a git-ignored link: `link_okami` (symlink; on Windows `symlink_dir`,
-  falling back to a junction via `mklink /J`, which needs no rights;
-  give it backslash paths: cmd reads `C:/x` as a switch),
-  `linked_okami`. Where okami is comes from `find_okami_source()` at run
+- `template.rs` + `template/`: `create_project(dir, name, repository)`
+  ([design/projects.md](../design/projects.md)). `{{name}}` substituted;
+  `*.toml.in` → `*.toml`; then git: `init --initial-branch=main`, `-c
+  protocol.file.allow=always submodule add <repository> .okami` (git
+  refuses local-folder submodules without it), `config
+  submodule.recurse true`, `config push.recurseSubmodules on-demand`;
+  copies the submodule's `Cargo.lock` (no paths in it); `add --all` (no
+  commit). A failure is `CreateError::Git { command, message }`.
+  **No file in a project names a path on the machine** (owner's rule;
+  `tests/template.rs` scans every generated file except `.gitmodules`,
+  `.okami` and `.git` for the okami and home folders; the test's
+  repository is this checkout, so it runs offline). `project_okami(dir)`
+  (its `.okami`, if okami's source is there), `okami_commit(dir)` (`git
+  rev-parse --short HEAD` in it). `OKAMI_REPOSITORY` is GitHub's okami.
+  Where okami is, for the tools, comes from `find_okami_source()` at run
   time: `OKAMI_SOURCE`, else above the running program, else above the
   current folder. Never `env!("CARGO_MANIFEST_DIR")`: that would bake
   this machine's path into the tool and from there into projects.
@@ -110,16 +116,15 @@ runtime and its threads, the project template.
   makes path dependencies *inside* a workspace's folder members of that
   workspace, so without it okami's crates are adopted by the project and
   fail to inherit `license.workspace` etc. With it, Cargo walks up from
-  `.okami/crates/okami-engine` to `.okami/Cargo.toml` (okami's root, through
-  the link). Tried and rejected: a git dependency patched to the local
+  `.okami/crates/okami-engine` to `.okami/Cargo.toml` (okami's root, in
+  the submodule). Tried and rejected: a git dependency patched to the local
   checkout in `.cargo/config.toml` (Cargo still fetches the git source,
   even `--offline` fails).
-- The template includes `okami.code-workspace` (`.` and `.okami`, both
-  relative), which the extension opens for "Open in New Window".
-- `bin/okami-project.rs`: `new <folder> [--name] [--okami]`, `link
-  <folder> [--okami]` (a fresh clone, another machine, a moved checkout),
-  `check <folder>` (also reports the link). The extension runs `cargo run -q -p okami-engine --bin
-  okami-project -- new ...` from the okami source folder.
+- `bin/okami-project.rs`: `new <folder> [--name] [--repository]`,
+  `check <folder>` (also reports okami: its commit, "not checked out
+  (git submodule update --init)" or "no submodule"). The extension runs
+  `cargo run -q -p okami-engine --bin okami-project -- new ...` from an
+  okami source folder.
 - `lib.rs`: `main(registry)`: a project app's main. Project = first arg,
   else `OKAMI_PROJECT`, else found from the current directory; then
   `run_project(start, registry)` (for programs that know their project:

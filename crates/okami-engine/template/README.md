@@ -6,14 +6,21 @@ An okami project.
 - `content/`: textures, sounds and other assets.
 - `crates/`: this project's code. `app` is the binary; add module crates
   next to it and register them in `app/src/main.rs`.
+- `.okami/`: okami itself, a git submodule pinned to the commit this project
+  builds against.
 
-`.okami` is a link to this machine's okami source folder (git-ignored). If
-it's missing (a fresh clone, another machine), the okami VS Code extension
-makes it when you open the project, or run, from the okami repository:
-`cargo run -p okami-engine --bin okami-project -- link <this folder>`.
+Clone it with `git clone --recurse-submodules <url>` (or run
+`git submodule update --init` after a plain clone): without `.okami` it
+can't build.
 
-Open `okami.code-workspace` to get this project and okami in one VS Code
-window.
+**Changing okami for this project:** edit it in `.okami`, commit there, then
+commit the project (its `.okami` shows as changed: the new commit it points
+at). `git push` in the project pushes okami's new commits first. To take a
+newer okami: `git -C .okami pull`, then commit the project. A new project
+sets these for itself (`git config` in the project; do the same in a clone):
+
+    git config submodule.recurse true
+    git config push.recurseSubmodules on-demand
 
 Run it with `cargo run -p app` (or the VS Code task "okami: run project").
 With the okami VS Code extension open, the engine's workstreams and compute

@@ -3,8 +3,9 @@
 // No `vscode` import, so it's testable with plain Node (`npm test`).
 //
 // A project is a folder with an `okami.toml` (layout: crates/okami-engine/
-// src/project.rs). Creating one runs okami's own tool (`okami-project new`,
-// in crates/okami-engine) so the template lives in one place, in Rust.
+// src/project.rs) and okami as the git submodule `.okami` (docs/design/
+// projects.md). Creating one runs okami's own tool (`okami-project new`, in
+// crates/okami-engine) so the template lives in one place, in Rust.
 "use strict";
 
 const fs = require("fs");
@@ -81,8 +82,8 @@ function describe(dir) {
     name: name ? name[1] : isOkamiSource(dir) ? "okami" : path.basename(dir),
     modules,
     exists: manifest !== null,
-    /** Its `.okami` link leads to an okami source folder on this machine. */
-    linked: manifest !== null && okamiSourceOf(dir) !== null,
+    /** Its okami (`okamiState`): "ready", "notCheckedOut" or "missing". */
+    okami: manifest === null ? "missing" : okamiState(dir),
     modified,
   };
 }
@@ -129,9 +130,10 @@ function isOkamiSource(dir) {
 }
 
 /**
- * Create a project by running `okami-project new` from the okami source
- * folder. Resolves when done; rejects with the tool's error output.
- * `onOutput` gets cargo's progress (first use compiles the tool).
+ * Create a project by running `okami-project new` from an okami source
+ * folder (any checkout: the tool clones okami's repository into the new
+ * project). Resolves when done; rejects with the tool's error output.
+ * `onOutput` gets cargo's and git's progress (first use compiles the tool).
  * @param {{source: string, dir: string, name: string, cargo?: string, onOutput?: (text: string) => void}} o
  */
 function createProject({ source, dir, name, cargo = "cargo", onOutput = () => {} }) {
@@ -140,7 +142,7 @@ function createProject({ source, dir, name, cargo = "cargo", onOutput = () => {}
       reject(new Error(`${source} isn't the okami source folder (no crates/okami-engine)`));
       return;
     }
-    const args = ["run", "-q", "-p", "okami-engine", "--bin", "okami-project", "--", "new", dir, "--name", name, "--okami", source];
+    const args = ["run", "-q", "-p", "okami-engine", "--bin", "okami-project", "--", "new", dir, "--name", name];
     const child = spawn(cargo, args, { cwd: source, shell: false });
     let errors = "";
     child.stdout.on("data", (d) => onOutput(String(d)));
@@ -159,25 +161,63 @@ function createProject({ source, dir, name, cargo = "cargo", onOutput = () => {}
   });
 }
 
-/** The link inside a project to this machine's okami source folder. */
-const OKAMI_LINK = ".okami";
+/** The folder inside a project holding okami: a git submodule. */
+const OKAMI_FOLDER = ".okami";
+
+/** okami's repository: where a new project's submodule comes from (as `okami-project`'s `OKAMI_REPOSITORY`). */
+const OKAMI_REPOSITORY = "https://github.com/UniqueUpToPermutation/okami-rs.git";
 
 /**
- * The okami source folder a project is linked to (its `.okami` link,
- * resolved), or null if the link is missing or leads elsewhere. Projects
- * never name okami's location in their files; the link is per machine.
- * The okami source folder itself (the Projects view's *okami* entry) is its
- * own, and a project inside it (the example projects) uses it without a
- * link.
+ * The okami source folder a project builds against: its `.okami`
+ * submodule, checked out (null if it isn't). The okami source folder itself
+ * is its own, and a project inside it (the example projects) uses it.
  * @param {string} dir
  */
 function okamiSourceOf(dir) {
   if (isOkamiSource(dir)) return dir;
-  try {
-    const source = fs.realpathSync(path.join(dir, OKAMI_LINK));
-    if (isOkamiSource(source)) return source;
-  } catch {}
+  const own = path.join(dir, OKAMI_FOLDER);
+  if (!isLink(own) && isOkamiSource(own)) return own;
   return enclosingOkami(dir);
+}
+
+/** Whether `p` is a symlink or a junction: a project's old `.okami` link. @param {string} p */
+function isLink(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How a project's okami stands: "ready" (checked out, or the okami source
+ * folder or a project inside it); "notCheckedOut" (the submodule is
+ * recorded, `.gitmodules`, but not fetched: a clone without
+ * `--recurse-submodules`); "missing" (no submodule: an old project with a
+ * `.okami` link, or none).
+ * @param {string} dir
+ * @returns {"ready" | "notCheckedOut" | "missing"}
+ */
+function okamiState(dir) {
+  if (okamiSourceOf(dir)) return "ready";
+  let modules = "";
+  try {
+    modules = fs.readFileSync(path.join(dir, ".gitmodules"), "utf8");
+  } catch {}
+  const recorded = /^\s*path\s*=\s*\.okami\s*$/m.test(modules);
+  return recorded && !isLink(path.join(dir, OKAMI_FOLDER)) ? "notCheckedOut" : "missing";
+}
+
+/**
+ * What makes a project's okami ready, run in the project's folder: fetch
+ * the recorded submodule, or add one (an old `.okami` link is removed
+ * first, by the caller: `isLink`).
+ * @param {"notCheckedOut" | "missing"} state
+ */
+function fetchOkamiCommand(state) {
+  return state === "notCheckedOut"
+    ? "git submodule update --init"
+    : `git submodule add ${OKAMI_REPOSITORY} ${OKAMI_FOLDER}`;
 }
 
 /**
@@ -216,36 +256,12 @@ function locateContent(full) {
 }
 
 /**
- * Point a project's `.okami` link at `source` (an okami source folder),
- * replacing an old link but never a real folder. A junction on Windows
- * (no special rights needed), a symlink elsewhere.
- * @param {string} dir @param {string} source
- */
-function linkOkami(dir, source) {
-  if (!isOkamiSource(source)) throw new Error(`${source} isn't the okami source folder (no crates/okami-engine)`);
-  if (!isProject(dir)) throw new Error(`${dir} isn't an okami project (no ${MANIFEST})`);
-  const link = path.join(dir, OKAMI_LINK);
-  let existing = null;
-  try {
-    existing = fs.lstatSync(link);
-  } catch {}
-  if (existing) {
-    if (!existing.isSymbolicLink()) throw new Error(`${link} is a real folder, not a link; move it away first`);
-    fs.unlinkSync(link);
-  }
-  fs.symlinkSync(fs.realpathSync(source), link, "junction");
-}
-
-/** The workspace file a project opens with in a window of its own. */
-const WORKSPACE_FILE = "okami.code-workspace";
-
-/**
  * The command that compiles one of a project's content folders (`rel`,
  * relative to the project, `/` separated) into `target/<rel>`
  * (okami-content-builder), run in the project folder: `content` →
  * `target/content` (the builder's default, so no folders are passed),
- * `crates/foo/content` → `target/crates/foo/content`. Through the `.okami`
- * link: inside a project, okami-content is a dependency, not a workspace
+ * `crates/foo/content` → `target/crates/foo/content`. Through `.okami`
+ * (the submodule): inside a project, okami-content is a dependency, not a workspace
  * member, so `cargo run -p` can't reach it; okami's own manifest can, and
  * the builder finds the project from the current folder.
  * @param {string} [rel]
@@ -258,17 +274,17 @@ function buildContentCommand(rel = CONTENT_DIR, dir = "") {
 
 /**
  * The Cargo.toml (relative to `dir`) that builds the okami `dir` uses: its
- * `.okami` link's, or, in the okami source folder itself, its own (from a
- * project inside it without a link: `../../…/Cargo.toml`).
+ * `.okami` submodule's, or, in the okami source folder itself, its own (from
+ * a project inside it: `../../…/Cargo.toml`).
  * @param {string} [dir]
  */
 function cargoManifest(dir) {
-  if (!dir) return `${OKAMI_LINK}/Cargo.toml`;
+  if (!dir) return `${OKAMI_FOLDER}/Cargo.toml`;
   if (isOkamiSource(dir)) return "Cargo.toml";
-  if (fs.existsSync(path.join(dir, OKAMI_LINK))) return `${OKAMI_LINK}/Cargo.toml`;
+  if (fs.existsSync(path.join(dir, OKAMI_FOLDER))) return `${OKAMI_FOLDER}/Cargo.toml`;
   // A project inside the okami source folder: its Cargo.toml, relative.
   const around = enclosingOkami(dir);
-  return around ? path.relative(dir, path.join(around, "Cargo.toml")).split(path.sep).join("/") : `${OKAMI_LINK}/Cargo.toml`;
+  return around ? path.relative(dir, path.join(around, "Cargo.toml")).split(path.sep).join("/") : `${OKAMI_FOLDER}/Cargo.toml`;
 }
 
 /**
@@ -358,18 +374,20 @@ function contentFolders(dir) {
 }
 
 module.exports = {
-  WORKSPACE_FILE,
   buildContentCommand,
   cargoManifest,
   outputFolder,
   outputRel,
   contentFolders,
   CONTENT_DIR,
-  OKAMI_LINK,
+  OKAMI_FOLDER,
+  OKAMI_REPOSITORY,
   okamiSourceOf,
+  okamiState,
+  fetchOkamiCommand,
+  isLink,
   enclosingOkami,
   locateContent,
-  linkOkami,
   MANIFEST,
   defaultProjectsFolder,
   resolveFolder,

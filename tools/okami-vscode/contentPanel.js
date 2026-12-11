@@ -160,7 +160,7 @@ function attach(view, t) {
     if (!projects.okamiSourceOf(dir)) {
       post({
         type: "schema_error",
-        message: `${project} isn't linked to okami on this machine (its .okami link), so its importers can't be asked. Use "Link Project to okami on This Machine…" on the project.`,
+        message: `${project}'s okami (its .okami submodule) isn't checked out, so its importers can't be asked. Use "Fetch okami" in the Projects view.`,
       });
       return;
     }

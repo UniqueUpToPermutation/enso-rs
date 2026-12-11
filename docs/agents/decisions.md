@@ -2739,3 +2739,31 @@ Design: [visibility](../design/visibility.md).
   generator preview's stand-in scenes, and thumbnails of scenes without
   lights (`VERSION` 3).
 
+
+## 2026-12-11: projects get okami as a git submodule; one project per window
+
+- **A project is a git repository with okami as a submodule at
+  `.okami`** (owner: "ideally I would like to use the engine as a
+  submodule"), pinned to the commit the project records. Of three ways
+  (the link, no pinning; a submodule edited in place; a pinned git
+  dependency with a local `[patch]`) the owner chose **the submodule
+  edited in place** ("It is kind of annoying to make changes to the
+  engine and then have to do this dance"): edits show at once; the extra
+  step is a commit in `.okami`, and git does the rest with
+  `submodule.recurse = true` and `push.recurseSubmodules = on-demand`,
+  set in every new project.
+- **Submodule only** (owner): the `.okami` link, `okami-project link`,
+  `link_okami`/`linked_okami`, the extension's linking and adding okami
+  to the workspace, and the template's `okami.code-workspace` are gone.
+  A project without a checked-out submodule gets *okami: Fetch okami*
+  (which also replaces an old link).
+- **A new project's okami is GitHub's `main`** (owner): `git submodule
+  add OKAMI_REPOSITORY .okami`; `--repository` for another (the tests use
+  this checkout, with `-c protocol.file.allow=always`, which git needs for
+  a local folder). Nothing is committed: the first commit is the owner's.
+- **One project per window** (owner: "okami opens only one project at a
+  time"): opening another opens it in this window (owner's choice, over a
+  new window or asking). okami's own repository counts as one project
+  (owner's choice), its content folders the engine's and the examples'.
+  Two okami checkouts now exist for the owner (this one and a game's
+  `.okami`); pick one per task, or they drift apart.

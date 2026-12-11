@@ -1,13 +1,12 @@
 # The project is a Cargo workspace: its own crates (crates/*) plus okami.
-# okami is reached through `.okami`, a git-ignored link to this machine's
-# okami source folder (made by `okami-project link`, or the okami VS Code
-# extension when it opens the project), so no path here is a machine's.
+# okami is `.okami`, a git submodule (the commit this project builds
+# against), so no path here is a machine's.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Needed for the link: Cargo makes path dependencies inside a workspace's
-# folder members of that workspace, so without this, okami's crates would
-# be adopted into this one (and fail to find their own workspace settings).
+# Cargo makes path dependencies inside a workspace's folder members of that
+# workspace: without this, okami's crates would be adopted into this one
+# (and fail to find their own workspace settings).
 exclude = [".okami"]
 
 [workspace.package]

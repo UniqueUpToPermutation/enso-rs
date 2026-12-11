@@ -1,6 +1,12 @@
 // @ts-check
 // okami projects in VS Code: the projects page (a webview), the Projects
 // sidebar view, and the commands behind them (new, open, run).
+//
+// One project per window: the window's project is its first folder that
+// is an okami project (or okami itself, the engine's own repository, as one
+// project). Opening another project opens it in this window. A project
+// builds against its `.okami` git submodule; the view shows it as the
+// project's engine, or offers to fetch it when it isn't checked out.
 "use strict";
 
 const vscode = require("vscode");
@@ -28,7 +34,6 @@ function register(ctx, output) {
   context = ctx;
   log = output;
   rememberOpenProject();
-  addOkamiToWorkspace(workspaceProjects());
   const tree = new ProjectTree();
   ctx.subscriptions.push(
     vscode.window.createTreeView("okami.projects", {
@@ -63,9 +68,8 @@ function register(ctx, output) {
     }),
     vscode.commands.registerCommand("okami.showProjects", () => showPage()),
     vscode.commands.registerCommand("okami.newProject", () => newProjectWizard()),
-    vscode.commands.registerCommand("okami.openProject", (item) => openProject(item && item.project.path, false)),
-    vscode.commands.registerCommand("okami.openProjectInNewWindow", (item) => openProject(item && item.project.path, true)),
-    vscode.commands.registerCommand("okami.removeProjectFromWorkspace", (item) => item && removeFromWorkspace(item.project.path)),
+    vscode.commands.registerCommand("okami.openProject", (item) => openProject(item && item.project && item.project.path)),
+    vscode.commands.registerCommand("okami.fetchOkami", (item) => fetchOkami(item && item.project && item.project.path)),
     vscode.commands.registerCommand("okami.runProject", (item) => runProject(item && item.project.path)),
     vscode.commands.registerCommand("okami.buildContent", (item) => buildContent(item && item.project.path, item && item.content)),
     // Clicking a content folder in the Projects view (not in the palette).
@@ -76,23 +80,8 @@ function register(ctx, output) {
     vscode.commands.registerCommand("okami.contentRename", (item) => renameContentFolder(item)),
     vscode.commands.registerCommand("okami.contentDelete", (item) => deleteContentFolder(item)),
     contentPanel().onDidChangeFiles(() => refresh()),
-    vscode.commands.registerCommand("okami.linkProject", async (item) => {
-      const dir = (item && item.project.path) || (await pickProject("Link which okami project to okami on this machine?"));
-      if (!dir) return;
-      const source = await okamiSource({ ask: true });
-      if (!source) return;
-      try {
-        projects.linkOkami(dir, source);
-        vscode.window.showInformationMessage(`okami: ${projects.describe(dir).name} is linked to ${source}.`);
-        refresh();
-      } catch (err) {
-        vscode.window.showErrorMessage(`okami: couldn't link: ${err.message}`);
-      }
-    }),
-    vscode.workspace.onDidChangeWorkspaceFolders((e) => {
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
       rememberOpenProject();
-      // Only when a project arrives: removing okami on purpose sticks.
-      addOkamiToWorkspace(e.added.map((f) => f.uri.fsPath).filter((dir) => projects.isProject(dir)));
       refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -102,15 +91,16 @@ function register(ctx, output) {
     // Content folders and the folders in them come and go: keep the tree
     // current (a little after the last change: they come in bursts). Only
     // sees the workspace's folders; the browsers' own changes are
-    // reported by contentPanel.onDidChangeFiles.
+    // reported by contentPanel.onDidChangeFiles. `.okami` too: a fetch
+    // finishing turns the warning into the engine.
     (() => {
       /** @type {NodeJS.Timeout | undefined} */
       let timer;
       const later = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => tree.refresh(), 200);
+        timer = setTimeout(() => refresh(), 200);
       };
-      const watchers = ["**/content", "**/content/**"].map((glob) => {
+      const watchers = ["**/content", "**/content/**", ".okami/crates/okami-engine/Cargo.toml", ".gitmodules"].map((glob) => {
         const watcher = vscode.workspace.createFileSystemWatcher(glob, false, true, false);
         watcher.onDidCreate(later);
         watcher.onDidDelete(later);
@@ -142,94 +132,31 @@ async function forget(dir) {
   refresh();
 }
 
-/** Folders of this workspace that are okami projects. */
-function workspaceProjects() {
-  return (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath).filter((dir) => projects.isProject(dir));
-}
-
-/** The workspace folder at `dir`, if it is one. */
-function workspaceFolder(dir) {
-  const key = projects.pathKey(dir);
-  return (vscode.workspace.workspaceFolders || []).find((f) => projects.pathKey(f.uri.fsPath) === key);
-}
-
 /**
- * Link `dir` (a project) to this machine's okami if its `.okami` link is
- * missing or broken (a fresh clone, another machine, a moved checkout).
- * Silent when okami can be found; otherwise offers to choose it. Returns
- * the okami folder, or null.
- * @param {string} dir
+ * This window's project: its first folder that is an okami project, or
+ * okami's own repository (`engine: true`: its content folders are the
+ * engine's and the example projects'). Null if there is none.
+ * @returns {{ path: string, name: string, modules: string[], okami: string, engine: boolean } | null}
  */
-async function ensureLinked(dir, { ask = false } = {}) {
-  const linked = projects.okamiSourceOf(dir);
-  if (linked) return linked;
-  const source = await okamiSource({ ask });
-  if (!source) {
-    const choice = await vscode.window.showWarningMessage(
-      `okami: ${projects.describe(dir).name} isn't linked to an okami source folder on this machine, so it can't build.`,
-      "Choose okami Folder…",
-    );
-    return choice ? ensureLinked(dir, { ask: true }) : null;
+function currentProject() {
+  for (const f of vscode.workspace.workspaceFolders || []) {
+    const dir = f.uri.fsPath;
+    if (projects.isOkamiSource(dir)) return { ...projects.describe(dir), path: path.resolve(dir), engine: true };
+    if (projects.isProject(dir)) return { ...projects.describe(dir), path: path.resolve(dir), engine: false };
   }
-  try {
-    projects.linkOkami(dir, source);
-    log.appendLine(`linked ${dir}/${projects.OKAMI_LINK} → ${source}`);
-    return projects.okamiSourceOf(dir);
-  } catch (err) {
-    vscode.window.showErrorMessage(`okami: couldn't link ${dir} to okami: ${err.message}`);
-    return null;
-  }
+  return null;
 }
 
-/** A path with links resolved, for comparing folders. */
-function real(dir) {
-  try {
-    return fs.realpathSync(dir);
-  } catch {
-    return path.resolve(dir);
-  }
+/** Whether `dir` is this window's project. @param {string} dir */
+function isCurrent(dir) {
+  const current = currentProject();
+  return Boolean(current && projects.pathKey(current.path) === projects.pathKey(path.resolve(dir)));
 }
 
-/** Whether two folders are the same, links resolved and case aside. */
-function realKey(dir) {
-  return projects.pathKey(real(dir));
-}
-
-/**
- * Make sure the okami each of `dirs` (projects) is linked to is a folder of
- * this workspace too, so okami's code, tasks and docs are at hand next to
- * the project. Links unlinked projects first. Appended after the existing
- * folders (changing the first folder would restart every extension).
- * Setting: `okami.addSourceToWorkspace`.
- * @param {string[]} dirs
- */
-async function addOkamiToWorkspace(dirs) {
-  /** @type {Map<string, string>} key → folder */
-  const sources = new Map();
-  for (const dir of dirs) {
-    const source = await ensureLinked(dir);
-    if (source) sources.set(realKey(source), real(source));
-  }
-  if (!vscode.workspace.getConfiguration("okami").get("addSourceToWorkspace", true)) return;
-  const present = new Set((vscode.workspace.workspaceFolders || []).map((f) => realKey(f.uri.fsPath)));
-  const missing = [...sources].filter(([key]) => !present.has(key)).map(([, source]) => source);
-  if (missing.length === 0) return;
-  const count = (vscode.workspace.workspaceFolders || []).length;
-  const folders = missing.map((source) => ({ uri: vscode.Uri.file(source), name: "okami" }));
-  if (vscode.workspace.updateWorkspaceFolders(count, 0, ...folders)) {
-    log.appendLine(`added okami to the workspace: ${missing.join(", ")}`);
-  }
-}
-
-/** The project's `okami.code-workspace` (itself + `.okami`), if it has one. */
-function workspaceFile(dir) {
-  const file = path.join(dir, projects.WORKSPACE_FILE);
-  return fs.existsSync(file) ? file : null;
-}
-
-/** Projects in the workspace join the recents. */
+/** The window's project joins the recents. */
 function rememberOpenProject() {
-  for (const dir of workspaceProjects()) remember(dir);
+  const current = currentProject();
+  if (current && !current.engine) remember(current.path);
 }
 
 function allProjects() {
@@ -238,30 +165,32 @@ function allProjects() {
     ...p,
     path: path.resolve(p.path),
     recent: recent.has(projects.pathKey(p.path)),
-    inWorkspace: Boolean(workspaceFolder(p.path)),
+    current: isCurrent(p.path),
   }));
 }
 
 /**
- * The okami source folder new projects link against: the setting, else an
- * open workspace folder that is okami, else ask (and save the answer).
+ * An okami source folder to run okami's project tool from (it creates
+ * projects): this window's project's okami (its `.okami`, or okami itself),
+ * else the `okami.sourceFolder` setting, else ask (and save the answer).
  */
 async function okamiSource({ ask = true } = {}) {
+  const current = currentProject();
+  const own = current && projects.okamiSourceOf(current.path);
+  if (own) return own;
   const configured = settings().source;
   if (configured && projects.isOkamiSource(configured)) return configured;
-  const open = (vscode.workspace.workspaceFolders || []).find((f) => projects.isOkamiSource(f.uri.fsPath));
-  if (open) return open.uri.fsPath;
   if (!ask) return null;
   const pick = await vscode.window.showOpenDialog({
     canSelectFolders: true,
     canSelectFiles: false,
     openLabel: "Use this okami source folder",
-    title: "Where is the okami source (the repository with crates/okami-engine)?",
+    title: "Where is an okami source folder (a checkout with crates/okami-engine) to create the project with?",
   });
   if (!pick || !pick.length) return null;
   const dir = pick[0].fsPath;
   if (!projects.isOkamiSource(dir)) {
-    vscode.window.showErrorMessage(`${dir} isn't the okami source folder (no crates/okami-engine).`);
+    vscode.window.showErrorMessage(`${dir} isn't an okami source folder (no crates/okami-engine).`);
     return null;
   }
   await vscode.workspace.getConfiguration("okami").update("sourceFolder", dir, vscode.ConfigurationTarget.Global);
@@ -280,8 +209,8 @@ async function create(name, location) {
     return await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Creating okami project "${name}"…` },
       async (progress) => {
-        log.appendLine(`creating ${name} in ${location} (okami: ${source})`);
-        progress.report({ message: "the first time, this compiles the project tool" });
+        log.appendLine(`creating ${name} in ${location} (okami's tool from ${source}; its okami from ${projects.OKAMI_REPOSITORY})`);
+        progress.report({ message: "cloning okami into it; the first time, this compiles the project tool" });
         const dir = await projects.createProject({ source, dir: location, name, onOutput: (t) => log.append(t) });
         await remember(dir);
         log.appendLine(`created ${dir}`);
@@ -300,12 +229,8 @@ async function create(name, location) {
 }
 
 async function afterCreate(dir) {
-  const choice = await vscode.window.showInformationMessage(
-    `Created the okami project in ${dir}.`,
-    "Add to Workspace",
-    "Open in New Window",
-  );
-  if (choice) openProject(dir, choice === "Open in New Window");
+  const choice = await vscode.window.showInformationMessage(`Created the okami project in ${dir}.`, "Open");
+  if (choice) openProject(dir);
 }
 
 /** Command-palette flow: name → location → create. */
@@ -327,68 +252,95 @@ async function newProjectWizard() {
   if (dir) afterCreate(dir);
 }
 
-/** Ask for a project when a command wasn't given one. */
-async function pickProject(placeHolder, candidates = allProjects().filter((p) => p.exists)) {
-  if (candidates.length === 1) return candidates[0].path;
-  const pick = await vscode.window.showQuickPick(
-    candidates.map((p) => ({ label: p.name, description: p.path, path: p.path })),
-    { placeHolder },
-  );
-  return pick ? pick.path : null;
+/**
+ * Open a project in this window (VS Code asks to save what's unsaved
+ * first); revealed if it's already this window's. Without `dir`, pick one:
+ * the projects folder's and the recent ones, or another folder.
+ * @param {string} [dir]
+ */
+async function openProject(dir) {
+  if (!dir) {
+    const browse = { label: "$(folder-opened) Open Folder…", description: "", path: "" };
+    const pick = await vscode.window.showQuickPick(
+      [
+        ...allProjects()
+          .filter((p) => p.exists && !p.current)
+          .map((p) => ({ label: p.name, description: p.path, path: p.path })),
+        browse,
+      ],
+      { placeHolder: "Open which okami project in this window?" },
+    );
+    if (!pick) return;
+    if (pick === browse) {
+      const chosen = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: "Open okami project" });
+      if (!chosen || !chosen.length) return;
+      dir = chosen[0].fsPath;
+      if (!projects.isProject(dir) && !projects.isOkamiSource(dir)) {
+        vscode.window.showWarningMessage(`${dir} isn't an okami project (no ${projects.MANIFEST}).`);
+        return;
+      }
+    } else {
+      dir = pick.path;
+    }
+  }
+  if (isCurrent(dir)) {
+    await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(path.join(dir, projects.MANIFEST)));
+    return;
+  }
+  if (projects.isProject(dir)) await remember(dir);
+  await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(dir), { forceNewWindow: false });
 }
 
 /**
- * Open a project: by default as a folder of the current workspace (so the
- * okami tools, the inspection server and the profile the extension is
- * installed in stay with you); revealed if it's already there. Or in a
- * new window.
+ * Fetch a project's okami (default this window's), in a terminal: check
+ * out its submodule, or add one (from GitHub's okami) if it has none. An
+ * old project's `.okami` link to a checkout is removed first (the
+ * checkout stays). Sets the git settings that keep the submodule in step.
+ * @param {string} [dir]
  */
-async function openProject(dir, newWindow) {
-  dir = dir || (await pickProject(newWindow ? "Open which okami project in a new window?" : "Add which okami project to the workspace?"));
-  if (!dir) return;
-  await remember(dir);
-  const manifest = vscode.Uri.file(path.join(dir, projects.MANIFEST));
-  if (newWindow) {
-    // The workspace file (the project + its .okami link) brings okami along
-    // even where this extension isn't installed (another profile).
-    await ensureLinked(dir, { ask: true });
-    const file = workspaceFile(dir);
-    await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(file || dir), { forceNewWindow: true });
-  } else if (workspaceFolder(dir)) {
-    await vscode.commands.executeCommand("revealInExplorer", manifest);
-  } else {
-    const count = (vscode.workspace.workspaceFolders || []).length;
-    // Appended, so the first folder (and with it this extension's host)
-    // stays as it is. A single-folder window becomes an untitled
-    // multi-root workspace: "Save Workspace As…" keeps it.
-    const ok = vscode.workspace.updateWorkspaceFolders(count, 0, { uri: vscode.Uri.file(dir), name: projects.describe(dir).name });
-    if (!ok) {
-      vscode.window.showErrorMessage(`okami: couldn't add ${dir} to the workspace.`);
+async function fetchOkami(dir) {
+  const current = currentProject();
+  dir = dir || (current && !current.engine ? current.path : undefined);
+  if (!dir) {
+    vscode.window.showInformationMessage("okami: open an okami project first.");
+    return;
+  }
+  const link = path.join(dir, projects.OKAMI_FOLDER);
+  if (projects.isLink(link)) {
+    try {
+      // A link (a junction on Windows): unlinking removes the link, never
+      // what it points at.
+      fs.unlinkSync(link);
+      log.appendLine(`removed the old .okami link in ${dir}`);
+    } catch (err) {
+      vscode.window.showErrorMessage(`okami: couldn't remove the old .okami link: ${/** @type {Error} */ (err).message}`);
       return;
     }
-    await vscode.commands.executeCommand("revealInExplorer", manifest);
   }
+  const state = projects.okamiState(dir);
+  if (state === "ready") {
+    refresh();
+    return;
+  }
+  inTerminal(
+    dir,
+    " (okami)",
+    ...(fs.existsSync(path.join(dir, ".git")) ? [] : ["git init --initial-branch=main"]),
+    projects.fetchOkamiCommand(state),
+    "git config submodule.recurse true",
+    "git config push.recurseSubmodules on-demand",
+  );
 }
 
-async function removeFromWorkspace(dir) {
-  const folder = workspaceFolder(dir);
-  if (folder) vscode.workspace.updateWorkspaceFolders(folder.index, 1);
-}
-
-/** `dir`, or a project of the workspace the user picks (`verb`: "Run"). */
-async function projectOrPick(dir, verb) {
+/** `dir`, or this window's project (`verb`: "Run"). */
+function projectOrCurrent(dir, verb) {
   if (dir) return dir;
-  const here = workspaceProjects();
-  if (here.length === 0) {
-    vscode.window.showInformationMessage(
-      `Add an okami project to the workspace (or pick one on the projects page) to ${verb.toLowerCase()} it.`,
-    );
-    return undefined;
-  }
-  return pickProject(`${verb} which okami project?`, here.map((p) => projects.describe(p)));
+  const current = currentProject();
+  if (current) return current.path;
+  vscode.window.showInformationMessage(`okami: open an okami project to ${verb.toLowerCase()} it.`);
+  return undefined;
 }
 
-/** Run `command` in a terminal named after the project, in its folder. */
 /**
  * Run `commands` in a new terminal in `dir`, one after another (each a
  * line of its own: the shell runs the next when the last is done, in
@@ -402,26 +354,26 @@ function inTerminal(dir, what, ...commands) {
 }
 
 async function runProject(dir) {
-  dir = await projectOrPick(dir, "Run");
+  dir = projectOrCurrent(dir, "Run");
   if (dir) inTerminal(dir, "", "cargo run -p app");
 }
 
 /**
  * Compile one of the project's content folders (`rel`; default its own
- * content/) into target/<rel> (only what changed). Needs the `.okami` link;
- * offers to make it if it's missing.
+ * content/) into target/<rel> (only what changed). Needs its okami checked
+ * out; offers to fetch it if it isn't.
  * @param {string} [dir] @param {string} [rel]
  */
 async function buildContent(dir, rel = projects.CONTENT_DIR) {
-  dir = await projectOrPick(dir, "Build content of");
+  dir = projectOrCurrent(dir, "Build content of");
   if (!dir) return;
   if (!projects.okamiSourceOf(dir)) {
-    const link = "Link to okami…";
+    const fetch = "Fetch okami";
     const pick = await vscode.window.showWarningMessage(
-      `${projects.describe(dir).name} isn't linked to okami on this machine, so its content can't be built yet.`,
-      link,
+      `${projects.describe(dir).name}'s okami (its .okami submodule) isn't checked out, so its content can't be built yet.`,
+      fetch,
     );
-    if (pick === link) await vscode.commands.executeCommand("okami.linkProject", { project: { path: dir } });
+    if (pick === fetch) await fetchOkami(dir);
     return;
   }
   const what = rel === projects.CONTENT_DIR ? " (content)" : ` (${rel})`;
@@ -487,7 +439,7 @@ function showPage() {
         return refresh();
       }
       case "addExisting": {
-        const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: "Add okami project" });
+        const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: "List okami project" });
         if (pick && pick.length) {
           if (projects.isProject(pick[0].fsPath)) await remember(pick[0].fsPath);
           else vscode.window.showWarningMessage(`${pick[0].fsPath} isn't an okami project (no ${projects.MANIFEST}).`);
@@ -495,11 +447,9 @@ function showPage() {
         return refresh();
       }
       case "open":
-        return openProject(m.path, false);
-      case "remove":
-        return removeFromWorkspace(m.path);
-      case "openNew":
-        return openProject(m.path, true);
+        return openProject(m.path);
+      case "fetchOkami":
+        return fetchOkami(m.path);
       case "run":
         return runProject(m.path);
       case "buildContent":
@@ -508,8 +458,6 @@ function showPage() {
         return vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.join(m.path, projects.MANIFEST)));
       case "forget":
         return forget(m.path);
-      case "link":
-        return vscode.commands.executeCommand("okami.linkProject", { project: { path: m.path } });
     }
   });
   page.webview.html = html(page.webview, media);
@@ -684,36 +632,49 @@ class ProjectTree {
     return this.topLevel();
   }
 
-  /** The okami engine (its own content: `engine:` functions, the example projects), then the projects. */
-  async topLevel() {
-    const source = await okamiSource({ ask: false });
+  /**
+   * This window's project (expanded: its Project Settings and content
+   * folders), then the okami it builds against (its `.okami` submodule:
+   * the engine's own content folders), or a warning to fetch it. okami's
+   * own repository is one project: its content folders, nothing else.
+   */
+  topLevel() {
+    const current = currentProject();
+    if (!current) return [];
+    const item = new vscode.TreeItem(current.name, vscode.TreeItemCollapsibleState.Expanded);
+    item.id = `project::${current.path}`;
+    item.description = current.engine ? "engine" : current.modules.join(" · ");
+    item.tooltip = `${current.path}\n${current.engine ? "okami itself: the engine's content and the example projects'." : `modules: ${current.modules.join(", ") || "none"}`}`;
+    item.iconPath = new vscode.ThemeIcon(current.engine ? "library" : "folder-active");
+    item.contextValue = current.engine ? "engine" : "project";
     /** @type {vscode.TreeItem[]} */
-    const engine = [];
+    const items = [Object.assign(item, { project: current })];
+    if (current.engine) return items;
+    const source = projects.okamiSourceOf(current.path);
     if (source) {
       const project = { ...projects.describe(source), path: path.resolve(source), engine: true };
-      const item = new vscode.TreeItem("okami", vscode.TreeItemCollapsibleState.Collapsed);
-      item.id = `engine::${project.path}`;
-      item.description = "engine";
-      item.tooltip = `${project.path}\nThe okami source folder: its content folders (the engine's own, \`engine:\` functions; the example projects').`;
-      item.iconPath = new vscode.ThemeIcon("library");
-      item.contextValue = "engine";
-      engine.push(Object.assign(item, { project }));
+      const engine = new vscode.TreeItem("okami", vscode.TreeItemCollapsibleState.Collapsed);
+      engine.id = `engine::${project.path}`;
+      engine.description = "engine";
+      engine.tooltip = `${project.path}\nThe project's okami (its .okami submodule): the engine's content (\`engine:\` functions) and the example projects'. Edit okami here; commit in .okami, then the project.`;
+      engine.iconPath = new vscode.ThemeIcon("library");
+      engine.contextValue = "engine";
+      items.push(Object.assign(engine, { project }));
+    } else {
+      const state = projects.okamiState(current.path);
+      const warning = new vscode.TreeItem(
+        state === "notCheckedOut" ? "okami isn't checked out" : "No okami submodule",
+        vscode.TreeItemCollapsibleState.None,
+      );
+      warning.id = `fetch::${current.path}`;
+      warning.description = "click to fetch";
+      warning.tooltip = `The project builds against okami in its .okami git submodule. Click to run:\n${projects.fetchOkamiCommand(state)}`;
+      warning.iconPath = new vscode.ThemeIcon("warning");
+      warning.contextValue = "fetchOkami";
+      warning.command = { command: "okami.fetchOkami", title: "Fetch okami", arguments: [{ project: current }] };
+      items.push(Object.assign(warning, { project: current }));
     }
-    const listed = allProjects()
-      .filter((p) => p.exists)
-      .map((project) => {
-        const inWorkspace = project.inWorkspace;
-        // Expanded: its Project Settings and content folders.
-        const item = new vscode.TreeItem(project.name, vscode.TreeItemCollapsibleState.Expanded);
-        item.id = project.path;
-        item.description = inWorkspace ? "in workspace" : project.modules.join(" · ");
-        item.tooltip = `${project.path}\nmodules: ${project.modules.join(", ") || "none"}\nClick to ${inWorkspace ? "show it in the Explorer" : "add it to the workspace"}.`;
-        item.iconPath = new vscode.ThemeIcon(inWorkspace ? "folder-active" : "folder-library");
-        item.contextValue = inWorkspace ? "project.inWorkspace" : "project";
-        item.command = { command: "okami.openProject", title: "Open", arguments: [{ project }] };
-        return Object.assign(item, { project });
-      });
-    return [...engine, ...listed];
+    return items;
   }
 }
 
