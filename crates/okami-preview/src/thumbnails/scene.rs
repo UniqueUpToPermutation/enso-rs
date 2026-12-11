@@ -2,13 +2,17 @@
 //! components only (a game's are skipped: this program doesn't know
 //! them), loaded from the **compiled** content as a running game would,
 //! in a world of its own, seen through its own camera (or, without one,
-//! from a three-quarter view taking everything in).
+//! from a three-quarter view taking everything in). Its prefabs' scenes
+//! are expanded; a glTF file is drawn as its default scene placed whole.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
-use okami_ecs::{Entity, SceneImporter, World, WorldTransform, propagate_transforms};
+use okami_ecs::{Entity, Prefab, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use okami_visual::{
-    Camera, RenderDelta, RenderSceneGlobals,
+    Camera, Light, RenderDelta, RenderSceneGlobals, Transform,
     okami_asset::{
         ContentPort, Loaded, Registry,
         import::{
@@ -16,7 +20,9 @@ use okami_visual::{
             SkeletonImporter, TextureImporter,
         },
     },
-    glam::{Vec3, Vec4},
+    glam::{EulerRot, Mat4, Quat, Vec3, Vec4},
+    skinned_mesh::SkinnedDraw,
+    static_mesh::MeshDraw,
 };
 
 use crate::assets::{AssetMail, Mail, release_dropped};
@@ -47,38 +53,71 @@ fn port<I: Importer>(cx: &LoadContext, out: &Path, mail: Option<Mail<Loaded<I::A
     )
 }
 
+/// Nested scenes as their port loaded them.
+type Nested = Arc<Mutex<Vec<Loaded<Scene>>>>;
+
 impl SceneView {
     /// The scene `path` of the compiled content `out`, its assets in
     /// `registry` and mailed through `mail`, its background `clear`.
     pub fn new(registry: &Registry, mail: &AssetMail, out: &Path, path: &str, clear: Vec4) -> Result<Self, String> {
-        let load = LoadContext::new(registry.clone());
-        load.set_port(port::<TextureImporter>(&load, out, Some(mail.textures.clone())));
-        load.set_port(port::<FontImporter>(&load, out, Some(mail.fonts.clone())));
-        load.set_port(port::<ShaderImporter>(&load, out, Some(mail.shaders.clone())));
-        load.set_port(port::<MeshImporter>(&load, out, Some(mail.meshes.clone())));
-        load.set_port(port::<SkeletonImporter>(&load, out, Some(mail.skeletons.clone())));
-        load.set_port(port::<MaterialImporter>(&load, out, Some(mail.materials.clone())));
-        // Nested scenes (`Prefab`) load, but aren't drawn: their entities
-        // would come through the sim (thumbnails show the file's own).
-        load.set_port(port::<SceneImporter>(&load, out, None));
-
+        let (load, nested) = loading(registry, mail, out);
         let compiled = okami_content::compiled_path(out, path, SceneImporter::OUTPUT);
         let bytes = std::fs::read(&compiled).map_err(|err| ContentError::io(&compiled)(err).to_string())?;
         // A game's components (this program doesn't know them) skipped.
         let (_, data, _skipped) =
             load.within(path, || SceneImporter::load_known(&bytes, &load)).map_err(|err| err.to_string())?;
-
         let mut world = World::new();
+        data.spawn_into(&mut world);
+        Ok(Self::finish(world, load, &nested, registry, mail, clear))
+    }
+
+    /// The glTF file `path` of the compiled content `out`: its default
+    /// scene, placed as a prefab (as a scene naming it would), with its
+    /// own camera if it has one.
+    pub fn model(registry: &Registry, mail: &AssetMail, out: &Path, path: &str, clear: Vec4) -> Result<Self, String> {
+        let (load, nested) = loading(registry, mail, out);
+        let scene = load.load::<Scene>(path).map_err(|err| err.to_string())?;
+        if let Some(Err(err)) = nested.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|l| &l.result).next() {
+            return Err(err.to_string());
+        }
+        let mut world = World::new();
+        let placed = world.spawn();
+        world.insert(placed, Prefab::new(scene));
+        Ok(Self::finish(world, load, &nested, registry, mail, clear))
+    }
+
+    /// The prefabs' scenes expanded, every world transform, the globals,
+    /// and a camera if it has none.
+    fn finish(mut world: World, load: LoadContext, nested: &Nested, registry: &Registry, mail: &AssetMail, clear: Vec4) -> Self {
+        // The prefabs' scenes into the world's asset section, then their
+        // entities in, as a running game's database store does.
+        for loaded in std::mem::take(&mut *nested.lock().unwrap_or_else(|e| e.into_inner())) {
+            let backend = match loaded.result {
+                Ok(contents) => SceneBackend::Loaded(contents.data),
+                Err(err) => SceneBackend::Failed(err),
+            };
+            world.set_asset(loaded.key, backend);
+        }
+        world.expand_prefabs();
+        // Without lights of its own (a glTF file's scene): a warm key and a
+        // cool fill, from the material preview's directions.
+        if world.storage::<Light>().is_none_or(|s| s.is_empty()) {
+            let lights = [(-0.6, -0.9, Vec3::new(1.0, 0.95, 0.88), 2.5), (2.2, -0.35, Vec3::new(0.55, 0.65, 0.9), 0.8)];
+            for (yaw, pitch, color, intensity) in lights {
+                let light = world.spawn();
+                world.insert(light, Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0)));
+                world.insert(light, Light::directional(color, intensity));
+            }
+        }
+        propagate_transforms(&mut world);
         let globals = world.spawn();
         world.insert(globals, RenderSceneGlobals { time: 0.0, clear_color: clear });
-        let entities = data.spawn_into(&mut world);
-        propagate_transforms(&mut world);
         let cameras = world.storage::<Camera>().map_or(0, |s| s.iter().count());
         if cameras == 0 {
             let camera = world.spawn();
-            world.insert(camera, framing(&world, &entities));
+            world.insert(camera, framing(&world));
         }
-        Ok(Self { world, globals, registry: registry.clone(), mail: mail.clone(), _load: load })
+        Self { world, globals, registry: registry.clone(), mail: mail.clone(), _load: load }
     }
 
     /// Everything it put in the scene taken away, into `delta`.
@@ -97,26 +136,63 @@ impl SceneView {
     }
 }
 
-/// A camera from above and in front, with every entity in view.
-fn framing(world: &World, entities: &[Entity]) -> Camera {
-    let points: Vec<Vec3> = entities
-        .iter()
-        .filter_map(|&e| world.get::<WorldTransform>(e))
-        .map(|w| w.matrix().w_axis.truncate())
-        .collect();
-    let (centre, radius) = if points.is_empty() {
-        (Vec3::ZERO, 1.0)
-    } else {
-        let centre = points.iter().sum::<Vec3>() / points.len() as f32;
-        (centre, points.iter().map(|p| p.distance(centre)).fold(0.0, f32::max) + 1.0)
-    };
+/// A load context reading the compiled content `out`, what it loads in
+/// `registry` and mailed through `mail`; the nested scenes (`Prefab`s: a
+/// glTF file's scene, another scene file) kept as they load (loads block:
+/// all are in by the time what names them is), to be spawned as the
+/// prefabs' children.
+fn loading(registry: &Registry, mail: &AssetMail, out: &Path) -> (LoadContext, Nested) {
+    let load = LoadContext::new(registry.clone());
+    load.set_port(port::<TextureImporter>(&load, out, Some(mail.textures.clone())));
+    load.set_port(port::<FontImporter>(&load, out, Some(mail.fonts.clone())));
+    load.set_port(port::<ShaderImporter>(&load, out, Some(mail.shaders.clone())));
+    load.set_port(port::<MeshImporter>(&load, out, Some(mail.meshes.clone())));
+    load.set_port(port::<SkeletonImporter>(&load, out, Some(mail.skeletons.clone())));
+    load.set_port(port::<MaterialImporter>(&load, out, Some(mail.materials.clone())));
+    let nested: Nested = Arc::new(Mutex::new(Vec::new()));
+    let keep = nested.clone();
+    load.set_port(port::<SceneImporter>(
+        &load,
+        out,
+        Some(Arc::new(move |loaded| keep.lock().unwrap_or_else(|e| e.into_inner()).push(loaded))),
+    ));
+    (load, nested)
+}
+
+/// A camera from above and in front, with everything in view: the
+/// meshes' world boxes (the prefabs' too), else the entities' places.
+fn framing(world: &World) -> Camera {
+    let mut points = Vec::new();
+    let world_of = |e: Entity| world.get::<WorldTransform>(e).map_or(Mat4::IDENTITY, |w| w.matrix());
+    let meshes = world.storage::<MeshDraw>().into_iter().flat_map(|s| s.iter().map(|(e, d)| (e, d.mesh.clone())));
+    let skinned = world.storage::<SkinnedDraw>().into_iter().flat_map(|s| s.iter().map(|(e, d)| (e, d.mesh.clone())));
+    for (entity, mesh) in meshes.chain(skinned) {
+        let (Some(mesh), matrix) = (mesh.get(), world_of(entity)) else { continue };
+        // Its box's corners, placed.
+        for i in 0..8 {
+            let pick = |bit: usize, lo: f32, hi: f32| if i & bit == 0 { lo } else { hi };
+            let corner = Vec3::new(pick(1, mesh.min.x, mesh.max.x), pick(2, mesh.min.y, mesh.max.y), pick(4, mesh.min.z, mesh.max.z));
+            points.push(matrix.transform_point3(corner));
+        }
+    }
+    if points.is_empty() {
+        // No mesh: a unit of room around every entity's place.
+        for w in world.storage::<WorldTransform>().into_iter().flat_map(|s| s.iter().map(|(_, w)| w.matrix())) {
+            points.extend([w.w_axis.truncate() - 1.0, w.w_axis.truncate() + 1.0]);
+        }
+    }
+    let min = points.iter().fold(Vec3::INFINITY, |m, p| m.min(*p));
+    let max = points.iter().fold(Vec3::NEG_INFINITY, |m, p| m.max(*p));
+    let (centre, radius) =
+        if min.x <= max.x && (min + max).is_finite() { ((min + max) / 2.0, ((max - min) / 2.0).length().max(0.01)) } else { (Vec3::ZERO, 1.0) };
     let camera = Camera::default();
-    let distance = radius / (camera.fov_y * 0.5).tan();
+    // The sphere around the box is loose: a little inside it still shows all.
+    let distance = radius * 0.9 / (camera.fov_y * 0.5).tan();
     Camera {
         eye: centre + Vec3::new(0.6, 0.45, 1.0).normalize() * distance,
         target: centre,
+        near: distance * 0.02,
         far: (distance + radius) * 4.0,
         ..camera
     }
 }
-

@@ -1,6 +1,8 @@
 //! Thumbnails of a built example project (a GPU adapter is needed, as for
 //! the golden tests): every asset gets one, the scene drawn with the
-//! engine's components only, and a second run draws nothing again.
+//! engine's components only, and a second run draws nothing again; a
+//! scene made of a prefab is drawn with the prefab's entities, and a glTF
+//! file as its scene.
 
 use std::path::{Path, PathBuf};
 
@@ -42,11 +44,94 @@ fn every_asset_gets_a_thumbnail_once() {
     }
     // The scene is drawn (its blob, in the middle), not just its background.
     let scene = image::open(out.join(FOLDER).join(&index.items["scenes/main.scene.toml"].file)).unwrap().to_rgba8();
-    let (middle, corner) = (scene.get_pixel(SIZE / 2, SIZE / 2), scene.get_pixel(2, 2));
-    assert!(middle.0[..3].iter().zip(&corner.0[..3]).any(|(a, b)| a.abs_diff(*b) > 30), "{middle:?} vs {corner:?}");
+    assert!(drawn_in_middle(&scene), "the blob is drawn");
 
     let again = run(&content, &out).unwrap();
     assert!(again.drawn.is_empty(), "nothing changed: {:?}", again.drawn);
     assert_eq!((again.kept, again.removed), (index.items.len(), 0));
     let _ = std::fs::remove_dir_all(&out);
+}
+
+/// Whether the picture's middle differs from its corner: something is
+/// drawn there, not just the background.
+fn drawn_in_middle(picture: &image::RgbaImage) -> bool {
+    let (middle, corner) = (picture.get_pixel(SIZE / 2, SIZE / 2), picture.get_pixel(2, 2));
+    middle.0[..3].iter().zip(&corner.0[..3]).any(|(a, b)| a.abs_diff(*b) > 30)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A scene whose only entity is a `Prefab` (as chess's is, of its glTF
+/// file) is drawn with the prefab's entities, not left empty.
+#[test]
+fn a_prefab_scene_draws_its_prefab() {
+    let root = scratch("prefab");
+    let content = root.join("content");
+    copy_dir(&self::content("static_mesh"), &content);
+    std::fs::write(
+        content.join("scenes/nested.scene.toml"),
+        "[[entity]]\nname = \"placed\"\n[entity.Prefab]\nscene = \"scenes/main.scene.toml\"\n",
+    )
+    .unwrap();
+    let out = root.join("out");
+    build(&content, &out, &Importers::builtin(), &BuildOptions::default()).unwrap();
+
+    let report = run(&content, &out).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let index = read_index(&out);
+    let nested = image::open(out.join(FOLDER).join(&index.items["scenes/nested.scene.toml"].file)).unwrap().to_rgba8();
+    assert!(drawn_in_middle(&nested), "the prefab's entities are drawn");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A glTF file of one red square (its data embedded), 2 units up.
+const SQUARE: &str = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+  "nodes":[{"name":"square","mesh":0,"translation":[0,2,0]}],
+  "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+  "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1],"roughnessFactor":0.5},"doubleSided":true}],
+  "accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]}],
+  "bufferViews":[{"buffer":0,"byteLength":72}],
+  "buffers":[{"byteLength":72,"uri":"data:application/octet-stream;base64,POSITIONS"}]}"#;
+
+/// The square's six corners (two triangles facing +Z), base64.
+fn square() -> String {
+    let corners: [f32; 18] = [-1., -1., 0., 1., -1., 0., 1., 1., 0., -1., -1., 0., 1., 1., 0., -1., 1., 0.];
+    let bytes: Vec<u8> = corners.iter().flat_map(|f| f.to_le_bytes()).collect();
+    use base64::Engine;
+    SQUARE.replace("POSITIONS", &base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// A glTF file gets a thumbnail of its scene, framed on it (most of the
+/// picture is the square, not the background).
+#[test]
+fn a_gltf_file_is_drawn_as_its_scene() {
+    let root = scratch("gltf");
+    let content = root.join("content");
+    std::fs::create_dir_all(content.join("models")).unwrap();
+    std::fs::write(content.join("models/square.gltf"), square()).unwrap();
+    let out = root.join("out");
+    build(&content, &out, &Importers::builtin(), &BuildOptions::default()).unwrap();
+
+    let report = run(&content, &out).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let index = read_index(&out);
+    let item = &index.items["models/square.gltf"];
+    assert_eq!(item.kind, "scene");
+    let picture = image::open(out.join(FOLDER).join(&item.file)).unwrap().to_rgba8();
+    let background = *picture.get_pixel(0, 0);
+    let covered = picture.pixels().filter(|p| p.0[..3].iter().zip(&background.0[..3]).any(|(a, b)| a.abs_diff(*b) > 30)).count();
+    let share = covered as f32 / (SIZE * SIZE) as f32;
+    assert!(share > 0.15, "the square covers {:.0}% of the picture", share * 100.0);
+    let _ = std::fs::remove_dir_all(&root);
 }

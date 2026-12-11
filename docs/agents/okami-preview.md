@@ -207,20 +207,31 @@ browser), however it was built.
 
 - **What:** `plan(content, out)` lists every asset: pictures (made small
   on the CPU, `picture_png`), every generator output as the build made it
-  (the scene's or library's compiled redirect, `<file>#<gen.out>`), and
-  scenes. An output is drawn by a `Preview` (`Preview::new_in`: the
+  (the scene's or library's compiled redirect, `<file>#<gen.out>`),
+  scenes, and glTF files (`.glb`/`.gltf`: kind `scene`, keyed by the
+  compiled `.model`). An output is drawn by a `Preview` (`Preview::new_in`: the
   inspector's stand-in, a material on its domain's scene, a texture on a
   card, a mesh in clay); a scene by `SceneView` (`thumbnails/scene.rs`):
   its compiled entities loaded from `out` (`okami_content::load` through
   `ContentPort::loading_in` ports), **the engine's components only**
   (`okami_visual::register_components`; a game's skipped,
-  `SceneImporter::load_known`: owner's pick, "Engine parts only"), nested
-  scenes not expanded, seen through its own camera, else a three-quarter
-  view of everything, on the project's `clear_color` (`config/engine.toml`).
+  `SceneImporter::load_known`: owner's pick, "Engine parts only"),
+  **nested scenes expanded** (a `Prefab`'s scene, a glTF file's or a
+  scene file's: kept as its port loads it, which blocks, so all are in
+  with the scene's data; put in the world's asset section as
+  `SceneBackend`s, then `World::expand_prefabs`, as a game's database
+  store does; a nested scene with a game's components fails to load and
+  stays empty); a glTF file is drawn by `SceneView::model`: one entity
+  with a `Prefab` of it, so its default scene, as a scene naming it would
+  place it. Seen through its own camera, else a three-quarter view
+  framed on the meshes' world boxes (the prefabs' too; the entities'
+  places if there's no mesh); lit by its own lights, else the material
+  preview's key and fill (brighter), on the project's `clear_color` (`config/engine.toml`).
   Drawn at 256 pixels, made 128 (`small_png`).
 - **Keys:** each asset's key is what it's drawn from (an output's shared
   file, named by what it computes; a picture's MD5; a scene's compiled
-  files and the content manifest) plus `VERSION`; its file is
+  files and the content manifest) plus `VERSION` (2 since prefabs are
+  drawn: every thumbnail drawn again once); its file is
   `<md5 of the key>.png`, so only what changed is drawn again and the
   same asset twice is one picture. `index.json` (`Index { version, items:
   path → Item { key, file, kind } }`, kind `picture`, `texture`,

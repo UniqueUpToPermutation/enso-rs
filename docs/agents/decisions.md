@@ -2687,3 +2687,13 @@ Design: [visibility](../design/visibility.md).
   moves it like any camera, and it travels in deltas. It replaces only the
   main view's frustum; shadow cascades stay fitted to the `Camera`, since
   the lit shaders pick a cascade by the drawing camera's depth.
+- **Scene thumbnails expand prefabs** (2026-12-11; the chess scene's
+  thumbnail was empty: its only content is a `Prefab` of its glTF file).
+  Nested scenes were loaded but not drawn; now they're expanded as a
+  running game expands them. Thumbnails' `VERSION` went to 2 so every
+  project's thumbnails are drawn again.
+- **glTF files get thumbnails** (owner, 2026-12-11: "a preview for the
+  gltf underneath"): drawn as their default scene placed by a prefab,
+  framed on the meshes' boxes, lit by a default key and fill when the
+  scene has no lights (a glTF file's never does: the importer takes
+  meshes, materials and nodes).
