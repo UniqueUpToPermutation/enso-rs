@@ -86,6 +86,18 @@ handling there and each input's callback posting straight to audio.
   reach the callback.
 - Tests that touch the real MIDI system (`listing_ports_works_without_devices`)
   must pass with no devices attached.
+- **macOS: CoreMIDI's server starts on demand.** `MIDIServer`
+  (`/System/Library/Frameworks/CoreMIDI.framework/MIDIServer`) runs only
+  while some program uses MIDI: the first client a process makes starts
+  it (about 0.6 s; over 4.5 s with every core busy, measured 2026-12-11),
+  and it quits within ~10 s of the last client going. Under heavy load
+  that first request can fail, and midir reports only `InitError` (it
+  drops CoreMIDI's `OSStatus`). So the first `MidiInputs::refresh` may
+  take seconds or fail (it logs and tries again next time; the `midi`
+  workstream, not the audio thread, waits), and the test first asks the
+  service a few times (`midi_service_answers`) and skips, saying so, if it
+  never answers. Each midir `MidiInput`/`MidiOutput` is a CoreMIDI client;
+  making and dropping thousands is fine (no failures in 7000).
 
 ## Examples
 
