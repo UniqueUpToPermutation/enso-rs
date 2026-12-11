@@ -145,6 +145,9 @@ end   = { op = "branch", if = { op = "equals", a = "beat.value", b = 3 }, then =
 play  = { op = "play", animation = "spin" }
 halt  = { op = "stop", animation = "spin" }
 
+[behaviours.ball.variables]
+var = 0
+
 # ------------------------------------------------------------------------
 # The scene's generators: its material and meshes (docs/design/scene-generators.md).
 
