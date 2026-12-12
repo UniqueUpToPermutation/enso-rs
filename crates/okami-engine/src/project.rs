@@ -205,7 +205,9 @@ impl Project {
     pub fn with_scene(mut self, scene: &Path) -> Result<Self, ProjectError> {
         let invalid = |message: String| ProjectError::Invalid { path: scene.to_owned(), message };
         let content = self.content_dir();
-        let relative = if scene.is_absolute() {
+        // `has_root`, not `is_absolute`: on Windows `/a/b` has no drive, so it
+        // isn't absolute, but it's a file's path all the same.
+        let relative = if scene.has_root() {
             // Both resolved where they exist (symlinks, `..`), as they are where not.
             let resolve = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
             let (scene, content) = (resolve(scene), resolve(&content));

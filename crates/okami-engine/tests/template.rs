@@ -16,8 +16,11 @@ fn okami() -> PathBuf {
     find_okami_source().expect("tests run inside the okami repository").canonicalize().unwrap()
 }
 
+/// As git takes it: on Windows, `canonicalize` gives `\\?\C:\...`, which git
+/// reads as a network host, and `.gitmodules` would escape the backslashes.
 fn repository() -> String {
-    okami().to_string_lossy().into_owned()
+    let path = okami().to_string_lossy().into_owned();
+    if cfg!(windows) { path.trim_start_matches(r"\\?\").replace('\\', "/") } else { path }
 }
 
 /// Every file under `dir`, not inside okami's checkout or git's own folder.
