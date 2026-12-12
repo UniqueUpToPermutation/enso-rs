@@ -186,7 +186,7 @@ impl WriteVsCode {
             Ok(()) => true,
             Err(err) => {
                 log::debug!("okami-vscode: writing: {err}");
-                let _ = stream.shutdown(Shutdown::Both);
+                shut(stream);
                 self.stream = None;
                 false
             }
@@ -294,10 +294,8 @@ impl<M: Message + From<Host>> ReadVsCode<M> {
 
     fn read(&mut self, io: &Io) {
         let Some((stream, reader)) = &mut self.connection else { return };
-        let shut = stream.clone();
-        let cancel = move || {
-            let _ = shut.shutdown(Shutdown::Both);
-        };
+        let stream = stream.clone();
+        let cancel = move || shut(&stream);
         let Some(read) = io.blocking(cancel, || read_line(reader)) else { return };
         match read {
             Ok(Some(message)) => io.send(self.heard, Host::Heard(message).into()),
@@ -349,6 +347,28 @@ fn open(address: &str, options: &ClientOptions) -> Result<(TcpStream, BufReader<
         }
     }
     Err(last)
+}
+
+/// Shut `stream`, ending a read blocked on it in another thread.
+///
+/// On Windows, shutting a socket doesn't end a read already waiting: that
+/// returns only once the host closes its end too, or after the 2 minutes
+/// Windows gives it. So the read is cancelled as well; one starting after
+/// the shutdown fails by itself.
+fn shut(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    #[cfg(windows)]
+    {
+        use std::{ffi::c_void, os::windows::io::AsRawSocket, ptr};
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CancelIoEx(file: *mut c_void, overlapped: *mut c_void) -> i32;
+        }
+        // SAFETY: the socket is open (`stream` is borrowed), and a null
+        // `overlapped` means all of its I/O. Fails if there's none: fine.
+        unsafe { CancelIoEx(stream.as_raw_socket() as *mut c_void, ptr::null_mut()) };
+    }
 }
 
 /// The host's next line: `Ok(None)` if it isn't one we can read; `Err`
