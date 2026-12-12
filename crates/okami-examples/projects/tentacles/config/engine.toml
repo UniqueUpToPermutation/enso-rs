@@ -1,5 +1,5 @@
 # Skinned tentacles swaying under a dusk sky.
-# cargo run -p okami-examples --example tentacles
+# cargo run -p okami-examples -- tentacles
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

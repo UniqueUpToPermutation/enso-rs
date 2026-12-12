@@ -149,7 +149,8 @@ pub struct Editor {
     path: Option<String>,
     root: Option<Entity>,
     entities: Vec<Entity>,
-    /// The scene's own camera (the first in the file) and its entity, as
+    /// The scene's own camera (the first in the file, else in a scene nested
+    /// in it) and its entity, as
     /// the playhead has it: where Home goes, what `through` looks through.
     scene_camera: Option<(Entity, PlacedCamera)>,
     orbit: OrbitCamera,
@@ -327,7 +328,10 @@ impl Editor {
                 Some((was, placed)) if was == entity => PlacedCamera { camera, ..placed },
                 _ => PlacedCamera::new(camera, Mat4::IDENTITY),
             };
-            self.scene_camera = Some((entity, placed));
+            // The first it has, if the file had none to look through from the start.
+            if self.scene_camera.replace((entity, placed)).is_none() {
+                self.set_through(true);
+            }
         }
     }
 
@@ -1100,11 +1104,16 @@ impl Editor {
             self.animate();
         }
         // The scene's camera as the tracks left it, before it's taken out:
-        // the first in the file the first time, the same entity after
-        // that (it has one only once the tracks have put it back).
+        // the first in the file the first time (else one in a scene nested in
+        // it, once that's loaded), the same entity after that (it has one
+        // only once the tracks have put it back).
         let entity = match self.scene_camera {
             Some((entity, _)) => Some(entity),
-            None => self.entities.iter().copied().find(|&e| self.world.get::<Camera>(e).is_some()),
+            None => {
+                let has_one = |&e: &Entity| self.world.get::<Camera>(e).is_some();
+                let nested = || self.world.storage::<Camera>()?.iter().map(|(e, _)| e).filter(|&e| e != self.camera).min();
+                self.entities.iter().copied().find(has_one).or_else(nested)
+            }
         };
         if let Some(entity) = entity
             && let Some(&camera) = self.world.get::<Camera>(entity)

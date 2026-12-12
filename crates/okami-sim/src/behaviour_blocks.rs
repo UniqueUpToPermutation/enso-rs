@@ -1,5 +1,5 @@
 //! Blocks behaviours use that the interpreter doesn't do itself
-//! (docs/design/behaviours.md §8): the engine's (`raycast`, `find_path`), and a game's
+//! (docs/design/behaviours.md §8): the engine's (`mouse_ray`, `raycast`, `find_path`), and a game's
 //! own, described by an [`OpInfo`] and done by a Rust function
 //! ([`Game::behaviour_value`](crate::Game::behaviour_value),
 //! [`Game::behaviour_action`](crate::Game::behaviour_action),
@@ -58,6 +58,12 @@ impl<'a> BlockContext<'a> {
     /// An entity's [`NavGraph`], and where the entity is in the world.
     pub fn nav_graph(&self, entity: Entity) -> Option<(&'a NavGraph, Mat4)> {
         self.world.nav_graph(entity)
+    }
+
+    /// Where the mouse points: the ray from the scene's camera through it, its
+    /// origin and direction. `None`: it isn't over the window.
+    pub fn mouse_ray(&self) -> Option<(Vec3, Vec3)> {
+        self.world.mouse_ray
     }
 
     /// Every `BoxCollider`, to ask what's where.
@@ -209,7 +215,8 @@ impl Default for BehaviourBlocks {
     /// The engine's.
     fn default() -> Self {
         let mut blocks = Self { blocks: HashMap::new() };
-        let engine: [(&str, ValueFn); 2] = [("raycast", Arc::new(raycast)), ("find_path", Arc::new(find_path))];
+        let engine: [(&str, ValueFn); 3] =
+            [("mouse_ray", Arc::new(mouse_ray)), ("raycast", Arc::new(raycast)), ("find_path", Arc::new(find_path))];
         for (op, run) in engine {
             if let Some(info) = catalogue::block(op) {
                 blocks.blocks.insert(info.op, (info, Run::Value(run)));
@@ -280,6 +287,11 @@ impl BehaviourBlocks {
             _ => None,
         }
     }
+}
+
+/// `mouse_ray`: its origin and direction; none while the mouse isn't there.
+fn mouse_ray(cx: &BlockContext<'_>, _: &BlockArgs<'_>) -> Vec<Value<Entity>> {
+    cx.mouse_ray().map_or_else(Vec::new, |(origin, direction)| vec![Value::Vec3(origin), Value::Vec3(direction)])
 }
 
 /// `raycast`: the first collider the ray meets. Missed: `hit` false, the

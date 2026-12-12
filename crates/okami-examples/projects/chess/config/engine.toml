@@ -1,6 +1,6 @@
 # A chess set imported from glTF, under a low sun.
 # Its model isn't in the repository: `cargo xtask models` downloads it.
-# cargo run -p okami-examples --example chess
+# cargo run -p okami-examples -- chess
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

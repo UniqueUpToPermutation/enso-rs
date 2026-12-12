@@ -1,5 +1,5 @@
 # MSDF text under a violet sky.
-# cargo run -p okami-examples --example text
+# cargo run -p okami-examples -- text
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

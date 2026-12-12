@@ -16,7 +16,7 @@
 //!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene;
 //!                            IdPass ──PICKED──▶ EditScene (selects it, says `picked`)
 //!  encode ──unsent──▶ AwaitEditor
-//!  while playing: EditScene ──POINTER_INPUT, WINDOW_INPUT, ALL_INPUT──▶ play (the game's blocks)
+//!  while playing: EditScene ──POINTER_INPUT, KEY_INPUT, WINDOW_INPUT, ALL_INPUT──▶ play (the game's blocks)
 //! ```
 //!
 //! **One frame is drawn at a time:** a delta goes to the renderer only once
@@ -37,9 +37,9 @@ use std::{
 
 use okami_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Registrar, Tag, Waited};
 use okami_ecs::{Scene, WorldTransform};
-use okami_core::{InputEvent, PointerEvent, WindowEvent};
+use okami_core::{InputEvent, KeyEvent, PointerEvent, WindowEvent};
 use okami_engine::{
-    input::{ALL_INPUT, POINTER_INPUT, WINDOW_INPUT},
+    input::{ALL_INPUT, KEY_INPUT, POINTER_INPUT, WINDOW_INPUT},
     visualizers::{VISUALIZERS, Visualizers},
 };
 use okami_sim::play::{PLAY, PLAYED, PlayFrame, PlayMail};
@@ -262,10 +262,13 @@ pub struct EditScene {
     /// window here): the mouse, while the view is the scene's camera.
     #[outbox(provides = POINTER_INPUT)]
     pub pointer_input: Outbox<PointerEvent>,
+    /// Its keys, whatever the view.
+    #[outbox(provides = KEY_INPUT)]
+    pub key_input: Outbox<KeyEvent>,
     /// The viewport's size, as the window's.
     #[outbox(provides = WINDOW_INPUT)]
     pub window_input: Outbox<WindowEvent>,
-    /// Both, in order.
+    /// All of them, in order.
     #[outbox(provides = ALL_INPUT)]
     pub all_input: Outbox<InputEvent>,
     /// The debug visualizers turned on, as a game's connection to VS Code
@@ -314,6 +317,7 @@ impl EditScene {
             play: Outbox::default(),
             played: Inbox::default(),
             pointer_input: Outbox::default(),
+            key_input: Outbox::default(),
             window_input: Outbox::default(),
             all_input: Outbox::default(),
             visualizers: Outbox::default(),
@@ -328,7 +332,8 @@ impl Block for EditScene {
             match &event {
                 InputEvent::Pointer(pointer) => io.send(self.pointer_input, *pointer),
                 InputEvent::Window(window) => io.send(self.window_input, *window),
-                InputEvent::Key(_) | InputEvent::Text(_) => {}
+                InputEvent::Key(key) => io.send(self.key_input, *key),
+                InputEvent::Text(_) => {}
             }
             io.send(self.all_input, event);
         };
@@ -381,6 +386,11 @@ impl Block for EditScene {
                 SceneCommand::Pointer(pointer) => {
                     for event in self.editor.pointer(pointer) {
                         say(event);
+                    }
+                }
+                SceneCommand::Key { key, pressed, repeat } => {
+                    if self.play_state == PlayState::On {
+                        self.game_input.key(&key, pressed, repeat).into_iter().for_each(to_game);
                     }
                 }
                 SceneCommand::Resize { width, height } => self.editor.resize(width, height),

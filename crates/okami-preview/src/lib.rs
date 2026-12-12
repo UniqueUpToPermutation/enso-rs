@@ -33,6 +33,7 @@ mod assets;
 pub mod blocks;
 pub mod encode;
 pub mod icons;
+mod jpeg;
 pub mod network;
 mod stage;
 pub mod thumbnails;
@@ -137,12 +138,7 @@ pub struct Image {
 impl Image {
     /// As a JPEG (no alpha).
     pub fn jpeg(&self, quality: u8) -> Result<Vec<u8>, String> {
-        let rgb: Vec<u8> = self.pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let mut bytes = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
-            .encode(&rgb, self.width, self.height, image::ExtendedColorType::Rgb8)
-            .map_err(|err| err.to_string())?;
-        Ok(bytes)
+        jpeg::encode(&self.pixels, self.width, self.height, quality)
     }
 }
 

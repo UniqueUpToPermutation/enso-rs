@@ -499,10 +499,24 @@ following the scene editor (only `picked` follows the browser).
 Context menu: New Folder… (folders; also inline on the content folder),
 Rename… and Delete (folders and files; a file's `.toml` goes along); names checked by `content.nameProblem` (the
 browser's rules, in JS). With the browser open these go to it
-(`tellBrowser`: `tree_new_folder` / `tree_rename` / `tree_delete`), which
+(`tellBrowser`: `tree_new_folder` / `tree_rename`), which
 shows them at once; otherwise the extension does them (`direct`). Either
 way they're steps in the shared undo history, so Delete doesn't ask.
-Drops on any of these items:
+Delete (the menu, Delete, Ctrl/Cmd+Backspace) takes the selection
+(`canSelectMany`), always done here (`deleteContentItems`, after
+`undoHub.flush`; an open browser hears the history). **Dragged within the view:
+moved** (`dropItems`, the `DRAG` type, which VS Code's own `text/uri-list` of
+the same drag would otherwise make a copy): `content.movePairs` plans it and
+refuses a taken name, `steps.move` is all or nothing; into another content
+folder it's a copy. **A move or a rename (the browser's too) takes references
+along** (`references.js`, in `undo.js`'s `move`, one step): whole string values
+in the content folder's `.toml`s and the project's `config/engine.toml`
+(`file`, `file#part`, an `op`'s function without `.function.toml`), only of
+files that exist; not comments, keys, or `name`/`text`/`comment`/`doc`. Undo is
+the same move backwards, so later edits stay. Refused with unsaved changes in
+a file it would touch, a function in use moved to the top folder, and the
+engine's own content (listed in okami-asset's code). Rust code in the
+project's `crates/` is only reported (`inCode`, `undoHub.tellCode`). Drops of anything else on any of these items:
 `importInto(…, folder)`. The tree refreshes on `contentPanel.onDidChangeFiles`
 (fired after every browser file operation) and on `**/content` /
 `**/content/**` create/delete (workspace only, 200 ms debounce).

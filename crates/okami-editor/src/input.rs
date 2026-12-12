@@ -1,14 +1,14 @@
-//! The viewport's pointer as the game's mouse while the scene plays: the
+//! The viewport's pointer and keys as the game's while the scene plays: the
 //! scene editor's [`Pointer`]s and the frames' size as the events a window
 //! would send ([`okami_engine::input`]), so a game block asking for the
 //! mouse gets it in the editor too.
 //!
 //! The game has the mouse only while the view is the scene's camera: what
 //! it works out from where the pointer is (which face is under it) is
-//! right only through the camera it knows.
+//! right only through the camera it knows. The keys are its whatever the view.
 
 use okami_core::{
-    Clock, InputEvent, Modifiers, MouseButton, PointerEvent, PointerEventKind, ScrollDelta, WindowEvent, WindowEventKind,
+    Clock, InputEvent, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerEventKind, ScrollDelta, WindowEvent, WindowEventKind,
 };
 use okami_protocol::scene::{Pointer, PointerButton, PointerKind};
 
@@ -58,6 +58,13 @@ impl GameInput {
             _ => {}
         }
         self.events(kinds, modifiers)
+    }
+
+    /// A key, by the name of its place (`KeyA`); one okami doesn't name
+    /// says nothing.
+    pub fn key(&self, key: &str, pressed: bool, repeat: bool) -> Option<InputEvent> {
+        let key = Key::from_name(key)?;
+        Some(InputEvent::Key(KeyEvent { time: self.clock.now(), key, pressed, repeat, modifiers: Modifiers::NONE }))
     }
 
     /// The game loses the mouse (the play stops, or the view is the
@@ -130,6 +137,14 @@ mod tests {
         assert_eq!(kinds(input.release()), []);
         // The button comes up later: the game was told already.
         assert_eq!(kinds(input.pointer(at(PointerKind::Up))), [PointerEventKind::Entered, MOVED]);
+    }
+
+    #[test]
+    fn keys_are_named_as_the_page_names_them() {
+        let input = GameInput::default();
+        let Some(InputEvent::Key(event)) = input.key("ArrowLeft", true, false) else { panic!("a key") };
+        assert_eq!((event.key, event.pressed, event.repeat), (Key::ArrowLeft, true, false));
+        assert!(input.key("LaunchMail", true, false).is_none());
     }
 
     #[test]

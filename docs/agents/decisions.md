@@ -2994,3 +2994,44 @@ WorldTransform of the camera as the view transform".
 
 - Owner: the toolbar's settings button removed. Project Settings is in the
   Projects view, and shows for `config/engine.toml`.
+
+## 2026-12-12: one program for the example projects
+
+- Owner asked: nine programs each linked the engine and its debug info (a
+  `.pdb` of ~180 MB each), and opening another example's scene waited for its
+  link. Now `okami-examples <name>`.
+- **Its tests are one program too, run one at a time** (owner): eleven before,
+  for the same reason. The asset and component registries are global, so each
+  test holds a lock (`alone`, agent's choice: a plain `cargo test` works, with
+  no `--test-threads=1` to remember).
+- **No debug info for dependencies in dev builds** (owner).
+
+## 2026-12-12: frames for VS Code encoded in strips
+
+- Owner: the scene editor crawled at high resolutions, and "do we even need to
+  encode it?". Kept JPEG: raw 4K frames are 33 MB, 16 ms for the first pipe
+  alone, before the hops to the page. Encoded on every core instead, joined
+  into one JPEG (agent's choice, over sending strips: no protocol change).
+
+## 2026-12-12: `on_key`
+
+- Owner: a game's camera turned by the arrows or WASD, "using behaviours".
+  `on_key { key }` hears a press, not its repeats or its release (agent's
+  choice: what a turn needs; held keys can come with something that does).
+- **Keys are named as `okami_core::Key` names them**, not in `snake_case`: one
+  list, and the web's names too, so the scene editor sends the page's as is.
+- **Keys reach a scene played in the editor**, whatever its view: unlike the
+  mouse's place, a key means the same through any camera.
+- **The editor looks through a nested scene's camera** if the file has none of
+  its own (the game's camera is a scene by itself): played, the view stayed the
+  editor's, and the game had no mouse.
+
+## 2026-12-12: moving in the Projects view
+
+- Owner: dragging there copied; it should move, "handle rewriting references
+  correctly", take several things, and have Delete / Cmd+Backspace.
+- **Into another content folder it still copies** (agent's choice): that one is
+  often okami's, another repository.
+- **Nothing is overwritten**: a taken name refuses the whole move.
+- **Rust code naming a moved file is pointed out, not changed** (agent's
+  choice): the same path can be another project's, as the examples' are.

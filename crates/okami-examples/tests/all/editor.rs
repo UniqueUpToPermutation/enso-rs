@@ -1,8 +1,8 @@
 //! The scene editor's helper (okami-editor) on a real project: a scene from
 //! text, drawn offscreen through the editor's camera, an entity moved,
 //! turned and scaled with the gizmo, a text that doesn't load refused,
-//! entities picked by clicking. One test: a process of its own (the asset
-//! and component registries are global), and one session in it.
+//! entities picked by clicking. One test, and one
+//! session in it.
 
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -84,6 +84,7 @@ fn drag(session: &mut Session, from: Vec2, to: Vec2) -> Vec<SceneEvent> {
 
 #[test]
 fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_gizmo() {
+    let _alone = crate::alone();
     let mut session = session();
     assert!(okami_editor::components().iter().any(|c| c == "Orbit"), "the game's components are registered");
     let choices = okami_editor::choices();
@@ -278,6 +279,21 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     drops_place(&mut session);
     default_material(&mut session);
     icons_show(&mut session);
+
+    // A scene whose camera is in one nested in it: looked through all the
+    // same, once that's loaded.
+    let nested = "[[entity]]\nname = \"level\"\n[entity.Transform]\n[entity.Prefab]\nscene = \"scenes/main.scene.toml\"\n";
+    assert_eq!(session.editor.scene(nested), Ok(1));
+    for _ in 0..500 {
+        session.render().unwrap();
+        if session.editor.has_camera() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(session.editor.has_camera(), "the nested scene's camera");
+    session.editor.set_through(true);
+    assert!(session.editor.through());
     session.stop();
 }
 

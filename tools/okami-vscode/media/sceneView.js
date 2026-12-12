@@ -221,6 +221,23 @@ function setMode(next) {
 for (const button of document.querySelectorAll("#modes button")) {
   button.addEventListener("click", () => setMode(/** @type {HTMLElement} */ (button).dataset.mode || ""));
 }
+/**
+ * While the scene plays, its keys are the game's: those with no Ctrl, Cmd or
+ * Alt (VS Code's), and none typed in a step box. Let go ones always, so a key
+ * isn't left held. First, so no shortcut of the editor's below sees them.
+ * @param {KeyboardEvent} e
+ */
+function gameKey(e) {
+  if (!play.classList.contains("on") || e.target instanceof HTMLInputElement) return;
+  const pressed = e.type === "keydown";
+  if (pressed && (e.ctrlKey || e.metaKey || e.altKey)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  send({ type: "key", key: e.code, pressed, repeat: e.repeat });
+}
+window.addEventListener("keydown", gameKey, true);
+window.addEventListener("keyup", gameKey, true);
+
 // W, E, R as in most 3D editors (with no modifier: Ctrl/Cmd ones are VS Code's).
 const KEYS = /** @type {Record<string, string>} */ ({ w: "translate", e: "rotate", r: "scale" });
 window.addEventListener("keydown", (e) => {

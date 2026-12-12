@@ -1,5 +1,5 @@
 # A procedural sky, its sun circling, over a ring of cubes.
-# cargo run -p okami-examples --example sky
+# cargo run -p okami-examples -- sky
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

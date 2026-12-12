@@ -135,8 +135,8 @@ More detail: [tools/okami-vscode/README.md](tools/okami-vscode/README.md).
 ## Running the examples
 
 ```sh
-cargo run -p okami-visual --example [NAME]   # e.g. static_mesh, notes
-cargo run -p okami-examples --example [NAME]  # an engine project in a window, e.g. static_mesh, notes
+cargo run -p okami-visual --example [NAME]   # e.g. mesh_pass, sky_pass
+cargo run -p okami-examples -- [NAME]        # an engine project in a window, e.g. static_mesh, notes
 ```
 
 `AGENTS.md` lists the other commands, and `docs/` has the design.

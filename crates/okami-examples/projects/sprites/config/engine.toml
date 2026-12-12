@@ -1,5 +1,5 @@
 # Sprites: trees standing in a ring, glowing orbs, a spinning decal.
-# cargo run -p okami-examples --example sprites
+# cargo run -p okami-examples -- sprites
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

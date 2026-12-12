@@ -99,6 +99,8 @@ web-sys = "0.3"
 assert_no_alloc = "1.1"
 # PNG only: the full default feature set compiles a dozen codecs.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# JPEGs of frames for VS Code (okami-preview): SIMD, twice as fast as image's.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 # Content: checksums of source files (okami-content), walking content folders.
 md-5 = "0.11"
 # KTX2 texture files (okami-content): the established parser (as used by Bevy).
@@ -112,6 +114,10 @@ walkdir = "2"
 # code are painfully slow unoptimised, while our own crates stay fast to build.
 [profile.dev.package."*"]
 opt-level = 3
+# No debug info for them: every program linked carries its own copy
+# (a .pdb of ~190 MB instead of ~350), and linking is faster. Remove to
+# inspect variables inside a dependency.
+debug = false
 
 # The material preview runs in dev builds (the extension's `cargo run`), and
 # its per-pixel work (RGBA to RGB for each frame's JPEG) takes 8 ms a frame

@@ -1,5 +1,5 @@
 # A twelve-key keyboard playing a melody: glowing keys, rising sparks.
-# cargo run -p okami-examples --example notes
+# cargo run -p okami-examples -- notes
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

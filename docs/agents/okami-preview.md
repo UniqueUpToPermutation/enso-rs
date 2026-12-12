@@ -71,6 +71,12 @@ OKAMI_PREVIEW_OUT=/some/dir cargo test -p okami-preview   # and save each frame 
   `[profile.dev.package.okami-preview] opt-level = 3` (uncapped it then
   makes ~580 frames a second), and encoding runs in a workstream on a
   thread of its own (`encode`), overlapping the next frame's drawing.
+- **Big frames** (2026-12-12, owner: the scene editor crawled at high
+  resolutions): encoding on one thread took 25 ms at 1080p and 94 ms at 4K,
+  the whole of the frame time. `src/jpeg.rs` cuts a frame into up to 16
+  strips, encodes them on every core (`jpeg-encoder`, SIMD) and joins them
+  into one ordinary JPEG with restart markers, so nothing that reads it
+  changed. 60 a second at 4K then, measured at the helper's pipes.
 - It runs until stdin closes. Warnings go to stderr (the extension's
   log); `log::error!`s (the renderer's: a shader that doesn't build) are
   mailed to the network workstream as `error` events by `ErrorLog`

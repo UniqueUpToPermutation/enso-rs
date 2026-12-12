@@ -195,6 +195,21 @@ test("renames in order, refuses to overwrite, allows a change of case", async ()
   await assert.rejects(ops.rename([["C.png", "../C.png"]]), /not a path/);
 });
 
+test("moving: settings files along, nothing overwritten, no folder into itself", async () => {
+  const { root } = opsFixture();
+  write(root, { "a.png": "a", "a.png.toml": "mips = false\n", "ui.toml": "x = 1\n", "ui/b.png": "b", "ui/icons/c.png": "c", "old/a.png": "old" });
+  const file = (/** @type {string} */ rel) => ({ rel, file: true });
+  const folder = (/** @type {string} */ rel) => ({ rel, file: false });
+  assert.deepStrictEqual(content.movePairs(root, [file("a.png"), file("ui/b.png")], "ui"), [["a.png", "ui/a.png"], ["a.png.toml", "ui/a.png.toml"]], "b is there already");
+  assert.deepStrictEqual(content.movePairs(root, [file("ui/b.png")], ""), [["ui/b.png", "b.png"]], "to the top");
+  // What's in a folder goes with it; `ui.toml` isn't the folder's.
+  assert.deepStrictEqual(content.movePairs(root, [file("ui/icons/c.png"), folder("ui"), file("ui/b.png")], "old"), [["ui", "old/ui"]]);
+  assert.throws(() => content.movePairs(root, [file("a.png")], "old"), /old already has a\.png/);
+  assert.throws(() => content.movePairs(root, [file("a.png"), file("old/a.png")], "ui"), /already has a\.png/, "two of a name");
+  assert.throws(() => content.movePairs(root, [folder("ui")], "ui/icons"), /into itself/);
+  assert.throws(() => content.movePairs(root, [folder("ui")], "ui"), /into itself/);
+});
+
 test("drops are copied in, with free names", async () => {
   const { root, ops } = opsFixture();
   write(root, { "ui/logo.png": "old" });

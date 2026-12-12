@@ -40,6 +40,14 @@ pub enum SceneCommand {
     Gizmo { mode: GizmoMode },
     /// The pointer over the viewport, in the frame's pixels.
     Pointer(Pointer),
+    /// A key over the viewport while the scene plays: the game's. `key` is
+    /// the page's `KeyboardEvent.code` (`KeyA`, `ArrowLeft`), okami's names too.
+    Key {
+        key: String,
+        pressed: bool,
+        #[serde(default)]
+        repeat: bool,
+    },
     /// Draw frames this size (pixels).
     Resize { width: u32, height: u32 },
     /// The last frame was shown: send the next.

@@ -5,8 +5,8 @@
 //! code that moves it.
 //!
 //! ```text
-//! cargo run -p okami-examples --example static_mesh    the window
-//! cargo test -p okami-examples                         golden images
+//! cargo run -p okami-examples -- static_mesh    the window
+//! cargo test -p okami-examples                  golden images
 //! ```
 //!
 //! An example runs the real engine ([`run`]): winit, content, render and
@@ -34,6 +34,30 @@ pub mod text;
 /// What a scene's module gives the sim: its game blocks (and the
 /// components its scene file uses).
 pub type GameFn = fn(&mut Game<'_>) -> Result<(), ModuleError>;
+
+/// An example: a project in `projects/` and the game it runs.
+pub struct Example {
+    /// Its folder's name, and what it's run by.
+    pub name: &'static str,
+    /// What it shows, in a line.
+    pub about: &'static str,
+    pub game: GameFn,
+}
+
+/// Every example. They share one program (`src/main.rs`), which takes the
+/// name: a program each would link the whole engine, and its debug info,
+/// once per example.
+pub const EXAMPLES: &[Example] = &[
+    Example { name: "chess", about: "A chess set imported from glTF, under a low sun", game: chess::game },
+    Example { name: "lights", about: "A sun and three coloured lamps over ridged shapes", game: lights::game },
+    Example { name: "notes", about: "A twelve-key keyboard playing a melody", game: notes::game },
+    Example { name: "signals", about: "A conductor's beat running along a row of cubes, all behaviours", game: signals::game },
+    Example { name: "sky", about: "A procedural sky, its sun circling, over a ring of cubes", game: sky::game },
+    Example { name: "sprites", about: "Sprites: trees standing in a ring, glowing orbs, a spinning decal", game: sprites::game },
+    Example { name: "static_mesh", about: "A ring of textured cubes around a breathing sphere", game: static_mesh::game },
+    Example { name: "tentacles", about: "Skinned tentacles swaying under a dusk sky", game: tentacles::game },
+    Example { name: "text", about: "MSDF text under a violet sky", game: text::game },
+];
 
 /// The folder of the project named `name` (`projects/<name>`).
 pub fn project_dir(name: &str) -> PathBuf {
@@ -90,4 +114,25 @@ where
 {
     let mut registry = okami_ecs::ComponentRegistry::global().write().unwrap_or_else(|p| p.into_inner());
     registry.add::<T>(name).map_err(|err| -> ModuleError { err.to_string().into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project missing from [`EXAMPLES`] couldn't be run, nor opened in
+    /// the scene editor.
+    #[test]
+    fn every_project_is_an_example() {
+        let projects = project_dir("");
+        let mut folders: Vec<String> = std::fs::read_dir(projects)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("okami.toml").is_file())
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        let names: Vec<&str> = EXAMPLES.iter().map(|e| e.name).collect();
+        assert_eq!(names, folders, "EXAMPLES, sorted by name, and the folders in projects/");
+    }
 }

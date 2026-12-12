@@ -14,11 +14,15 @@
 const fs = require("fs");
 const path = require("path");
 const content = require("./content");
+const references = require("./references");
 
 /** Steps kept; older ones are forgotten. */
 const LIMIT = 200;
 
-/** @typedef {{ label: string, undo: () => Promise<void>, redo: () => Promise<void> }} Step */
+/**
+ * `inCode`: where Rust code still names what was moved (references.js).
+ * @typedef {{ label: string, undo: () => Promise<void>, redo: () => Promise<void>, inCode?: { file: string, line: number, name: string }[] }} Step
+ */
 
 class History {
   constructor() {
@@ -94,8 +98,9 @@ class History {
  * names stashes (unique across the session).
  * @param {string} root @param {string} stashDir @param {(full: string) => Promise<void>} trashFn
  * @param {() => string} id
+ * @param {(paths: string[]) => string | null} [unsaved] the name of an open file with unsaved changes that's one of these (absolute), or in one
  */
-function contentSteps(root, stashDir, trashFn, id) {
+function contentSteps(root, stashDir, trashFn, id, unsaved = () => null) {
   const ops = content.fileOps(root, stashDir, trashFn);
   const name = (/** @type {string} */ p) => p.split("/").pop() || p;
   const names = (/** @type {string[]} */ paths) => (paths.length === 1 ? name(paths[0]) : `${paths.length} items`);
@@ -106,6 +111,40 @@ function contentSteps(root, stashDir, trashFn, id) {
     if (text === null) await fs.promises.rm(full, { force: true });
     else await fs.promises.writeFile(full, text, "utf8");
   };
+  /**
+   * Move each [from, to], and change what names them (references.js): all or
+   * nothing. Undoing moves them back the same way, so other edits made to
+   * those files since are kept.
+   * @returns {Promise<Step>}
+   */
+  const move = async (/** @type {[string, string][]} */ pairs, /** @type {string} */ label) => {
+    if (references.isEngineContent(root)) {
+      throw new Error("okami's code lists its own assets by path (crates/okami-asset/src): move it there by hand");
+    }
+    const run = async (/** @type {[string, string][]} */ list) => {
+      const edits = references.plan(root, list);
+      const open = unsaved([...list.map(([from]) => path.join(root, ...from.split("/"))), ...edits.map((e) => e.from)]);
+      if (open) throw new Error(`${open} has unsaved changes: save it first`);
+      /** What puts back what was done, the last first. @type {(() => Promise<void>)[]} */
+      const back = [];
+      try {
+        for (const [from, to] of list) {
+          await ops.rename([[from, to]]);
+          back.unshift(() => ops.rename([[to, from]]));
+        }
+        for (const { to, before, after } of edits) {
+          back.unshift(() => fs.promises.writeFile(to, before, "utf8"));
+          await fs.promises.writeFile(to, after, "utf8");
+        }
+      } catch (err) {
+        for (const undo of back) await undo().catch(() => {});
+        throw err;
+      }
+    };
+    await run(pairs);
+    const back = pairs.map(([from, to]) => /** @type {[string, string]} */ ([to, from])).reverse();
+    return { label, undo: () => run(back), redo: () => run(pairs), inCode: references.inCode(root, pairs) };
+  };
   return {
     /** A settings file went from `before` to `after` (written now). @returns {Promise<Step>} */
     async settings(/** @type {string} */ rel, /** @type {string | null} */ before, /** @type {string | null} */ after) {
@@ -115,7 +154,13 @@ function contentSteps(root, stashDir, trashFn, id) {
     /** Move `paths` to the trash (copied to the stash first). @returns {Promise<Step>} */
     async trash(/** @type {string[]} */ paths) {
       const stash = id();
-      await ops.trash(paths, stash);
+      try {
+        await ops.trash(paths, stash);
+      } catch (err) {
+        // All or nothing: those gone come back (one in use stops the rest).
+        for (const p of paths) await ops.restore([p], stash).catch(() => {});
+        throw err;
+      }
       return {
         label: `deleting ${names(paths)}`,
         undo: () => ops.restore(paths, stash),
@@ -131,11 +176,17 @@ function contentSteps(root, stashDir, trashFn, id) {
         redo: () => ops.restore(paths, stash),
       };
     },
-    /** Rename each [from, to] in order. @returns {Promise<Step>} */
+    /** Rename each [from, to] in order ([`move`](move)). @returns {Promise<Step>} */
     async rename(/** @type {[string, string][]} */ pairs) {
-      await ops.rename(pairs);
-      const back = pairs.map(([from, to]) => [to, from]).reverse();
-      return { label: `renaming ${name(pairs[0][0])}`, undo: () => ops.rename(back), redo: () => ops.rename(pairs) };
+      return move(pairs, `renaming ${name(pairs[0][0])}`);
+    },
+    /**
+     * Move each [from, to] (content.js's `movePairs`); `count` things, for
+     * the label (their settings files aren't counted).
+     * @returns {Promise<Step>}
+     */
+    async move(/** @type {[string, string][]} */ pairs, count = pairs.length) {
+      return move(pairs, `moving ${count === 1 ? name(pairs[0][0]) : `${count} items`}`);
     },
     /** Make folder `rel` (its parent exists). @returns {Promise<Step>} */
     async newFolder(/** @type {string} */ rel) {

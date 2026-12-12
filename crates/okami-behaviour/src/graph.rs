@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use okami_core::Key;
+
 use crate::{
     BehaviourEnum,
     catalogue::{self, NodeKind, PinKind},
@@ -78,6 +80,8 @@ pub enum Event {
     Signal(Arc<str>),
     Click(Button),
     MouseMove,
+    /// A key going down (not its repeats, held).
+    Key(Key),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -573,6 +577,12 @@ impl Reader {
                     Kind::Event(Event::Click(button))
                 }
                 "on_mouse_move" => Kind::Event(Event::MouseMove),
+                "on_key" => {
+                    let name = pins.text("key")?;
+                    let key = Key::from_name(&name)
+                        .ok_or_else(|| format!("{}: no key is named `{name}` (they're like KeyA, Digit1, ArrowLeft, Space)", at("key")))?;
+                    Kind::Event(Event::Key(key))
+                }
                 "set" => {
                     let of = self.of(&mut pins)?;
                     let component = pins.text("component")?;
@@ -673,7 +683,7 @@ impl Reader {
         }
         match op {
             "select" | "vec3" | "vec4" | "x" | "y" | "z" | "w" | "get" | "parent" | "entity" | "child" | "in_state" | "get_var" => Class::Pure,
-            "on_tick" | "on_start" | "on" | "on_click" | "on_mouse_move" => Class::Event,
+            "on_tick" | "on_start" | "on" | "on_click" | "on_mouse_move" | "on_key" => Class::Event,
             _ => match catalogue::op(op).map(|info| info.kind) {
                 Some(NodeKind::Pure) => Class::Pure,
                 Some(NodeKind::Event) => Class::Event,
@@ -733,7 +743,7 @@ impl Reader {
                 "on_tick" => &[("dt", EventPin::Dt), ("time", EventPin::Time), ("step", EventPin::Step)],
                 "on" => &[("value", EventPin::Value), ("from", EventPin::From)],
                 "on_click" | "on_mouse_move" => &[("origin", EventPin::Origin), ("direction", EventPin::Direction)],
-                "on_start" => &[],
+                "on_start" | "on_key" => &[],
                 _ => return Err(format!("{at}: `{node}` has one output: write `{node}`")),
             };
             let (_, pin) = pins.iter().find(|(n, _)| *n == pin).ok_or_else(|| {

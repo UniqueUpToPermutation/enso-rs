@@ -348,6 +348,54 @@ function nameProblem(dir, name, self) {
   return null;
 }
 
+/**
+ * Things in a content folder: `rel` its path there, `file` whether it's a
+ * file (else a folder).
+ * @typedef {{ rel: string, file: boolean }} Item
+ */
+
+/** `items` without those in a folder that's among them (they go with it), each once. @param {Item[]} items */
+function topItems(items) {
+  const once = items.filter((item, i) => items.findIndex((other) => other.rel === item.rel) === i);
+  return once.filter((item) => !once.some((other) => !other.file && item.rel.startsWith(`${other.rel}/`)));
+}
+
+/** An item's path, and (a file's) its own settings file's, if it has one. @param {string} root @param {Item} item */
+function withSettings(root, item) {
+  const own = `${item.rel}.toml`;
+  return item.file && fs.existsSync(path.join(root, ...own.split("/"))) ? [item.rel, own] : [item.rel];
+}
+
+/**
+ * Moving `items` into folder `target` (`""`: the top) as `[from, to]` pairs,
+ * settings files along; those there already are left out. Throws, before
+ * anything is moved, if a name is taken there or a folder would go into itself.
+ * @param {string} root @param {Item[]} items @param {string} target
+ * @returns {[string, string][]}
+ */
+function movePairs(root, items, target) {
+  const taken = takenIn(path.join(root, ...target.split("/")));
+  const arriving = new Set();
+  /** @type {[string, string][]} */
+  const pairs = [];
+  for (const item of topItems(items)) {
+    const slash = item.rel.lastIndexOf("/");
+    if (item.rel.slice(0, Math.max(slash, 0)) === target) continue;
+    if (!item.file && `${target}/`.startsWith(`${item.rel}/`)) {
+      throw new Error(`${item.rel} can't go into itself`);
+    }
+    for (const from of withSettings(root, item)) {
+      const name = from.slice(slash + 1);
+      if (taken(name) || arriving.has(name.toLowerCase())) {
+        throw new Error(`${target || "the content folder"} already has ${name}`);
+      }
+      arriving.add(name.toLowerCase());
+      pairs.push([from, target ? `${target}/${name}` : name]);
+    }
+  }
+  return pairs;
+}
+
 // ---- file operations (undoable from the browser; see crates/okami-webview/src/history.rs) --
 
 /** Stash names come from the view: keep them to plain words. */
@@ -534,6 +582,9 @@ module.exports = {
   inspectMaterial,
   validStash,
   uniqueName,
+  topItems,
+  withSettings,
+  movePairs,
   fileOps,
   subfolders,
   contentFiles,

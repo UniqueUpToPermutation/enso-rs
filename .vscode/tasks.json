@@ -23,7 +23,7 @@
       "label": "cargo build: static_mesh",
       "type": "shell",
       "command": "cargo",
-      "args": ["build", "-p", "okami-visual", "--example", "static_mesh"],
+      "args": ["build", "-p", "okami-examples"],
       "problemMatcher": ["$rustc"],
       "group": { "kind": "build", "isDefault": true }
     },

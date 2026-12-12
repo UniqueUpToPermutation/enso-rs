@@ -1,5 +1,5 @@
 # A ring of textured cubes around a breathing sphere.
-# cargo run -p okami-examples --example static_mesh
+# cargo run -p okami-examples -- static_mesh
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

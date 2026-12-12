@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 # #[derive(BehaviourEnum)], re-exported.
 okami-behaviour-derive.workspace = true
+# The keys `on_key` names.
+okami-core.workspace = true
 # Vectors and rotations, the workspace's math (builds for WebAssembly).
 glam.workspace = true
 # A behaviour is read from the scene file's TOML; `set` writes TOML values.

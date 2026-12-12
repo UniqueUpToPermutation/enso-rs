@@ -3,8 +3,7 @@
 //! `<name>.actual.png` and `<name>.diff.png` beside it and fails, pointing
 //! at `cargo xtask golden` to review and accept.
 //!
-//! Each project's test is a file of its own (a process of its own): the
-//! asset and component registries are global.
+//! A test per project, one at a time ([`alone`](crate::alone)).
 
 use std::path::PathBuf;
 
@@ -21,7 +20,8 @@ const CHANNEL_TOLERANCE: u8 = 3;
 /// The test fails if more than this fraction of pixels differ.
 const MAX_DIFFERENT_FRACTION: f64 = 0.001;
 
-pub fn assert_golden(name: &str, game: GameFn) {
+fn assert_golden(name: &str, game: GameFn) {
+    let _alone = crate::alone();
     // What went wrong loading (content's errors): seen with --nocapture.
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).is_test(true).try_init();
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/golden");
@@ -75,4 +75,56 @@ pub fn assert_golden(name: &str, game: GameFn) {
             diff_path.display()
         );
     }
+}
+
+/// The model isn't in the repository: without it (`cargo xtask models`
+/// not run) there's nothing to compare, and the test says so.
+#[test]
+fn chess() {
+    let model = okami_examples::project_dir("chess").join("content/models/ABeautifulGame.glb");
+    if !model.exists() {
+        eprintln!("chess: skipped, {} isn't downloaded (cargo xtask models)", model.display());
+        return;
+    }
+    assert_golden("chess", okami_examples::chess::game);
+}
+
+#[test]
+fn lights() {
+    assert_golden("lights", okami_examples::lights::game);
+}
+
+#[test]
+fn notes() {
+    assert_golden("notes", okami_examples::notes::game);
+}
+
+#[test]
+fn signals() {
+    assert_golden("signals", okami_examples::signals::game);
+}
+
+#[test]
+fn sky() {
+    assert_golden("sky", okami_examples::sky::game);
+}
+
+#[test]
+fn sprites() {
+    assert_golden("sprites", okami_examples::sprites::game);
+}
+
+#[test]
+fn static_mesh() {
+    assert_golden("static_mesh", okami_examples::static_mesh::game);
+}
+
+#[test]
+fn tentacles() {
+    assert_golden("tentacles", okami_examples::tentacles::game);
+}
+
+#[test]
+fn text() {
+    assert_golden("text", okami_examples::text::game);
 }

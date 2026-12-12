@@ -1,5 +1,5 @@
 # A conductor's beat running along a row of cubes, all done by behaviours.
-# cargo run -p okami-examples --example signals
+# cargo run -p okami-examples -- signals
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

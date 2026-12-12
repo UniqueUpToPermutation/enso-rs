@@ -1,5 +1,5 @@
 # A sun and three coloured lamps over ridged shapes.
-# cargo run -p okami-examples --example lights
+# cargo run -p okami-examples -- lights
 
 [engine]
 modules = ["winit", "content", "render", "sim"]

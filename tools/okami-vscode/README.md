@@ -69,7 +69,12 @@ scene editor, a `.gen.toml` library in the inspector). Right-click for
 **Show in Content Browser** (a file, to change its settings), **New Folder…**, **Rename…** and **Delete** (to
 the trash; a file's settings go with it); drop files or folders from the
 Explorer or your file manager onto any of them to copy them in (no Shift
-needed here; onto a file: next to it). They can be undone (Ctrl/Cmd+Z, or *okami: Undo*). **Build**
+needed here; onto a file: next to it). Drag things within the view to move
+them (into another content folder: copied); Ctrl/Cmd- or Shift-click selects
+several, to drag or delete together; Delete or Ctrl/Cmd+Backspace deletes.
+Moving or renaming changes the content files that name it, and
+`config/engine.toml`; Rust code naming it is pointed out.
+They can be undone (Ctrl/Cmd+Z, or *okami: Undo*). **Build**
 (the inline 📦 on a content folder, or **Build Content** on the page for
 `content/`) compiles what changed into the same path under `target/`
 (`content/` → `target/content/`, `crates/app/content/` →
@@ -133,7 +138,7 @@ releases need Node ≥ 20.19.
 ## Use
 
 1. Run okami: a project (the Projects view's Run, or e.g.
-   `cargo run -p okami-examples --example static_mesh`), or
+   `cargo run -p okami-examples -- static_mesh`), or
    `cargo run -p okami-vscode --example demo` for a small made-up engine
    that rebuilds itself every 3 s.
 2. Click a workstream in the **Workstreams** view (okami Debugging in the
@@ -374,6 +379,7 @@ like asset fields: click one to choose from the scene's.
 ## Code
 
 - `extension.js`: VS Code glue for inspection (tree, status bar, graph panels).
+- `references.js`: what names a content file, when it's moved or renamed.
 - `projectsPage.js`: the projects page, the Projects view, new/open/run.
 - `projects.js`: finding, describing and creating projects, no `vscode`
   import; tested by `npm test` (`OKAMI_TEST_CREATE=1` also creates one for real).

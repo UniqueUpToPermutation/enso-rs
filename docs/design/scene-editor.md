@@ -136,7 +136,8 @@ okami-preview's, made generic over the commands (owner, 2026-12-05:
   have mouse input in the editor window?"), as long as the view is the
   scene's camera, which playing switches to: what a game works out from
   the pointer is right only through its own camera. The camera button off
-  gives the mouse back to the view. Keys: not yet.
+  gives the mouse back to the view. Its keys are the game's too, whatever
+  the view (not with Ctrl, Cmd or Alt: VS Code's).
 - **The camera** is the editor's, not the scene's: an orbit camera
   (drag with the middle or right button orbits, scroll zooms, shift pans),
   framing the scene at first (Home: the scene's first camera, else every

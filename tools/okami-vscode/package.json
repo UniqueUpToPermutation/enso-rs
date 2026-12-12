@@ -322,7 +322,7 @@
       },
       {
         "view": "okami.sessions",
-        "contents": "Waiting for okami to connect.\nRun a project (its Run button, or `cargo run -p okami-examples --example static_mesh`, or `cargo run -p okami-vscode --example demo`) in this workspace; it connects to the port in the `okami.port` setting."
+        "contents": "Waiting for okami to connect.\nRun a project (its Run button, or `cargo run -p okami-examples -- static_mesh`, or `cargo run -p okami-vscode --example demo`) in this workspace; it connects to the port in the `okami.port` setting."
       },
       {
         "view": "okami.scene",
@@ -405,7 +405,7 @@
         },
         {
           "command": "okami.contentRename",
-          "when": "view == okami.projects && viewItem =~ /^content(Subfolder|File)$/",
+          "when": "view == okami.projects && viewItem =~ /^content(Subfolder|File)$/ && !listMultiSelection",
           "group": "1_edit@2"
         },
         {
@@ -611,6 +611,18 @@
         "command": "okami.redo",
         "key": "ctrl+y",
         "when": "focusedView == okami.projects"
+      },
+      {
+        "command": "okami.contentDelete",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == okami.projects && !inputFocus"
+      },
+      {
+        "command": "okami.contentDelete",
+        "key": "ctrl+backspace",
+        "mac": "delete",
+        "when": "focusedView == okami.projects && !inputFocus"
       },
       {
         "command": "okami.saveInspector",

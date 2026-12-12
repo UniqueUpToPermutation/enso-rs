@@ -244,6 +244,7 @@ impl Node {
             "entity" => (text("name"), op.into(), vec!["name"]),
             "child" => (text("tag"), "child tagged".into(), vec!["tag"]),
             "on_click" => ("click".into(), format!("{} button", text("button")), vec!["button"]),
+            "on_key" => (text("key"), "key pressed".into(), vec!["key"]),
             "on_mouse_move" => ("mouse move".into(), "what it points at".into(), vec![]),
             // Its `then` is when it's over.
             _ if self.info.is_some_and(|i| i.waits) => (op.into(), "takes time, then goes on".into(), vec![]),

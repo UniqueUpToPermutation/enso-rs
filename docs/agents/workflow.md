@@ -18,8 +18,8 @@ available.
    stderr for wgpu validation errors or panics (PowerShell):
 
    ```powershell
-   cargo build -p okami-examples --example static_mesh
-   $p = Start-Process target\debug\examples\static_mesh.exe -PassThru -RedirectStandardError "$env:TEMP\okami_err.txt"
+   cargo build -p okami-examples
+   $p = Start-Process target\debug\okami-examples.exe static_mesh -PassThru -RedirectStandardError "$env:TEMP\okami_err.txt"
    Start-Sleep 5; if (-not $p.HasExited) { Stop-Process -Id $p.Id }
    Get-Content "$env:TEMP\okami_err.txt"
    ```

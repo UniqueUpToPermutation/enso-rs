@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use glam::{EulerRot, Quat, Vec3};
+use okami_core::Key;
 
 use crate::graph::{ArgExpr, Button, Event, EventPin, Expr, Graph, Kind, Pure, Target, TransformField};
 use crate::value::Value;
@@ -57,6 +58,8 @@ pub enum Signal<E> {
     /// The mouse, or the camera, moved: the ray from the camera through it,
     /// its origin and direction. `None`: it left the window.
     MouseMove { ray: Option<(Vec3, Vec3)> },
+    /// A key went down.
+    Key { key: Key },
 }
 
 impl<E> Signal<E> {
@@ -67,6 +70,7 @@ impl<E> Signal<E> {
             Signal::Named { name, .. } => Event::Signal(name.clone()),
             Signal::Click { button, .. } => Event::Click(*button),
             Signal::MouseMove { .. } => Event::MouseMove,
+            Signal::Key { key } => Event::Key(*key),
         }
     }
 }

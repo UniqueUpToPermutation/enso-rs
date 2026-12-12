@@ -18,9 +18,13 @@ const content = require("./content");
 const undoHub = require("./undoHub");
 
 const RECENTS = "okami.recentProjects";
+/** Items dragged within the Projects view. */
+const DRAG = "application/vnd.code.tree.okami.projects";
 
 /** @type {vscode.WebviewPanel | null} */
 let page = null;
+/** The Projects view. @type {vscode.TreeView<any>} */
+let view;
 /** @type {vscode.ExtensionContext} */
 let context;
 /** @type {vscode.OutputChannel} */
@@ -36,18 +40,32 @@ function register(ctx, output) {
   rememberOpenProject();
   const tree = new ProjectTree();
   ctx.subscriptions.push(
-    vscode.window.createTreeView("okami.projects", {
+    (view = vscode.window.createTreeView("okami.projects", {
       treeDataProvider: tree,
-      // Drop files or folders (from the Explorer or the OS) on a content
-      // folder to copy them in. Unlike the content browser (a webview,
+      canSelectMany: true,
+      // Drag files and folders of a content folder to another place in it to
+      // move them (into another content folder: copied, as that one may be
+      // another repository's). Drop files or folders from the Explorer or the
+      // OS on a content folder to copy them in. Unlike the content browser (a webview,
       // where VS Code opens dropped files unless Shift is held), a tree
       // takes drops directly.
       dragAndDropController: {
-        dropMimeTypes: ["text/uri-list"],
-        dragMimeTypes: [],
+        dropMimeTypes: [DRAG, "text/uri-list"],
+        dragMimeTypes: [DRAG],
+        handleDrag(source, dataTransfer) {
+          const items = source.filter(isInContent);
+          if (items.length) dataTransfer.set(DRAG, new vscode.DataTransferItem(items));
+        },
         async handleDrop(target, dataTransfer) {
           if (!target || !["contentFolder", "contentSubfolder", "contentFile"].includes(target.contextValue)) {
-            vscode.window.showInformationMessage("okami: drop onto a content folder (or a folder in one) to copy things into it.");
+            vscode.window.showInformationMessage("okami: drop onto a content folder (or a folder in one) to put things into it.");
+            return;
+          }
+          // Dragged from this view. (VS Code adds the files' URIs to such a
+          // drag too, so this comes first.)
+          const dragged = dataTransfer.get(DRAG);
+          if (dragged) {
+            await dropItems(/** @type {any[]} */ (dragged.value), target);
             return;
           }
           const item = dataTransfer.get("text/uri-list");
@@ -65,7 +83,7 @@ function register(ctx, output) {
           }
         },
       },
-    }),
+    })),
     vscode.commands.registerCommand("okami.showProjects", () => showPage()),
     vscode.commands.registerCommand("okami.newProject", () => newProjectWizard()),
     vscode.commands.registerCommand("okami.openProject", (item) => openProject(item && item.project && item.project.path)),
@@ -90,7 +108,7 @@ function register(ctx, output) {
     vscode.commands.registerCommand("okami.showInContent", (item) => vscode.commands.executeCommand("okami.openContent", item)),
     vscode.commands.registerCommand("okami.contentNewFolder", (item) => newContentFolder(item)),
     vscode.commands.registerCommand("okami.contentRename", (item) => renameContentFolder(item)),
-    vscode.commands.registerCommand("okami.contentDelete", (item) => deleteContentFolder(item)),
+    vscode.commands.registerCommand("okami.contentDelete", (item, items) => deleteContentItems(item, items)),
     contentPanel().onDidChangeFiles(() => refresh()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       rememberOpenProject();
@@ -581,7 +599,7 @@ class ProjectTree {
         const item = new vscode.TreeItem(name, collapsibleIf(path.join(dir, name)));
         item.iconPath = vscode.ThemeIcon.Folder;
         item.resourceUri = vscode.Uri.file(path.join(dir, name));
-        item.tooltip = `${parent.content}/${folder}\nClick to browse it; drop files here to copy them in.`;
+        item.tooltip = `${parent.content}/${folder}\nClick to browse it; drop files here to copy them in, or drag things here to move them.`;
         item.contextValue = "contentSubfolder";
         item.id = `${parent.project.path}::${parent.content}::${folder}`;
         const arg = { project: parent.project, content: parent.content, folder };
@@ -700,6 +718,8 @@ function collapsibleIf(dir) {
 // file? }: `content` is the content folder (relative to the project),
 // `folder` the folder in it ("" for the content folder itself; a file's
 // own folder for a file), `file` a file's path in the content folder.
+// Moving (by dragging) and deleting take any number, one undo step for each
+// content folder they're in.
 
 /** The folder an item is, or (a file) is in. @param {any} item */
 function itemDir(item) {
@@ -716,10 +736,56 @@ function itemPath(item) {
   return path.join(item.project.path, ...item.content.split("/"), ...itemRel(item).split("/"));
 }
 
-/** What renaming or deleting a file takes along: its own settings file. @param {string} full */
-function withSettings(full) {
-  const own = `${full}.toml`;
-  return fs.existsSync(own) ? [full, own] : [full];
+/** A content folder's absolute path. @param {any} item */
+function itemRoot(item) {
+  return path.join(item.project.path, ...item.content.split("/"));
+}
+
+/** Whether an item is a folder or file in a content folder (not the content folder itself). @param {any} item */
+function isInContent(item) {
+  return Boolean(item) && ["contentSubfolder", "contentFile"].includes(item.contextValue);
+}
+
+/** As content.js's functions take it. @param {any} item @returns {import("./content").Item} */
+function contentItem(item) {
+  return { rel: itemRel(item), file: Boolean(item.file) };
+}
+
+/** `items` by the content folder they're in. @param {any[]} items @returns {any[][]} */
+function byRoot(items) {
+  /** @type {Map<string, any[]>} */
+  const roots = new Map();
+  for (const item of items) {
+    const key = projects.pathKey(itemRoot(item));
+    roots.set(key, [...(roots.get(key) || []), item]);
+  }
+  return [...roots.values()];
+}
+
+/**
+ * Items of this view dropped on `target`: moved there (what names them
+ * changed to match: references.js), or copied if it's in
+ * another content folder.
+ * @param {any[]} items @param {any} target
+ */
+async function dropItems(items, target) {
+  const folder = target.folder || "";
+  for (const group of byRoot(items)) {
+    const root = itemRoot(group[0]);
+    const tops = content.topItems(group.map(contentItem));
+    if (projects.pathKey(root) !== projects.pathKey(itemRoot(target))) {
+      const sources = tops.map((item) => path.join(root, ...item.rel.split("/")));
+      await contentPanel().importInto(target.project.path, target.content, sources, log, folder);
+      continue;
+    }
+    await undoHub.flush();
+    await direct(group[0], "move", async (steps) => {
+      const pairs = content.movePairs(root, tops, folder);
+      const moved = tops.filter((item) => pairs.some(([from]) => from === item.rel));
+      return pairs.length ? steps.move(pairs, moved.length) : null;
+    });
+  }
+  refresh();
 }
 
 /** @param {any} item */
@@ -762,8 +828,8 @@ async function renameContentFolder(item) {
     // A file's settings file is renamed with it.
     const to = rel.includes("/") ? `${rel.slice(0, rel.lastIndexOf("/"))}/${name.trim()}` : name.trim();
     /** @type {[string, string][]} */
-    const pairs = withSettings(full).map((from) => {
-      const suffix = from.slice(full.length);
+    const pairs = content.withSettings(itemRoot(item), contentItem(item)).map((from) => {
+      const suffix = from.slice(rel.length);
       return [rel + suffix, to + suffix];
     });
     await direct(item, "rename", (steps) => steps.rename(pairs));
@@ -771,15 +837,20 @@ async function renameContentFolder(item) {
   refresh();
 }
 
-/** @param {any} item */
-async function deleteContentFolder(item) {
-  if (!item || !itemRel(item)) return;
-  const rel = itemRel(item);
-  if (!contentPanel().tellBrowser(item.project.path, item.content, { type: "tree_delete", path: rel })) {
-    // To the trash, with a file's settings file; undoable (okami: Undo).
-    const full = itemPath(item);
-    const paths = withSettings(full).map((p) => rel + p.slice(full.length));
-    await direct(item, "delete", (steps) => steps.trash(paths));
+/**
+ * Delete files and folders: to the trash, with the files' settings files;
+ * undoable (okami: Undo). From the menu, the item it's on and, if that's
+ * selected, the rest of the selection; from the keyboard, the selection.
+ * @param {any} [item] @param {any[]} [items]
+ */
+async function deleteContentItems(item, items) {
+  const chosen = (items && items.length ? items : item ? [item] : [...view.selection]).filter(isInContent);
+  if (!chosen.length) return;
+  await undoHub.flush();
+  for (const group of byRoot(chosen)) {
+    const root = itemRoot(group[0]);
+    const tops = content.topItems(group.map(contentItem));
+    await direct(group[0], "delete", (steps) => steps.trash(tops.flatMap((top) => content.withSettings(root, top))));
   }
   refresh();
 }
@@ -788,11 +859,12 @@ async function deleteContentFolder(item) {
  * Do a change in an item's content folder here (its browser isn't open)
  * and record it in the shared undo history.
  * @param {any} item @param {string} what
- * @param {(steps: ReturnType<typeof undoHub.stepsFor>) => Promise<import("./undo").Step>} make
+ * @param {(steps: ReturnType<typeof undoHub.stepsFor>) => Promise<import("./undo").Step | null>} make (null: nothing to do)
  */
 async function direct(item, what, make) {
   try {
-    undoHub.push(await make(undoHub.stepsFor(path.join(item.project.path, ...item.content.split("/")))));
+    const step = await make(undoHub.stepsFor(itemRoot(item)));
+    if (step) undoHub.push(step);
   } catch (err) {
     vscode.window.showErrorMessage(`okami: couldn't ${what}: ${/** @type {Error} */ (err).message}`);
   }

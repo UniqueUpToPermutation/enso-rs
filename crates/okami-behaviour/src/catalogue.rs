@@ -5,6 +5,8 @@
 
 use std::sync::RwLock;
 
+use okami_core::Key;
+
 use crate::{BehaviourEnum, Button, Choice};
 
 /// What a node is.
@@ -128,6 +130,7 @@ pub const OPS: &[OpInfo] = &[
     OpInfo { op: "on", kind: NodeKind::Event, inputs: &[signal("signal")], exec_outputs: THEN, outputs: &["value", "from"], waits: false, doc: "A signal another behaviour sent: its value, who sent it.", group: "Events" },
     OpInfo { op: "on_click", kind: NodeKind::Event, inputs: &[choice::<Button>("button")], exec_outputs: THEN, outputs: &["origin", "direction"], waits: false, doc: "The mouse (left, middle or right button) clicked: the ray from the scene's camera through it.", group: "Events" },
     OpInfo { op: "on_mouse_move", kind: NodeKind::Event, inputs: &[], exec_outputs: THEN, outputs: &["origin", "direction"], waits: false, doc: "What the mouse points at may have changed (it moved, or the camera did): the ray from the scene's camera through it. None once it leaves the window, so a raycast misses.", group: "Events" },
+    OpInfo { op: "on_key", kind: NodeKind::Event, inputs: &[choice::<Key>("key")], exec_outputs: THEN, outputs: &[], waits: false, doc: "A key pressed (once, however long it's held), by its place on a US keyboard: KeyA is the key left of S's place, whatever the layout prints on it.", group: "Events" },
     action("set", &[maybe("of"), text("component"), text("field"), data("value")], "Set a component's field (of `of`, itself if not given), at the end of the step."),
     action("set_var", &[text("var"), data("value")], "Set one of the behaviour's variables, at the end of the step."),
     action("play", &[text("animation")], "Play one of the scene's animations."),
@@ -170,6 +173,7 @@ pub const OPS: &[OpInfo] = &[
     pure("entity", &[text("name")], "Entities", "The entity of this scene with that name."),
     pure("child", &[maybe("of"), text("tag")], "Entities", "The child of an entity with that tag (the first, if several)."),
     pure("in_state", &[text("machine"), text("state")], "Logic", "Whether one of the scene's state machines is in a state, or on its way to it."),
+    OpInfo { op: "mouse_ray", kind: NodeKind::Pure, inputs: &[], exec_outputs: &[], outputs: &["origin", "direction"], waits: false, doc: "What the mouse points at now, whatever the event: the ray from the scene's camera through it, as on_mouse_move's. None while it's outside the window, so a raycast misses.", group: "Entities" },
     OpInfo { op: "raycast", kind: NodeKind::Pure, inputs: &[data("origin"), data("direction")], exec_outputs: &[], outputs: &["hit", "point", "normal", "entity", "distance"], waits: false, doc: "The first BoxCollider a ray meets: whether one, where, its face's normal, whose, how far.", group: "Entities" },
     OpInfo { op: "find_path", kind: NodeKind::Pure, inputs: &[data("graph"), data("from"), data("to")], exec_outputs: &[], outputs: &["found", "path", "cost"], waits: false, doc: "The shortest way through an entity's NavGraph, from the node nearest a place to the node nearest another: whether there is one, its nodes' places (both ends too), what it costs (0: already there).", group: "Entities" },
     pure("get_var", &[text("var")], "Variables", "One of the behaviour's variables (set_var sets one)."),
@@ -177,7 +181,7 @@ pub const OPS: &[OpInfo] = &[
 
 /// The engine's blocks: described here, done by the sim (`okami_sim`'s
 /// `blocks`), not by the interpreter.
-const ENGINE_BLOCKS: &[&str] = &["raycast", "find_path"];
+const ENGINE_BLOCKS: &[&str] = &["mouse_ray", "raycast", "find_path"];
 
 /// A game's own blocks, as registered.
 static GAME: RwLock<Vec<&'static OpInfo>> = RwLock::new(Vec::new());
@@ -299,6 +303,7 @@ impl OpInfo {
         table.insert("op".into(), toml::Value::String(self.op.into()));
         for pin in self.inputs.iter().filter(|p| !p.optional) {
             let value = match (pin.kind, self.op, pin.name) {
+                (PinKind::Enum(_), "on_key", _) => Key::Space.name().into(),
                 (PinKind::Enum(choices), _, name) => choices.first().map_or(name, |c| c.name).into(),
                 (PinKind::Text, "set", "component") => "Transform".into(),
                 (PinKind::Text, "set", "field") => "translation".into(),

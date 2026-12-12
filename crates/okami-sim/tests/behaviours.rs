@@ -650,6 +650,111 @@ count = { op = "set_var", var = "moves", value = { op = "add", a = "moves", b = 
     assert_eq!(moves(&ecs), okami_behaviour::Value::Number(2.0));
 }
 
+/// `mouse_ray` gives where the mouse points whatever the event (here every
+/// step), still or not, and nothing once it left.
+#[test]
+fn the_mouse_ray_is_there_for_any_event() {
+    let text = r#"
+[[entity]]
+name = "camera"
+[entity.Transform]
+translation = [0.0, 0.0, 10.0]
+[entity.Camera]
+
+[[entity]]
+name = "box"
+[entity.Transform]
+[entity.BoxCollider]
+size = [2.0, 2.0, 2.0]
+
+[[entity]]
+name = "watcher"
+[entity.Transform]
+[entity.Behaviour]
+graph = "watch"
+
+[behaviours.watch.nodes]
+tick = { op = "on_tick", then = ["point", "origin"] }
+mouse = { op = "mouse_ray" }
+ray = { op = "raycast", origin = "mouse.origin", direction = "mouse.direction" }
+point = { op = "set_var", var = "hit_at", value = "ray.point" }
+origin = { op = "set_var", var = "from", value = "mouse.origin" }
+"#;
+    let ecs = Ecs::new();
+    let mouse = okami_sim::GameBlock::new("mouse", FakeMouse::default());
+    let mut ws = sim_with(&ecs, text, SimParallel::default().with_game(vec![mouse]));
+    let var = |ecs: &Ecs, i| ecs.world().get::<Behaviour>(named(ecs, "watcher")).unwrap().variable(0, i).as_vec3();
+    for _ in 0..10 {
+        ws.step();
+    }
+    let both = [var(&ecs, 0), var(&ecs, 1)].map(|v| v.expect("the mouse is over the window"));
+    assert!(both.iter().any(|v| v.abs_diff_eq(glam::Vec3::Z, 1e-3)), "the box's near face: {both:?}");
+    assert!(both.iter().any(|v| v.z > 9.0), "from the camera: {both:?}");
+    for _ in 0..6 {
+        ws.step();
+    }
+    assert_eq!([var(&ecs, 0), var(&ecs, 1)], [None, None], "it left");
+}
+
+/// Keys: A pressed, held (its repeats) and let go, then the left arrow; D, which
+/// nothing hears.
+#[derive(okami_block::Ports, Default)]
+struct FakeKeys {
+    #[outbox(provides = okami_engine::input::KEY_INPUT)]
+    keys: okami_block::Outbox<okami_core::KeyEvent>,
+    #[state]
+    step: u32,
+}
+
+impl okami_block::Block for FakeKeys {
+    fn process(&mut self, io: &okami_block::Io) {
+        use okami_core::{Key, KeyEvent, Modifiers, Timestamp};
+        self.step += 1;
+        let (key, pressed, repeat) = match self.step {
+            3 => (Key::KeyA, true, false),
+            4 | 5 => (Key::KeyA, true, true),
+            6 => (Key::KeyA, false, false),
+            7 => (Key::ArrowLeft, true, false),
+            8 => (Key::KeyD, true, false),
+            _ => return,
+        };
+        io.send(self.keys, KeyEvent { time: Timestamp::default(), key, pressed, repeat, modifiers: Modifiers::default() });
+    }
+}
+
+/// `on_key` runs once a press, for its own key.
+#[test]
+fn a_key_reaches_the_behaviours_that_name_it() {
+    let text = r#"
+[[entity]]
+name = "listener"
+[entity.Transform]
+[entity.Behaviour]
+graph = "listen"
+
+[behaviours.listen.variables]
+presses = 0
+[behaviours.listen.nodes]
+a = { op = "on_key", key = "KeyA", then = "count" }
+left = { op = "on_key", key = "ArrowLeft", then = "count" }
+count = { op = "set_var", var = "presses", value = { op = "add", a = "presses", b = 1 } }
+"#;
+    let ecs = Ecs::new();
+    let keys = okami_sim::GameBlock::new("keys", FakeKeys::default());
+    let mut ws = sim_with(&ecs, text, SimParallel::default().with_game(vec![keys]));
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        ws.step();
+        if ecs.world().storage::<Name>().is_some_and(|s| s.iter().any(|(_, n)| n.as_str() == "listener")) {
+            seen.push(ecs.world().get::<Behaviour>(named(&ecs, "listener")).unwrap().variable(0, 0));
+        }
+    }
+    seen.dedup();
+    assert_eq!(seen, [0.0, 1.0, 2.0].map(okami_behaviour::Value::Number), "one for A, however long it's held; one for the arrow");
+    let bad = text.replace("KeyA", "A");
+    assert!(load(&bad).unwrap_err().contains("no key is named `A`"));
+}
+
 #[test]
 fn a_node_no_block_does_fails_the_load() {
     let e = load("[[entity]]\nname = \"a\"\n[entity.Behaviour]\ngraph = \"b\"\n[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"x\" }\nx = { op = \"teleport\", to = 1 }").unwrap_err();

@@ -5,6 +5,8 @@
 
 use std::sync::{Arc, RwLock};
 
+use okami_core::Key;
+
 /// One of the words: a variant's name as files write it, and its doc
 /// comment, for an editor's tip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,28 @@ pub trait BehaviourEnum: Copy + 'static {
     const CHOICES: &'static [Choice];
     fn name(self) -> &'static str;
     fn by_name(name: &str) -> Option<Self>;
+}
+
+/// Keys, as `on_key` names them: by their place on a US keyboard, spelt as
+/// [`Key`] does (`"KeyA"`, `"ArrowLeft"`), not in `snake_case`.
+impl BehaviourEnum for Key {
+    const CHOICES: &'static [Choice] = &{
+        let mut choices = [Choice { name: "", doc: "" }; Key::ALL.len()];
+        let mut i = 0;
+        while i < choices.len() {
+            choices[i].name = Key::ALL[i].name();
+            i += 1;
+        }
+        choices
+    };
+
+    fn name(self) -> &'static str {
+        Key::name(self)
+    }
+
+    fn by_name(name: &str) -> Option<Self> {
+        Key::from_name(name)
+    }
 }
 
 /// A signal's name: one of the game's ([`BehaviourEnum`]), or what a node's

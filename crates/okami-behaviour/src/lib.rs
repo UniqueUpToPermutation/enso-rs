@@ -2,7 +2,7 @@
 //! scene file under `[behaviours.<name>]`, that an entity runs when a
 //! signal reaches it: `on_tick` every step, `on_start` once, `on` a signal
 //! another behaviour sent, `on_click`
-//! when the mouse is clicked. Exec wires (`then`) run actions in order (set a
+//! when the mouse is clicked, `on_key` when a key is pressed. Exec wires (`then`) run actions in order (set a
 //! component, play an animation, fire a state machine's trigger, send a
 //! signal, branch); pure nodes compute the values they need.
 //!
@@ -25,6 +25,7 @@ pub use choice::{BehaviourEnum, Choice, SignalName, declare_signals, declared_si
 /// `#[derive(BehaviourEnum)]`: the trait of that name, for an enum whose
 /// variants hold nothing.
 pub use okami_behaviour_derive::BehaviourEnum;
+pub use okami_core::Key;
 pub use graph::{Button, Event, Graph, RESERVED, TRANSFORM_FIELDS};
 pub use run::{Arg, Effect, MAX_ACTIONS, Resume, Signal, World, resume, run};
 pub use value::{BinOp, UnOp, Value};

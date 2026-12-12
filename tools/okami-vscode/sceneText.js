@@ -28,7 +28,7 @@ function helperRun(dir) {
       const manifest = path.relative(dir, path.join(okami, "Cargo.toml")).split(path.sep).join("/");
       return {
         command: "cargo",
-        args: ["run", "--quiet", "--manifest-path", manifest, "-p", "okami-examples", "--example", rel[3]],
+        args: ["run", "--quiet", "--manifest-path", manifest, "-p", "okami-examples", "--", rel[3]],
         cwd: dir,
       };
     }

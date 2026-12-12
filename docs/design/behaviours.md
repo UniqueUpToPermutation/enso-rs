@@ -175,8 +175,8 @@ signals it gets in one step counts one.
   different fields of one component in one step both land, but a value
   set by game code is overwritten. Reading any registered component
   through the registry is later.
-- No timers (`delay`), loops over entities, or events from MIDI and keys
-  yet (the mouse: §8).
+- No timers (`delay`), loops over entities, or events from MIDI
+  yet (the mouse and keys: §8).
 
 ## 7. Steps
 
@@ -235,6 +235,8 @@ The owner's brief, for a game whose cube rolls where you click:
 |---|---|
 | `on_click { button }` | Event: `left`, `middle` or `right` pressed. Outputs `origin`, `direction`: the ray from the scene's first camera through the mouse |
 | `on_mouse_move` | Event: what the mouse points at may have changed (it moved, or the camera did), once a step at most. `origin`, `direction` as `on_click`'s; none once it leaves the window, so a `raycast` from it misses |
+| `on_key { key }` | Event: a key pressed, once however long it's held. By its place on a US keyboard, spelt as okami's `Key` (and the web's `KeyboardEvent.code`): `KeyA`, `ArrowLeft`, `Space` |
+| `mouse_ray` | Pure: `origin`, `direction` of what the mouse points at now, for any event (a key, a tick): `on_mouse_move`'s ray, there every step. None while it's outside the window |
 | `raycast { origin, direction }` | Pure: `hit`, `point`, `normal`, `entity`, `distance` of the first `BoxCollider` (colliders as the step began) |
 | `find_path { graph, from, to }` | Pure: `found`, `path`, `cost`: the shortest way through the `NavGraph` on `graph` ([navigation](navigation.md)) |
 | `child { of?, tag }` | Pure: the child with a tag ([tags](tags.md)) |

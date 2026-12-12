@@ -76,7 +76,7 @@ V7. **Every kind the renderer draws with is an asset** (follows from V4:
 - **Step 5 (2026-12-03): okami-examples** (§5, scenes.md step 5): the six
   scenes as engine projects (`projects/<name>`: a scene file, materials,
   meshes, a skeleton, textures as PNGs, fonts, shaders) with game blocks
-  in the sim; `cargo run -p okami-examples --example <name>`. Golden-tested
+  in the sim; `cargo run -p okami-examples -- <name>`. Golden-tested
   headless: the project's content and sim modules, a render workstream
   drawing offscreen, stepped by hand on one thread at `fixed_dt` 1/60.
   Their images match the old ones (within the tolerance; `sprites` is
@@ -217,7 +217,7 @@ In okami-asset, beside `Texture` and `Font`:
 - **okami-examples:** today's six scenes (`notes`, `sky`, `sprites`,
   `static_mesh`, `tentacles`, `text`), each a small project (`okami.toml`,
   `config/`, `content/` with its textures, fonts, shaders) plus a module
-  that fills its sim. Run with `cargo run -p okami-examples --example
+  that fills its sim. Run with `cargo run -p okami-examples --
   sprites`; golden-tested with the real runtime, a headless render
   target and a **fixed sim step** (a sim setting, so frames are
   reproducible). Their images should match today's examples' images

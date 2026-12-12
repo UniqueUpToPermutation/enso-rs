@@ -1,8 +1,7 @@
 //! The scene editor's helper as it runs for VS Code: `run_helper` on a
 //! real project, its commands written to a pipe and what it says read
 //! back, its workstreams (content, network, encode, render, editor, stdin)
-//! on threads of their own. A process of its own (the asset and component
-//! registries are global).
+//! on threads of their own.
 
 use std::{
     io::{BufReader, Write},
@@ -14,8 +13,8 @@ use std::{
 };
 
 use okami_block::{Block, Inbox, Io};
-use okami_core::{InputEvent, MouseButton, PointerEvent, PointerEventKind, WindowEvent, WindowEventKind};
-use okami_engine::input::{POINTER_INPUT, WINDOW_INPUT};
+use okami_core::{InputEvent, Key, KeyEvent, MouseButton, PointerEvent, PointerEventKind, WindowEvent, WindowEventKind};
+use okami_engine::input::{KEY_INPUT, POINTER_INPUT, WINDOW_INPUT};
 
 /// What [`Hears`] was told.
 static HEARD: Mutex<Vec<InputEvent>> = Mutex::new(Vec::new());
@@ -28,6 +27,8 @@ struct Hears {
     pointer: Inbox<PointerEvent>,
     #[inbox(capacity = 8, requests = WINDOW_INPUT)]
     window: Inbox<WindowEvent>,
+    #[inbox(capacity = 8, requests = KEY_INPUT)]
+    keys: Inbox<KeyEvent>,
 }
 
 impl Block for Hears {
@@ -35,6 +36,7 @@ impl Block for Hears {
         let mut heard = HEARD.lock().unwrap();
         heard.extend(io.receive(self.window).map(InputEvent::Window));
         heard.extend(io.receive(self.pointer).map(InputEvent::Pointer));
+        heard.extend(io.receive(self.keys).map(InputEvent::Key));
     }
 }
 
@@ -139,6 +141,7 @@ fn is(line: &serde_json::Value, kind: &str) -> bool {
 
 #[test]
 fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
+    let _alone = crate::alone();
     let (input, commands) = std::io::pipe().expect("a pipe");
     let output = Output::default();
     let written = output.clone();
@@ -246,6 +249,11 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     output.wait_for(shown, "the game hears a press", |_| heard_pointer(press(true)));
     assert!(heard_pointer(PointerEventKind::Moved { x: 20.0, y: 30.0 }));
     assert!(!heard_pointer(PointerEventKind::Moved { x: 1.0, y: 1.0 }), "heard from before it played");
+    // And the keys.
+    shown.say(serde_json::json!({"type": "key", "key": "ArrowLeft", "pressed": true, "repeat": false}));
+    output.wait_for(shown, "the game hears a key", |_| {
+        HEARD.lock().unwrap().iter().any(|e| matches!(e, InputEvent::Key(k) if k.key == Key::ArrowLeft && k.pressed))
+    });
     // A resize while playing.
     shown.say(serde_json::json!({"type": "resize", "width": 100, "height": 80}));
     output.wait_for(shown, "the game hears the new size", |_| heard_window(WindowEventKind::Resized { width: 100, height: 80 }));

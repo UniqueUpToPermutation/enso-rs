@@ -11,11 +11,13 @@ use okami_ecs::{
     Animator, Behaviour, Children, Component, Despawn, DynamicStore, Entity, Parent, Query, QueryView, Spawn, Store,
     Tagged, TaggedView, TrackControl, WorldTransform,
 };
+use okami_core::KeyEvent;
+use okami_engine::input::KEY_INPUT;
 use okami_visual::Transform;
 use rayon::prelude::*;
 
 use crate::{
-    CLICKS, COLLIDERS, Click, Colliders, MOUSE_MOVE, MouseMove, NavGraph, SIM_STEP, SimStep,
+    CLICKS, COLLIDERS, Click, Colliders, MOUSE_MOVE, MOUSE_RAY, MouseMove, NavGraph, SIM_STEP, SimStep,
     behaviour_blocks::{BehaviourBlocks, BlockContext, BlockWrites, NewTimeline, TimelineSet},
 };
 
@@ -77,7 +79,8 @@ impl Component for TimelineEnd {
 ///   step it's seen, and each with an `on_tick` gets `tick` (the scene's
 ///   step: `dt`, `time`, `step`); `click`s ([`CLICKS`]) go to each with an
 ///   `on_click`, the mouse's move ([`MOUSE_MOVE`]) to each with an
-///   `on_mouse_move`; the signals of the game's blocks ([`SIGNALS`]) go to whom
+///   `on_mouse_move`, a key pressed ([`KEY_INPUT`], not its repeats) to each
+///   with an `on_key` for it; the signals of the game's blocks ([`SIGNALS`]) go to whom
 ///   they're for; and the runs waiting for a timeline that ended
 ///   ([`TimelineEnd`], then despawned) go on.
 /// - **Each wave** runs the entities with signals pending **in parallel**
@@ -117,6 +120,12 @@ pub struct RunBehaviours {
     pub clicks: In<Vec<Click>>,
     #[input(requests = MOUSE_MOVE)]
     pub mouse_move: In<Option<MouseMove>>,
+    /// What `mouse_ray` gives.
+    #[input(requests = MOUSE_RAY)]
+    pub mouse_ray: In<Option<(Vec3, Vec3)>>,
+    /// The window's keys (or the scene editor's, while it plays the scene).
+    #[inbox(capacity = 256, requests = KEY_INPUT)]
+    pub keys: Inbox<KeyEvent>,
     /// Signals the game's blocks send.
     #[inbox(capacity = 64, provides = SIGNALS)]
     pub signals: Inbox<SignalMail>,
@@ -180,6 +189,7 @@ pub(crate) struct View<'a> {
     animations: &'a QueryView<'a, (Animator,)>,
     nav_graphs: &'a QueryView<'a, (NavGraph,)>,
     pub(crate) colliders: &'a Colliders,
+    pub(crate) mouse_ray: Option<(Vec3, Vec3)>,
     blocks: &'a BehaviourBlocks,
 }
 
@@ -384,13 +394,15 @@ impl Block for RunBehaviours {
             animations: &animations,
             nav_graphs: &nav_graphs,
             colliders: &colliders,
+            mouse_ray: *io.read(self.mouse_ray),
             blocks: &self.blocks,
         };
 
-        // Wave 0: start, tick, clicks, the mouse's move, the signals from outside, then the
+        // Wave 0: start, tick, clicks, the mouse's move, keys, the signals from outside, then the
         // runs whose timelines ended.
         let clicks = io.read(self.clicks);
         let mouse_move = *io.read(self.mouse_move);
+        let keys: Vec<_> = io.receive(self.keys).filter(|k| k.pressed && !k.repeat).map(|k| k.key).collect();
         let tick = Signal::Tick { dt: step.dt, time: step.time as f32, step: step.index };
         let mut first: BTreeMap<Entity, Vec<Pending>> = BTreeMap::new();
         let mut present = HashSet::new();
@@ -412,6 +424,11 @@ impl Block for RunBehaviours {
                 && behaviour.handles(&Event::MouseMove)
             {
                 signals.push(Pending::Signal(Signal::MouseMove { ray }));
+            }
+            for &key in &keys {
+                if behaviour.handles(&Event::Key(key)) {
+                    signals.push(Pending::Signal(Signal::Key { key }));
+                }
             }
             if !signals.is_empty() {
                 first.insert(entity, signals);

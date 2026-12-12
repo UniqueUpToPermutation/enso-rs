@@ -26,14 +26,18 @@ did, so the golden images didn't change. They replaced okami-visual's six scene 
 (2026-12-03), which now has only one example per pass block.
 
 ```sh
-cargo run -p okami-examples --example sprites   # the window (winit, content, render, sim)
+cargo run -p okami-examples -- sprites          # the window (winit, content, render, sim)
 cargo test -p okami-examples                    # golden images, headless
 cargo xtask golden                             # review failures (examples/golden/)
 ```
 
 ## Files
 
-- `src/lib.rs`: `run(name, game)` (the real engine: `Registry::builtin`,
+- `src/main.rs`: the one program, `okami-examples <name>`: runs that entry of
+  `EXAMPLES` (`src/lib.rs`; a new project needs a line there, which a test
+  checks). Was a program per example until 2026-12-12: each linked the engine
+  and its debug info again.
+- `src/lib.rs`: `EXAMPLES`; `run(name, game)` (the real engine: `Registry::builtin`,
   winit, content, render, sim with `register_with_game`, then
   `okami_engine::run_project(projects/<name>)`), `project_dir`,
   `GameFn` (`fn(&mut Game) -> Result<(), ModuleError>`), helpers for
@@ -80,9 +84,9 @@ cargo xtask golden                             # review failures (examples/golde
 - `scripts/textures.py`: writes the procedural textures (checker, tree,
   soft dot, ring) as PNGs, as okami-visual's harness made them in code.
   Standard library only. `textures.toml` sets `mips = false` to match.
-- `tests/<scene>.rs` + `tests/common/mod.rs`: one test binary per scene
-  (the asset and component registries are global per process), each
-  rendering at t = 1.0 s, 640 × 360, compared with
+- `tests/all/`: one test program, its tests one at a time (the asset and
+  component registries are global: each starts with `crate::alone()`; a new
+  test must too). `golden.rs`: a test per scene, rendering at t = 1.0 s, 640 × 360, compared with
   `examples/golden/<scene>.png` (tolerances as okami-visual's).
 
 ## Gotchas

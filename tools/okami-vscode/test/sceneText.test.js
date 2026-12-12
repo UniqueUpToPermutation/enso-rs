@@ -176,7 +176,7 @@ test("the helper: a project's app, or an example in the okami source", () => {
   const okami = path.resolve(__dirname, "..", "..", "..");
   const example = path.join(okami, "crates", "okami-examples", "projects", "static_mesh");
   const run = helperRun(example);
-  assert.deepEqual(run.args, ["run", "--quiet", "--manifest-path", "../../../../Cargo.toml", "-p", "okami-examples", "--example", "static_mesh"]);
+  assert.deepEqual(run.args, ["run", "--quiet", "--manifest-path", "../../../../Cargo.toml", "-p", "okami-examples", "--", "static_mesh"]);
   assert.equal(run.cwd, example);
 });
 

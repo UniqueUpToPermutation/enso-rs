@@ -160,7 +160,7 @@ macro_rules! keys {
             pub const ALL: &[Key] = &[$(Key::$key),*];
 
             /// The key's name, as in the enum (`"KeyA"`, `"ArrowUp"`).
-            pub fn name(self) -> &'static str {
+            pub const fn name(self) -> &'static str {
                 match self {
                     $(Key::$key => stringify!($key),)*
                     Key::Unknown => "Unknown",

@@ -19,7 +19,8 @@
       "type": "cppvsdbg",
       "request": "launch",
       "preLaunchTask": "cargo build: static_mesh",
-      "program": "${workspaceFolder}/target/debug/examples/static_mesh.exe",
+      "program": "${workspaceFolder}/target/debug/okami-examples.exe",
+      "args": ["static_mesh"],
       "cwd": "${workspaceFolder}",
       "environment": [{ "name": "RUST_BACKTRACE", "value": "1" }],
       // Integrated terminal so env_logger output (stderr) is visible.

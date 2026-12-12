@@ -101,7 +101,7 @@ process or with stdin.
   does in a game. `through` off, or stop, lets go of held buttons and says
   `Left`. Keys aren't sent: `KEY_INPUT` and `TEXT_INPUT` go unanswered in
   the helper. Tested end to end in okami-examples'
-  `tests/editor_helper.rs` (a behaviour moves the cube: the frames differ).
+  `tests/all/editor_helper.rs` (a behaviour moves the cube: the frames differ).
 
 **`Session`** is the same pieces **stepped by hand**, for tests:
 `Session::start` runs the editor project's modules (`Runtime::start`,
@@ -288,7 +288,7 @@ nearest, so the entity stays under the pointer at any angle.
   axis found, rings and the middle box hit, squares hit inside and gone
   edge on, colours drawn), `propagate_transforms`
   (hierarchy, groups, stale ones removed).
-- `crates/okami-examples/tests/editor.rs`: a `Session` on the
+- `crates/okami-examples/tests/all/editor.rs`: a `Session` on the
   `static_mesh` project: a scene from text drawn (frames until content
   has loaded it), only the editor's camera, Home at the scene's camera,
   the gizmo's X tip in its colour, a drag along X → `moving`, `moved`
@@ -299,12 +299,12 @@ nearest, so the entity stays under the pointer at any angle.
   50 px right on the middle box → √2 evenly; a text with an unknown component refused (the last stays);
   a track on the cube's translation: still 2 entities, x 0 at time 0, 1 at
   1 s, 2 past the end.
-- `crates/okami-examples/tests/editor_helper.rs`: `run_helper` on a
+- `crates/okami-examples/tests/all/editor_helper.rs`: `run_helper` on a
   thread, its stdin a `std::io::pipe`, its stdout a shared buffer,
   acknowledging frames as VS Code does: `ready`, `hello` and a snapshot
   with content, network, encode, render and editor (no sim), `loaded`
   with 2 entities, a frame the size asked for, no errors, `quit` →
   success.
 - By hand: `OKAMI_EDITOR=scenes/main.scene.toml
-  target/debug/examples/static_mesh`, JSON lines on stdin
+  target/debug/okami-examples static_mesh`, JSON lines on stdin
   (`{"type":"request_snapshot"}` for its engine, as VS Code asks).

@@ -17,6 +17,11 @@ pub const CLICKS: Tag<Vec<Click>> = Tag::named("okami_sim::clicks");
 /// ([`Clicks`]'s output).
 pub const MOUSE_MOVE: Tag<Option<MouseMove>> = Tag::named("okami_sim::mouse_move");
 
+/// Where the mouse points, every step: the ray from the scene's camera through
+/// it, its origin and direction (of length 1); `None` while it isn't over the
+/// window ([`Clicks`]'s output, for behaviours' `mouse_ray`).
+pub const MOUSE_RAY: Tag<Option<(Vec3, Vec3)>> = Tag::named("okami_sim::mouse_ray");
+
 /// The mouse moved, or the camera did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseMove {
@@ -52,6 +57,8 @@ pub struct Clicks {
     pub clicks: Out<Vec<Click>>,
     #[output(provides = MOUSE_MOVE)]
     pub moved: Out<Option<MouseMove>>,
+    #[output(provides = MOUSE_RAY)]
+    pub mouse_ray: Out<Option<(Vec3, Vec3)>>,
     /// Where the pointer is (physical pixels), if over the window.
     #[state]
     cursor: Option<Vec2>,
@@ -103,6 +110,7 @@ impl Block for Clicks {
         // over a still mouse changes what's under it too.
         let moved = ray != self.ray;
         self.ray = ray;
+        *io.write(self.mouse_ray) = ray;
         *io.write(self.moved) = moved.then_some(MouseMove { ray });
     }
 }

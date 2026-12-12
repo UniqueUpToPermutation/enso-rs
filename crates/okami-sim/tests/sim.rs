@@ -205,12 +205,13 @@ fn sim_and_renderer_step_each_other() {
     let draw = Draw { globals: In::default(), times: times.clone(), frames: frames.clone() };
     let root = okami_ecs::phased(&scene, AwaitDeltas::default(), draw, Repeat::default());
     let render = engine.add("render", Workstream::build(root).unwrap());
-    // No content here, no window, no VS Code and a stand-in renderer: only the clicks' mouse, the
+    // No content here, no window, no VS Code and a stand-in renderer: only the clicks' mouse, the behaviours' keys, the
     // visualizers VS Code turns on, the scene uploader's mail from content and the debug drawing to the renderer go unmatched.
     let unresolved = engine.unresolved_tags();
     let expected = |path: &str| {
         path.starts_with("sim/simulate/main/scene uploader/")
             || path.starts_with("sim/simulate/main/clicks/")
+            || path == "sim/simulate/main/run behaviours/keys"
             || path == "sim/simulate/main/draw visualizers/chosen"
             || path == "sim/simulate/main/collect debug drawing/mail"
     };

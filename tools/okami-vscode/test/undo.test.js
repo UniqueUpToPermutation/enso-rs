@@ -102,3 +102,38 @@ test("a step that fails is dropped and reported", async () => {
   assert.deepStrictEqual(history.labels(), { undo: null, redo: null });
   await assert.rejects(steps.settings("../x.toml", null, "x"), /not a settings file/);
 });
+
+test("several things moved are one step, and none are if one can't be", async () => {
+  const { root, steps, history } = fixture();
+  write(root, { "a.png": "a", "a.png.toml": "x = 1\n", "ui/b.png": "b", "to/keep.png": "k" });
+  /** @type {[string, string][]} */
+  const pairs = [["a.png", "to/a.png"], ["a.png.toml", "to/a.png.toml"], ["ui", "to/ui"]];
+  history.push(await steps.move(pairs, 2));
+  assert.strictEqual(history.labels().undo, "moving 2 items");
+  assert.ok(exists(root, "to/a.png.toml") && exists(root, "to/ui/b.png") && !exists(root, "a.png"));
+  await history.undo();
+  assert.ok(exists(root, "a.png") && exists(root, "ui/b.png") && !exists(root, "to/ui"));
+  await history.redo();
+  assert.ok(exists(root, "to/ui/b.png"));
+  await history.undo();
+  await assert.rejects(steps.move([["a.png", "to/a.png"], ["ui/b.png", "to/keep.png"]]), /exists/);
+  assert.ok(exists(root, "a.png") && !exists(root, "to/a.png"), "the first is back");
+});
+
+test("a delete that fails part way brings back what went", async () => {
+  const root = scratch();
+  const stash = makeStash(os.tmpdir());
+  const steps = contentSteps(
+    root,
+    stash.dir,
+    async (p) => {
+      if (p.endsWith("busy.png")) throw new Error("in use");
+      await fs.promises.rm(p, { recursive: true });
+    },
+    stash.id,
+  );
+  write(root, { "a.png": "a", "busy.png": "b" });
+  await assert.rejects(steps.trash(["a.png", "busy.png"]), /in use/);
+  assert.strictEqual(read(root, "a.png"), "a");
+  assert.strictEqual(read(root, "busy.png"), "b");
+});

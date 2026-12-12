@@ -69,7 +69,7 @@ pub use blocks::{
     DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, StepClock, workstream, workstream_with,
     workstream_with_parallel,
 };
-pub use clicks::{CLICKS, Click, Clicks, MOUSE_MOVE, MouseMove};
+pub use clicks::{CLICKS, Click, Clicks, MOUSE_MOVE, MOUSE_RAY, MouseMove};
 pub use collision::{BoxCollider, COLLIDERS, Colliders, CollisionTree, RayHit};
 pub use module::{Game, GameFn, SimModule, SimSettings};
 pub use navigation::{NavEdge, NavGraph, NavPath};
