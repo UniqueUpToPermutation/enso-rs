@@ -201,7 +201,7 @@ impl Block for SkinnedPrep {
                 param_slot: 0, // assigned in upload
                 entity: crate::draws::entity_id(entity),
             };
-            b.instances.push(key, instance, seen, |out| material.pack_instance(values, out));
+            b.instances.push(key, 0.0, instance, seen, |out| material.pack_instance(values, out));
         }
         b.instances.upload(context.gpu(), views);
         b.joints.upload(context.gpu(), &b.joint_matrices);

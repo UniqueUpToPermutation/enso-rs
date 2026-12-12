@@ -52,18 +52,29 @@
 //! ```
 
 mod animate;
+mod behaviour_blocks;
 mod behaviours;
 mod blocks;
+pub mod clicks;
+pub mod collision;
 mod module;
+mod navigation;
 pub mod play;
+pub mod visualizers;
 
 pub use animate::Animate;
-pub use behaviours::{MAX_WAVES, RunBehaviours};
+pub use behaviour_blocks::{BehaviourBlocks, BlockArgs, BlockContext, BlockWrites, NewTimeline};
+pub use behaviours::{MAX_WAVES, RunBehaviours, SIGNALS, SignalMail, TimelineEnd};
 pub use blocks::{
     DefaultScene, GameBlock, Publish, SimBegin, SimParallel, SimRoot, SceneClock, StepClock, workstream, workstream_with,
     workstream_with_parallel,
 };
+pub use clicks::{CLICKS, Click, Clicks, MOUSE_MOVE, MouseMove};
+pub use collision::{BoxCollider, COLLIDERS, Colliders, CollisionTree, RayHit};
 pub use module::{Game, GameFn, SimModule, SimSettings};
+pub use navigation::{NavEdge, NavGraph, NavPath};
+/// What a game's behaviour blocks are described and given with.
+pub use okami_behaviour::{self, BehaviourEnum, SignalName, Value as BehaviourValue, catalogue as behaviour_catalogue};
 
 use okami_block::Tag;
 use okami_visual::RenderDelta;
@@ -112,7 +123,22 @@ pub const EMPTY_RENDER_DELTA: Tag<Option<RenderDelta>> = Tag::named("okami_sim::
 
 /// Make the `sim` module available to `config/engine.toml`.
 pub fn register(registry: &mut okami_engine::Registry) {
+    register_components();
     registry.add("sim", |settings| Ok(Box::new(SimModule::new(settings.parse()?)?)));
+}
+
+/// Register the sim's own components that scene files can hold
+/// (`BoxCollider`, `NavGraph`) in the global component registry. [`register`] and
+/// [`register_with_game`] do it.
+pub fn register_components() {
+    let mut registry = okami_ecs::ComponentRegistry::global().write().unwrap_or_else(|p| p.into_inner());
+    // Only fails if another type took the name: nothing to do about it here.
+    if let Err(err) = registry.add_with_defaults::<BoxCollider>("BoxCollider") {
+        log::warn!("BoxCollider: {err}");
+    }
+    if let Err(err) = registry.add_with_defaults::<NavGraph>("NavGraph") {
+        log::warn!("NavGraph: {err}");
+    }
 }
 
 /// Make the `sim` module available, with the game's blocks: `game` adds
@@ -128,6 +154,7 @@ pub fn register_with_game(
     registry: &mut okami_engine::Registry,
     game: impl Fn(&mut Game<'_>) -> Result<(), okami_engine::ModuleError> + 'static,
 ) {
+    register_components();
     let game: GameFn = std::rc::Rc::new(game);
     registry.add("sim", move |settings| Ok(Box::new(SimModule::new(settings.parse()?)?.with_game(game.clone()))));
 }

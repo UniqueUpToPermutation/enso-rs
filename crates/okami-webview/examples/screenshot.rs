@@ -11,7 +11,7 @@
 //! cargo run -p okami-webview --example screenshot -- content messages.json shot.png [folder=<dir>] [inside=<file>]
 //! cargo run -p okami-webview --example screenshot -- timeline main.scene.toml shot.png [x,y clicks…]
 //! cargo run -p okami-webview --example screenshot -- machines main.scene.toml shot.png [x,y clicks…]
-//! cargo run -p okami-webview --example screenshot -- behaviours main.scene.toml shot.png [x,y clicks…]
+//! cargo run -p okami-webview --example screenshot -- behaviours main.scene.toml shot.png [blocks=<message.json>] [x,y clicks…]
 //! ```
 //!
 //! `material` takes what `okami-content-builder --inspect` prints; `graph`
@@ -143,6 +143,10 @@ fn main() {
         }
         "behaviours" => {
             let mut app = BehavioursApp::new();
+            // The game's own blocks: `blocks=<file>`, the message the extension sends.
+            if let Some(path) = rest.iter().find_map(|a| a.strip_prefix("blocks=")) {
+                app.receive(&std::fs::read_to_string(path).expect("the blocks message"));
+            }
             let file = std::path::Path::new(input).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             app.receive(&serde_json::json!({ "type": "scene", "file": file, "text": json }).to_string());
             View::Behaviours(Box::new(app))

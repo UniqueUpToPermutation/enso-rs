@@ -103,15 +103,40 @@ Not drawn by other passes: debug drawing has fixed pipelines, not a
 material, so `DrawList::replay` plays it only for `Variant::Main`. Picking
 never hits it.
 
-## 4. Not yet
+## 4. Visualizers (owner, 2026-12-11)
+
+What shows how a scene works, drawn over it, each turned on by name in VS
+Code (**okami Debugging** in the activity bar → *Visualizers*, or *okami:
+Debug Visualizers…*), in running games and the scene editor alike:
+
+| Name | Draws | By |
+|---|---|---|
+| `navigation` | every `NavGraph`: nodes, and edges joining them | `DrawVisualizers` (okami-sim) |
+| `colliders` | every `BoxCollider`'s box | `DrawVisualizers` |
+| `bounds` | the renderer's tree of boxes (as `show_bounds` does) | `ShowBounds` (okami-visual) |
+
+The extension sends all that's on (`visualizers`,
+[okami-vscode](../agents/okami-vscode.md)); the connection, or the scene
+editor's helper, mails it under the tag `VISUALIZERS`
+(`okami_engine::visualizers`), and a block that draws one asks for that
+tag: `requests = VISUALIZERS`, then `shown.has("navigation")`. Graphs and
+colliders are drawn faint where something hides them.
+
+While a scene is edited and not playing there's no sim, so the helper's
+`Editor` draws the graphs and colliders of its own world with the same
+functions (`okami_sim::visualizers`). A graph that only the game's code
+makes is there only while playing.
+
+## 5. Not yet
 
 - Text labels (im3d's `Text`): needs the MSDF kind in screen space.
 - A per-drawing lifetime ("keep for 2 seconds"): the caller redraws
   instead.
-- Game blocks' debug drawing in the scene editor (it has no sim step;
-  the editor would collect its own).
+- Game blocks' own debug drawing in the scene editor while not playing (it
+  has no sim step then; the visualizers below it draws itself).
+- A game's own visualizers in the menu (the list is the extension's).
 
-## 5. Users
+## 6. Users
 
 - **The scene editor's gizmo** (2026-12-10; okami-editor `Gizmo::debug`):
   `EditScene` mails it, on top, before each frame's delta, so the frame

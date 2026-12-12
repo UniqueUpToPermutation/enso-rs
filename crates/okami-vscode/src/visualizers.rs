@@ -1,0 +1,36 @@
+//! Which debug visualizers are on, as chosen in VS Code's Debugging tab.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use okami_block::Tag;
+
+/// The debug visualizers turned on, by name. A block that draws one asks
+/// for them by tag, as for the window's input, and keeps the newest:
+/// `#[inbox(requests = VISUALIZERS)] shown: Inbox<Visualizers>`.
+///
+/// Provided by the connection to VS Code ([`WriteVsCode`](crate::WriteVsCode)),
+/// or in the scene editor's helper, which has none, by its editor. With no
+/// provider nothing arrives: none are on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Visualizers(Arc<BTreeSet<String>>);
+
+pub const VISUALIZERS: Tag<Visualizers> = Tag::named("okami::visualizers");
+
+/// The navigation graphs: nodes and edges.
+pub const NAVIGATION: &str = "navigation";
+/// The box colliders.
+pub const COLLIDERS: &str = "colliders";
+/// The bounding volume tree the renderer culls with.
+pub const BOUNDS: &str = "bounds";
+
+impl Visualizers {
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+impl FromIterator<String> for Visualizers {
+    fn from_iter<I: IntoIterator<Item = String>>(names: I) -> Self {
+        Self(Arc::new(names.into_iter().collect()))
+    }
+}

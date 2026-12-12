@@ -7,10 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use okami_block::{Block, Child, Engine, In, LinkError, Linker, Out, Ports, Workstream};
+use okami_block::{Block, Child, Delivery, Engine, In, LinkError, Linker, Out, Ports, Workstream};
 use okami_vscode::{
     ClientOptions, Inspection, Status,
     protocol::{ClientMessage, PROTOCOL_VERSION},
+    visualizers::VISUALIZERS,
 };
 
 #[derive(Ports, Default)]
@@ -203,4 +204,24 @@ fn stopping_while_connected_ends_the_blocked_read() {
     let start = Instant::now();
     drop(client);
     assert!(start.elapsed() < Duration::from_secs(2), "took {:?} to stop", start.elapsed());
+}
+
+/// What VS Code turns on reaches the engine's blocks, by tag; and again
+/// with a new snapshot, for a block added since.
+#[test]
+fn the_visualizers_turned_on_are_passed_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut engine, client) = connect(listener.local_addr().unwrap().to_string(), options());
+    let heard = engine.listen_tag(VISUALIZERS, Delivery::default()).unwrap();
+    let mut host = Host::accept(&listener);
+    host.send(r#"{"type":"visualizers","shown":["navigation"]}"#);
+    let mut shown = None;
+    wait_for("the visualizers", || {
+        shown = heard.drain().last();
+        shown.is_some()
+    });
+    let shown = shown.unwrap();
+    assert!(shown.has("navigation") && !shown.has("colliders"));
+    client.publish(engine.snapshot());
+    wait_for("them again", || heard.drain().last() == Some(shown.clone()));
 }

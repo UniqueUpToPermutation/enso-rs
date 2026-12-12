@@ -3,7 +3,9 @@
 //! them), loaded from the **compiled** content as a running game would,
 //! in a world of its own, seen through its own camera (or, without one,
 //! from a three-quarter view taking everything in). Its prefabs' scenes
-//! are expanded; a glTF file is drawn as its default scene placed whole.
+//! are expanded; a scene that draws nothing (a controller's) shows its
+//! entities' `EditorIcon`s. A glTF file is drawn as its default scene placed
+//! whole.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +14,7 @@ use std::{
 
 use okami_ecs::{Entity, Prefab, Scene, SceneBackend, SceneImporter, World, WorldTransform, propagate_transforms};
 use okami_visual::{
-    Ambient, Camera, Light, RenderDelta, RenderSceneGlobals, Transform,
+    Ambient, Camera, EditorIcon, Light, PlacedCamera, RenderDelta, RenderSceneGlobals, Transform,
     okami_asset::{
         ContentPort, Loaded, Registry,
         import::{
@@ -22,10 +24,15 @@ use okami_visual::{
     },
     glam::{EulerRot, Mat4, Quat, Vec3, Vec4},
     skinned_mesh::SkinnedDraw,
+    sprite::SpriteDraw,
     static_mesh::MeshDraw,
+    text::TextDraw,
 };
 
-use crate::assets::{AssetMail, Mail, release_dropped};
+use crate::{
+    assets::{AssetMail, Mail, release_dropped},
+    icons::EditorIcons,
+};
 
 /// A scene in a world, ready to draw.
 pub(crate) struct SceneView {
@@ -115,12 +122,23 @@ impl SceneView {
             }
         }
         propagate_transforms(&mut world);
+        fn none<T: okami_ecs::Component>(world: &World) -> bool {
+            world.storage::<T>().is_none_or(|s| s.is_empty())
+        }
+        let bare = none::<MeshDraw>(&world) && none::<SkinnedDraw>(&world) && none::<SpriteDraw>(&world) && none::<TextDraw>(&world);
+        if bare
+            && !none::<EditorIcon>(&world)
+            && let Some(mut icons) = EditorIcons::new(&load)
+        {
+            icons.show(&mut world); // (the sprites keep their materials)
+        }
         let globals = world.spawn();
         world.insert(globals, RenderSceneGlobals { time: 0.0, clear_color: clear });
         let cameras = world.storage::<Camera>().map_or(0, |s| s.iter().count());
         if cameras == 0 {
-            let camera = world.spawn();
-            world.insert(camera, framing(&world));
+            let (camera, framing) = (world.spawn(), framing(&world));
+            world.insert(camera, framing.camera);
+            world.insert(camera, WorldTransform(framing.transform().to_matrix()));
         }
         Self { world, globals, registry: registry.clone(), mail: mail.clone(), _load: load }
     }
@@ -166,7 +184,7 @@ fn loading(registry: &Registry, mail: &AssetMail, out: &Path) -> (LoadContext, N
 
 /// A camera from above and in front, with everything in view: the
 /// meshes' world boxes (the prefabs' too), else the entities' places.
-fn framing(world: &World) -> Camera {
+fn framing(world: &World) -> PlacedCamera {
     let mut points = Vec::new();
     let world_of = |e: Entity| world.get::<WorldTransform>(e).map_or(Mat4::IDENTITY, |w| w.matrix());
     let meshes = world.storage::<MeshDraw>().into_iter().flat_map(|s| s.iter().map(|(e, d)| (e, d.mesh.clone())));
@@ -178,6 +196,13 @@ fn framing(world: &World) -> Camera {
             let pick = |bit: usize, lo: f32, hi: f32| if i & bit == 0 { lo } else { hi };
             let corner = Vec3::new(pick(1, mesh.min.x, mesh.max.x), pick(2, mesh.min.y, mesh.max.y), pick(4, mesh.min.z, mesh.max.z));
             points.push(matrix.transform_point3(corner));
+        }
+    }
+    // A scene of icons alone: close up.
+    if points.is_empty() {
+        for (entity, icon) in world.storage::<EditorIcon>().into_iter().flat_map(|s| s.iter()) {
+            let at = world_of(entity).w_axis.truncate();
+            points.extend([at - icon.size * 0.5, at + icon.size * 0.5]);
         }
     }
     if points.is_empty() {
@@ -193,11 +218,6 @@ fn framing(world: &World) -> Camera {
     let camera = Camera::default();
     // The sphere around the box is loose: a little inside it still shows all.
     let distance = radius * 0.9 / (camera.fov_y * 0.5).tan();
-    Camera {
-        eye: centre + Vec3::new(0.6, 0.45, 1.0).normalize() * distance,
-        target: centre,
-        near: distance * 0.02,
-        far: (distance + radius) * 4.0,
-        ..camera
-    }
+    let camera = Camera { near: distance * 0.02, far: (distance + radius) * 4.0, ..camera };
+    PlacedCamera::looking_at(camera, centre + Vec3::new(0.6, 0.45, 1.0).normalize() * distance, centre)
 }

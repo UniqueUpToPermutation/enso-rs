@@ -3,10 +3,19 @@
 # `decal turn`), float and pulse the orbs (theirs, `orbs`, turning) and circle
 # the camera.
 
+# What the camera circles: turned by its track, the camera with it.
+[[entity]]
+name = "camera turn"
+[entity.Transform]
+translation = [0, 0.6, 0]
+
 [[entity]]
 name = "camera"
+parent = "camera turn"
+[entity.Transform]
+translation = [0, 3.9, 6.5]
+rotation_degrees = [-30.9638, 0, 0]
 [entity.Camera]
-target = [0.0, 0.6, 0.0]
 
 [[entity]]
 name = "decal turn"
@@ -316,22 +325,14 @@ loop = true
 
 [[track]]
 animation = "camera"
-entity = "camera"
-field = "Camera.eye"
+entity = "camera turn"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 4.5, 6.5] },
-  { time = 2.0833, value = [3.25, 4.5, 5.6292] },
-  { time = 4.1667, value = [5.6292, 4.5, 3.25] },
-  { time = 6.25, value = [6.5, 4.5, 0] },
-  { time = 8.3333, value = [5.6292, 4.5, -3.25] },
-  { time = 10.4167, value = [3.25, 4.5, -5.6292] },
-  { time = 12.5, value = [0, 4.5, -6.5] },
-  { time = 14.5833, value = [-3.25, 4.5, -5.6292] },
-  { time = 16.6667, value = [-5.6292, 4.5, -3.25] },
-  { time = 18.75, value = [-6.5, 4.5, 0] },
-  { time = 20.8333, value = [-5.6292, 4.5, 3.25] },
-  { time = 22.9167, value = [-3.25, 4.5, 5.6292] },
-  { time = 25, value = [0, 4.5, 6.5] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 6.25, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 12.5, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 18.75, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 25, rotation_degrees = [0, 360, 0] },
 ]
 
 [[track]]

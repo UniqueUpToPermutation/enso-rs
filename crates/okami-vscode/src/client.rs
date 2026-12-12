@@ -40,6 +40,8 @@ use okami_block::{
 
 use okami_protocol::{ClientMessage, HostMessage, PROTOCOL_VERSION};
 
+use crate::visualizers::{VISUALIZERS, Visualizers};
+
 /// A host line longer than this is nonsense: disconnect.
 const MAX_LINE: u64 = 1 << 20;
 
@@ -157,11 +159,18 @@ pub struct WriteVsCode {
     pub snapshot: In<Option<Published>>,
     #[input(take, requests = HOST)]
     pub host: In<Vec<Host>>,
+    /// The debug visualizers the host turned on, to the blocks that draw
+    /// them: when they change, and again with each new snapshot (the engine
+    /// changed: a block may be new, and not have heard).
+    #[outbox(provides = VISUALIZERS)]
+    pub visualizers: Outbox<Visualizers>,
+    /// As last said.
+    shown: Option<Visualizers>,
 }
 
 impl WriteVsCode {
     pub fn new(app: impl Into<String>, watch: Arc<Watch>) -> Self {
-        Self { app: app.into(), watch, stream: None, newest: None, snapshot: In::default(), host: In::default() }
+        Self { app: app.into(), watch, stream: None, newest: None, snapshot: In::default(), host: In::default(), visualizers: Outbox::default(), shown: None }
     }
 
     /// Whether it has a connection to write to.
@@ -192,6 +201,9 @@ impl Block for WriteVsCode {
             let line = line(&ClientMessage::Snapshot { engine: crate::graph(&published.snapshot) });
             self.newest = Some((line.into(), published.generation));
             send_newest = true;
+            if let Some(shown) = &self.shown {
+                io.send(self.visualizers, shown.clone());
+            }
         }
         for host in io.take(self.host) {
             match host {
@@ -206,6 +218,11 @@ impl Block for WriteVsCode {
                     send_newest = true;
                 }
                 Host::Heard(HostMessage::RequestSnapshot) => send_newest = true,
+                Host::Heard(HostMessage::Visualizers { shown }) => {
+                    let shown: Visualizers = shown.into_iter().collect();
+                    io.send(self.visualizers, shown.clone());
+                    self.shown = Some(shown);
+                }
                 // A newer host: ignore it, keep the connection.
                 Host::Heard(HostMessage::Unknown) => {}
                 Host::Lost => self.stream = None,

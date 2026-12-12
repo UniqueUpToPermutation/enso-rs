@@ -5,9 +5,10 @@
 
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 3.6, 7]
+rotation_degrees = [-23.1986, 0, 0]
 [entity.Camera]
-eye = [0.0, 3.6, 7.0]
-target = [0.0, 0.6, 0.0]
 
 # A sun, cold and low, casting shadows: it shines along its -Z, turned to
 # point down from the left, so the shadows fall to the right. How they're

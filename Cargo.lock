@@ -3145,7 +3145,17 @@ name = "okami-behaviour"
 version = "0.1.0"
 dependencies = [
  "glam 0.34.2",
+ "okami-behaviour-derive",
  "toml",
+]
+
+[[package]]
+name = "okami-behaviour-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3221,6 +3231,7 @@ dependencies = [
  "okami-animation",
  "okami-block",
  "okami-content",
+ "okami-core",
  "okami-ecs",
  "okami-engine",
  "okami-preview",
@@ -3260,8 +3271,10 @@ dependencies = [
  "glam 0.34.2",
  "image",
  "log",
+ "okami-behaviour",
  "okami-block",
  "okami-content",
+ "okami-core",
  "okami-ecs",
  "okami-editor",
  "okami-engine",
@@ -3331,8 +3344,10 @@ dependencies = [
  "log",
  "okami-behaviour",
  "okami-block",
+ "okami-core",
  "okami-ecs",
  "okami-engine",
+ "okami-geometry",
  "okami-visual",
  "rayon",
  "serde",

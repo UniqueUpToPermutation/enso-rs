@@ -3,7 +3,8 @@
 // - Projects (projectsPage.js, projects.js): a page listing okami projects
 //   and creating new ones; a Projects view; open/run commands.
 // - Inspection: listens for running okami engines (sessions.js), lists their
-//   workstreams and block trees in a sidebar, and shows each one's compute
+//   workstreams and block trees in the Debugging tab (with what to draw over
+//   the scene: visualizers.js), and shows each one's compute
 //   graph in a webview running the Rust graph viewer (crates/okami-webview,
 //   compiled to WebAssembly by `cargo xtask webview`).
 "use strict";
@@ -31,6 +32,9 @@ let tree;
 /** The Workstreams view (for revealing the block selected in a graph). @type {vscode.TreeView<any> | undefined} */
 let sessionsView;
 
+/** Which debug visualizers are on. @type {import("./visualizers").Visualizers} */
+let visualizers;
+
 /** @param {vscode.ExtensionContext} context */
 async function activate(context) {
   log = vscode.window.createOutputChannel("okami");
@@ -45,6 +49,8 @@ async function activate(context) {
   require("./projectSettings").register(context, log);
   require("./sceneEditor").register(context, log);
   require("./sceneTree").register(context, log);
+  // The Scene panel's ▶ and debug buttons: the scene shown, started (OKAMI_SCENE).
+  require("./sceneRun").register(context);
   require("./timelinePanel").register(context, log);
   require("./machinesPanel").register(context, log);
   require("./behavioursPanel").register(context, log);
@@ -69,6 +75,7 @@ async function activate(context) {
 
   server = new SessionServer();
   inspection.setServer(server);
+  visualizers = require("./visualizers").register(context, () => server.sessions.values());
   server.on("warning", (text) => log.appendLine(`warning: ${text}`));
   server.on("changed", (session) => onChanged(context, session));
   server.on("message", (session, message) => {
@@ -76,6 +83,7 @@ async function activate(context) {
     if (message.type === "hello" || message.type === "snapshot") {
       post(session.id, message);
     }
+    if (message.type === "hello") visualizers.tell(session);
     if (message.type === "snapshot") showBlock(session.id);
   });
   await listen();

@@ -66,6 +66,8 @@ pub fn workstream(icon: Option<&str>, realtime: bool) -> char {
 // Codepoints from the package's `dist/codicon.csv`, named as VS Code names
 // them (`ThemeIcon("server-process")` in the extension).
 
+/// Open the file itself (`go-to-file`).
+pub const GO_TO_FILE: char = '\u{EA94}';
 /// A workstream (`server-process`).
 pub const SERVER_PROCESS: char = '\u{EBA2}';
 /// A real-time workstream (`pulse`).

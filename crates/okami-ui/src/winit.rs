@@ -32,6 +32,10 @@
 //!   the shared clock when it arrives.
 //! - **Finding the outboxes:** a module listed *after* `winit` calls
 //!   [`find`] in its `configure` and connects to the outboxes it wants.
+//!   Or a block anywhere asks by tag: each outbox provides one
+//!   ([`POINTER_INPUT`], [`KEY_INPUT`], [`TEXT_INPUT`], [`WINDOW_INPUT`],
+//!   [`ALL_INPUT`]); an inbox requesting it is linked when its workstream
+//!   is added (a game block in the sim does this).
 //! - **The window itself** reaches other modules through the **startup
 //!   workstream**: this module's startup block outputs it, tagged
 //!   [`okami_engine::window::WINDOW`]; the `render` module (okami-visual)
@@ -65,7 +69,9 @@ use ::winit::{
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
-use okami_block::{Block, Child, Engine, Inbox, Io, MailSender, Out, Outbox, Ports, SHOULD_LOOP, Workstream, WorkstreamId};
+use okami_block::{
+    Block, Child, Engine, Inbox, Io, MailSender, Out, Outbox, Ports, SHOULD_LOOP, Workstream, WorkstreamId,
+};
 use okami_core::{
     Clock, InputEvent, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerEventKind, ScrollDelta, TextEvent,
     Timestamp, WindowEvent, WindowEventKind,
@@ -82,6 +88,12 @@ use okami_engine::{
 
 /// The label of the workstream this module adds.
 pub const WORKSTREAM: &str = "ui";
+
+/// The window's input by tag: what [`WindowInput`]'s outboxes provide, so
+/// a block in another workstream (a game block in the sim) gets it by
+/// asking. They're the engine's: the scene editor provides the same ones
+/// while it plays a scene.
+pub use okami_engine::input::{ALL_INPUT, KEY_INPUT, POINTER_INPUT, TEXT_INPUT, WINDOW_INPUT};
 
 /// `[modules.winit]`.
 #[derive(Debug, Clone, Deserialize)]
@@ -138,16 +150,16 @@ pub struct WindowInput {
     /// Fed by the event loop. Room for a burst of mouse moves.
     #[inbox(capacity = 1024)]
     pub input: Inbox<InputEvent>,
-    #[outbox]
+    #[outbox(provides = POINTER_INPUT)]
     pub pointer: Outbox<PointerEvent>,
-    #[outbox]
+    #[outbox(provides = KEY_INPUT)]
     pub keys: Outbox<KeyEvent>,
-    #[outbox]
+    #[outbox(provides = TEXT_INPUT)]
     pub text: Outbox<TextEvent>,
-    #[outbox]
+    #[outbox(provides = WINDOW_INPUT)]
     pub window: Outbox<WindowEvent>,
     /// Everything, in the order it happened.
-    #[outbox]
+    #[outbox(provides = ALL_INPUT)]
     pub events: Outbox<InputEvent>,
 }
 
@@ -175,7 +187,8 @@ pub struct WindowOutboxes {
     pub events: Outbox<InputEvent>,
 }
 
-/// The window's outboxes, if a `winit` module was configured before you.
+/// The window's outboxes, if a `winit` module was configured before you
+/// (or ask for them by tag: [`POINTER_INPUT`] and the others).
 /// Found by the root block's type ([`Ui`]), not by name. Call it in
 /// `configure` (the engine still holds the workstream then):
 ///

@@ -57,11 +57,7 @@ impl Example for SpritePassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.03, 0.06, 1.0);
-        sim.set_camera(Camera {
-            eye: Vec3::new(0.0, 3.5, 6.0),
-            target: Vec3::new(0.0, 0.5, 0.0),
-            ..Default::default()
-        });
+        sim.set_camera(Camera::default(), Vec3::new(0.0, 3.5, 6.0), Vec3::new(0.0, 0.5, 0.0));
 
         // Fixed: the ring lies flat (the quad's XY plane turned onto XZ).
         let ring = sim.spawn();
@@ -119,6 +115,47 @@ impl Example for SpritePassExample {
 /// `examples/golden/sprite_pass.png` (see `common::assert_golden`).
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Three blended sprites over each other, seen from the front or from
+    /// `BEHIND`: the red one in front, then a green, then a blue (the red
+    /// one's material again, so that grouping by material would draw them
+    /// out of order).
+    struct Stacked<const BEHIND: bool>;
+
+    impl<const BEHIND: bool> Example for Stacked<BEHIND> {
+        const TITLE: &'static str = "stacked sprites";
+        const PASSES: Passes = Passes { sprites: true, ..Passes::NONE };
+
+        fn init(setup: &mut Setup<'_>) -> Self {
+            let white = setup.texture("white", 1, 1, vec![255; 4]);
+            let [one, other] = ["one", "other"].map(|name| {
+                let white = white.clone();
+                setup.graph_material(name, "sprite", move |m| {
+                    m.with_blend(BlendMode::Alpha).with_texture_named("image", white.clone())
+                })
+            });
+            let sim = &mut setup.sim;
+            sim.set_camera(Camera::default(), Vec3::Z * if BEHIND { -5.0 } else { 5.0 }, Vec3::ZERO);
+            for (z, material, color) in [(1.0, &one, Vec3::X), (0.0, &other, Vec3::Y), (-1.0, &one, Vec3::Z)] {
+                let entity = sim.spawn();
+                sim.set(entity, SpriteDraw::new(material.clone()).with_color(color.extend(1.0)));
+                sim.set(entity, Transform::from_translation(Vec3::Z * z));
+            }
+            Self
+        }
+
+        fn simulate(&mut self, _time: f64, _sim: &mut Sim<'_>) {}
+    }
+
+    /// The nearest blended sprite is drawn last, from either side.
+    #[test]
+    fn blended_sprites_draw_back_to_front() {
+        let middle = |image: image::RgbaImage| image.get_pixel(320, 180).0;
+        assert_eq!(middle(crate::common::Headless::<Stacked<false>>::new().image()), [255, 0, 0, 255]);
+        assert_eq!(middle(crate::common::Headless::<Stacked<true>>::new().image()), [0, 0, 255, 255]);
+    }
+
     #[test]
     fn matches_golden_image() {
         crate::common::assert_golden::<crate::SpritePassExample>();

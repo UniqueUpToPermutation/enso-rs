@@ -132,9 +132,9 @@ test("an entity's components and values, as the Properties tab shows them", () =
     ["rotation", "translation", "scale"],
     "a quaternion written: no Euler default beside it",
   );
-  const flying = '[[entity]]\nname = "cam"\n[entity.Camera]\ntarget = [0, 0, 0]\n\n[[track]]\nentity = "cam"\nfield = "Camera.eye"\nkeys = [{ time = 0, value = [0, 1, 2] }]\n';
-  const camera = entityModel(flying, 0, "main", { Camera: [{ field: "eye", value: "[0.0, 2.0, 6.0]" }, { field: "target", value: "[0.0, 0.0, 0.0]" }] });
-  assert.deepEqual(camera && camera.components[0].fields[0], { key: "eye", value: [0, 2, 6], text: "[0.0, 2.0, 6.0]", default: true, animated: true });
+  const flying = '[[entity]]\nname = "cam"\n[entity.Light]\ncolor = [0, 0, 0]\n\n[[track]]\nentity = "cam"\nfield = "Light.tint"\nkeys = [{ time = 0, value = [0, 1, 2] }]\n';
+  const camera = entityModel(flying, 0, "main", { Light: [{ field: "tint", value: "[0.0, 2.0, 6.0]" }, { field: "color", value: "[0.0, 0.0, 0.0]" }] });
+  assert.deepEqual(camera && camera.components[0].fields[0], { key: "tint", value: [0, 2, 6], text: "[0.0, 2.0, 6.0]", default: true, animated: true });
   const multi = entityModel("[[entity]]\n[entity.A]\nv = [\n  1.5, # x\n  2,\n]\nt = { a = 1 }\ns = 'lit # not a comment'\n", 0);
   assert.deepEqual(multi && multi.components[0].fields, [
     { key: "v", value: [1.5, 2], text: "[\n  1.5,\n  2,\n]" },
@@ -350,6 +350,15 @@ test("keying: a new key, a key replaced at its time, a new track at the end", ()
   assert.equal(keyTrack(ANIMATED, "main", "cube", "translation", 0, 1), null, "not Component.field");
   assert.equal(keyTrack(ANIMATED, "main", "cube", "Mover.position", -1, [0, 0, 0]), null);
   assert.equal(keyTrack(ANIMATED, "main", "cube", "Mover.position", 0, "x"), null);
+  // True and false: a track of their own kind.
+  const on = keyTrack(ANIMATED, "main", "lamp", "Light.on", 0, true) || "";
+  assert.ok(on.endsWith(`field = "Light.on"\nkeys = [\n  { time = 0, value = true },\n]\n`), on);
+  const off = keyTrack(on, "main", "lamp", "Light.on", 1, false) || "";
+  assert.deepEqual(tracks(off).at(-1)?.keys?.map((k) => k.value), [true, false]);
+  assert.equal(keyTrack(on, "main", "lamp", "Light.on", 1, 0.5), null, "not numbers with them");
+  const edited = editTrack(on, { kind: "set_key", key: 0, value: false, track: tracks(on).length - 1, entity: "lamp", field: "Light.on" });
+  assert.deepEqual(tracks(edited || "").at(-1)?.keys?.[0].value, false);
+  assert.equal(keyTrack(ANIMATED, "main", "cube", "Transform.scale", 0, true), null, "a scale isn't one");
   assert.equal(keyTrack(ANIMATED, "", "cube", "Mover.position", 0, 1), null);
 });
 

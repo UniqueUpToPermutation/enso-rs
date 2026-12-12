@@ -1,5 +1,7 @@
 //! What flows along data wires.
 
+use std::sync::Arc;
+
 use glam::{Vec3, Vec4};
 
 /// A value on a data wire, or in a variable or a signal. `E` is the
@@ -9,7 +11,7 @@ use glam::{Vec3, Vec4};
 /// [`Value::None`] downstream: an action given `None` does nothing. A
 /// behaviour never panics on what it's given.
 // `Default` derived on an enum puts no bound on `E` (entities have no default).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Value<E> {
     #[default]
     None,
@@ -18,9 +20,21 @@ pub enum Value<E> {
     Vec3(Vec3),
     Vec4(Vec4),
     Entity(E),
+    /// Places in order: a path. Only blocks make and read one; a scene file
+    /// doesn't write it. (Shared: cloning it copies no points. It's why a
+    /// value is `Clone` and not `Copy`.)
+    Points(Arc<[Vec3]>),
 }
 
 impl<E: Copy> Value<E> {
+    /// The same, an entity through `map`.
+    pub fn map_entity(self, map: &mut dyn FnMut(E) -> E) -> Self {
+        match self {
+            Value::Entity(e) => Value::Entity(map(e)),
+            other => other,
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match *self {
             Value::Bool(b) => Some(b),
@@ -51,7 +65,14 @@ impl<E: Copy> Value<E> {
         }
     }
 
-    /// As a scene file writes it (`None` and entities: nothing).
+    pub fn as_points(&self) -> Option<&Arc<[Vec3]>> {
+        match self {
+            Value::Points(points) => Some(points),
+            _ => None,
+        }
+    }
+
+    /// As a scene file writes it (`None`, entities and points: nothing).
     pub fn to_toml(&self) -> Option<toml::Value> {
         let floats = |xs: &[f32]| toml::Value::Array(xs.iter().map(|&x| toml::Value::Float(x as f64)).collect());
         match *self {
@@ -59,7 +80,7 @@ impl<E: Copy> Value<E> {
             Value::Number(x) => Some(toml::Value::Float(x as f64)),
             Value::Vec3(v) => Some(floats(&v.to_array())),
             Value::Vec4(v) => Some(floats(&v.to_array())),
-            Value::None | Value::Entity(_) => None,
+            Value::None | Value::Entity(_) | Value::Points(_) => None,
         }
     }
 
@@ -72,6 +93,7 @@ impl<E: Copy> Value<E> {
             Value::Vec3(v) => Value::Vec3(v),
             Value::Vec4(v) => Value::Vec4(v),
             Value::Entity(e) => Value::Entity(entity(e)),
+            Value::Points(points) => Value::Points(points),
         }
     }
 }
@@ -100,8 +122,8 @@ impl Value<()> {
     }
 
     /// The constant for any entity type (a constant holds no entity).
-    pub fn constant<E: Copy>(self) -> Value<E> {
-        self.map(|()| unreachable!("a constant holds no entity"))
+    pub fn constant<E: Copy>(&self) -> Value<E> {
+        self.clone().map(|()| unreachable!("a constant holds no entity"))
     }
 }
 
@@ -294,5 +316,15 @@ mod tests {
         assert_eq!(read("v = \"x\""), None);
         assert_eq!(V::Vec4(Vec4::ONE).to_toml().unwrap().as_array().unwrap().len(), 4);
         assert_eq!(V::Entity(1).to_toml(), None);
+    }
+
+    #[test]
+    fn points_are_passed_on_whole() {
+        let way = || V::Points([Vec3::X, Vec3::Y].into());
+        assert_eq!(way().as_points().map(|p| p.len()), Some(2));
+        assert_eq!(way().as_vec3(), None, "not one place");
+        assert_eq!(BinOp::Eq.apply(way(), way()), V::Bool(true));
+        assert_eq!(BinOp::Add.apply(way(), V::Number(1.0)), V::None);
+        assert_eq!(way().to_toml(), None, "no scene file writes one");
     }
 }

@@ -112,7 +112,7 @@ impl ComponentRegistry {
         Self::default()
     }
 
-    /// okami-ecs's own types: `Transform`, `Prefab`.
+    /// okami-ecs's own types: `Transform`, `Prefab`, `Tags`.
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.add::<okami_asset::Transform>("Transform").expect("an empty registry");
@@ -120,6 +120,7 @@ impl ComponentRegistry {
             .expect("the defaults are TOML");
         registry.set_defaults("Transform", transform).expect("registered just now");
         registry.add::<crate::Prefab>("Prefab").expect("an empty registry");
+        registry.add::<crate::Tags>("Tags").expect("an empty registry");
         registry
     }
 

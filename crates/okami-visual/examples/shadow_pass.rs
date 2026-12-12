@@ -39,7 +39,7 @@ impl Example for ShadowExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.02, 0.03, 1.0);
-        sim.set_camera(Camera { eye: Vec3::new(0.0, 4.5, 7.0), target: Vec3::new(0.0, 0.5, 0.0), ..Default::default() });
+        sim.set_camera(Camera::default(), Vec3::new(0.0, 4.5, 7.0), Vec3::new(0.0, 0.5, 0.0));
 
         let floor = sim.spawn();
         sim.set(floor, MeshDraw::new(floor_mesh, flat.clone()).with_color(Vec4::new(0.85, 0.85, 0.85, 1.0)));

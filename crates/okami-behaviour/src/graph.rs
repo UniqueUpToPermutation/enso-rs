@@ -3,13 +3,17 @@
 
 use std::sync::Arc;
 
-use crate::value::{BinOp, UnOp, Value};
+use crate::{
+    BehaviourEnum,
+    catalogue::{self, NodeKind, PinKind},
+    value::{BinOp, UnOp, Value},
+};
 
 /// The `Transform` fields `get` reads and `set` writes (step 1).
 pub const TRANSFORM_FIELDS: [&str; 3] = ["translation", "rotation_degrees", "scale"];
 
 /// Names a node or variable can't have: they mean something in a pin.
-const RESERVED: [&str; 3] = ["self", "parent", "children"];
+pub const RESERVED: [&str; 3] = ["self", "parent", "children"];
 
 /// One behaviour (`[behaviours.<name>]`), checked: its nodes, wired.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +25,10 @@ pub struct Graph {
     pub(crate) variables: Vec<(String, Value<()>)>,
     /// The event nodes, in name order.
     pub(crate) events: Vec<usize>,
+    /// Every signal pin: its node's name, the signal.
+    signals: Vec<(String, Arc<str>)>,
+    /// Nodes nobody here knows how to do ([`Graph::unknown`]).
+    unknown: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,9 +47,27 @@ pub(crate) enum Kind {
     Play { animation: Arc<str>, stop: bool },
     Fire { machine: Arc<str>, trigger: Arc<str> },
     Send { signal: Arc<str>, to: Target, value: Option<Expr> },
+    /// An action block's: what it does is the program's ([`catalogue::block`]).
+    Block { op: &'static str, args: Vec<ArgExpr>, waits: bool },
     /// `then` if true, these otherwise (`else`).
     Branch { cond: Expr, otherwise: Vec<usize> },
     Sequence,
+}
+
+/// An input of a block ([`catalogue::OpInfo`]'s `inputs`, in their order).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ArgExpr {
+    Text(Arc<str>),
+    /// `None`: left out.
+    Data(Option<Expr>),
+}
+
+/// A mouse button, as `on_click` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BehaviourEnum)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
 }
 
 /// What starts a run.
@@ -50,6 +76,8 @@ pub enum Event {
     Tick,
     Start,
     Signal(Arc<str>),
+    Click(Button),
+    MouseMove,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +96,8 @@ pub(crate) enum Expr {
     Pin(usize, EventPin),
     /// A pure node's value.
     Pure(usize),
+    /// One of a pure block's outputs.
+    Output(usize, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +107,8 @@ pub(crate) enum EventPin {
     Step,
     Value,
     From,
+    Origin,
+    Direction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,12 +120,18 @@ pub(crate) enum Pure {
     Vec4([Expr; 4]),
     /// Component `0..4` of a vector.
     Part(usize, Expr),
-    /// A `Transform` field of an entity.
-    Get { of: Expr, field: TransformField },
+    /// A field of an entity's `Transform` (`world`: its `WorldTransform`).
+    Get { of: Expr, world: bool, field: TransformField },
     Parent(Expr),
     Named(Arc<str>),
+    /// The entity under `of` at a path of names (`a/b`).
+    Child { of: Expr, tag: Arc<str> },
+    /// A pure block ([`catalogue::block`]).
+    Block { op: &'static str, args: Vec<ArgExpr> },
     /// One of the behaviour's variables (a `get_var` node).
     Var(usize),
+    /// Whether the scene's machine is in a state.
+    InState { machine: Arc<str>, state: Arc<str> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +157,18 @@ impl Graph {
     /// `nodes`, `variables`; anything else, like a comment table, is left
     /// for the editor). An error says which node and pin.
     pub fn read(table: &toml::Table) -> Result<Graph, String> {
+        let graph = Self::read_open(table)?;
+        match graph.unknown.first() {
+            Some((node, op)) => Err(format!("node `{node}`: no node does `{op}`")),
+            None => Ok(graph),
+        }
+    }
+
+    /// [`read`](Self::read), but nodes whose `op` nobody knows are listed
+    /// ([`unknown`](Self::unknown)) and do nothing, rather than an error: a
+    /// scene is also read by programs without the game's own blocks (the
+    /// content builder).
+    pub fn read_open(table: &toml::Table) -> Result<Graph, String> {
         if let Some((key, _)) = table.iter().find(|(k, v)| !matches!(k.as_str(), "nodes" | "variables") && !v.is_table()) {
             return Err(format!("`{key}`: a behaviour has [nodes] and [variables] tables"));
         }
@@ -130,7 +180,7 @@ impl Graph {
         };
         let (nodes, variables) = (section("nodes")?, section("variables")?);
 
-        let mut reader = Reader { graph: Graph { nodes: Vec::new(), names: Vec::new(), variables: Vec::new(), events: Vec::new() }, tables: Vec::new() };
+        let mut reader = Reader { graph: Graph { nodes: Vec::new(), names: Vec::new(), variables: Vec::new(), events: Vec::new(), signals: Vec::new(), unknown: Vec::new() }, tables: Vec::new() };
         for (name, value) in variables {
             check_name(name, "variable")?;
             let value = Value::from_toml(value)
@@ -157,7 +207,9 @@ impl Graph {
         Ok(graph)
     }
 
-    /// Exec wires and data wires never loop, so every run ends.
+    /// Exec wires and data wires never loop, so every run ends. But for exec
+    /// wires through a block that takes time (or one nobody here knows, which
+    /// may): a run ends there, and what follows is a run of its own.
     fn check_loops(&self) -> Result<(), String> {
         #[derive(Clone, Copy, PartialEq)]
         enum Mark {
@@ -175,7 +227,7 @@ impl Graph {
                 Mark::New => {}
             }
             marks[i] = Mark::Open;
-            let next: Vec<usize> = if data { graph.nodes[i].inputs().into_iter().collect() } else { graph.nodes[i].next().collect() };
+            let next: Vec<usize> = if data { graph.nodes[i].inputs().into_iter().collect() } else { graph.nodes[i].next().filter(|_| !graph.pauses(i)).collect() };
             for n in next {
                 visit(graph, n, marks, data)?;
             }
@@ -189,6 +241,11 @@ impl Graph {
             }
         }
         Ok(())
+    }
+
+    /// Whether a run may end at node `i`, to go on later.
+    fn pauses(&self, i: usize) -> bool {
+        self.nodes[i].waits() || self.unknown.iter().any(|(name, _)| *name == self.names[i])
     }
 
     /// The signals it handles (its `on` nodes), each once, in name order.
@@ -254,6 +311,50 @@ impl Graph {
         out
     }
 
+    /// The first signal it names that isn't one of `known`, said as an
+    /// error: what its `on`, `send` and blocks' signal pins say.
+    pub fn check_signals(&self, known: &[&str]) -> Result<(), String> {
+        let Some((node, signal)) = self.signals.iter().find(|(_, s)| !known.contains(&&**s)) else { return Ok(()) };
+        Err(if known.is_empty() {
+            format!("node `{node}`: there's no signal `{signal}`: the game has none yet (an enum given to `Game::signals`)")
+        } else {
+            format!("node `{node}`: there's no signal `{signal}`: the game's are {}", known.join(", "))
+        })
+    }
+
+    /// The tags its `child` nodes look for, each once.
+    pub fn tags_used(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for node in &self.nodes {
+            if let Kind::Pure(Pure::Child { tag, .. }) = &node.kind
+                && !out.contains(&&**tag)
+            {
+                out.push(tag);
+            }
+        }
+        out
+    }
+
+    /// Its nodes nobody here knows how to do (a name, its `op`): a game's
+    /// own blocks, read outside the game ([`read_open`](Self::read_open)).
+    pub fn unknown(&self) -> &[(String, String)] {
+        &self.unknown
+    }
+
+    /// The blocks it uses (an engine's or a game's: [`catalogue::block`]),
+    /// each once.
+    pub fn blocks_used(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for node in &self.nodes {
+            if let Kind::Block { op, .. } | Kind::Pure(Pure::Block { op, .. }) = &node.kind
+                && !out.contains(op)
+            {
+                out.push(op);
+            }
+        }
+        out
+    }
+
     /// The animations its `play`/`stop` nodes name, and the machines and
     /// triggers its `fire` nodes do.
     pub fn animations_used(&self) -> (Vec<&str>, Vec<(&str, &str)>) {
@@ -267,9 +368,24 @@ impl Graph {
         }
         (animations, triggers)
     }
+
+    /// The machines its `in_state` nodes ask about, each with the state.
+    pub fn states_used(&self) -> Vec<(&str, &str)> {
+        let asked = |node| match node {
+            &Node { kind: Kind::Pure(Pure::InState { ref machine, ref state }), .. } => Some((&**machine, &**state)),
+            _ => None,
+        };
+        self.nodes.iter().filter_map(asked).collect()
+    }
 }
 
 impl Node {
+    /// Whether it takes time ([`catalogue::OpInfo::waits`]): what follows it
+    /// runs once it's over.
+    pub(crate) fn waits(&self) -> bool {
+        matches!(&self.kind, Kind::Block { waits: true, .. })
+    }
+
     /// The nodes run after it: `then`, and a branch's `else`.
     fn next(&self) -> impl Iterator<Item = usize> + '_ {
         let otherwise = match &self.kind {
@@ -281,6 +397,9 @@ impl Node {
 
     /// The pure nodes its pins read.
     fn inputs(&self) -> Vec<usize> {
+        fn data(args: &[ArgExpr]) -> impl Iterator<Item = &Expr> {
+            args.iter().filter_map(|a| if let ArgExpr::Data(Some(e)) = a { Some(e) } else { None })
+        }
         let mut exprs: Vec<&Expr> = Vec::new();
         match &self.kind {
             Kind::Event(_) | Kind::Play { .. } | Kind::Fire { .. } | Kind::Sequence => {}
@@ -293,16 +412,19 @@ impl Node {
                 exprs.extend(value);
             }
             Kind::Branch { cond, .. } => exprs.push(cond),
+            Kind::Block { args, .. } => exprs.extend(data(args)),
             Kind::Pure(pure) => match pure {
                 Pure::Binary(_, a, b) => exprs.extend([a, b]),
                 Pure::Unary(_, x) | Pure::Part(_, x) | Pure::Parent(x) | Pure::Get { of: x, .. } => exprs.push(x),
                 Pure::Select(c, a, b) => exprs.extend([c, a, b]),
                 Pure::Vec3(xs) => exprs.extend(xs),
                 Pure::Vec4(xs) => exprs.extend(xs),
-                Pure::Named(_) | Pure::Var(_) => {}
+                Pure::Child { of, .. } => exprs.push(of),
+                Pure::Block { args, .. } => exprs.extend(data(args)),
+                Pure::Named(_) | Pure::Var(_) | Pure::InState { .. } => {}
             },
         }
-        exprs.into_iter().filter_map(|e| if let Expr::Pure(i) = e { Some(*i) } else { None }).collect()
+        exprs.into_iter().filter_map(|e| if let Expr::Pure(i) | Expr::Output(i, _) = e { Some(*i) } else { None }).collect()
     }
 }
 
@@ -384,21 +506,73 @@ impl Reader {
                     let component = pins.text("component")?;
                     let field = pins.text("field")?;
                     let field = match (component.as_str(), TransformField::by_name(&field)) {
-                        ("Transform", Some(field)) => field,
-                        _ => return Err(format!("{}: `get` reads a Transform's translation, rotation_degrees or scale", at("field"))),
+                        ("Transform" | "WorldTransform", Some(field)) => field,
+                        _ => {
+                            return Err(format!(
+                                "{}: `get` reads a Transform's (or WorldTransform's) translation, rotation_degrees or scale",
+                                at("field")
+                            ));
+                        }
                     };
-                    Kind::Pure(Pure::Get { of, field })
+                    Kind::Pure(Pure::Get { of, world: component == "WorldTransform", field })
                 }
                 "parent" => Kind::Pure(Pure::Parent(self.of(&mut pins)?)),
                 "entity" => Kind::Pure(Pure::Named(pins.text("name")?.into())),
+                "child" => Kind::Pure(Pure::Child { of: self.of(&mut pins)?, tag: pins.text("tag")?.into() }),
+                "in_state" => {
+                    Kind::Pure(Pure::InState { machine: pins.text("machine")?.into(), state: pins.text("state")?.into() })
+                }
                 "get_var" => {
                     let var = self.named_variable(&pins.text("var")?, &at("var"))?;
                     Kind::Pure(Pure::Var(var))
                 }
+                _ if catalogue::block(&op).is_some() => {
+                    let info = catalogue::block(&op).expect("matched");
+                    if inline && info.kind != NodeKind::Pure {
+                        return Err(format!("node `{here}`: `{op}` isn't a pure node (only those can be written inside a pin)"));
+                    }
+                    if inline && info.outputs.len() > 1 {
+                        return Err(format!("node `{here}`: `{op}` has several outputs: write it as a node of its own, and name one"));
+                    }
+                    let mut args = Vec::with_capacity(info.inputs.len());
+                    for pin in info.inputs {
+                        args.push(match pin.kind {
+                            kind if kind.is_name() && pin.optional && !table.contains_key(pin.name) => ArgExpr::Data(None),
+                            PinKind::Text => ArgExpr::Text(pins.text(pin.name)?.into()),
+                            PinKind::Signal => ArgExpr::Text(self.signal(&mut pins, pin.name)?),
+                            PinKind::Enum(choices) => {
+                                let word = pins.text(pin.name)?;
+                                if !choices.iter().any(|c| c.name == word) {
+                                    let names: Vec<&str> = choices.iter().map(|c| c.name).collect();
+                                    return Err(format!("{}: `{word}` isn't one of {}", at(pin.name), names.join(", ")));
+                                }
+                                ArgExpr::Text(word.into())
+                            }
+                            PinKind::Data if pin.optional => ArgExpr::Data(self.maybe(&mut pins, pin.name)?),
+                            PinKind::Data => ArgExpr::Data(Some(self.expr(&mut pins, pin.name)?)),
+                        });
+                    }
+                    match info.kind {
+                        NodeKind::Pure => Kind::Pure(Pure::Block { op: info.op, args }),
+                        _ => Kind::Block { op: info.op, args, waits: info.waits },
+                    }
+                }
+                _ if catalogue::op(&op).is_none() => {
+                    self.graph.unknown.push((here.to_owned(), op.clone()));
+                    // Its pins can't be checked; where it leads is still an exec wire.
+                    let then = if table.contains_key("then") { self.then(&mut pins, "then")? } else { Vec::new() };
+                    return Ok((Kind::Sequence, then));
+                }
                 _ if inline => return Err(format!("node `{here}`: `{op}` isn't a pure node (only those can be written inside a pin)")),
                 "on_tick" => Kind::Event(Event::Tick),
                 "on_start" => Kind::Event(Event::Start),
-                "on" => Kind::Event(Event::Signal(pins.text("signal")?.into())),
+                "on" => Kind::Event(Event::Signal(self.signal(&mut pins, "signal")?)),
+                "on_click" => {
+                    let button = pins.text("button")?;
+                    let button = Button::by_name(&button).ok_or_else(|| format!("{}: left, middle or right", at("button")))?;
+                    Kind::Event(Event::Click(button))
+                }
+                "on_mouse_move" => Kind::Event(Event::MouseMove),
                 "set" => {
                     let of = self.of(&mut pins)?;
                     let component = pins.text("component")?;
@@ -416,7 +590,7 @@ impl Reader {
                 "play" | "stop" => Kind::Play { animation: pins.text("animation")?.into(), stop: op == "stop" },
                 "fire" => Kind::Fire { machine: pins.text("machine")?.into(), trigger: pins.text("trigger")?.into() },
                 "send" => {
-                    let signal = pins.text("signal")?;
+                    let signal = self.signal(&mut pins, "signal")?;
                     let to = match table.get("to") {
                         Some(toml::Value::String(s)) if s == "children" => {
                             pins.used.push("to");
@@ -425,7 +599,7 @@ impl Reader {
                         _ => Target::Entity(self.expr(&mut pins, "to")?),
                     };
                     let value = if table.contains_key("value") { Some(self.expr(&mut pins, "value")?) } else { None };
-                    Kind::Send { signal: signal.into(), to, value }
+                    Kind::Send { signal, to, value }
                 }
                 "branch" => {
                     let cond = self.expr(&mut pins, "if")?;
@@ -447,9 +621,22 @@ impl Reader {
         Ok((kind, then))
     }
 
+    /// A signal pin: whether the game has it is checked once the graph is
+    /// read ([`Graph::check_signals`]).
+    fn signal(&mut self, pins: &mut Pins<'_>, pin: &'static str) -> Result<Arc<str>, String> {
+        let signal: Arc<str> = pins.text(pin)?.into();
+        self.graph.signals.push((pins.here.clone(), signal.clone()));
+        Ok(signal)
+    }
+
     /// `of`: an entity, `self` if not given.
     fn of(&mut self, pins: &mut Pins<'_>) -> Result<Expr, String> {
         if pins.table.contains_key("of") { self.expr(pins, "of") } else { Ok(Expr::Me) }
+    }
+
+    /// A pin that may be left out.
+    fn maybe(&mut self, pins: &mut Pins<'_>, pin: &'static str) -> Result<Option<Expr>, String> {
+        if pins.table.contains_key(pin) { self.expr(pins, pin).map(Some) } else { Ok(None) }
     }
 
     /// The actions a `then` (or `else`) names: one, or a list.
@@ -469,7 +656,7 @@ impl Reader {
                 let i = self.node_named(name).ok_or_else(|| format!("{}: no node is named `{name}`", pins.at(pin)))?;
                 // Only actions: a pure node runs when asked for, an event when its signal comes.
                 match self.class(i) {
-                    Class::Action => Ok(i),
+                    Class::Action | Class::Unknown => Ok(i),
                     _ => Err(format!("{}: `{name}` isn't an action", pins.at(pin))),
                 }
             })
@@ -485,9 +672,14 @@ impl Reader {
             return Class::Pure;
         }
         match op {
-            "select" | "vec3" | "vec4" | "x" | "y" | "z" | "w" | "get" | "parent" | "entity" | "get_var" => Class::Pure,
-            "on_tick" | "on_start" | "on" => Class::Event,
-            _ => Class::Action,
+            "select" | "vec3" | "vec4" | "x" | "y" | "z" | "w" | "get" | "parent" | "entity" | "child" | "in_state" | "get_var" => Class::Pure,
+            "on_tick" | "on_start" | "on" | "on_click" | "on_mouse_move" => Class::Event,
+            _ => match catalogue::op(op).map(|info| info.kind) {
+                Some(NodeKind::Pure) => Class::Pure,
+                Some(NodeKind::Event) => Class::Event,
+                Some(NodeKind::Action) => Class::Action,
+                None => Class::Unknown,
+            },
         }
     }
 
@@ -528,9 +720,19 @@ impl Reader {
         if let Some((node, pin)) = s.split_once('.') {
             let i = self.node_named(node).ok_or_else(|| format!("{at}: no node is named `{node}`"))?;
             let event = self.tables.get(i).and_then(|t| t.get("op")).and_then(|op| op.as_str()).unwrap_or("");
+            if self.class(i) == Class::Unknown {
+                return Ok(Expr::Const(Value::None));
+            }
+            if let Some(info) = catalogue::block(event).filter(|b| b.outputs.len() > 1) {
+                let at_pin = info.outputs.iter().position(|o| *o == pin);
+                let names = info.outputs.join(", ");
+                let out = at_pin.ok_or_else(|| format!("{at}: `{node}` ({event}) has no output `{pin}` (it has: {names})"))?;
+                return Ok(Expr::Output(i, out));
+            }
             let pins: &[(&str, EventPin)] = match event {
                 "on_tick" => &[("dt", EventPin::Dt), ("time", EventPin::Time), ("step", EventPin::Step)],
                 "on" => &[("value", EventPin::Value), ("from", EventPin::From)],
+                "on_click" | "on_mouse_move" => &[("origin", EventPin::Origin), ("direction", EventPin::Direction)],
                 "on_start" => &[],
                 _ => return Err(format!("{at}: `{node}` has one output: write `{node}`")),
             };
@@ -544,8 +746,13 @@ impl Reader {
             return Ok(Expr::Var(var));
         }
         let i = self.node_named(s).ok_or_else(|| format!("{at}: no node or variable is named `{s}`"))?;
+        let op = self.tables.get(i).and_then(|t| t.get("op")).and_then(|op| op.as_str()).unwrap_or("");
+        if let Some(info) = catalogue::block(op).filter(|b| b.outputs.len() > 1) {
+            return Err(format!("{at}: name one of `{s}`'s outputs, as `{s}.{}`", info.outputs[0]));
+        }
         match self.class(i) {
             Class::Pure => Ok(Expr::Pure(i)),
+            Class::Unknown => Ok(Expr::Const(Value::None)),
             Class::Event => Err(format!("{at}: name one of `{s}`'s outputs, as `{s}.<output>`")),
             Class::Action => Err(format!("{at}: `{s}` is an action: it has no value")),
         }
@@ -557,6 +764,8 @@ enum Class {
     Event,
     Pure,
     Action,
+    /// Nobody here knows its `op`.
+    Unknown,
 }
 
 /// A node's table being read: which keys were pins.
@@ -643,6 +852,46 @@ mod tests {
     }
 
     #[test]
+    fn a_raycast_is_read_by_its_outputs() {
+        let with = |pin: &str| read(&format!(
+            "[nodes]\nc = {{ op = \"on_click\", button = \"left\", then = \"b\" }}\nr = {{ op = \"raycast\", origin = \"c.origin\", direction = \"c.direction\" }}\nb = {{ op = \"branch\", if = \"{pin}\" }}"
+        ));
+        assert!(with("r.hit").unwrap().handles(&Event::Click(Button::Left)));
+        assert!(with("r").unwrap_err().contains("r.hit"));
+        assert!(with("r.colour").unwrap_err().contains("no output `colour`"));
+        assert!(read("[nodes]\nc = { op = \"on_click\", button = \"top\" }").unwrap_err().contains("left, middle or right"));
+        // Wires through a ray's outputs are data wires too.
+        let looped = read("[nodes]\nr = { op = \"raycast\", origin = \"r.point\", direction = [0, 1, 0] }").unwrap_err();
+        assert!(looped.contains("depends on itself"), "{looped}");
+    }
+
+    #[test]
+    fn a_games_own_block_is_read_by_its_description() {
+        use catalogue::{data, maybe, text};
+        static ROUTE: catalogue::OpInfo = catalogue::OpInfo::pure("test_route", &[data("from"), maybe("to")], &["found", "next"], "");
+        static DRIVE: catalogue::OpInfo = catalogue::OpInfo::action("test_drive", &[data("to"), text("signal")], "");
+        let nodes = r#"[nodes]
+            start = { op = "on_start", then = "go" }
+            route = { op = "test_route", from = [0, 0, 0] }
+            go = { op = "test_drive", to = "route.next", signal = "there", then = "more" }
+            more = { op = "sequence" }"#;
+        // Outside the game nobody knows them: named, not an error.
+        let table: toml::Table = nodes.parse().unwrap();
+        let open = Graph::read_open(&table).unwrap();
+        let unknown: Vec<&str> = open.unknown().iter().map(|(_, op)| op.as_str()).collect();
+        assert_eq!(unknown, ["test_drive", "test_route"]);
+        assert!(read(nodes).unwrap_err().contains("no node does `test_drive`"));
+        catalogue::register(&ROUTE).unwrap();
+        catalogue::register(&DRIVE).unwrap();
+        let graph = read(nodes).unwrap();
+        assert_eq!(graph.blocks_used(), ["test_drive", "test_route"]);
+        assert!(read(&nodes.replace("route.next", "route.way")).unwrap_err().contains("no output `way`"));
+        assert!(read(&nodes.replace("signal = ", "sign = ")).unwrap_err().contains("`signal`"));
+        static TAKEN: catalogue::OpInfo = catalogue::OpInfo::pure("set", &[], &["value"], "");
+        assert!(catalogue::register(&TAKEN).is_err(), "the engine's name");
+    }
+
+    #[test]
     fn loops_are_refused() {
         let exec = read("[nodes]\na = { op = \"sequence\", then = \"b\" }\nb = { op = \"sequence\", then = \"a\" }").unwrap_err();
         assert!(exec.contains("comes back"), "{exec}");
@@ -650,5 +899,22 @@ mod tests {
         assert!(data.contains("depends on itself"), "{data}");
         // A diamond isn't a loop.
         read("[nodes]\na = { op = \"sequence\", then = [\"b\", \"c\"] }\nb = { op = \"sequence\", then = \"c\" }\nc = { op = \"sequence\" }").unwrap();
+    }
+
+    /// A signal nobody has is said with its node and those there are; a word
+    /// an enum pin doesn't have, when it's read.
+    #[test]
+    fn signals_and_enum_words_are_checked() {
+        let graph = read("[nodes]\nasked = { op = \"on\", signal = \"mvoe\", then = \"tell\" }\ntell = { op = \"send\", signal = \"arrived\", to = \"asked.from\" }").unwrap();
+        let err = graph.check_signals(&["move", "arrived"]).unwrap_err();
+        assert_eq!(err, "node `asked`: there's no signal `mvoe`: the game's are move, arrived");
+        assert_eq!(graph.check_signals(&["mvoe", "arrived"]), Ok(()));
+        assert!(graph.check_signals(&[]).unwrap_err().contains("has none yet"));
+
+        static TURN: catalogue::OpInfo = catalogue::OpInfo::action("test_turn", &[catalogue::choice::<Button>("way"), catalogue::signal("signal")], "");
+        catalogue::register(&TURN).unwrap();
+        let turn = |way: &str| read(&format!("[nodes]\nt = {{ op = \"test_turn\", way = \"{way}\", signal = \"done\" }}"));
+        assert!(turn("up").unwrap_err().contains("`up` isn't one of left, middle, right"));
+        assert!(turn("left").unwrap().check_signals(&["open"]).is_err(), "a block's signal pin too");
     }
 }

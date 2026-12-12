@@ -87,12 +87,20 @@ process or with stdin.
   scene out of its world), then a `step` each frame (one at a time, with a
   delta from its pool), and appends each `PlayFrame`'s delta to the
   frame's, its `Camera` changes cleared (the first kept for `through`:
-  `play_camera`) and its time set as the scene's (`set_play_time`); no
+  `play_camera`, and that entity's `WorldTransform`: `play_camera_at`) and its time set as the scene's (`set_play_time`); no
   gizmo, boxes or picks meanwhile. `AwaitEditor` keeps frames at 60 a
   second while playing. `play { on: false }` mails `stop`; once its frame
   is back (or 2 s passed), `Editor::stop` puts the text back (the latest:
   texts that came while playing were only kept) and `playing { on }` is
-  said each way. Tested end to end in okami-examples'
+  said each way. **The mouse** (`input.rs`, `GameInput`): playing looks
+  through the scene's camera (`Editor::play`; `stop` puts the view back as
+  it was), and while it does (`game_has_mouse`) the viewport's pointer is
+  the game's, not the gizmo's or the view's: `EditScene` provides
+  `okami_engine::input`'s `POINTER_INPUT`, `WINDOW_INPUT` (the frames'
+  size, at the start and when it changes) and `ALL_INPUT`, as the window
+  does in a game. `through` off, or stop, lets go of held buttons and says
+  `Left`. Keys aren't sent: `KEY_INPUT` and `TEXT_INPUT` go unanswered in
+  the helper. Tested end to end in okami-examples'
   `tests/editor_helper.rs` (a behaviour moves the cube: the frames differ).
 
 **`Session`** is the same pieces **stepped by hand**, for tests:
@@ -145,9 +153,13 @@ drawn, and the handle held).
   `view()` is the camera drawn and the gizmo's): the scene's camera at
   the playhead, so a camera track plays in the viewport; turning,
   panning or zooming leaves it for the orbit camera from there
-  (`OrbitCamera::looking`). Off when the scene has no camera. The
+  (`OrbitCamera::looking`, turning around a point as far ahead as the middle
+  of what the scene draws, `distance_ahead`: a camera doesn't say what it
+  looks at). Off when the scene has no camera. The
   orbit camera takes the scene camera's `exposure`, `tonemap` and `gamma`, so
   the viewport is tone mapped as the game is from anywhere.
+  Each has an icon (`camera_icons`, as its `Camera` is gone), hidden while
+  the view is within 1.5 units of it; no gizmo on one the view is at.
   `EditScene` says `camera { through, available }` whenever either
   changes (the page's button).
 - **Pointer** (frame pixels): left on a gizmo handle drags it; otherwise

@@ -3,8 +3,10 @@
 
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 4.5, 8]
+rotation_degrees = [-25.9892, 0, 0]
 [entity.Camera]
-target = [0.0, 0.6, 0.0]
 
 [[entity]]
 name = "key 0"
@@ -151,13 +153,13 @@ loop = true
 [[track]]
 animation = "camera"
 entity = "camera"
-field = "Camera.eye"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 4.5, 8] },
-  { time = 10, value = [2, 4.5, 8] },
-  { time = 20, value = [0, 4.5, 8] },
-  { time = 30, value = [-2, 4.5, 8] },
-  { time = 40, value = [0, 4.5, 8] },
+  { time = 0, translation = [0, 4.5, 8], rotation_degrees = [-25.9892, 0, 0] },
+  { time = 10, translation = [2, 4.5, 8], rotation_degrees = [-25.9892, 12.6651, 6.1009] },
+  { time = 20, translation = [0, 4.5, 8], rotation_degrees = [-25.9892, 0, 0] },
+  { time = 30, translation = [-2, 4.5, 8], rotation_degrees = [-25.9892, -12.6651, -6.1009] },
+  { time = 40, translation = [0, 4.5, 8], rotation_degrees = [-25.9892, 0, 0] },
 ]
 
 # ========================================================================

@@ -35,8 +35,20 @@ pub struct Image {
 /// Render the project `name` with `game`'s blocks, offscreen at
 /// `width` × `height`, at scene time `time` (seconds since its scene was
 /// made), building its content into `out`.
-pub fn render(name: &str, game: GameFn, time: f64, (width, height): (u32, u32), out: &Path) -> Result<Image, String> {
-    let project = Project::load(crate::project_dir(name)).map_err(|err| err.to_string())?;
+pub fn render(name: &str, game: GameFn, time: f64, size: (u32, u32), out: &Path) -> Result<Image, String> {
+    render_project(&crate::project_dir(name), game, time, size, out)
+}
+
+/// [`render`] for the project in `dir`, anywhere (a game's own project:
+/// its snapshots and tests).
+pub fn render_project(
+    dir: &Path,
+    game: impl Fn(&mut okami_sim::Game<'_>) -> Result<(), okami_engine::ModuleError> + 'static,
+    time: f64,
+    (width, height): (u32, u32),
+    out: &Path,
+) -> Result<Image, String> {
+    let project = Project::load(dir).map_err(|err| err.to_string())?;
     let mut config = project.engine().clone();
     config.vscode = None;
     // The render module isn't run (the harness draws offscreen), but its

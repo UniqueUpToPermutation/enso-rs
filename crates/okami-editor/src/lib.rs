@@ -33,6 +33,7 @@ mod blocks;
 mod camera;
 mod editor;
 mod gizmo;
+mod input;
 mod module;
 
 use std::{
@@ -268,6 +269,43 @@ pub fn defaults() -> BTreeMap<String, Vec<okami_protocol::scene::FieldDefault>> 
             (name.to_owned(), fields.collect::<Vec<_>>())
         })
         .filter(|(_, fields)| !fields.is_empty())
+        .collect()
+}
+
+fn choice(choice: &okami_sim::okami_behaviour::Choice) -> okami_protocol::scene::BehaviourChoice {
+    okami_protocol::scene::BehaviourChoice { name: choice.name.into(), doc: choice.doc.into() }
+}
+
+/// The game's signals ([`Game::signals`](okami_sim::Game::signals)).
+pub fn signals() -> Vec<okami_protocol::scene::BehaviourChoice> {
+    okami_sim::okami_behaviour::declared_signals().iter().flatten().map(choice).collect()
+}
+
+/// The game's own blocks for behaviours
+/// ([`Game::behaviour_value`](okami_sim::Game::behaviour_value)), described.
+pub fn behaviour_blocks() -> Vec<okami_protocol::scene::BehaviourBlock> {
+    use okami_protocol::scene::{BehaviourBlock, BehaviourPin};
+    use okami_sim::behaviour_catalogue::{self as catalogue, NodeKind, PinKind};
+    let pin = |p: &catalogue::PinInfo| BehaviourPin {
+        name: p.name.into(),
+        text: p.kind.is_name(),
+        optional: p.optional,
+        signal: p.kind == PinKind::Signal,
+        choices: match p.kind {
+            PinKind::Enum(choices) => choices.iter().map(choice).collect(),
+            _ => Vec::new(),
+        },
+    };
+    catalogue::registered()
+        .into_iter()
+        .map(|info| BehaviourBlock {
+            op: info.op.into(),
+            action: info.kind == NodeKind::Action,
+            waits: info.waits,
+            inputs: info.inputs.iter().map(pin).collect(),
+            outputs: info.outputs.iter().map(|&o| o.into()).collect(),
+            doc: info.doc.into(),
+        })
         .collect()
 }
 

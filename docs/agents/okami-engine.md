@@ -15,6 +15,9 @@ runtime and its threads, the project template.
   the scene editor's `editor` module does with okami-preview's), `Context` (`name`,
   `project`, `content_dir`, `clock`, `engine()` lock guard,
   `shared_engine()`), `Schedule`, `Registry`.
+- `input.rs`: the player's input by tag (`POINTER_INPUT`, `KEY_INPUT`,
+  `TEXT_INPUT`, `WINDOW_INPUT`, `ALL_INPUT`): provided by okami-ui's
+  window, or by the scene editor's viewport while it plays a scene.
 - `window.rs`: the window between modules: `NativeWindow`
   (raw-window-handle traits + `size()`), `WindowPort =
   Option<Arc<dyn NativeWindow>>` and the `WINDOW` tag. okami-ui's `winit`
@@ -129,6 +132,18 @@ runtime and its threads, the project template.
   else `OKAMI_PROJECT`, else found from the current directory; then
   `run_project(start, registry)` (for programs that know their project:
   okami-examples).
+- **`OKAMI_SCENE`** (`SCENE_VAR`, 2026-12-11): `run_project` starts this
+  scene instead of `[modules.sim] scene` (`Project::with_scene`: a content
+  path, or a `.scene.toml` inside `content/` by any path; set on every
+  `sim` module; an error, not a panic, for anything else). The template's
+  `.vscode/launch.json` passes `${file}`: *okami: debug current scene*
+  (CodeLLDB, recommended in its `extensions.json`), *okami: run current
+  scene* (VS Code's `node-terminal` launcher, no debugger, no extension),
+  *okami: debug project*; `tasks.json` has *okami: run current scene* too. Its
+  `tasks.json` also builds and installs the VS Code extension from the
+  project's `.okami` (*okami: install extension*, into the default
+  profile; *… and reload window*: the reload a `${command:…}` variable
+  resolved after the install succeeded), as okami's own `.vscode` does.
 
 ## Rules and gotchas
 

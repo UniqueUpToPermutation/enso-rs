@@ -1,0 +1,311 @@
+//! Blocks behaviours use that the interpreter doesn't do itself
+//! (docs/design/behaviours.md §8): the engine's (`raycast`, `find_path`), and a game's
+//! own, described by an [`OpInfo`] and done by a Rust function
+//! ([`Game::behaviour_value`](crate::Game::behaviour_value),
+//! [`Game::behaviour_action`](crate::Game::behaviour_action),
+//! [`Game::behaviour_timeline`](crate::Game::behaviour_timeline)).
+
+use std::{collections::HashMap, sync::Arc};
+
+use glam::{Mat4, Quat, Vec3};
+use okami_behaviour::{
+    Arg, BehaviourEnum, SignalName, Value,
+    catalogue::{self, NodeKind, OpInfo},
+};
+use okami_ecs::{Component, DynamicValue, Entity};
+use okami_geometry::Ray;
+
+use crate::{Colliders, NavGraph, behaviours::View, collision::ALL_LAYERS};
+
+/// How far `raycast` looks.
+const FAR: f32 = 1.0e6;
+
+/// The start-of-step world, and whose behaviour the block is in.
+pub struct BlockContext<'a> {
+    world: &'a View<'a>,
+    me: Entity,
+}
+
+impl<'a> BlockContext<'a> {
+    pub(crate) fn new(world: &'a View<'a>, me: Entity) -> Self {
+        Self { world, me }
+    }
+
+    /// The entity whose behaviour it is.
+    pub fn me(&self) -> Entity {
+        self.me
+    }
+
+    pub fn parent(&self, entity: Entity) -> Option<Entity> {
+        self.world.parent(entity)
+    }
+
+    /// The first child of `entity` tagged `tag`.
+    pub fn child(&self, entity: Entity, tag: &str) -> Option<Entity> {
+        self.world.child(entity, tag)
+    }
+
+    /// An entity's `Transform`: translation, rotation, scale.
+    pub fn transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
+        self.world.transform(entity)
+    }
+
+    /// Where an entity is in the world.
+    pub fn world(&self, entity: Entity) -> Option<Mat4> {
+        self.world.world(entity)
+    }
+
+    /// An entity's [`NavGraph`], and where the entity is in the world.
+    pub fn nav_graph(&self, entity: Entity) -> Option<(&'a NavGraph, Mat4)> {
+        self.world.nav_graph(entity)
+    }
+
+    /// Every `BoxCollider`, to ask what's where.
+    pub fn colliders(&self) -> &'a Colliders {
+        self.world.colliders
+    }
+}
+
+/// What a block is given, by its pins' names. A pin left out, or given
+/// another type, is `None`.
+pub struct BlockArgs<'a> {
+    info: &'static OpInfo,
+    args: &'a [Arg<Entity>],
+}
+
+impl BlockArgs<'_> {
+    fn get(&self, pin: &str) -> Option<&Arg<Entity>> {
+        self.args.get(self.info.inputs.iter().position(|p| p.name == pin)?)
+    }
+
+    pub fn value(&self, pin: &str) -> Value<Entity> {
+        match self.get(pin) {
+            Some(Arg::Value(value)) => value.clone(),
+            _ => Value::None,
+        }
+    }
+
+    pub fn bool(&self, pin: &str) -> Option<bool> {
+        self.value(pin).as_bool()
+    }
+
+    pub fn number(&self, pin: &str) -> Option<f32> {
+        self.value(pin).as_number()
+    }
+
+    pub fn vec3(&self, pin: &str) -> Option<Vec3> {
+        self.value(pin).as_vec3()
+    }
+
+    pub fn entity(&self, pin: &str) -> Option<Entity> {
+        self.value(pin).as_entity()
+    }
+
+    /// A path's places ([`Value::Points`]), in order.
+    pub fn points(&self, pin: &str) -> Option<Arc<[Vec3]>> {
+        self.value(pin).as_points().cloned()
+    }
+
+    /// A signal pin's ([`catalogue::signal`]).
+    pub fn signal(&self, pin: &str) -> Option<SignalName> {
+        self.text(pin).map(SignalName::from_file)
+    }
+
+    /// An enum pin's ([`catalogue::choice`]), as the enum.
+    pub fn choice<T: BehaviourEnum>(&self, pin: &str) -> Option<T> {
+        T::by_name(&self.text(pin)?)
+    }
+
+    /// A name pin's.
+    pub fn text(&self, pin: &str) -> Option<Arc<str>> {
+        match self.get(pin) {
+            Some(Arg::Text(text)) => Some(text.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A timeline a block makes ([`Game::behaviour_timeline`](crate::Game::behaviour_timeline)):
+/// an entity of its own, with an `Animator`, as a scene's animations have.
+/// It plays from the next step, once; then it's gone, and what follows the
+/// block runs.
+pub struct NewTimeline {
+    /// What it moves (its `Transform`).
+    pub entity: Entity,
+    /// Where it's made: its parent (gone with it).
+    pub within: Entity,
+    /// Seconds from its start, where the entity is then and how it's
+    /// turned, in the world; straight from each to the next.
+    pub poses: Vec<(f32, Vec3, Quat)>,
+    /// What else happens on the way ([`NewTimeline::set`]).
+    pub(crate) sets: Vec<TimelineSet>,
+}
+
+impl NewTimeline {
+    /// One moving `entity` through `poses`, made under `within`.
+    pub fn new(entity: Entity, within: Entity, poses: Vec<(f32, Vec3, Quat)>) -> Self {
+        Self { entity, within, poses, sets: Vec::new() }
+    }
+
+    /// At `time` (seconds from its start, at most its last pose's), give
+    /// the entity `component`: how a game's block hears how far it is. Each
+    /// is given once, in order of time. Several of one type reached in the
+    /// same step: the last is what's there, so a component that mustn't
+    /// miss one says all there has been so far.
+    pub fn set<T: Component + Clone>(mut self, time: f32, component: T) -> Self {
+        self.sets.push(TimelineSet { time, make: Arc::new(move || Box::new(component.clone())) });
+        self
+    }
+}
+
+/// A component a timeline gives what it moves, and when.
+#[derive(Clone)]
+pub(crate) struct TimelineSet {
+    pub time: f32,
+    /// A copy of it. (A function, as components of any type are kept here,
+    /// and only `T` itself knows how to copy a `T`.)
+    pub make: Arc<dyn Fn() -> Box<dyn DynamicValue> + Send + Sync>,
+}
+
+impl std::fmt::Debug for TimelineSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimelineSet").field("time", &self.time).finish_non_exhaustive()
+    }
+}
+
+/// What an action block does ([`Game::behaviour_action`](crate::Game::behaviour_action)),
+/// at the end of the step.
+#[derive(Default)]
+pub struct BlockWrites {
+    pub(crate) components: Vec<(Entity, Box<dyn DynamicValue>)>,
+}
+
+impl BlockWrites {
+    /// Give `entity` this component (added, or replacing the one it has;
+    /// the last given wins).
+    pub fn set<T: Component>(&mut self, entity: Entity, component: T) {
+        self.components.push((entity, Box::new(component)));
+    }
+}
+
+type ActionFn = Arc<dyn Fn(&BlockContext<'_>, &BlockArgs<'_>, &mut BlockWrites) + Send + Sync>;
+type ValueFn = Arc<dyn Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Vec<Value<Entity>> + Send + Sync>;
+type TimelineFn = Arc<dyn Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Option<NewTimeline> + Send + Sync>;
+
+#[derive(Clone)]
+enum Run {
+    Value(ValueFn),
+    Action(ActionFn),
+    Timeline(TimelineFn),
+}
+
+/// What each block does, by its `op`: the engine's, and the game's.
+#[derive(Clone)]
+pub struct BehaviourBlocks {
+    blocks: HashMap<&'static str, (&'static OpInfo, Run)>,
+}
+
+impl Default for BehaviourBlocks {
+    /// The engine's.
+    fn default() -> Self {
+        let mut blocks = Self { blocks: HashMap::new() };
+        let engine: [(&str, ValueFn); 2] = [("raycast", Arc::new(raycast)), ("find_path", Arc::new(find_path))];
+        for (op, run) in engine {
+            if let Some(info) = catalogue::block(op) {
+                blocks.blocks.insert(info.op, (info, Run::Value(run)));
+            }
+        }
+        blocks
+    }
+}
+
+impl BehaviourBlocks {
+    /// [`Game::behaviour_value`](crate::Game::behaviour_value).
+    pub fn add_value(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Vec<Value<Entity>> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        catalogue::register(info)?;
+        self.blocks.insert(info.op, (info, Run::Value(Arc::new(run))));
+        Ok(())
+    }
+
+    /// [`Game::behaviour_action`](crate::Game::behaviour_action).
+    pub fn add_action(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>, &mut BlockWrites) + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        if info.kind != NodeKind::Action || info.waits {
+            return Err(format!("behaviour block `{}`: describe it by `OpInfo::action`", info.op));
+        }
+        catalogue::register(info)?;
+        self.blocks.insert(info.op, (info, Run::Action(Arc::new(run))));
+        Ok(())
+    }
+
+    /// [`Game::behaviour_timeline`](crate::Game::behaviour_timeline).
+    pub fn add_timeline(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Option<NewTimeline> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        if !info.waits {
+            return Err(format!("behaviour block `{}`: describe it by `OpInfo::timeline`", info.op));
+        }
+        catalogue::register(info)?;
+        self.blocks.insert(info.op, (info, Run::Timeline(Arc::new(run))));
+        Ok(())
+    }
+
+    pub(crate) fn value(&self, op: &str, cx: &BlockContext<'_>, args: &[Arg<Entity>]) -> Vec<Value<Entity>> {
+        match self.blocks.get(op) {
+            Some((info, Run::Value(run))) => run(cx, &BlockArgs { info, args }),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Do what action block `op` does.
+    pub(crate) fn act(&self, op: &str, cx: &BlockContext<'_>, args: &[Arg<Entity>], writes: &mut BlockWrites) {
+        if let Some((info, Run::Action(run))) = self.blocks.get(op) {
+            run(cx, &BlockArgs { info, args }, writes);
+        }
+    }
+
+    /// The timeline block `op` makes, if it makes one.
+    pub(crate) fn timeline(&self, op: &str, cx: &BlockContext<'_>, args: &[Arg<Entity>]) -> Option<NewTimeline> {
+        match self.blocks.get(op) {
+            Some((info, Run::Timeline(run))) => run(cx, &BlockArgs { info, args }),
+            _ => None,
+        }
+    }
+}
+
+/// `raycast`: the first collider the ray meets. Missed: `hit` false, the
+/// rest none.
+fn raycast(cx: &BlockContext<'_>, args: &BlockArgs<'_>) -> Vec<Value<Entity>> {
+    let ray = args.vec3("origin").zip(args.vec3("direction"));
+    match ray.and_then(|(origin, direction)| cx.colliders().raycast(Ray::new(origin, direction), FAR, ALL_LAYERS)) {
+        Some(hit) => vec![
+            Value::Bool(true),
+            Value::Vec3(hit.point),
+            Value::Vec3(hit.normal),
+            Value::Entity(hit.entity),
+            Value::Number(hit.distance),
+        ],
+        None => vec![Value::Bool(false)],
+    }
+}
+
+/// `find_path`: the shortest way through `graph`'s [`NavGraph`]. None (or
+/// no graph there): `found` false, the rest none.
+fn find_path(cx: &BlockContext<'_>, args: &BlockArgs<'_>) -> Vec<Value<Entity>> {
+    let way = (|| {
+        let (graph, placed) = cx.nav_graph(args.entity("graph")?)?;
+        let way = graph.find_path(placed, args.vec3("from")?, args.vec3("to")?)?;
+        let points = way.nodes.iter().map(|&n| placed.transform_point3(graph.nodes()[n])).collect();
+        Some(vec![Value::Bool(true), Value::Points(points), Value::Number(way.cost)])
+    })();
+    way.unwrap_or_else(|| vec![Value::Bool(false)])
+}

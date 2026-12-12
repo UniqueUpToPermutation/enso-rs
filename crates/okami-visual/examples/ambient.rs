@@ -16,7 +16,7 @@ mod common;
 
 use common::{Example, Setup, Sim};
 use okami_visual::{
-    Ambient, Camera, Passes, Transform,
+    Ambient, Camera, Passes, PlacedCamera, Transform,
     glam::{Vec3, Vec4},
     static_mesh::{MeshData, MeshDraw},
 };
@@ -38,8 +38,9 @@ fn ball(i: usize, metal: bool) -> Vec3 {
     Vec3::new((i as f32 - 2.0) * 1.25, if metal { 0.65 } else { -0.65 }, 0.0)
 }
 
-fn camera() -> Camera {
-    Camera { eye: Vec3::new(0.0, 0.0, 6.5), target: Vec3::ZERO, fov_y: 40f32.to_radians(), ..Default::default() }
+fn camera() -> PlacedCamera {
+    let lens = Camera { fov_y: 40f32.to_radians(), ..Default::default() };
+    PlacedCamera::looking_at(lens, Vec3::new(0.0, 0.0, 6.5), Vec3::ZERO)
 }
 
 impl Example for AmbientExample {
@@ -62,7 +63,7 @@ impl Example for AmbientExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.02, 0.03, 1.0);
-        sim.set_camera(camera());
+        sim.set_camera(camera().camera, camera().eye, Vec3::ZERO);
         let light = sim.spawn();
         sim.set(light, Ambient::new(Vec3::ONE, AMBIENT));
         for (i, metal, material) in materials {

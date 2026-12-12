@@ -44,11 +44,7 @@ impl Example for SkinnedPassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.03, 0.03, 0.05, 1.0);
-        sim.set_camera(Camera {
-            eye: Vec3::new(0.0, 1.6, 6.5),
-            target: Vec3::new(0.0, 1.3, 0.0),
-            ..Default::default()
-        });
+        sim.set_camera(Camera::default(), Vec3::new(0.0, 1.6, 6.5), Vec3::new(0.0, 1.3, 0.0));
         let mut tubes = (0..3).map(|i| {
             let entity = sim.spawn();
             let color = hue(i as f32 / 3.0) * 0.7 + Vec4::splat(0.3);

@@ -10,7 +10,7 @@
 
 use okami_protocol::scene::GizmoMode;
 use okami_visual::{
-    Camera, DebugLayer,
+    DebugLayer, PlacedCamera,
     glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles},
 };
 
@@ -94,10 +94,10 @@ pub struct Gizmo {
 }
 
 impl Gizmo {
-    pub fn new(mode: GizmoMode, origin: Vec3, axes: [Vec3; 3], camera: &Camera, size: Vec2) -> Self {
-        let forward = (camera.target - camera.eye).normalize_or_zero();
+    pub fn new(mode: GizmoMode, origin: Vec3, axes: [Vec3; 3], camera: &PlacedCamera, size: Vec2) -> Self {
+        let forward = camera.forward();
         let depth = (origin - camera.eye).dot(forward).max(1e-4);
-        let unit = 2.0 * depth * (camera.fov_y / 2.0).tan() / size.y.max(1.0);
+        let unit = 2.0 * depth * (camera.camera.fov_y / 2.0).tan() / size.y.max(1.0);
         let view_proj = camera.view_proj(size.x / size.y.max(1.0));
         Self { mode, origin, axes, eye: camera.eye, forward, view_proj, size, unit }
     }
@@ -338,7 +338,7 @@ mod tests {
     const SIZE: Vec2 = Vec2::new(300.0, 200.0);
 
     fn gizmo(mode: GizmoMode) -> Gizmo {
-        let camera = Camera { eye: Vec3::new(4.0, 3.0, 6.0), target: Vec3::ZERO, ..Camera::default() };
+        let camera = PlacedCamera::looking_at(Default::default(), Vec3::new(4.0, 3.0, 6.0), Vec3::ZERO);
         Gizmo::new(mode, Vec3::ZERO, AXES, &camera, SIZE)
     }
 
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_square_seen_edge_on_isnt_there() {
-        let camera = Camera { eye: Vec3::new(0.0, 0.0, 6.0), target: Vec3::ZERO, ..Camera::default() };
+        let camera = PlacedCamera::looking_at(Default::default(), Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
         let gizmo = Gizmo::new(GizmoMode::Translate, Vec3::ZERO, AXES, &camera, SIZE);
         assert!(gizmo.plane(0).is_none() && gizmo.plane(1).is_none(), "the YZ and XZ planes are edge on");
         assert!(gizmo.plane(2).is_some(), "the XY plane faces the camera");

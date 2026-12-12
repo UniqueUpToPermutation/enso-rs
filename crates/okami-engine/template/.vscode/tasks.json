@@ -10,6 +10,59 @@
       "args": ["run", "-p", "app"],
       "problemMatcher": ["$rustc"],
       "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      // The scene open in the editor instead of the project's (OKAMI_SCENE).
+      "label": "okami: run current scene",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "app"],
+      "options": { "env": { "OKAMI_SCENE": "${file}" } },
+      "problemMatcher": ["$rustc"]
+    },
+
+    // ---- the okami VS Code extension, from this project's okami (.okami) ----
+    // After changing it (.okami/tools/okami-vscode) or pulling a newer okami.
+    {
+      // The WebAssembly graph viewer the extension's webviews run.
+      "label": "okami: build extension webview (wasm)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["xtask", "webview"],
+      "options": { "cwd": "${workspaceFolder}/.okami" },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "okami: package extension (.vsix)",
+      "dependsOn": "okami: build extension webview (wasm)",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "package"],
+      "options": { "cwd": "${workspaceFolder}/.okami/tools/okami-vscode" },
+      "problemMatcher": []
+    },
+    {
+      // Into VS Code's default profile: every window has it. Needs the
+      // `code` command ("Shell Command: Install 'code' command in PATH").
+      "label": "okami: install extension",
+      "dependsOn": "okami: package extension (.vsix)",
+      "type": "shell",
+      "command": "code",
+      "args": ["--install-extension", "${workspaceFolder}/.okami/tools/okami-vscode/okami-vscode.vsix", "--force"],
+      "problemMatcher": []
+    },
+    {
+      // The same, then "Developer: Reload Window" so this window loads the
+      // new build. The reload is a `${command:…}` variable, which VS Code
+      // resolves only when this task's own command starts: after the
+      // install (its dependency) succeeded. A failed install stops here,
+      // without reloading.
+      "label": "okami: install extension and reload window",
+      "dependsOn": "okami: install extension",
+      "type": "shell",
+      "command": "echo",
+      "args": ["${command:workbench.action.reloadWindow}"],
+      "problemMatcher": []
     }
   ]
 }

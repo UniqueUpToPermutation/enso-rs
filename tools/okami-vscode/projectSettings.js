@@ -10,8 +10,8 @@
 // (edited here, typed, undone) goes to the project's scene editors
 // (`config { text }`), which show it at once.
 //
-// Shown by the Projects view's "Project Settings" item, the scene
-// editor's gear button, and selecting config/engine.toml in the Explorer.
+// Shown by the Projects view's "Project Settings" item and by selecting
+// its config/engine.toml in the Explorer.
 // With no scene open, nor ever opened, the project's app is asked for the
 // schema (describeSettings.js), building it first if need be.
 "use strict";

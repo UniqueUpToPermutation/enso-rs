@@ -1009,7 +1009,7 @@ function tableEntries(lines, [start, end]) {
  * the `Transform` parts keyed then (a `Transform` track: `translation`,
  * `rotation_degrees`, `scale`); how it goes on to the next (absent:
  * `bezier`).
- * @typedef {{ time: number, value?: number | number[], translation?: number[], rotation_degrees?: number[],
+ * @typedef {{ time: number, value?: number | number[] | boolean, translation?: number[], rotation_degrees?: number[],
  *   scale?: number | number[], interpolation?: string }} TrackKey
  */
 
@@ -1025,8 +1025,9 @@ const TRANSFORM = "Transform";
  *   field: string | null, keys: TrackKey[] | null, keysAt: [number, number] | null }} SceneTrack
  */
 
-/** @param {any} v: a number, or a list of 1–4 numbers. */
+/** @param {any} v: a number, a list of 1–4 numbers, or true or false. */
 const isValue = (v) =>
+  typeof v === "boolean" ||
   (typeof v === "number" && Number.isFinite(v)) ||
   (Array.isArray(v) && v.length >= 1 && v.length <= 4 && v.every((x) => typeof x === "number" && Number.isFinite(x)));
 
@@ -1156,16 +1157,17 @@ function nearDegrees(d, reference) {
   return (off(other) < off(one) ? other : one).map((a) => Math.round(a * 1e4) / 1e4);
 }
 
-/** @param {number | number[]} v */
-const shapeOf = (v) => (Array.isArray(v) ? v.length : 0);
+/** A list's length, 0 for a number, -1 for true or false. @param {number | number[] | boolean} v */
+const shapeOf = (v) => (typeof v === "boolean" ? -1 : Array.isArray(v) ? v.length : 0);
 
 /**
- * `value` in the shape of `n` numbers (0: a lone number): a number spread
+ * `value` in the shape `n` (`shapeOf`'s): a number spread
  * into a list, a list of equal numbers made one. Null if it can't be.
- * @param {number | number[]} value @param {number} n @returns {number | number[] | null}
+ * @param {number | number[] | boolean} value @param {number} n @returns {number | number[] | boolean | null}
  */
 function fitShape(value, n) {
   if (shapeOf(value) === n) return value;
+  if (typeof value === "boolean" || n < 0) return null;
   if (!Array.isArray(value)) return n >= 1 ? Array(n).fill(value) : value;
   if (n === 0 && value.every((x) => x === value[0])) return value[0];
   return null;
@@ -1274,7 +1276,7 @@ function insertTable(lines, at, table) {
  * track there (replacing a key at that time, keeping its interpolation),
  * else a new track at the end. A number keyed on a track of lists is
  * spread, and the other way. Null if it can't be (no such name, a value
- * not 1–4 numbers, keys unreadable here).
+ * not 1–4 numbers or true or false, keys unreadable here).
  * @param {string} text @param {string} animation @param {string} entity @param {string} field
  * @param {number} time @param {any} value @returns {string | null}
  */
@@ -1300,12 +1302,12 @@ function keyTrack(text, animation, entity, field, time, value) {
     // The track takes the new value's shape, if its keys can.
     const refit = keys.map((k) => fitShape(k.value, shapeOf(value)));
     if (refit.includes(null)) return null;
-    keys = keys.map((k, i) => ({ ...k, value: /** @type {number | number[]} */ (refit[i]) }));
+    keys = keys.map((k, i) => ({ ...k, value: /** @type {number | number[] | boolean} */ (refit[i]) }));
     fitted = value;
   }
   const same = keys.findIndex((k) => Math.abs(k.time - time) < SAME_TIME);
   /** @type {TrackKey} */
-  const key = { time, value: /** @type {number | number[]} */ (fitted) };
+  const key = { time, value: /** @type {number | number[] | boolean} */ (fitted) };
   if (same >= 0) {
     if (keys[same].interpolation !== undefined) key.interpolation = keys[same].interpolation;
     key.time = keys[same].time;

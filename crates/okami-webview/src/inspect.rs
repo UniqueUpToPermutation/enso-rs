@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 pub struct InspectModel {
     /// The selected file's name, or the folder shown (`content/ui`).
     pub title: String,
+    /// The selected file's path, for its Open button (a folder has none).
+    #[serde(default)]
+    pub open: Option<String>,
     /// Small print under the title: kind, size, dimensions.
     #[serde(default)]
     pub facts: Vec<String>,

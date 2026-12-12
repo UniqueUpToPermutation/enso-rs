@@ -768,8 +768,8 @@ flag.)
 - `// @range(a, b) @default(x)` comment annotations on parameter fields for
   GUI sliders and defaults.
 - egui control panel generated from `material_params` / `instance_params`.
-- Back-to-front sorting of blended draws (sprites, text, blended meshes)
-  by view depth, so overlapping alpha surfaces composite correctly.
+- Back-to-front sorting of blended text and meshes by view depth, as
+  sprites have, so overlapping alpha surfaces composite correctly.
 - Text: kerning (GPOS via a shaper), cosmic-text layout (shaping,
   wrapping, fallback fonts), overlap removal before MSDF generation,
   caching atlases to disk, vertical alignment options.
@@ -2767,3 +2767,230 @@ Design: [visibility](../design/visibility.md).
   (owner's choice), its content folders the engine's and the examples'.
   Two okami checkouts now exist for the owner (this one and a game's
   `.okami`); pick one per task, or they drift apart.
+
+
+## 2026-12-11: collision is box colliders in a BVH the sim keeps; input by tag
+
+- **`BoxCollider` on entities, a `CollisionTree` block in the sim building
+  a BVH** of them (owner: "like the renderer does for its culling BVH"),
+  on the same `okami-geometry` `DynamicTree`. Queries only (raycasts,
+  points, boxes) for game blocks, by tag (`COLLIDERS`); no physics yet.
+  Oriented boxes: the tree holds world AABBs, exact tests in the box's own
+  space. Kept from the start-of-step world, so a step behind transform
+  writes, rather than ordering it after `PropagateTransforms` (late, the
+  last block): game blocks would then have to run after it too.
+- **The window's input reaches game blocks by tag**: `WindowInput`'s
+  outboxes provide `POINTER_INPUT`, `KEY_INPUT`, … A game's blocks are
+  added inside the sim's `SimParallel` after its `GameFn` returns, so no
+  handle exists to `connect_mail` them; a tag needs none, and the engine
+  links it when the sim is added (after `winit`). First user: a game's
+  character controller picking faces with the mouse.
+
+## 2026-12-11: a played scene gets the viewport's mouse
+
+- **The input tags moved to `okami_engine::input`** (still reachable as
+  `okami_ui::winit::POINTER_INPUT`, …), beside `okami_engine::window`: the
+  window and the scene editor both provide them, and neither should depend
+  on the other.
+- **▶ looks through the scene's camera, and the mouse is the game's only
+  then.** A game picks with its own camera's ray; from the orbit camera
+  every click would land elsewhere. The camera button off gives the mouse
+  back to the view, so a playing scene can still be looked at from
+  anywhere; ■ restores the view from before.
+- **Mouse only.** Keys would need the page to keep them from VS Code's
+  shortcuts and to name them as `okami_core::Key`: when a game needs them.
+
+## 2026-12-11: behaviours get clicks, raycasts and a game's own blocks
+
+- **A game registers behaviour blocks; the engine has no "path" or "roll"
+  node** (owner: "raycast (in engine)", pathing and "creating the timeline
+  (our game)"). A generic `call` node and a built-in `timeline` node were
+  tried first and dropped: a registered block has its own pins, checked
+  when the scene loads and shown in the Behaviours tab.
+- **Blocks don't write to the world; they say what to do** (a `NewTimeline`),
+  applied after the last wave. Handing them stores would let one run see
+  another's order.
+- **The catalogue is global** (as `ComponentRegistry` is): the scene loader,
+  the sim and the editor all ask it, and a process runs one game. The
+  editor's WebAssembly has its own, filled from the helper's `ready`
+  (`behaviour_blocks`).
+- **A timeline made at run time is an entity with an `Animator`**, so the
+  one block playing scenes' animations (`Animate`) plays it too.
+- **At most one click per button a step:** a behaviour's variables change
+  at the end of the step, so a second click in it couldn't see that the
+  first was taken.
+
+## 2026-12-11: tags, and a placed scene is its top entity
+
+- **Tags are hash sets in the world** (owner), one of entities per tag,
+  kept from a `Tags` component as `Children` is from `Parent`: the component
+  is what files, stores and Properties handle, the sets what's read.
+- **Declared by the project, checked when a scene loads**: finding by a tag
+  that doesn't exist fails silently at run time.
+- **`child { tag }` replaces `child { name }`** (a day old, with paths like
+  `player/player`): names are for reading, and a level may call its player
+  anything.
+- **A scene with one top entity becomes the entity placing it** (owner: the
+  entity between was "weird"). The placement's components win whole, not
+  field by field: a delta holds values, not which fields a file wrote.
+  Marked by the importer (`DynamicDelta::set_root`), so glTF scenes and
+  ones made in code go on as they were.
+- **A behaviour keeps its instance** (`Behaviour::instance`, set when the
+  scene is placed): it was the parent of its scene's top entity, which is
+  now the level.
+
+## 2026-12-11: signals and enum pins come from Rust
+
+- **The game's signals are a Rust enum** (owner: "we should be able to
+  define the signals all in Rust"), `#[derive(BehaviourEnum)]` given to
+  `Game::signals`; **tags stay in the config**: they're the project's
+  content, signals are between its code and its graphs.
+- **Runs still compare names**, not variants: a graph is read by programs
+  without the game (the editor's WebAssembly, the content build), which have
+  no enum. The enum is where names come from and what Rust touches
+  (`SignalName` is made from a variant, or from a checked file).
+- **Checked after a graph is read** (`Graph::check_signals`), not while: the
+  Behaviours view must show a graph with a wrong one to fix it.
+- **An enum pin's words are in its `OpInfo`** (`PinKind::Enum`, a `const`
+  from the derive), so the reader checks them and editors show them with no
+  registry.
+- **A derive, so a crate** (`okami-behaviour-derive`): a `macro_rules` can't
+  turn `RollDone` into `roll_done`. It names `::okami_behaviour`, which a
+  game depends on (as `#[derive(Ports)]` does `okami_block`).
+
+## 2026-12-11: tracks of true and false
+
+- **A state shows and hides by its animation** (owner, of a game's outlines:
+  "set by state and timeline not by behaviour"): so a track can key a bool
+  field. A behaviour fires the trigger; what a state looks like is its
+  animations'.
+- **`Value` carries a flag**, its number 1 or 0, rather than being an enum:
+  sampling, blending and the Timeline stay one path, with two exceptions (it
+  never interpolates; a blend is cut at a half).
+- **The key's interpolation is ignored**, not refused: keying one from
+  Properties or the Timeline needs no extra word in the file.
+
+## 2026-12-11: a timeline block's `then` waits
+
+- **The run is paused, not signalled** (owner): `Effect::Block` carries a
+  `Resume` (the node, and the signal that started the run), kept on the
+  timeline's `TimelineEnd`; `okami_behaviour::resume` runs what follows as
+  a run of its own. The signal is kept whole so the event's pins still
+  read; pure nodes are computed again, as what they read has moved on.
+- **`OpInfo::waits`** says so statically: the loop check lets exec wires
+  back through such a node (each time round takes a step at least), and an
+  unknown one (read without the game) too, since it may be one.
+- **`behaviour_timeline` replaces `behaviour_action` and `Actions`** (a day
+  old): a timeline was all an action could do, and returning one makes "one
+  per node, then go on" the only shape.
+
+## 2026-12-11: a path on a wire, one timeline for all of it
+
+- **`Value::Points(Arc<[Vec3]>)`** (owner: `find_path` passes a path into
+  `roll_timeline`, "that then sets up the entire timeline"). Points, not a
+  list of any values: a path is what was asked for, and it needs no types
+  for what's inside. `Value` is no longer `Copy` for it; the `Arc` keeps
+  its clones cheap.
+- **`NewTimeline::set(time, component)`**: with one timeline for the way,
+  the graph no longer hears each landing. A component (the game's own Rust
+  type) rather than an exec pin per landing or a signal: the painting reads
+  a component anyway, and two landings in one long step would be two writes
+  of the same field. `Animate` gives them, through its `DynamicStore`.
+
+## 2026-12-11: `in_state`, behaviours ask state machines
+
+- **A pure node, not an event per state** (owner: the game's controller
+  keeps `ready`/`waiting` in a state machine instead of a variable): what it
+  replaces is a variable read in a branch. Entering a state as an event can
+  come when something needs it.
+- **A transition under way counts as its target**, as `fire` treats it: a
+  blend is how it looks, not where it is.
+- **Read as the step began**, like everything a run reads: a trigger fired
+  this step shows in the next.
+- **A scene with a machine and no tracks gets an `Animator`**: it had none,
+  so a machine that animates nothing was never there to ask.
+
+## 2026-12-11: navigation graphs
+
+- **`NavGraph` is a component and `find_path` the engine's node** (owner):
+  [navigation](../design/navigation.md). In okami-sim beside the colliders,
+  as `find_path` is a block like `raycast`.
+- **An edge may have a cost** (agent's choice): the game's rolls all count
+  the same though their cells are 1 or 1.41 apart, so lengths would pick
+  other ways than the fewest rolls. A* stays exact by scaling its guess by
+  the cheapest cost for each unit of length.
+- **The path includes both ends**, so a game sees which node it starts at.
+
+## 2026-12-11: a Debugging tab and debug visualizers
+
+- **Workstreams moved to an activity-bar tab of its own, okami Debugging**
+  (owner), with a **Visualizers** view under it:
+  [debug-draw](../design/debug-draw.md) §4.
+- **The extension keeps what's on and tells every okami** (agent's choice),
+  not a setting in `engine.toml`: it's how someone is looking, not how the
+  project is, and it shouldn't show up in a commit.
+- **Blocks hear it by tag** (`VISUALIZERS`), so whoever has the thing draws
+  it: the sim its graphs and colliders, the renderer its tree.
+- **A fixed list** for now: a game can't add its own to the menu.
+
+## 2026-12-11: `on_mouse_move`, and action blocks again
+
+- **`on_mouse_move` fires when the ray changes** (owner: a game's path
+  preview "triggered by the signal mouse move"), so a camera moving over a
+  still mouse counts. Leaving the window fires it once more with no ray: a
+  `raycast` from it misses, so one branch (or none) covers both, rather
+  than a second event to clear what the first showed.
+- **`behaviour_action` is back** (agent's choice), smaller: it was dropped
+  while making timelines was all an action did. It only gives components
+  (`BlockWrites::set`). There's no engine node drawing lines: debug drawing
+  lasts a step and this event doesn't come every step, so what's drawn has
+  to be kept somewhere, and how a way looks is the game's.
+
+## 2026-12-11: `EditorIcon`
+
+- **Data in okami-visual, drawn by whoever edits** (owner: handled by the
+  sprite renderer): the editor turns it into a `SpriteDraw` in its own
+  world. The renderer needn't know about editors, a game loading the scene
+  pays nothing, and clicking works as for any sprite (`IdPass`).
+- **An enum of Codicons, not an image** (agent's choice): a name picks one,
+  with no art to make or ship. About fifty of the font's 600: what a
+  drop-down can hold. One more is a line in `editor_icon.rs`.
+- **In front of everything** (agent's choice; the owner asked for depth
+  testing, then took it back the same day): what has an icon is often at
+  a scene's origin, inside its meshes. Icons among themselves draw back to
+  front.
+- **World units, not pixels** (agent's choice): sprites' bounds, culling and
+  billboards are in world units, and distance stays readable.
+- **Lights and cameras have one without the component** (owner). A camera's
+  isn't drawn while the view is within 1.5 units of it, as it is at Home.
+
+## 2026-12-11: a camera is placed by its transform
+
+Owner: "get rid of eye target and up and simply use the inverse
+WorldTransform of the camera as the view transform".
+
+- **`Camera` is the lens**; `PlacedCamera` (agent's choice) is one with where
+  its entity is, for whoever needs a view: the renderer, clicks, the gizmo.
+  `CullCamera` likewise. So a camera can have a parent, be moved by the
+  gizmo, tracks and behaviours, and a nested scene's follows it.
+- **The transform's scale is left out** (agent's choice): a scaled parent
+  moves the camera but doesn't stretch the picture.
+- **No `Transform`: at the origin, looking along -Z**, as anything else. A
+  scene with no camera at all is still seen from a little above.
+- **`Transform::looking_at(eye, target)`** aims one in code. In files it's
+  `rotation_degrees`; an `eye` in `[entity.Camera]` is now an unknown field.
+- **Examples that circle turn a parent** (`camera turn`): a true circle, where
+  the keyed `eye` went a little inside it, so six golden images changed by
+  less than a pixel along edges.
+
+## 2026-12-11: blended sprites back to front
+
+- Owner asked. By the middle of each sprite, across materials, so a batch is
+  a run of neighbours with one material (agent's choice: right first;
+  additive ones could be kept together, but their order against alpha ones
+  shows).
+
+## 2026-12-11: no gear in the scene editor
+
+- Owner: the toolbar's settings button removed. Project Settings is in the
+  Projects view, and shows for `config/engine.toml`.

@@ -13,13 +13,48 @@ use std::{
     time::{Duration, Instant},
 };
 
+use okami_block::{Block, Inbox, Io};
+use okami_core::{InputEvent, MouseButton, PointerEvent, PointerEventKind, WindowEvent, WindowEventKind};
+use okami_engine::input::{POINTER_INPUT, WINDOW_INPUT};
+
+/// What [`Hears`] was told.
+static HEARD: Mutex<Vec<InputEvent>> = Mutex::new(Vec::new());
+
+/// A game block asking for the window's input by tag, as a game's
+/// controller does.
+#[derive(okami_block::Ports, Default)]
+struct Hears {
+    #[inbox(capacity = 64, requests = POINTER_INPUT)]
+    pointer: Inbox<PointerEvent>,
+    #[inbox(capacity = 8, requests = WINDOW_INPUT)]
+    window: Inbox<WindowEvent>,
+}
+
+impl Block for Hears {
+    fn process(&mut self, io: &Io) {
+        let mut heard = HEARD.lock().unwrap();
+        heard.extend(io.receive(self.window).map(InputEvent::Window));
+        heard.extend(io.receive(self.pointer).map(InputEvent::Pointer));
+    }
+}
+
+fn heard_window(kind: WindowEventKind) -> bool {
+    HEARD.lock().unwrap().iter().any(|e| matches!(e, InputEvent::Window(w) if w.kind == kind))
+}
+
+fn heard_pointer(kind: PointerEventKind) -> bool {
+    HEARD.lock().unwrap().iter().any(|e| matches!(e, InputEvent::Pointer(p) if p.kind == kind))
+}
+
 /// A camera and a cube (with the game's component), which a behaviour
 /// slides along x while playing.
 const SCENE: &str = r##"
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 1.5, 4]
+rotation_degrees = [-20.556, 0, 0]
 [entity.Camera]
-eye = [0, 1.5, 4]
 
 [[entity]]
 name = "cube"
@@ -30,6 +65,9 @@ mesh = "#cube.mesh"
 material = "#cube.material"
 [entity.Orbit]
 index = 0
+[entity.NavGraph]
+nodes = [[-1, 0, 0], [1, 0, 0], [0, 1, 0]]
+edges = [[0, 1], [1, 2]]
 [entity.Behaviour]
 graph = "slide"
 
@@ -111,7 +149,10 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
         okami_visual::register(&mut registry);
         // A game with `Orbit`, which SCENE uses (static_mesh's has no
         // components of its own now its motion is tracks).
-        okami_sim::register_with_game(&mut registry, okami_examples::text::game);
+        okami_sim::register_with_game(&mut registry, |game| {
+            game.add("hears", Hears::default());
+            okami_examples::text::game(game)
+        });
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("content").join("editor_helper");
         let code = okami_editor::run_helper(
             &okami_examples::project_dir("static_mesh"),
@@ -166,6 +207,23 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     shown.say(serde_json::json!({"type": "config", "text": "[engine]\nmodules = [\"render\"]\n[modules.render.shadows]\ncascades = \"many\"\n"}));
     output.wait_for(shown, "an error for a bad config", |l| is(l, "error"));
 
+    // Each debug visualizer changes the picture; off again, it's as it was.
+    let picture = |shown: &mut Shown, visualizers: &[&str]| {
+        shown.say(serde_json::json!({"type": "visualizers", "shown": visualizers}));
+        let count = || output.lines().iter().filter(|l| is(l, "frame")).count();
+        let before = count();
+        // The frames already on their way are from before.
+        output.wait_for(shown, "frames after the visualizers", |_| count() >= before + 5);
+        output.lines().into_iter().rfind(|l| is(l, "frame")).unwrap()["jpeg"].clone()
+    };
+    let none = picture(shown, &[]);
+    let (navigation, bounds) = (picture(shown, &["navigation"]), picture(shown, &["bounds"]));
+    assert!(navigation != none && bounds != none && navigation != bounds, "each draws something of its own");
+    assert_eq!(picture(shown, &["nothing like it"]), none);
+
+    // Not playing: the pointer is the editor's.
+    shown.say(serde_json::json!({"type": "pointer", "kind": "move", "x": 1, "y": 1}));
+
     // Play: the scene runs on its own (frames keep coming), then stops.
     shown.say(serde_json::json!({"type": "play", "on": true}));
     output.wait_for(shown, "playing", |l| is(l, "playing") && l["on"] == true);
@@ -177,8 +235,33 @@ fn the_helper_runs_as_workstreams_speaking_through_its_pipes() {
     images.sort();
     images.dedup();
     assert!(images.len() > 2, "the played scene moves ({} different frames)", images.len());
+
+    // Seen through its camera, the mouse is the game's, as a window's
+    // would be.
+    let camera = |through: bool| move |l: &serde_json::Value| is(l, "camera") && l["through"] == through;
+    output.wait_for(shown, "the scene's camera", camera(true));
+    output.wait_for(shown, "the game hears the size", |_| heard_window(WindowEventKind::Resized { width: 128, height: 96 }));
+    let press = |pressed| PointerEventKind::Button { button: MouseButton::Left, pressed };
+    shown.say(serde_json::json!({"type": "pointer", "kind": "down", "x": 20, "y": 30}));
+    output.wait_for(shown, "the game hears a press", |_| heard_pointer(press(true)));
+    assert!(heard_pointer(PointerEventKind::Moved { x: 20.0, y: 30.0 }));
+    assert!(!heard_pointer(PointerEventKind::Moved { x: 1.0, y: 1.0 }), "heard from before it played");
+    // A resize while playing.
+    shown.say(serde_json::json!({"type": "resize", "width": 100, "height": 80}));
+    output.wait_for(shown, "the game hears the new size", |_| heard_window(WindowEventKind::Resized { width: 100, height: 80 }));
+    // The editor's view again: what was held is let go, and a drag turns the view.
+    shown.say(serde_json::json!({"type": "through", "on": false}));
+    output.wait_for(shown, "the game loses the mouse", |_| heard_pointer(press(false)) && heard_pointer(PointerEventKind::Left));
+    shown.say(serde_json::json!({"type": "pointer", "kind": "move", "x": 2, "y": 2}));
+    shown.say(serde_json::json!({"type": "through", "on": true}));
+    shown.say(serde_json::json!({"type": "pointer", "kind": "move", "x": 40, "y": 40}));
+    output.wait_for(shown, "the game has it back", |_| heard_pointer(PointerEventKind::Moved { x: 40.0, y: 40.0 }));
+    assert!(!heard_pointer(PointerEventKind::Moved { x: 2.0, y: 2.0 }), "heard the editor's pointer");
+
     shown.say(serde_json::json!({"type": "play", "on": false}));
     output.wait_for(shown, "stopped", |l| is(l, "playing") && l["on"] == false);
+    let last_camera = || output.lines().into_iter().rfind(|l| is(l, "camera"));
+    output.wait_for(shown, "the view as it was", |_| last_camera().is_some_and(|l| l["through"] == false));
     let errors: Vec<_> = output.lines().into_iter().filter(|l| is(l, "error")).collect();
     assert_eq!(errors.len(), 1, "only the bad config's: {errors:#?}");
 

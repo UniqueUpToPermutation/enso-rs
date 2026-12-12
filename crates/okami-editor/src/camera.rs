@@ -2,7 +2,7 @@
 //! and slides sideways; the scene's own cameras aren't looked through.
 
 use okami_visual::{
-    Camera,
+    Camera, PlacedCamera,
     glam::{Mat4, Vec2, Vec3},
 };
 
@@ -26,21 +26,22 @@ const MAX_PITCH: f32 = 1.55;
 
 impl Default for OrbitCamera {
     fn default() -> Self {
-        Self::looking(&Camera::default())
+        let camera = PlacedCamera::default();
+        Self::looking(&camera, camera.eye.length())
     }
 }
 
 impl OrbitCamera {
-    /// Where `camera` is, looking where it looks.
-    pub fn looking(camera: &Camera) -> Self {
-        let offset = camera.eye - camera.target;
-        let distance = offset.length().max(0.01);
+    /// Where `camera` is, looking where it looks (upright: a roll is lost),
+    /// to turn around the point `distance` ahead of it.
+    pub fn looking(camera: &PlacedCamera, distance: f32) -> Self {
+        let (back, distance) = (-camera.forward(), distance.max(0.01));
         Self {
-            target: camera.target,
-            yaw: offset.x.atan2(offset.z),
-            pitch: (offset.y / distance).clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH),
+            target: camera.eye - back * distance,
+            yaw: back.x.atan2(back.z),
+            pitch: back.y.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH),
             distance,
-            fov_y: camera.fov_y,
+            fov_y: camera.camera.fov_y,
         }
     }
 
@@ -58,16 +59,14 @@ impl OrbitCamera {
     }
 
     /// As the renderer's camera (near and far follow the distance).
-    pub fn camera(&self) -> Camera {
-        Camera {
-            eye: self.eye(),
-            target: self.target,
-            up: Vec3::Y,
+    pub fn camera(&self) -> PlacedCamera {
+        let lens = Camera {
             fov_y: self.fov_y,
             near: (self.distance * 0.01).clamp(0.001, 0.1),
             far: (self.distance * 20.0).max(100.0),
             ..Camera::default()
-        }
+        };
+        PlacedCamera::looking_at(lens, self.eye(), self.target)
     }
 
     /// World → clip space, for a frame `size` pixels.
@@ -104,10 +103,12 @@ mod tests {
 
     #[test]
     fn looking_through_a_camera_keeps_where_it_is() {
-        let camera = Camera { eye: Vec3::new(3.0, 2.0, 5.0), target: Vec3::new(0.0, 0.5, 0.0), ..Camera::default() };
-        let orbit = OrbitCamera::looking(&camera);
+        let target = Vec3::new(0.0, 0.5, 0.0);
+        let camera = PlacedCamera::looking_at(Camera::default(), Vec3::new(3.0, 2.0, 5.0), target);
+        let orbit = OrbitCamera::looking(&camera, camera.eye.distance(target));
         assert!(orbit.eye().distance(camera.eye) < 1e-4, "{:?}", orbit.eye());
-        assert_eq!(orbit.camera().target, camera.target);
+        assert!(orbit.target.distance(target) < 1e-4);
+        assert!(orbit.camera().view().abs_diff_eq(camera.view(), 1e-4));
     }
 
     #[test]

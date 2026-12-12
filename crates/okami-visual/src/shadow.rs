@@ -18,7 +18,7 @@
 //! sharp and far ones coarse.
 
 use glam::{Mat4, Vec3, Vec4Swizzles, camera};
-use crate::{Light, Variant, camera::Camera, draws::DrawList, frame::FrameInfo};
+use crate::{Light, Variant, camera::PlacedCamera, draws::DrawList, frame::FrameInfo};
 
 /// The most cascades (the texture array's layers).
 pub const MAX_CASCADES: usize = 4;
@@ -127,10 +127,10 @@ pub(crate) fn splits(near: f32, far: f32, count: usize) -> Vec<f32> {
 
 /// The cascades of the light at `world` (its entity's world transform),
 /// for `camera` drawing at `aspect`, as `settings` say.
-pub(crate) fn cascades(settings: &ShadowSettings, world: Mat4, camera: &Camera, aspect: f32) -> Vec<Cascade> {
-    let far = settings.distance.min(camera.far).max(camera.near * 2.0);
-    let ends = splits(camera.near, far, settings.cascade_count());
-    let mut near = camera.near;
+pub(crate) fn cascades(settings: &ShadowSettings, world: Mat4, camera: &PlacedCamera, aspect: f32) -> Vec<Cascade> {
+    let far = settings.distance.min(camera.camera.far).max(camera.camera.near * 2.0);
+    let ends = splits(camera.camera.near, far, settings.cascade_count());
+    let mut near = camera.camera.near;
     ends.into_iter()
         .map(|far| {
             let c = cascade(settings, world, camera, aspect, near, far);
@@ -144,10 +144,10 @@ pub(crate) fn cascades(settings: &ShadowSettings, world: Mat4, camera: &Camera, 
 /// `far`: the sphere around the slice's corners, the light looking at its
 /// middle from far enough back to see casters behind it (up to the
 /// shadow distance), snapped to whole texels.
-pub(crate) fn cascade(settings: &ShadowSettings, world: Mat4, camera: &Camera, aspect: f32, near: f32, far: f32) -> Cascade {
+pub(crate) fn cascade(settings: &ShadowSettings, world: Mat4, camera: &PlacedCamera, aspect: f32, near: f32, far: f32) -> Cascade {
     let direction = Light::direction(world);
     let to_world = camera.view().inverse();
-    let tan = (camera.fov_y * 0.5).tan();
+    let tan = (camera.camera.fov_y * 0.5).tan();
     let corners: Vec<Vec3> = [near, far]
         .into_iter()
         .flat_map(|d| {
@@ -243,6 +243,7 @@ pub(crate) fn clear_shadow(gpu: &crate::Gpu, views: &[wgpu::TextureView]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Camera;
 
     /// The slices cover the camera's near plane to the shadow distance,
     /// each longer than the one before.
@@ -261,13 +262,13 @@ mod tests {
     fn each_cascade_covers_its_slice() {
         let settings = ShadowSettings::default();
         let world = Mat4::from_rotation_y(0.6) * Mat4::from_rotation_x(-0.9);
-        let camera = Camera { eye: Vec3::new(3.0, 2.0, 8.0), target: Vec3::new(0.0, 0.5, 0.0), ..Camera::default() };
+        let camera = PlacedCamera::looking_at(Camera::default(), Vec3::new(3.0, 2.0, 8.0), Vec3::new(0.0, 0.5, 0.0));
         let aspect = 16.0 / 9.0;
         let all = cascades(&settings, world, &camera, aspect);
         assert_eq!(all.len(), 4);
         let to_world = camera.view().inverse();
-        let tan = (camera.fov_y * 0.5).tan();
-        let mut near = camera.near;
+        let tan = (camera.camera.fov_y * 0.5).tan();
+        let mut near = camera.camera.near;
         for c in &all {
             for d in [near, c.far] {
                 let (h, w) = (d * tan, d * tan * aspect);

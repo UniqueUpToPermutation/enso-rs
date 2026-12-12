@@ -103,7 +103,7 @@ impl MachineForm {
                                 changed = true;
                             }
                         });
-                        if ui.small_button("✕").on_hover_text("Stop playing it here").clicked() {
+                        if ui.small_button(okami_ui::icons::CLOSE.to_string()).on_hover_text("Stop playing it here").clicked() {
                             list.retain(|a| a != current);
                             changed = true;
                         }

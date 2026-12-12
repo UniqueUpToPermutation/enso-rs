@@ -16,7 +16,8 @@ under *Decisions*; **Proposal** marks the agent's.
 ## Decisions (owner)
 
 T1. **A track animates one field** of one entity's component: any field
-    whose value is a number or a vector (2–4 numbers, a colour), the
+    whose value is a number, a vector (2–4 numbers, a colour) or true or
+    false (2026-12-11), the
     parts of a `Transform` included.
 T2. **A scene has a collection of tracks**; each track may loop. (Since T9:
     its animation does.)
@@ -85,7 +86,9 @@ keys = [{ time = 0.0, value = [1, 0, 0, 1] }, { time = 2.0, value = [0, 0, 1, 1]
   doesn't keep it.
 - A key's `interpolation` is how the value goes from it to the next key:
   `bezier` (the default), `linear` or `constant`.
-- Values are as the file writes the field: a number, or a list of 2–4.
+- Values are as the file writes the field: a number, a list of 2–4, or
+  `true`/`false`. True and false hold until the next key, whatever its
+  `interpolation`; blended (a state machine's transition), the heavier wins.
   Every key of a track has the same shape.
 - **A `Transform` is one track** (`field = "Transform"`; owner,
   2026-12-09): each key holds any of `translation` ([x, y, z]),
@@ -122,7 +125,7 @@ keys = [{ time = 0.0, value = [1, 0, 0, 1] }, { time = 2.0, value = [0, 0, 1, 1]
 
 Compiling keeps the tracks, checked: the entity exists, the field is
 `Component.field`, there are keys, times aren't negative and are in order,
-values are numbers or lists of 2–4 numbers of one shape. Loading also checks
+values are numbers, lists of 2–4 numbers, or true or false, of one shape. Loading also checks
 that the component is registered and that the first key's value makes a
 valid component, naming the track.
 
@@ -231,7 +234,7 @@ every one at that time.
 
 Curve view with handle editing; tracks on nested prefabs' entities; beats
 as a clock; events/markers; blending several tracks on one field;
-animating other types (bools, integers, assets) with `constant` keys.
+animating other types (integers, assets) with `constant` keys.
 
 ## 7. Open
 

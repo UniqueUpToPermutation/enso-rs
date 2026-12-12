@@ -1,0 +1,28 @@
+//! The player's input, by tag: what a block in another workstream (a game
+//! block in the sim) asks for to get the mouse, the keys and the window's
+//! events, whoever has them:
+//! `#[inbox(requests = POINTER_INPUT)] pointer: Inbox<PointerEvent>`.
+//!
+//! Provided by the window (okami-ui's `winit` module: its `WindowInput`
+//! block's outboxes), or, in the scene editor's helper, which has no
+//! window, by the scene editor's viewport while it plays the scene
+//! (okami-editor's `EditScene`). The game asks for the same either way,
+//! and neither provider depends on the other.
+//!
+//! The engine links them (only exposed mailboxes, one provider each).
+//! With no provider the request goes unanswered: a warning, and nothing
+//! arrives.
+
+use okami_block::Tag;
+use okami_core::{InputEvent, KeyEvent, PointerEvent, TextEvent, WindowEvent};
+
+/// Mouse events.
+pub const POINTER_INPUT: Tag<PointerEvent> = Tag::named("okami_engine::input::pointer");
+/// Keys going down and up.
+pub const KEY_INPUT: Tag<KeyEvent> = Tag::named("okami_engine::input::keys");
+/// Text typed.
+pub const TEXT_INPUT: Tag<TextEvent> = Tag::named("okami_engine::input::text");
+/// The window resized, focused, closing…
+pub const WINDOW_INPUT: Tag<WindowEvent> = Tag::named("okami_engine::input::window");
+/// Everything, in order.
+pub const ALL_INPUT: Tag<InputEvent> = Tag::named("okami_engine::input::events");

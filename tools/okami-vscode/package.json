@@ -92,6 +92,11 @@
         "icon": "$(file-media)"
       },
       {
+        "command": "okami.showInContent",
+        "title": "Show in Content Browser",
+        "category": "okami"
+      },
+      {
         "command": "okami.inspectMaterial",
         "title": "Inspect Generators",
         "category": "okami",
@@ -153,6 +158,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "okami.visualizers",
+        "title": "Debug Visualizers\u2026",
+        "category": "okami",
+        "icon": "$(eye)"
+      },
+      {
         "command": "okami.selectBlock",
         "title": "Show Block in Graph",
         "category": "okami"
@@ -161,6 +172,18 @@
         "command": "okami.showWorkstream",
         "title": "Show Workstream in Graph",
         "category": "okami"
+      },
+      {
+        "command": "okami.sceneRun",
+        "title": "Run Scene",
+        "category": "okami",
+        "icon": "$(play)"
+      },
+      {
+        "command": "okami.sceneDebug",
+        "title": "Debug Scene",
+        "category": "okami",
+        "icon": "$(debug-alt)"
       },
       {
         "command": "okami.sceneAddEntity",
@@ -212,6 +235,11 @@
           "id": "okami",
           "title": "okami",
           "icon": "media/icon.svg"
+        },
+        {
+          "id": "okami-debugging",
+          "title": "okami Debugging",
+          "icon": "media/debugging.svg"
         }
       ],
       "panel": [
@@ -244,12 +272,18 @@
           "name": "Projects"
         },
         {
+          "id": "okami.scene",
+          "name": "Scene"
+        }
+      ],
+      "okami-debugging": [
+        {
           "id": "okami.sessions",
           "name": "Workstreams"
         },
         {
-          "id": "okami.scene",
-          "name": "Scene"
+          "id": "okami.visualizers",
+          "name": "Visualizers"
         }
       ],
       "okami-content": [
@@ -313,9 +347,24 @@
           "group": "navigation"
         },
         {
+          "command": "okami.sceneRun",
+          "when": "view == okami.scene",
+          "group": "navigation@1"
+        },
+        {
+          "command": "okami.sceneDebug",
+          "when": "view == okami.scene",
+          "group": "navigation@2"
+        },
+        {
+          "command": "okami.visualizers",
+          "when": "view == okami.scene",
+          "group": "navigation@4"
+        },
+        {
           "command": "okami.sceneAddEntity",
           "when": "view == okami.scene",
-          "group": "navigation"
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -338,6 +387,11 @@
           "command": "okami.contentNewFolder",
           "when": "view == okami.projects && viewItem =~ /^content(Folder|Subfolder)$/",
           "group": "1_edit@1"
+        },
+        {
+          "command": "okami.showInContent",
+          "when": "view == okami.projects && viewItem == contentFile",
+          "group": "0_inspect@9"
         },
         {
           "command": "okami.inspectMaterial",
@@ -443,6 +497,10 @@
         },
         {
           "command": "okami.openContent",
+          "when": "false"
+        },
+        {
+          "command": "okami.showInContent",
           "when": "false"
         },
         {

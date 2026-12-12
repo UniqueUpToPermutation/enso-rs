@@ -25,6 +25,8 @@ const FILES: &[(&str, &str)] = &[
     ("README.md", include_str!("../template/README.md")),
     (".gitignore", include_str!("../template/.gitignore")),
     (".vscode/tasks.json", include_str!("../template/.vscode/tasks.json")),
+    (".vscode/launch.json", include_str!("../template/.vscode/launch.json")),
+    (".vscode/extensions.json", include_str!("../template/.vscode/extensions.json")),
     ("config/engine.toml", include_str!("../template/config/engine.toml")),
     ("content/README.md", include_str!("../template/content/README.md")),
     ("crates/app/Cargo.toml.in", include_str!("../template/crates/app/Cargo.toml.in")),

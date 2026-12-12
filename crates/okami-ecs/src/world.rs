@@ -8,13 +8,14 @@ use std::{
 use okami_asset::AssetKey;
 
 use crate::{
-    AssetSet, Changed, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend,
+    Animator, AssetSet, Behaviour, Changed, Children, Component, ComponentSet, DatabaseDelta, Entity, Parent, Prefab, SceneBackend,
     SparseSet,
     delta::Logs,
     entity::{Adopted, Entities},
     hierarchy::{Unplaced, WorldTransform},
     scene::{MAX_SCENE_DEPTH, Unexpanded},
     storage::AnyStorage,
+    tags::{TagSets, Tags},
 };
 
 /// Every entity and component of one ECS, and its **asset section**:
@@ -32,6 +33,8 @@ pub struct World {
     storages: HashMap<TypeId, Box<dyn AnyStorage>>,
     /// The asset section: per type, an `AssetSet<T>`.
     assets: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    /// Each tag's entities, kept from their `Tags`.
+    tagged: TagSets,
     /// Staged changes that came to nothing (their entity was gone).
     dropped: u64,
     /// Component sets whose changes are recorded, for [`DatabaseDelta`]s.
@@ -127,6 +130,7 @@ impl World {
         if let Some(parent) = self.get::<Parent>(entity).map(|p| p.get()) {
             self.unlink_child(parent, entity);
         }
+        self.forget_tags(entity);
         self.entities.despawn(entity);
         for track in &mut self.tracks {
             let had = self.storages.get(&track.component).is_some_and(|s| s.contains_entity(entity));
@@ -144,6 +148,19 @@ impl World {
             storage.remove_entity(entity);
         }
         true
+    }
+
+    /// The entities with `tag`; `None`: there are none.
+    pub fn tagged(&self, tag: &str) -> Option<&std::collections::HashSet<Entity>> {
+        self.tagged.get(tag)
+    }
+
+    /// Take `entity` out of its tags' sets.
+    fn forget_tags(&mut self, entity: Entity) {
+        let storage = self.storages.get(&TypeId::of::<Tags>()).and_then(|s| s.as_any().downcast_ref::<SparseSet<Tags>>());
+        if let Some(tags) = storage.and_then(|s| s.get(entity)) {
+            self.tagged.remove(entity, tags);
+        }
     }
 
     /// Whether `entity` exists (a placeholder or a despawned one doesn't).
@@ -168,6 +185,10 @@ impl World {
         if let Some(&parent) = any.downcast_ref::<Parent>() {
             return self.set_parent(entity, parent.get());
         }
+        if let Some(tags) = any.downcast_ref::<Tags>() {
+            self.forget_tags(entity);
+            self.tagged.add(entity, tags);
+        }
         // A new scene on this entity: expanded by `expand_prefabs`.
         let new_scene = any
             .downcast_ref::<Prefab>()
@@ -187,7 +208,8 @@ impl World {
     }
 
     /// Give every entity with a new [`Prefab`] its scene's entities, as
-    /// children, if the scene's data is here ([`SceneBackend`], in the
+    /// children (a scene with one top entity: that one is this entity,
+    /// [`DynamicDelta::set_root`](crate::DynamicDelta::set_root)), if the scene's data is here ([`SceneBackend`], in the
     /// asset section); the others wait (a scene that failed: they stay
     /// empty). Nested prefabs expand too, down to [`MAX_SCENE_DEPTH`].
     /// Database store runs it at the end of every step.
@@ -208,7 +230,24 @@ impl World {
                 self.storage_mut::<Unexpanded>().remove(entity);
                 progress = true;
                 let Some(data) = data.filter(|_| depth < MAX_SCENE_DEPTH) else { continue };
-                for local in data.spawn_into(self) {
+                let own_behaviour = self.get::<Behaviour>(entity).is_some();
+                for local in data.spawn_on(self, entity) {
+                    // Which instance its behaviours are of (its own, if the
+                    // entity placing the scene has some, aren't the scene's).
+                    if !(local == entity && own_behaviour)
+                        && let Some(behaviour) = self.storage_mut::<Behaviour>().get_mut(local)
+                    {
+                        behaviour.set_instance(entity);
+                    }
+                    if local == entity {
+                        continue;
+                    }
+                    if let (Some(root), Some(&at)) = (data.root(), self.get::<okami_asset::Transform>(entity))
+                        && let Some(animator) = self.storage_mut::<Animator>().get_mut(local)
+                    {
+                        let file = data.get::<okami_asset::Transform>(root).copied().unwrap_or_default();
+                        animator.place(entity, &file, &at);
+                    }
                     if self.get::<Parent>(local).is_none() {
                         self.insert(local, Parent::new(entity));
                     }
@@ -228,6 +267,9 @@ impl World {
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Option<T> {
         if TypeId::of::<T>() == TypeId::of::<Children>() {
             return None;
+        }
+        if TypeId::of::<T>() == TypeId::of::<Tags>() {
+            self.forget_tags(entity);
         }
         let removed =
             self.storages.get_mut(&TypeId::of::<T>())?.as_any_mut().downcast_mut::<SparseSet<T>>()?.remove(entity)?;

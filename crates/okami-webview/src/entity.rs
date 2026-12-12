@@ -136,10 +136,11 @@ pub struct Field {
 }
 
 impl Field {
-    /// Whether a track can animate it: a number, or a list of 1–4.
+    /// Whether a track can animate it: a number, a list of 1–4, or true or
+    /// false.
     pub fn animatable(&self) -> bool {
         match &self.value {
-            Some(Value::Number(_)) => true,
+            Some(Value::Number(_) | Value::Bool(_)) => true,
             Some(Value::Array(items)) => (1..=4).contains(&items.len()) && items.iter().all(Value::is_number),
             _ => false,
         }
@@ -186,6 +187,8 @@ pub struct AssetsAt<'a> {
     pub listing: Option<&'a Listing>,
     pub previews: &'a mut Previews,
     pub reads: Vec<String>,
+    /// The asset whose open button was clicked ([`AssetRef::path`]).
+    pub open: Option<String>,
 }
 
 /// A drop zone's key: the component and the key of the field.
@@ -408,7 +411,7 @@ impl EntityView {
                                 _ => None,
                             };
                             let changed = if let Some((value, listing)) = asset {
-                                let (response, chosen) = assets::asset_field(
+                                let shown = assets::asset_field(
                                     ui,
                                     &value,
                                     &scene,
@@ -417,8 +420,9 @@ impl EntityView {
                                     &mut assets.reads,
                                     self.drag_hover,
                                 );
-                                self.zones.push((response.rect, zone(&component.name, &field.key)));
-                                chosen.map(Value::String)
+                                self.zones.push((shown.response.rect, zone(&component.name, &field.key)));
+                                assets.open = assets.open.take().or(shown.open);
+                                shown.chosen.map(Value::String)
                             } else {
                                 editor(ui, field)
                             };
@@ -445,27 +449,26 @@ impl EntityView {
         let full = ui.available_width().max(150.0);
         for (i, run) in runs.iter().enumerate() {
             ui.push_id(("run", i), |ui| {
-                ui.horizontal(|ui| {
-                    ui.allocate_ui(egui::vec2(full - 30.0, 30.0), |ui| {
-                        ui.set_max_width(full - 30.0);
-                        if let Some(Some(graph)) = assets::part_field(ui, ("run", i), PartKind::Behaviour, Some(&run.graph), &names, None) {
-                            // Its own values the new graph has too stay.
-                            let keep = info.iter().find(|b| b.name == graph).map_or(Vec::new(), |b| b.variables.clone());
-                            let values = run.values.iter().filter(|(k, _)| keep.iter().any(|v| &v.key == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-                            let mut list = runs.to_vec();
-                            list[i] = RunModel { graph, values };
-                            next = Some(list);
-                        }
-                    });
+                // ✕ first, at the right edge (under the components' own); the field fills the rest.
+                let row = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(full, 30.0), row, |ui| {
                     if ui.small_button(icons::CLOSE.to_string()).on_hover_text("Stop running this behaviour").clicked() {
                         let mut list = runs.to_vec();
                         list.remove(i);
                         next = Some(list);
                     }
+                    if let Some(Some(graph)) = assets::part_field(ui, ("run", i), PartKind::Behaviour, Some(&run.graph), &names, None) {
+                        // Its own values the new graph has too stay.
+                        let keep = info.iter().find(|b| b.name == graph).map_or(Vec::new(), |b| b.variables.clone());
+                        let values = run.values.iter().filter(|(k, _)| keep.iter().any(|v| &v.key == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                        let mut list = runs.to_vec();
+                        list[i] = RunModel { graph, values };
+                        next = Some(list);
+                    }
                 });
                 let Some(graph) = info.iter().find(|b| b.name == run.graph) else { return };
                 if graph.variables.is_empty() {
-                    ui.weak("No variables.");
+                    return; // the next one right under it
                 }
                 egui::Grid::new("variables").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     for variable in &graph.variables {
@@ -586,15 +589,18 @@ fn key_button(ui: &mut Ui, animated: bool) -> egui::Response {
 fn choice(ui: &mut Ui, field: &Field) -> Option<Value> {
     let current = field.value.as_ref().and_then(Value::as_str);
     let known = current.is_some_and(|word| field.choices.iter().any(|c| c == word));
+    // An `EditorIcon`'s: the icon itself before its name.
+    let glyph = |word: &str| icons::by_name(word).filter(|_| field.key == "icon");
+    let label = |word: &str| glyph(word).map_or_else(|| humanize(word), |g| format!("{g} {}", humanize(word)));
     let shown = match current {
-        Some(word) if known => RichText::new(humanize(word)),
+        Some(word) if known => RichText::new(label(word)),
         Some(word) => RichText::new(format!("{} {word}", icons::WARNING)).color(ui.visuals().warn_fg_color),
         None => RichText::new(&field.text).weak(),
     };
     let mut picked = None;
     egui::ComboBox::from_id_salt("choice").selected_text(shown).width(ui.available_width().min(240.0)).show_ui(ui, |ui| {
         for word in &field.choices {
-            if ui.selectable_label(current == Some(word.as_str()), humanize(word)).clicked() && current != Some(word.as_str()) {
+            if ui.selectable_label(current == Some(word.as_str()), label(word)).clicked() && current != Some(word.as_str()) {
                 picked = Some(Value::String(word.clone()));
             }
         }
@@ -733,7 +739,7 @@ mod tests {
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icons::install(ui.ctx());
-                view.ui(ui, &mut AssetsAt { listing, previews: &mut previews, reads: Vec::new() });
+                view.ui(ui, &mut AssetsAt { listing, previews: &mut previews, reads: Vec::new(), open: None });
             });
             output.textures_delta.clear();
         }
@@ -794,7 +800,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&key).unwrap(), r#"{"kind":"key","component":"Transform","key":"scale","value":2.0}"#);
         let fields = &model().components[1].fields;
         let animatable: Vec<bool> = fields.iter().map(Field::animatable).collect();
-        assert_eq!(animatable, [false, true, false, false], "mesh, color, shadow, extra");
+        assert_eq!(animatable, [false, true, true, false], "mesh, color, shadow, extra");
         assert!(written_as_float("1.0") && !written_as_float("2") && is_color("base_colour"));
     }
 

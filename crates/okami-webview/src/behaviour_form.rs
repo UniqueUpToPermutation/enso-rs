@@ -1,7 +1,7 @@
 //! The Properties view's form for the node selected in the Behaviours view
 //! (docs/design/behaviours.md): its name, what it does, and each pin: a
 //! name pin's name (the scene's animations and machines chosen from tiles,
-//! [`assets::part_field`]; variables or entities suggested), a value pin's constant or where it's wired from (✕ unwires
+//! [`assets::part_field`]; a signal, an enum's word, a tag, an entity… from a drop-down), a value pin's constant or where it's wired from (✕ unwires
 //! it). Each change is a [`BehaviourEdit`], made in the scene's text by the
 //! Behaviours view.
 
@@ -11,7 +11,7 @@ use egui::{RichText, Ui};
 
 use crate::{
     assets,
-    behaviours::{BehaviourEdit, BehaviourItem},
+    behaviours::{BehaviourEdit, BehaviourItem, ItemPin},
     inside::PartKind,
 };
 
@@ -83,16 +83,6 @@ impl BehaviourForm {
         self.edits.push(BehaviourEdit::SetPin { behaviour, node, pin: pin.to_owned(), value });
     }
 
-    /// Names a name pin can take: the behaviour's variables, the scene's
-    /// entities (its animations and machines are [`assets::part_field`]s).
-    fn suggestions(&self, pin: &str) -> &[String] {
-        match pin {
-            "var" => &self.item.variables,
-            "name" => &self.item.entities,
-            _ => &[],
-        }
-    }
-
     pub fn ui(&mut self, ui: &mut Ui) {
         let item = self.item.clone();
         ui.heading(&item.title);
@@ -155,7 +145,7 @@ impl BehaviourForm {
                 ui.horizontal(|ui| {
                     if let Some(source) = &pin.wired {
                         ui.label(RichText::new(format!("← {source}")).monospace());
-                        if ui.small_button("✕").on_hover_text("Unwire it").clicked() {
+                        if ui.small_button(okami_ui::icons::CLOSE.to_string()).on_hover_text("Unwire it").clicked() {
                             self.set(&pin.name, String::new());
                         }
                         return;
@@ -176,6 +166,14 @@ impl BehaviourForm {
                         }
                         return;
                     }
+                    // One of a list: a signal, an enum's word, a tag…
+                    if pin.text && !pin.options.is_empty() {
+                        if let Some(chosen) = choose(ui, (&item.node, &pin.name), pin) {
+                            self.typed.insert(pin.name.clone(), chosen.clone());
+                            self.set(&pin.name, chosen);
+                        }
+                        return;
+                    }
                     let typed = self.typed.entry(pin.name.clone()).or_default();
                     let hint = if pin.text { "a name" } else { "2, [0, 1, 0], true, self, a variable" };
                     let field = ui.add(egui::TextEdit::singleline(typed).hint_text(hint).desired_width(160.0));
@@ -183,18 +181,6 @@ impl BehaviourForm {
                     let value = typed.trim().to_owned();
                     if submitted && value != pin.value {
                         self.set(&pin.name, value);
-                    }
-                    let names = self.suggestions(&pin.name).to_vec();
-                    if pin.text && !names.is_empty() {
-                        ui.menu_button("▾", |ui| {
-                            for name in names {
-                                if ui.button(&name).clicked() {
-                                    self.typed.insert(pin.name.clone(), name.clone());
-                                    self.set(&pin.name, name);
-                                    ui.close();
-                                }
-                            }
-                        });
                     }
                 });
                 ui.end_row();
@@ -205,4 +191,40 @@ impl BehaviourForm {
             self.edits.push(BehaviourEdit::DeleteNode { behaviour: item.behaviour.clone(), node: item.node.clone() });
         }
     }
+}
+
+/// A drop-down of what `pin` can be, each with what it's for; what it is
+/// now in red if it isn't one of them. The one picked (empty: left out).
+fn choose(ui: &mut Ui, id: impl egui::AsIdSalt, pin: &ItemPin) -> Option<String> {
+    let current = pin.options.iter().find(|o| o.name == pin.value);
+    let shown = match current {
+        Some(option) => RichText::new(&option.name),
+        None if pin.value.is_empty() => RichText::new("none").weak(),
+        None => RichText::new(&pin.value).color(ui.visuals().error_fg_color),
+    };
+    let mut picked = None;
+    let combo = egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
+        if pin.optional && ui.selectable_label(pin.value.is_empty(), "none").clicked() && !pin.value.is_empty() {
+            picked = Some(String::new());
+        }
+        for option in &pin.options {
+            let mut row = ui.selectable_label(option.name == pin.value, &option.name);
+            if !option.doc.is_empty() {
+                row = row.on_hover_text(&option.doc);
+            }
+            if row.clicked() && option.name != pin.value {
+                picked = Some(option.name.clone());
+            }
+        }
+    });
+    match current {
+        Some(option) if !option.doc.is_empty() => {
+            combo.response.on_hover_text(&option.doc);
+        }
+        None if !pin.value.is_empty() => {
+            combo.response.on_hover_text(format!("There's no {} called {}", pin.name, pin.value));
+        }
+        _ => {}
+    }
+    picked
 }

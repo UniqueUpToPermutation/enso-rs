@@ -48,6 +48,10 @@ pub enum ClientMessage {
 pub enum HostMessage {
     /// Send the current snapshot again.
     RequestSnapshot,
+    /// The debug visualizers turned on, by name: all of them, each time one
+    /// changes and on connecting. Names this version doesn't know are
+    /// ignored.
+    Visualizers { shown: Vec<String> },
     /// Anything this version doesn't know (ignored).
     #[serde(other)]
     Unknown,
@@ -199,6 +203,8 @@ mod tests {
         assert_eq!(serde_json::to_string(&hello).unwrap(), r#"{"type":"hello","protocol":1,"app":"okami","pid":7}"#);
         let request: HostMessage = serde_json::from_str(r#"{"type":"request_snapshot"}"#).unwrap();
         assert_eq!(request, HostMessage::RequestSnapshot);
+        let shown: HostMessage = serde_json::from_str(r#"{"type":"visualizers","shown":["navigation"]}"#).unwrap();
+        assert_eq!(shown, HostMessage::Visualizers { shown: vec!["navigation".into()] });
         let future: HostMessage = serde_json::from_str(r#"{"type":"select_block","id":"x"}"#).unwrap();
         assert_eq!(future, HostMessage::Unknown);
     }

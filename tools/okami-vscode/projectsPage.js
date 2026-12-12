@@ -76,6 +76,18 @@ function register(ctx, output) {
     vscode.commands.registerCommand("okami.openContent", (item) => {
       if (item) contentPanel().showContent(ctx, item.project.path, log, item.content, item.folder || "", item.file);
     }),
+    // Clicking a file there opens it (a scene in the scene editor, a
+    // library or function in the inspector), as double-clicking its tile
+    // does; the content browser is pointed at it, not brought forward.
+    vscode.commands.registerCommand("okami.openContentFile", async (item) => {
+      if (!item || !item.file) return;
+      // (A scene's editor points the browser itself, inside the scene.)
+      if (!/\.scene\.toml$/i.test(item.file)) {
+        await contentPanel().showContent(ctx, item.project.path, log, item.content, item.folder || "", item.file, { show: false });
+      }
+      await contentPanel().openAsset(item.project.path, item.content, item.file, undefined);
+    }),
+    vscode.commands.registerCommand("okami.showInContent", (item) => vscode.commands.executeCommand("okami.openContent", item)),
     vscode.commands.registerCommand("okami.contentNewFolder", (item) => newContentFolder(item)),
     vscode.commands.registerCommand("okami.contentRename", (item) => renameContentFolder(item)),
     vscode.commands.registerCommand("okami.contentDelete", (item) => deleteContentFolder(item)),
@@ -562,7 +574,7 @@ class ProjectTree {
   getChildren(parent) {
     if (parent && parent.content !== undefined) {
       // In a content folder (or a folder in it): its folders, then its
-      // files. Click a folder to browse it, a file to select it there.
+      // files. Click a folder to browse it, a file to open it.
       const dir = itemDir(parent);
       const folders = content.subfolders(dir).map((name) => {
         const folder = parent.folder ? `${parent.folder}/${name}` : name;
@@ -582,21 +594,16 @@ class ProjectTree {
         // The file icon theme's icon for it (png, ttf, ...).
         item.iconPath = vscode.ThemeIcon.File;
         item.resourceUri = vscode.Uri.file(path.join(dir, name));
-        item.tooltip = `${parent.content}/${file}\nClick to select it in the content browser.`;
+        item.tooltip = `${parent.content}/${file}\nClick to open it.`;
         item.contextValue = "contentFile";
         item.id = `${parent.project.path}::${parent.content}::${file}`;
         // `folder` is where it is: drops on a file go next to it.
         const arg = { project: parent.project, content: parent.content, folder: parent.folder, file };
-        item.command = { command: "okami.openContent", title: "Show in Content Browser", arguments: [arg] };
-        // Materials and functions: their own icons, and a click opens
-        // the inspector (as in the Explorer, where it's their editor).
+        item.command = { command: "okami.openContentFile", title: "Open", arguments: [arg] };
+        // Materials and functions: their own icons.
         const graph = /\.(material|function)\.toml$/i.exec(name);
         if (graph) {
-          const kind = graph[1].toLowerCase();
-          item.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "icons", `${kind}.svg`);
-          item.tooltip = `${parent.content}/${file}\nClick to inspect it.`;
-          const command = kind === "material" ? "okami.inspectMaterial" : "okami.inspectFunction";
-          item.command = { command, title: "Inspect", arguments: [arg] };
+          item.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "icons", `${graph[1].toLowerCase()}.svg`);
         }
         return Object.assign(item, arg);
       });

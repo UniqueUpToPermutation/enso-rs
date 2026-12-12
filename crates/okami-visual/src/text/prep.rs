@@ -130,7 +130,7 @@ impl Block for TextPrep {
                     entity: crate::draws::entity_id(entity),
                 };
                 // Every glyph of this draw gets the same Instance values.
-                b.instances.push(key, instance, seen, |out| material.pack_instance(values, out));
+                b.instances.push(key, 0.0, instance, seen, |out| material.pack_instance(values, out));
             }
         }
         // Drawn by the camera only: one view.

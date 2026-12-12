@@ -12,6 +12,7 @@
 //   Behaviours ──text { base, text }──▶ the scene editor's document (if still `base`)
 //              ──select { item? }─────▶ the Properties view (a form for it; its behaviour_edit back)
 //              ──undo · redo──────────▶ the scene editor's undo
+//              ◀─blocks { blocks, tags, signals, fields } the game's own nodes, and the names pins choose from (the scene editor's helper says them)
 //              ◀─scene { file, text } · clear── whenever the editor or its text changes
 //              ◀─apply { edit }───────── the Properties form's changes
 "use strict";
@@ -49,6 +50,8 @@ function register(context, log) {
 /** @param {vscode.WebviewView} view @param {vscode.OutputChannel} log */
 function attach(view, log) {
   let ready = false;
+  /** The game's blocks the view has. @type {any[] | null} */
+  let blocksSent = null;
   /** @param {any} message */
   const post = (message) => {
     if (ready) view.webview.postMessage(message);
@@ -59,6 +62,11 @@ function attach(view, log) {
     if (!editor) {
       post({ type: "clear" });
       return;
+    }
+    // The game's own blocks, once its helper has said them.
+    if (ready && editor.behaviourBlocks && editor.behaviourBlocks !== blocksSent) {
+      blocksSent = editor.behaviourBlocks;
+      post({ type: "blocks", blocks: blocksSent, tags: editor.tags, signals: editor.signals, fields: editor.componentFields });
     }
     post({ type: "scene", file: path.basename(editor.document.uri.fsPath), text: sceneEditor.textOf(editor.document) });
     // What the content browser asked to see, once this scene is shown.
@@ -89,6 +97,7 @@ function attach(view, log) {
     switch (message.type) {
       case "ready":
         ready = true;
+        blocksSent = null; // a view made again has none
         send();
         return;
       case "error":

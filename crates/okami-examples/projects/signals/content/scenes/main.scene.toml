@@ -7,9 +7,10 @@
 
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 2.5, 7]
+rotation_degrees = [-15.1858, 0, 0]
 [entity.Camera]
-eye = [0, 2.5, 7]
-target = [0, 0.6, 0]
 
 [[entity]]
 name = "conductor"

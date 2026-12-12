@@ -45,7 +45,7 @@ impl<const CULL: bool, const SHOW: bool> Example for CullingExample<CULL, SHOW> 
         sim.globals().clear_color = Vec4::new(0.35, 0.45, 0.6, 1.0);
         // In the middle of the field, looking towards one side: most of it
         // is behind or beside the camera.
-        sim.set_camera(Camera { eye: Vec3::new(0.0, 3.5, 0.0), target: Vec3::new(20.0, 0.5, -8.0), ..Default::default() });
+        sim.set_camera(Camera::default(), Vec3::new(0.0, 3.5, 0.0), Vec3::new(20.0, 0.5, -8.0));
         let sun = sim.spawn();
         sim.set(sun, Light::directional(Vec3::new(1.0, 0.92, 0.8), 1.4).with_shadows());
         sim.set(sun, Transform::from_rotation(Quat::from_rotation_y(-0.6) * Quat::from_rotation_x(-0.7)));

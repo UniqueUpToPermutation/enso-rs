@@ -2,10 +2,19 @@
 # Its tracks (below) circle the camera and spin the cubes; the game
 # (src/sky.rs) moves the sun.
 
+# What the camera circles: turned by its track, the camera with it.
+[[entity]]
+name = "camera turn"
+[entity.Transform]
+translation = [0, 1, 0]
+
 [[entity]]
 name = "camera"
+parent = "camera turn"
+[entity.Transform]
+translation = [0, 0.5, 6]
+rotation_degrees = [-4.7636, 0, 0]
 [entity.Camera]
-target = [0.0, 1.0, 0.0]
 [entity.Sky]
 material = "#sky.material"
 
@@ -99,22 +108,14 @@ loop = true
 
 [[track]]
 animation = "camera"
-entity = "camera"
-field = "Camera.eye"
+entity = "camera turn"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 1.5, 6] },
-  { time = 2.5, value = [3, 1.5, 5.1962] },
-  { time = 5, value = [5.1962, 1.5, 3] },
-  { time = 7.5, value = [6, 1.5, 0] },
-  { time = 10, value = [5.1962, 1.5, -3] },
-  { time = 12.5, value = [3, 1.5, -5.1962] },
-  { time = 15, value = [0, 1.5, -6] },
-  { time = 17.5, value = [-3, 1.5, -5.1962] },
-  { time = 20, value = [-5.1962, 1.5, -3] },
-  { time = 22.5, value = [-6, 1.5, 0] },
-  { time = 25, value = [-5.1962, 1.5, 3] },
-  { time = 27.5, value = [-3, 1.5, 5.1962] },
-  { time = 30, value = [0, 1.5, 6] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 7.5, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 15, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 22.5, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 30, rotation_degrees = [0, 360, 0] },
 ]
 
 [[track]]

@@ -1,0 +1,95 @@
+//! Words from a fixed list, defined in Rust as enums
+//! (docs/design/behaviours.md §9): what a node's enum pin takes
+//! ([`catalogue::choice`](crate::catalogue::choice)), and the game's
+//! signals ([`declare_signals`]).
+
+use std::sync::{Arc, RwLock};
+
+/// One of the words: a variant's name as files write it, and its doc
+/// comment, for an editor's tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub name: &'static str,
+    pub doc: &'static str,
+}
+
+/// A Rust enum whose variants scene files name, in `snake_case`
+/// (`RollDone` is `"roll_done"`). Derive it:
+///
+/// ```
+/// use okami_behaviour::BehaviourEnum;
+///
+/// /// The game's signals.
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, BehaviourEnum)]
+/// enum Signal {
+///     /// Open up.
+///     Open,
+///     /// A roll is over.
+///     RollDone,
+/// }
+/// assert_eq!(Signal::RollDone.name(), "roll_done");
+/// assert_eq!(Signal::by_name("open"), Some(Signal::Open));
+/// assert_eq!(Signal::CHOICES[0].doc, "Open up.");
+/// ```
+pub trait BehaviourEnum: Copy + 'static {
+    /// Every variant, in order.
+    const CHOICES: &'static [Choice];
+    fn name(self) -> &'static str;
+    fn by_name(name: &str) -> Option<Self>;
+}
+
+/// A signal's name: one of the game's ([`BehaviourEnum`]), or what a node's
+/// signal pin says (checked when its scene loaded).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SignalName(Arc<str>);
+
+impl SignalName {
+    /// As a scene file has it. Rust code gives a variant instead (`From`).
+    pub fn from_file(name: Arc<str>) -> Self {
+        Self(name)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SignalName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<S: BehaviourEnum> From<S> for SignalName {
+    fn from(signal: S) -> Self {
+        Self(signal.name().into())
+    }
+}
+
+impl From<SignalName> for Arc<str> {
+    fn from(name: SignalName) -> Self {
+        name.0
+    }
+}
+
+/// The game's signals; `None`: nobody said (a tool without the game), so
+/// any goes.
+static SIGNALS: RwLock<Option<Vec<Choice>>> = RwLock::new(None);
+
+/// Say which signals there are, replacing any said before: from now on a
+/// scene naming another doesn't load (a misspelt one would reach nobody, and
+/// say nothing). One given twice counts once.
+pub fn declare_signals(signals: impl IntoIterator<Item = Choice>) {
+    let mut list: Vec<Choice> = Vec::new();
+    for signal in signals {
+        if !list.iter().any(|s| s.name == signal.name) {
+            list.push(signal);
+        }
+    }
+    *SIGNALS.write().unwrap_or_else(|p| p.into_inner()) = Some(list);
+}
+
+/// The game's signals ([`declare_signals`]); `None`: nobody said.
+pub fn declared_signals() -> Option<Vec<Choice>> {
+    SIGNALS.read().unwrap_or_else(|p| p.into_inner()).clone()
+}

@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use bytemuck::Zeroable as _;
 use okami_asset::AssetKey;
 use okami_block::{Block, In, Inbox, Io, Out, Ports, Tag};
-use okami_ecs::Assets;
+use okami_ecs::{Assets, WorldTransform};
 use glam::Vec4;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    AmbientQuery, CameraQuery, CullCameraQuery, GlobalsQuery, LightQuery, MaterialBackend, RenderContext, RenderSceneGlobals, SkyQuery,
+    AmbientQuery, Camera, CameraQuery, CullCameraQuery, GlobalsQuery, LightQuery, MaterialBackend, PlacedCamera, RenderContext, RenderSceneGlobals, SkyQuery,
     context::GlobalsUniform,
     light::LightsUniform,
     shadow::{MAX_CASCADES, SHADOW_FORMAT, ShadowSettings, ShadowTarget, ShadowUniform, cascades, clear_shadow},
@@ -39,6 +39,8 @@ pub struct FrameInfo {
     pub exposure: f32,
     pub tonemap: crate::Tonemap,
     pub gamma: f32,
+    /// World space -> the scene camera's view space (it looks along -Z).
+    pub view: glam::Mat4,
     /// The shadow map to draw, when a light casts shadows.
     pub shadow: Option<ShadowTarget>,
     /// How visibility works (culling on or off, the tree drawn).
@@ -248,10 +250,13 @@ impl Block for Frame {
         let delta_time = state.last_time.map_or(0.0, |last| (time - last).max(0.0));
         state.last_time = Some(time);
         let aspect = target.width as f32 / target.height.max(1) as f32;
-        let camera = io.read(self.cameras).view().iter().next().map(|(_, (camera,))| *camera).unwrap_or_default();
+        let placed = |camera: &Camera, world: Option<&WorldTransform>| {
+            PlacedCamera::new(*camera, world.map_or(glam::Mat4::IDENTITY, |w| w.matrix()))
+        };
+        let camera = io.read(self.cameras).view().iter().next().map(|(_, (camera, world))| placed(camera, world)).unwrap_or_default();
         let sky = io.read(self.skies).view().iter().next().map(|(_, (sky,))| sky.material.key());
         let view = camera.view();
-        let view_proj = camera.projection(aspect) * view;
+        let view_proj = camera.camera.projection(aspect) * view;
         let uniform = GlobalsUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
@@ -278,7 +283,7 @@ impl Block for Frame {
         // through them. Each is a view, after the camera's.
         // The camera's passes are culled through the scene's `CullCamera`,
         // if it has one.
-        let cull_camera = io.read(self.cull_cameras).view().iter().next().map(|(_, (c,))| c.0.view_proj(aspect));
+        let cull_camera = io.read(self.cull_cameras).view().iter().next().map(|(_, (c, world))| placed(&c.0, world).view_proj(aspect));
         let mut views = vec![okami_geometry::Frustum::from_view_proj(cull_camera.unwrap_or(view_proj))];
         let shadow = caster.map(|(_, world)| {
             let settings = ShadowSettings { map_size: state.map_size, ..self.shadows };
@@ -325,9 +330,10 @@ impl Block for Frame {
             height: target.height,
             sky,
             clear_color: scene.clear_color,
-            exposure: camera.exposure,
-            tonemap: camera.tonemap,
-            gamma: camera.gamma,
+            exposure: camera.camera.exposure,
+            tonemap: camera.camera.tonemap,
+            gamma: camera.camera.gamma,
+            view,
             shadow,
             visibility: self.visibility,
             views,

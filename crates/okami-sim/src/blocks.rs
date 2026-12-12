@@ -153,6 +153,8 @@ pub struct SimParallel {
     pub default_scene: Child<DefaultScene>,
     pub animate: Child<crate::Animate>,
     pub propagate_transforms: Child<PropagateTransforms>,
+    /// Every `BoxCollider` in a tree, for the game's blocks to query.
+    pub collision: Child<crate::CollisionTree>,
     /// Every block's debug drawing, mailed to the renderer each step.
     pub debug_draw: Child<okami_visual::debug::CollectDebugDraw>,
     /// The default scene, until the workstream's Begin gets it (it hands
@@ -160,6 +162,8 @@ pub struct SimParallel {
     pub(crate) scene: Option<Resource<Scene>>,
     /// The game's blocks, until `register` adds them.
     game: Vec<GameBlock>,
+    /// What behaviours' blocks do, until `register` gives them to `run behaviours`.
+    behaviour_blocks: crate::BehaviourBlocks,
 }
 
 /// A block of the game's, for [`SimParallel`]: made by
@@ -192,6 +196,12 @@ impl SimParallel {
         self.game.extend(blocks);
         self
     }
+
+    /// What the blocks in behaviours do (the engine's, and the game's own).
+    pub fn with_behaviour_blocks(mut self, blocks: crate::BehaviourBlocks) -> Self {
+        self.behaviour_blocks = blocks;
+        self
+    }
 }
 
 impl Ports for SimParallel {
@@ -208,10 +218,17 @@ impl Block for SimParallel {
         self.scene_uploader = r.child("scene uploader", SceneUploader::default());
         self.default_scene = r.child("default scene", DefaultScene::default());
         // Behaviours run before `animate` (their track control is its input).
-        r.child("run behaviours", crate::RunBehaviours::default());
+        // The mouse's clicks, as rays, for their `on_click`.
+        r.child("clicks", crate::Clicks::default());
+        let blocks = std::mem::take(&mut self.behaviour_blocks);
+        r.child("run behaviours", crate::RunBehaviours::with_blocks(blocks));
         self.animate = r.child("animate", crate::Animate::default());
+        // The colliders' tree (tag COLLIDERS): game blocks request it.
+        self.collision = r.child("collision tree", crate::CollisionTree::default());
         // Late: links the game's track control to `animate` (see `TrackControlLinks`).
         r.late_child("track control links", okami_ecs::TrackControlLinks, LateScope::Parallel);
+        // What's turned on in VS Code's Debugging tab.
+        r.child("draw visualizers", crate::visualizers::DrawVisualizers::default());
         // The aggregator of debug drawing, and the late block linking every
         // block's `Out<DebugDraw>` to it (design/debug-draw.md).
         self.debug_draw = r.child("collect debug drawing", okami_visual::debug::CollectDebugDraw::default());

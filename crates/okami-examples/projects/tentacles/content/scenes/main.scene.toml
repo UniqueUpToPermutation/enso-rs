@@ -1,10 +1,19 @@
 # The scene: the camera and the sky, seven tentacles in a ring, facing out.
 # The game (src/tentacles.rs) poses them and moves the camera.
 
+# What the camera circles: turned by its track, the camera with it.
+[[entity]]
+name = "camera turn"
+[entity.Transform]
+translation = [0, 1.4, 0]
+
 [[entity]]
 name = "camera"
+parent = "camera turn"
+[entity.Transform]
+translation = [0, 2.1, 7]
+rotation_degrees = [-16.6992, 0, 0]
 [entity.Camera]
-target = [0.0, 1.4, 0.0]
 [entity.Sky]
 material = "#sky.material"
 
@@ -111,22 +120,14 @@ loop = true
 
 [[track]]
 animation = "camera"
-entity = "camera"
-field = "Camera.eye"
+entity = "camera turn"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 3.5, 7] },
-  { time = 5, value = [3.5, 3.5, 6.0622] },
-  { time = 10, value = [6.0622, 3.5, 3.5] },
-  { time = 15, value = [7, 3.5, 0] },
-  { time = 20, value = [6.0622, 3.5, -3.5] },
-  { time = 25, value = [3.5, 3.5, -6.0622] },
-  { time = 30, value = [0, 3.5, -7] },
-  { time = 35, value = [-3.5, 3.5, -6.0622] },
-  { time = 40, value = [-6.0622, 3.5, -3.5] },
-  { time = 45, value = [-7, 3.5, 0] },
-  { time = 50, value = [-6.0622, 3.5, 3.5] },
-  { time = 55, value = [-3.5, 3.5, 6.0622] },
-  { time = 60, value = [0, 3.5, 7] },
+  { time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" },
+  { time = 15, rotation_degrees = [0, 90, 0], interpolation = "linear" },
+  { time = 30, rotation_degrees = [0, 180, 0], interpolation = "linear" },
+  { time = 45, rotation_degrees = [0, 270, 0], interpolation = "linear" },
+  { time = 60, rotation_degrees = [0, 360, 0] },
 ]
 
 # ========================================================================

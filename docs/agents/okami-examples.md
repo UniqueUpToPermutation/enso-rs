@@ -42,7 +42,9 @@ cargo xtask golden                             # review failures (examples/golde
   `register_component::<T>(name)`; `Orbit { index }` (a component scene
   files give things in a ring: what a game block tells them apart by:
   text's note glow, tentacles' phase, notes' keys); `hue`.
-- `src/headless.rs`: `render(name, game, time, (w, h), out)`: the
+- `src/headless.rs`: `render(name, game, time, (w, h), out)` (and
+  `render_project(dir, …)`, the same for a project anywhere: a game's
+  snapshots, e.g. a game's `snapshot` example): the
   project's own `config/engine.toml`, but modules `content` and `sim`
   only (content built into `out`, `rate` 1e6: no pacing; sim
   `fixed_dt` 1/60, `deltas` 2), `Runtime::start` (never `startup`: no
@@ -52,10 +54,11 @@ cargo xtask golden                             # review failures (examples/golde
   `time` (at most 2000 rounds; block failures are errors). Returns RGBA8.
 - **Motion is tracks** (2026-12-08, docs/design/timeline.md): every
   scene's `[[track]]`s (after its entities, before its generators) circle
-  the camera (`Camera.eye`, keyed every 30°, a closed loop), turn rings
+  the camera (its parent, `camera turn`, turns; `notes` and `text` key the
+  camera's own `Transform` to sway it), turn rings
   (a parent entity, a `Transform` track's `rotation_degrees` 0 → ∓360
   linear, keyed every 90° since slerp turns the short way: `ring`, `lamps`,
-  `orbs`, `notes`, `decal turn`), bob things (`translation` keyed at a
+  `orbs`, `notes`, `decal turn`, `camera turn`), bob things (`translation` keyed at a
   sine's extremes and zeros, a closed loop) and spin or pulse them
   (`rotation_degrees`, `scale`). `lights` has a state machine, `show`
   (design/state-machines.md): its initial state *moving* plays `circle`,
@@ -95,7 +98,7 @@ cargo xtask golden                             # review failures (examples/golde
   its light. Only the first 16 reach shaders, directional first.
 
 - **Camera and sky** are scene entities' components (`[entity.Camera]`,
-  `[entity.Sky]`): tracks key `Camera.eye` (the file's `target` kept),
+  `[entity.Sky]`), the camera placed by its `Transform`;
   nothing writes `RenderSceneGlobals` but the sim (every step).
 - **The images match the old okami-visual examples** (2026-12-03,
   within the tolerance), but `sprites`, 0.1% off: a few overlapping

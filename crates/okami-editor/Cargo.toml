@@ -12,6 +12,8 @@ okami-animation.workspace = true
 # The project's engine (its content and sim modules: the game's components).
 okami-engine.workspace = true
 okami-block.workspace = true
+# The input events a played game gets.
+okami-core.workspace = true
 okami-ecs.workspace = true
 okami-content.workspace = true
 okami-sim.workspace = true

@@ -53,7 +53,7 @@ impl Example for DebugDrawExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.05, 0.05, 0.07, 1.0);
-        sim.set_camera(Camera { eye: CAMERA_EYE, target: Vec3::new(0.0, 0.4, 0.0), ..Default::default() });
+        sim.set_camera(Camera::default(), CAMERA_EYE, Vec3::new(0.0, 0.4, 0.0));
 
         let cube = sim.spawn();
         sim.set(cube, MeshDraw::new(cube_mesh, lit.clone()).with_color(Vec4::new(0.9, 0.75, 0.55, 1.0)));

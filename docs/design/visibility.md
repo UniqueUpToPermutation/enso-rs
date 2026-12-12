@@ -327,6 +327,8 @@ Properties shows them as "Visibility"): `cull` (default on; off, every
 view draws everything, the same picture) and `show_bounds` (default off:
 the `ShowBounds` block draws the tree as debug drawing, inner boxes tinted
 by height, the entities' boxes green; `DebugPrep` draws it with the sim's).
+VS Code's *Culling bounds* visualizer draws it too, without the setting
+([debug-draw](debug-draw.md) §4).
 Culled boxes aren't drawn apart: what the camera culls is off its screen.
 
 - **The `culling` example** (okami-visual): 24 × 24 pillars on a floor,
@@ -344,7 +346,8 @@ Culled boxes aren't drawn apart: what the camera culls is off its screen.
   scene's `Camera`, while the picture is still drawn through the
   `Camera`; its frustum is drawn by `ShowBounds` (orange). The
   `cull_camera` example: the field from high above, culled by a camera
-  standing in its middle and turning; only the wedge it sees is drawn.
+  standing in its middle and turning (its entity's transform, as a
+  `Camera`'s); only the wedge it sees is drawn.
   Shadow cascades are still fitted and culled by the `Camera`, so the
   shadows stay right where the picture is drawn.
 - **`DrawList::instances(view)`**: how many instances a view draws (the

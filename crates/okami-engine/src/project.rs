@@ -198,6 +198,40 @@ impl Project {
         &self.engine
     }
 
+    /// This project starting `scene` instead of its `[modules.sim] scene`
+    /// (every module of kind `sim`): a content path
+    /// (`scenes/level.scene.toml`), or a file in its `content/` folder by
+    /// any path (an editor's open file: [`SCENE_VAR`](crate::SCENE_VAR)).
+    pub fn with_scene(mut self, scene: &Path) -> Result<Self, ProjectError> {
+        let invalid = |message: String| ProjectError::Invalid { path: scene.to_owned(), message };
+        let content = self.content_dir();
+        let relative = if scene.is_absolute() {
+            // Both resolved where they exist (symlinks, `..`), as they are where not.
+            let resolve = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+            let (scene, content) = (resolve(scene), resolve(&content));
+            scene
+                .strip_prefix(&content)
+                .map(Path::to_owned)
+                .map_err(|_| invalid(format!("not in the project's content folder ({})", content.display())))?
+        } else {
+            scene.to_owned()
+        };
+        // Content paths use `/` on every platform.
+        let path = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        if !path.ends_with(".scene.toml") {
+            return Err(invalid(format!("{path:?} isn't a scene (a .scene.toml file)")));
+        }
+        let mut found = false;
+        for module in self.engine.modules.iter_mut().filter(|m| m.kind == "sim") {
+            module.settings.0.insert("scene".into(), path.clone().into());
+            found = true;
+        }
+        if !found {
+            return Err(invalid("the project has no sim module to start it (config/engine.toml)".into()));
+        }
+        Ok(self)
+    }
+
     /// `content/`: where textures, sounds and the like live.
     pub fn content_dir(&self) -> PathBuf {
         self.root.join("content")
@@ -269,6 +303,37 @@ fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T, ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_sim(root: &str) -> Project {
+        let engine = EngineConfig::parse(
+            "[engine]\nmodules = [\"content\", \"sim\"]\n[modules.sim]\nscene = \"scenes/main.scene.toml\"\n",
+        )
+        .unwrap();
+        Project::in_memory(root, "p", engine)
+    }
+
+    fn scene_of(project: &Project) -> Option<String> {
+        let sim = project.engine().modules.iter().find(|m| m.kind == "sim")?;
+        sim.settings.table().get("scene")?.as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_scene_replaces_the_sims_by_content_path_or_by_its_file() {
+        let project = with_sim("/nowhere/game").with_scene(Path::new("scenes/level.scene.toml")).unwrap();
+        assert_eq!(scene_of(&project).as_deref(), Some("scenes/level.scene.toml"));
+        let file = Path::new("/nowhere/game/content/scenes/two.scene.toml");
+        let project = with_sim("/nowhere/game").with_scene(file).unwrap();
+        assert_eq!(scene_of(&project).as_deref(), Some("scenes/two.scene.toml"));
+    }
+
+    #[test]
+    fn only_scenes_in_the_content_folder_are_started() {
+        let err = |p: &str| with_sim("/nowhere/game").with_scene(Path::new(p)).unwrap_err().to_string();
+        assert!(err("/elsewhere/content/a.scene.toml").contains("not in the project's content folder"));
+        assert!(err("blocks.gen.toml").contains("isn't a scene"));
+        let no_sim = Project::in_memory("/g", "p", EngineConfig::parse("[engine]\nmodules = []\n").unwrap());
+        assert!(no_sim.with_scene(Path::new("a.scene.toml")).unwrap_err().to_string().contains("no sim module"));
+    }
 
     #[test]
     fn parses_modules_in_order_with_kinds_and_settings() {

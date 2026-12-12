@@ -32,11 +32,14 @@
 
 mod module;
 mod pace;
+pub mod input;
 pub mod modules;
 mod project;
 mod runtime;
 mod template;
 pub mod window;
+/// The debug visualizers turned on in VS Code, by tag.
+pub use okami_vscode::visualizers;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -51,6 +54,12 @@ pub use template::{
 
 /// The environment variable naming the project folder to run.
 pub const PROJECT_VAR: &str = "OKAMI_PROJECT";
+
+/// The environment variable naming a scene to start instead of the
+/// project's `[modules.sim] scene`: a content path, or a file in its
+/// `content/` folder by any path (VS Code's `${file}`: "launch the current
+/// scene"). See [`Project::with_scene`].
+pub const SCENE_VAR: &str = "OKAMI_SCENE";
 
 /// Run a project until the process is stopped (Ctrl-C): the `main` of a
 /// project's `app` crate.
@@ -75,6 +84,13 @@ pub fn run_project(start: &std::path::Path, registry: Registry) -> ExitCode {
     // Already set up (a second run in one process): keep it.
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
     let project = match Project::find(start) {
+        Ok(project) => match std::env::var_os(SCENE_VAR).filter(|s| !s.is_empty()) {
+            Some(scene) => project.with_scene(std::path::Path::new(&scene)),
+            None => Ok(project),
+        },
+        Err(err) => Err(err),
+    };
+    let project = match project {
         Ok(project) => project,
         Err(err) => {
             eprintln!("error: {err}");
@@ -82,6 +98,9 @@ pub fn run_project(start: &std::path::Path, registry: Registry) -> ExitCode {
         }
     };
     log::info!("{}: starting ({})", project.name(), project.root().display());
+    if let Some(scene) = std::env::var_os(SCENE_VAR).filter(|s| !s.is_empty()) {
+        log::info!("{SCENE_VAR}: starting {}", scene.to_string_lossy());
+    }
     let failures = Runtime::start(project, &registry).run();
     if failures.is_empty() {
         return ExitCode::SUCCESS;

@@ -588,16 +588,15 @@ impl AssetPicker {
                     }
                 }
                 for file in &files {
-                    if previews.request(file, listing.mtime(file)) {
-                        reads.push(file.clone());
-                    }
                     let look = TileLook {
                         side: PICKER_TILE,
                         kind: kind_of(file),
                         selected: file == current,
                         ..TileLook::default()
                     };
-                    if tile(ui, file, &look, previews.get(file)).clicked() {
+                    // Its own picture, else its thumbnail (a scene's).
+                    let preview = listing.preview(&AssetRef::File(file.clone()), previews, reads);
+                    if tile(ui, file, &look, preview).clicked() {
                         chosen = Some(file.clone());
                     }
                 }
@@ -624,13 +623,23 @@ impl AssetPicker {
     }
 }
 
+/// What an [`asset_field`] did this frame.
+pub struct AssetField {
+    /// The whole field's (for drop zones).
+    pub response: Response,
+    /// The value chosen in its picker.
+    pub chosen: Option<String>,
+    /// Its open button was clicked: the asset's [`AssetRef::path`].
+    pub open: Option<String>,
+}
+
 /// An asset field: the asset `value` names (a file, or a generator's
 /// output: [`AssetRef`]; in scene `scene`) as a small tile (its preview,
 /// name, kind and where it is; a warning if the content folder hasn't it).
 /// Clicking it opens an [`AssetPicker`] for assets of the same kind below
 /// it. `drag_hover`: where a drag from outside is (over the field: it's
 /// highlighted, the drop would land there).
-/// Returns its response (for drop zones) and the value chosen.
+/// A button in it opens the asset itself.
 pub fn asset_field(
     ui: &mut Ui,
     value: &str,
@@ -639,7 +648,7 @@ pub fn asset_field(
     previews: &mut Previews,
     reads: &mut Vec<String>,
     drag_hover: Option<egui::Pos2>,
-) -> (Response, Option<String>) {
+) -> AssetField {
     let height = 40.0;
     let width = ui.available_width().max(120.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
@@ -663,7 +672,7 @@ pub fn asset_field(
         };
         art(&painter, square, false, &asset.path(), if found { preview.as_ref() } else { Some(&missing) }, &visuals);
         let left = square.right() + 8.0;
-        let room = rect.right() - left - 20.0;
+        let room = rect.right() - left - if found { 48.0 } else { 20.0 };
         let name = elided(ui, &name, FontId::proportional(13.0), visuals.strong_text_color(), room);
         painter.galley(egui::pos2(left, rect.top() + 4.0), name, visuals.strong_text_color());
         let below = match (&asset, found) {
@@ -683,6 +692,9 @@ pub fn asset_field(
             visuals.weak_text_color(),
         );
     }
+    // After the field, so it's on top: a click on it doesn't open the picker.
+    let button = Rect::from_center_size(egui::pos2(rect.right() - 32.0, rect.center().y), Vec2::splat(22.0));
+    let open = found && open_button(ui, button, response.id.with("open"));
     let response = response.on_hover_text(RichText::new(value).monospace());
 
     let popup_id = egui::Popup::default_response_id(&response);
@@ -707,7 +719,22 @@ pub fn asset_field(
     if chosen.is_some() {
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
-    (response, chosen.filter(|c| c != value))
+    AssetField { response, chosen: chosen.filter(|c| c != value), open: open.then(|| asset.path()) }
+}
+
+/// A small icon button at `rect` that opens an asset: whether it was clicked.
+fn open_button(ui: &mut Ui, rect: Rect, id: egui::Id) -> bool {
+    let response = ui.interact(rect, id, Sense::click()).on_hover_text("Open it").on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let hovered = response.hovered();
+        if hovered {
+            ui.painter().rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        }
+        let color = if hovered { visuals.selection.stroke.color } else { visuals.text_color() };
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::GO_TO_FILE, FontId::proportional(15.0), color);
+    }
+    response.clicked()
 }
 
 #[cfg(test)]
@@ -796,10 +823,10 @@ mod tests {
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icons::install(ui.ctx());
-                let (_, chosen) = asset_field(ui, "textures/logo.png", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
-                assert_eq!(chosen, None);
-                let (_, chosen) = asset_field(ui, "#box.mesh", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
-                assert_eq!(chosen, None);
+                let AssetField { chosen, open, .. } = asset_field(ui, "textures/logo.png", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                assert_eq!((chosen, open), (None, None));
+                let AssetField { chosen, open, .. } = asset_field(ui, "#box.mesh", "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                assert_eq!((chosen, open), (None, None));
                 let current = "meshes/cube.mesh.toml";
                 assert_eq!(picker.ui(ui, &l, "mesh", current, "scenes/a.scene.toml", &mut previews, &mut reads), None);
             });
@@ -807,5 +834,58 @@ mod tests {
         }
         // Only what has a preview (images, fonts) is read: not the mesh.
         assert_eq!(reads, ["textures/logo.png"]);
+    }
+
+    /// The picker shows a scene's thumbnail, as the content browser does.
+    #[test]
+    fn the_picker_asks_for_files_thumbnails() {
+        let l: Listing = serde_json::from_str(
+            r#"{"root":"/p/content","dirs":["scenes"],"files":[{"path":"scenes/a.scene.toml"},{"path":"scenes/b.scene.toml"}],
+               "thumbnails":{"scenes/b.scene.toml":{"file":"b.png","kind":"scene"}}}"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let (mut previews, mut reads) = (Previews::default(), Vec::new());
+        let mut picker = AssetPicker { folder: "scenes".into(), filter: String::new() };
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                icons::install(ui.ctx());
+                picker.ui(ui, &l, "scene", "", "scenes/a.scene.toml", &mut previews, &mut reads);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(reads, ["@thumbnails/b.png"]);
+    }
+
+    /// The button in a field opens its asset (and not the picker); one
+    /// that isn't there has none.
+    #[test]
+    fn a_fields_button_opens_its_asset() {
+        let l = listing();
+        for (value, opened) in [("meshes/cube.mesh.toml", Some("meshes/cube.mesh.toml")), ("meshes/gone.mesh.toml", None)] {
+            let ctx = egui::Context::default();
+            let (mut previews, mut reads) = (Previews::default(), Vec::new());
+            let (mut open, mut rect, mut popup) = (None, Rect::NOTHING, false);
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    icons::install(ui.ctx());
+                    let field = asset_field(ui, value, "scenes/a.scene.toml", &l, &mut previews, &mut reads, None);
+                    rect = field.response.rect;
+                    open = open.take().or(field.open);
+                    popup = egui::Popup::is_any_open(ui.ctx());
+                });
+                output.textures_delta.clear();
+                rect
+            };
+            let rect = frame(vec![]);
+            let at = egui::pos2(rect.right() - 32.0, rect.center().y);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+                frame(vec![event]);
+            }
+            frame(vec![]);
+            assert_eq!(open.as_deref(), opened);
+            assert_eq!(popup, opened.is_none(), "missing: the click is the field's, to choose another");
+        }
     }
 }

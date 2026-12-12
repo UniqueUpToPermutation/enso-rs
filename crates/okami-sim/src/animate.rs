@@ -6,7 +6,11 @@ use okami_block::{Block, In, Io, Out, Ports};
 use okami_ecs::{Animator, DynamicStore, Entity, Parent, Query, Store, TrackControl};
 use okami_visual::Transform;
 
-use crate::{SIM_STEP, SimStep};
+use crate::{SIM_STEP, SimStep, behaviours::TimelineEnd};
+
+/// An animator, the instance it plays, and where it ends if a behaviour
+/// made it.
+type Playing = (Animator, Option<Parent>, Option<TimelineEnd>);
 
 /// Plays every instance's animation tracks ([`Animator`]s): moves each
 /// playing track on by the step's `dt` (times its speed), then applies the
@@ -17,7 +21,8 @@ use crate::{SIM_STEP, SimStep};
 /// through a typed store (so [`PropagateTransforms`](okami_ecs::PropagateTransforms)
 /// places them this step), the rest through a [`DynamicStore`].
 ///
-/// The only writer of `Animator`s. An animated component belongs to its
+/// The only writer of `Animator`s (but for the timelines behaviours make:
+/// [`RunBehaviours`](crate::RunBehaviours)). An animated component belongs to its
 /// tracks: a game block writing the same one is overwritten. Writes only
 /// while something moves (a track playing, a command, a new animator).
 #[derive(Ports, Default)]
@@ -29,7 +34,7 @@ pub struct Animate {
     #[input(merge = Drain)]
     pub control: In<TrackControl>,
     #[input]
-    pub animators: In<Query<(Animator, Option<Parent>)>>,
+    pub animators: In<Query<Playing>>,
     /// The transforms as last shown: a rotation fading out while it turns
     /// stays near it ([`Animator::values_near`]).
     #[input(name = "transforms")]
@@ -61,7 +66,7 @@ impl Block for Animate {
         let (mut set_animators, mut transforms, mut components) =
             (io.write(self.set_animators), io.write(self.transforms), io.write(self.components));
         let mut present = HashSet::new();
-        for (entity, (animator, parent)) in view.iter() {
+        for (entity, (animator, parent, end)) in view.iter() {
             present.insert(entity);
             let instance = parent.map(|p| p.get());
             let mine: Vec<_> = commands.iter().filter(|c| c.instance.is_none() || c.instance == instance).collect();
@@ -71,6 +76,7 @@ impl Block for Animate {
             }
             self.seen.insert(entity);
             let mut animator = animator.clone();
+            let before = animator.playback(0).map_or(0.0, |p| p.time);
             // Moved on first: an animation started this step starts from
             // where it is; one sought shows the time asked for.
             animator.advance(dt);
@@ -80,6 +86,20 @@ impl Block for Animate {
             // After moving on: a transition fired now starts now.
             for command in fired {
                 animator.fire(&command.machine, &command.trigger);
+            }
+            // A behaviour's timeline: what it gives on the way.
+            if let Some(end) = end {
+                let now = animator.playback(0).map_or(0.0, |p| p.time);
+                for set in end.passed(before, now, animator.finished()) {
+                    components.set(end.target, (set.make)());
+                }
+            }
+            // A behaviour's timeline, over: exactly where it ends (its keys
+            // are rounded).
+            if let Some(end) = end.filter(|_| animator.finished()) {
+                transforms.set(end.target, end.pose);
+                set_animators.set(entity, animator);
+                continue;
             }
             for (target, value) in animator.values_near(|e| shown.get(e).map(|(t,)| t.rotation)) {
                 // A value the component refuses (checked when loaded) is skipped.

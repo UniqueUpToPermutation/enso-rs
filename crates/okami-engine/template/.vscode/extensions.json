@@ -1,0 +1,4 @@
+{
+  // Rust in the editor, and the debugger launch.json's "debug" configurations use.
+  "recommendations": ["rust-lang.rust-analyzer", "vadimcn.vscode-lldb"]
+}

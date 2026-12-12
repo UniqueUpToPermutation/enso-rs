@@ -7,10 +7,12 @@
 
 use std::{any::TypeId, sync::Arc};
 
-use okami_animation::{Clip, Layer, Machine, MachinePlayer, Pose, Sample, Track, Value, blend_rotations, blend_values};
+use okami_animation::{Clip, Interpolation, Key, Layer, Machine, MachinePlayer, Pose, Sample, Track, Value, blend_rotations, blend_values};
 use okami_block::{Block, InterfaceKind, Mark, Marked, Merge, MergeMode, Phase, PortType, Ports, Registrar, Unlinked};
 
 use okami_asset::import::LoadContext;
+
+use okami_asset::Transform;
 
 use crate::{Component, DynamicValue, Entity, registry::MakeFn};
 
@@ -18,7 +20,7 @@ use crate::{Component, DynamicValue, Entity, registry::MakeFn};
 /// child of the instance's entity): their tracks, what those animate (the
 /// instance's entities), each animated component's base (its table in the
 /// file), and each animation's playback. Made by loading a scene that has
-/// tracks.
+/// tracks or state machines.
 #[derive(Clone)]
 pub struct Animator {
     data: Arc<AnimatorData>,
@@ -27,6 +29,44 @@ pub struct Animator {
     playback: Vec<Playback>,
     /// Where each state machine is.
     players: Vec<MachinePlayer>,
+    /// The scene's top entity, if it's the one placing the scene.
+    placed: Option<Placed>,
+}
+
+/// A scene's top entity placed somewhere ([`Prefab`](crate::Prefab)): its
+/// `Transform` is the placement's, and the scene's tracks of it move it from
+/// there as they would from where the file has it.
+#[derive(Clone, Copy)]
+struct Placed {
+    entity: Entity,
+    /// What turns the file's `Transform` into the placement's.
+    turn: glam::Quat,
+    scale: glam::Vec3,
+    /// Where the file has it, and where it's placed.
+    from: glam::Vec3,
+    to: glam::Vec3,
+}
+
+impl Placed {
+    fn new(entity: Entity, file: &Transform, at: &Transform) -> Self {
+        // A scale of 0 can't be undone: left alone.
+        let undo = |s: f32| if s == 0.0 { 1.0 } else { 1.0 / s };
+        Self {
+            entity,
+            turn: (at.rotation * file.rotation.inverse()).normalize(),
+            scale: at.scale * glam::Vec3::new(undo(file.scale.x), undo(file.scale.y), undo(file.scale.z)),
+            from: file.translation,
+            to: at.translation,
+        }
+    }
+
+    fn place(&self, t: &Transform) -> Transform {
+        Transform {
+            translation: self.to + self.turn * (self.scale * (t.translation - self.from)),
+            rotation: (self.turn * t.rotation).normalize(),
+            scale: self.scale * t.scale,
+        }
+    }
 }
 
 /// What every instance of a scene shares.
@@ -112,7 +152,62 @@ impl Animator {
             .map(|(c, &owned)| Playback { time: 0.0, playing: c.animation.autoplay && !owned, speed: 1.0 })
             .collect();
         let players = data.machines.iter().map(MachinePlayer::new).collect();
-        Self { data: Arc::new(data), targets, playback, players }
+        Self { data: Arc::new(data), targets, playback, players, placed: None }
+    }
+
+    /// An animator made while the game runs, of one entity's `Transform`:
+    /// through `poses` (seconds from now, where it is, how it's turned: in
+    /// its parent's space, as its `Transform` is), straight from each to
+    /// the next, its `scale` kept. It plays once, at once. `None` if there
+    /// are no poses, their times don't increase from 0, or one isn't finite.
+    pub fn through(target: Entity, poses: &[(f32, glam::Vec3, glam::Quat)], scale: glam::Vec3) -> Option<Self> {
+        let keys: Vec<Key> = poses
+            .iter()
+            .enumerate()
+            .map(|(i, &(time, at, turned))| Key {
+                time,
+                value: None,
+                translation: Some(at.to_array()),
+                rotation_degrees: Some(okami_animation::degrees(turned)),
+                scale: if i == 0 { Value::vector(&scale.to_array()) } else { None },
+                interpolation: Interpolation::Linear,
+            })
+            .collect();
+        let finite = poses.iter().all(|(t, at, turned)| t.is_finite() && at.is_finite() && turned.is_finite());
+        if poses.is_empty() || !finite || !scale.is_finite() || poses[0].0 < 0.0 || poses.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return None;
+        }
+        // A name no scene's animation has: a `play` or `stop` never finds it.
+        let animation = okami_animation::Animation::new("");
+        let track = Track { animation: String::new(), entity: String::new(), field: "Transform".into(), keys };
+        let clips = vec![Clip { animation, tracks: vec![0], length: track.end() }];
+        let make = crate::ComponentRegistry::global().read().unwrap_or_else(|p| p.into_inner()).maker("Transform")?;
+        let group = Group { target: 0, component: "Transform".into(), base: toml::Table::new(), make, tracks: vec![(0, None)] };
+        let data = AnimatorData {
+            tracks: vec![track],
+            clips,
+            clip_of: vec![0],
+            machines: Vec::new(),
+            owned: vec![false],
+            groups: vec![group],
+            load: None,
+        };
+        let mut animator = Self::new(data, vec![target]);
+        animator.playback[0].playing = true;
+        Some(animator)
+    }
+
+    /// Whether every animation has played to its end (one that loops never
+    /// does; state machines never do).
+    pub fn finished(&self) -> bool {
+        self.players.is_empty()
+            && self.data.clips.iter().zip(&self.playback).all(|(c, p)| !c.animation.looping && p.time >= c.length)
+    }
+
+    /// `entity` is the scene's top one, standing at `at` where the file has
+    /// it at `file`: its tracks move it from there.
+    pub(crate) fn place(&mut self, entity: Entity, file: &Transform, at: &Transform) {
+        self.placed = (file != at).then(|| Placed::new(entity, file, at));
     }
 
     /// The scene's state machines.
@@ -123,6 +218,15 @@ impl Animator {
     /// Where machine `i` is.
     pub fn player(&self, i: usize) -> Option<MachinePlayer> {
         self.players.get(i).copied()
+    }
+
+    /// Whether the machine called `machine` is in `state`, or on its way to
+    /// it. `None`: there's no such machine.
+    pub fn in_state(&self, machine: &str, state: &str) -> Option<bool> {
+        let at = self.data.machines.iter().position(|m| m.name == machine)?;
+        let machine = &self.data.machines[at];
+        let heading = self.players.get(at)?.heading(machine);
+        Some(machine.states.get(heading).is_some_and(|s| s.name == state))
     }
 
     /// Fire `trigger` in the machine called `machine`: whether a
@@ -250,7 +354,15 @@ impl Animator {
     ) -> impl Iterator<Item = (Entity, Result<Box<dyn DynamicValue>, String>)> + 'a {
         self.data.groups.iter().filter_map(move |group| {
             let entity = *self.targets.get(group.target)?;
-            Some((entity, self.data.make(group, self.blend(group, &layers, shown(entity)))))
+            let placed = self.placed.filter(|p| p.entity == entity && group.component == "Transform");
+            let near = shown(entity).map(|now| placed.map_or(now, |p| p.turn.inverse() * now));
+            let value = self.data.make(group, self.blend(group, &layers, near)).map(|value| {
+                match placed.zip(value.as_any().downcast_ref::<Transform>()) {
+                    Some((placed, t)) => Box::new(placed.place(t)) as Box<dyn DynamicValue>,
+                    None => value,
+                }
+            });
+            Some((entity, value))
         })
     }
 
@@ -301,11 +413,13 @@ impl Animator {
     }
 }
 
-/// A field's value as the file writes it: a number, or 2–4 of them.
+/// A field's value as the file writes it: a number, 2–4 of them, or true
+/// or false.
 fn base_value(table: &toml::Table, field: &str) -> Option<Value> {
     let number = |v: &toml::Value| v.as_float().map(|x| x as f32).or_else(|| v.as_integer().map(|x| x as f32));
     match table.get(field)? {
         toml::Value::Array(list) => Value::from_slice(&list.iter().map(number).collect::<Option<Vec<f32>>>()?),
+        toml::Value::Boolean(on) => Some(Value::bool(*on)),
         value => number(value).map(Value::number),
     }
 }
@@ -332,7 +446,10 @@ impl Group {
         let mut table = self.base.clone();
         for (field, sample) in samples {
             match (field, sample) {
-                (Some(field), Sample::Value(value)) => set_field(&mut table, field, numbers(value.as_slice())),
+                (Some(field), Sample::Value(value)) => set_field(&mut table, field, match value.as_bool() {
+                    Some(on) => toml::Value::Boolean(on),
+                    None => numbers(value.as_slice()),
+                }),
                 (_, Sample::Pose(pose)) => {
                     if let Some(t) = pose.translation {
                         set_field(&mut table, "translation", numbers(&t.to_array()));

@@ -29,10 +29,9 @@ fn main() {
 
 const FONT: &[u8] = include_bytes!("fonts/NotoSans-Regular.ttf");
 
+const EYE: Vec3 = Vec3::new(0.0, 1.4, 6.0);
+const TARGET: Vec3 = Vec3::new(0.0, 0.6, 0.0);
 const CAMERA: Camera = Camera {
-    eye: Vec3::new(0.0, 1.4, 6.0),
-    target: Vec3::new(0.0, 0.6, 0.0),
-    up: Vec3::Y,
     fov_y: 0.8,
     near: 0.1,
     far: 100.0,
@@ -87,7 +86,7 @@ impl Example for IdPassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.03, 0.03, 0.05, 1.0);
-        sim.set_camera(CAMERA);
+        sim.set_camera(CAMERA, EYE, TARGET);
         let place = |sim: &mut Sim<'_>, transform: Transform| {
             let entity = sim.spawn();
             sim.set(entity, transform);
@@ -124,13 +123,13 @@ impl Example for IdPassExample {
 /// `examples/golden/id_pass.png` (see `common::assert_golden`), then picks.
 #[cfg(test)]
 mod tests {
-    use okami_visual::glam::Vec3;
+    use okami_visual::{PlacedCamera, glam::Vec3};
 
     use crate::common::{Headless, assert_golden_image};
 
     /// The pixel `at` is drawn at (the golden images are 640x360).
     fn pixel(at: Vec3) -> (u32, u32) {
-        let clip = crate::CAMERA.view_proj(640.0 / 360.0).project_point3(at);
+        let clip = PlacedCamera::looking_at(crate::CAMERA, crate::EYE, crate::TARGET).view_proj(640.0 / 360.0).project_point3(at);
         (((clip.x + 1.0) * 0.5 * 640.0) as u32, ((1.0 - clip.y) * 0.5 * 360.0) as u32)
     }
 

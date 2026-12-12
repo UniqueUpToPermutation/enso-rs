@@ -80,7 +80,7 @@ window.addEventListener("message", (e) => {
       through.classList.toggle("on", !!event.through);
       through.disabled = !event.available;
       through.title = event.available
-        ? "Look through the scene's camera, at the playhead (turning the view leaves it)"
+        ? "Look through the scene's camera, at the playhead (turning the view leaves it; while playing, the mouse is then the game's)"
         : "The scene has no camera to look through";
       return;
     case "stopped":
@@ -299,9 +299,6 @@ for (const [key, input] of STEPS) {
 setSnap(snap);
 
 home.addEventListener("click", () => send({ type: "home" }));
-/** @type {HTMLButtonElement} */ (document.getElementById("settings")).addEventListener("click", () =>
-  vscode.postMessage({ type: "settings" }),
-);
 play.addEventListener("click", () => send({ type: "play", on: !play.classList.contains("on") }));
 through.addEventListener("click", () => send({ type: "through", on: !through.classList.contains("on") }));
 restart.addEventListener("click", () => vscode.postMessage({ type: "restart" }));

@@ -32,6 +32,7 @@ pub mod app;
 mod assets;
 pub mod blocks;
 pub mod encode;
+pub mod icons;
 pub mod network;
 mod stage;
 pub mod thumbnails;

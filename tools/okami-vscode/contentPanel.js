@@ -296,6 +296,9 @@ function attach(view, t) {
         case "read":
           properties.send(content.readAsset(root, out, message.path));
           return;
+        case "open":
+          openAsset(dir, rel, message.path, message.column).catch((err) => log.appendLine(`open ${message.path}: ${err}`));
+          return;
         case "describe":
           sendSchema(true);
           return;
@@ -469,6 +472,23 @@ function attach(view, t) {
 }
 
 /**
+ * Open an asset of project `dir`'s content folder `rel`, from Properties
+ * (its open buttons), as double-clicking its tile does: a file in its
+ * editor (a scene: the scene editor), a generator's output
+ * (`file#gen.out`) in the inspector, showing it.
+ * @param {string} dir @param {string} rel @param {unknown} asset
+ * @param {vscode.ViewColumn | undefined} column where, if it isn't open yet
+ */
+async function openAsset(dir, rel, asset, column) {
+  if (typeof asset !== "string") return;
+  const [name, output] = asset.split("#");
+  const file = content.resolveInside(path.join(dir, ...rel.split("/")), name);
+  if (!file) return;
+  if (output) await vscode.commands.executeCommand("okami.inspectMaterial", { project: { path: dir }, content: rel, file: asset, column });
+  else await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file), column);
+}
+
+/**
  * Send `message` to the open (loaded) browser of a project's content
  * folder `rel`; false if there isn't one. The Projects view's folder menu
  * does its work there when it can, so it's undoable.
@@ -508,4 +528,4 @@ async function importInto(dir, rel, sources, log, target = "") {
   }
 }
 
-module.exports = { register, showContent, importInto, tellBrowser, onDidChangeFiles: changed.event };
+module.exports = { register, showContent, importInto, openAsset, tellBrowser, onDidChangeFiles: changed.event };

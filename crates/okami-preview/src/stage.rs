@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use okami_ecs::{Entity, World};
 use okami_visual::{
-    Ambient, Camera, InstanceValues, Light, Pose, Sky, TextString, Transform,
+    Ambient, Camera, InstanceValues, Light, PlacedCamera, Pose, Sky, TextString, Transform,
     okami_asset::{
         Material, Resource, ShaderKind, Skeleton,
         graph::Domain,
@@ -283,29 +283,23 @@ impl Stage {
     /// Move what moves at `time` (seconds), looking from `orbit`, with
     /// `instance` values on what draws the material.
     pub fn update(&self, world: &mut World, scene: Entity, time: f64, orbit: Orbit, instance: &InstanceValues) {
+        let lens = |fov_y| Camera { fov_y, ..Camera::default() };
         let camera = match self.domain {
             // The sky: from the middle, looking out (up as the pitch grows);
             // dragging turns the view.
             Domain::Shader(ShaderKind::Sky) => {
                 let back = orbit.back();
                 let look = Vec3::new(-back.x, back.y, -back.z);
-                Camera { eye: Vec3::ZERO, target: look, fov_y: 70f32.to_radians(), ..Camera::default() }
+                PlacedCamera::looking_at(lens(70f32.to_radians()), Vec3::ZERO, look)
             }
             // A texture: straight on, always (turning shows nothing more).
-            Domain::Texture => Camera {
-                eye: self.focus + Vec3::Z * self.distance,
-                target: self.focus,
-                fov_y: TEXTURE_FOV,
-                ..Camera::default()
-            },
-            _ => Camera {
-                eye: self.focus + orbit.back() * self.distance,
-                target: self.focus,
-                fov_y: 40f32.to_radians(),
-                ..Camera::default()
-            },
+            Domain::Texture => {
+                PlacedCamera::looking_at(lens(TEXTURE_FOV), self.focus + Vec3::Z * self.distance, self.focus)
+            }
+            _ => PlacedCamera::looking_at(lens(40f32.to_radians()), self.focus + orbit.back() * self.distance, self.focus),
         };
-        world.insert(scene, camera);
+        world.insert(scene, camera.camera);
+        world.insert(scene, camera.transform());
         for &entity in &self.drawn {
             if world.get::<InstanceValues>(entity) != Some(instance) {
                 world.insert(entity, instance.clone());

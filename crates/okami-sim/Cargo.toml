@@ -11,10 +11,14 @@ okami-block.workspace = true
 # The sim's world; database store makes the deltas it sends.
 okami-ecs.workspace = true
 okami-engine.workspace = true
+# The window's mouse events, for behaviours' `on_click` and `on_mouse_move`.
+okami-core.workspace = true
 # The scene's components (RenderSet) and the render workstream's tags (FRAME_DELTA, DRAWN). okami-engine
 # can't host this module: okami-visual already depends on it.
 okami-visual.workspace = true
 glam.workspace = true
+# Collision: the colliders' tree (a BVH), rays and boxes.
+okami-geometry.workspace = true
 serde.workspace = true
 # Behaviours: their graphs and interpreter (RunBehaviours runs them).
 okami-behaviour.workspace = true

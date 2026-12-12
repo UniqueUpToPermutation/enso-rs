@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::{EulerRot, Quat, Vec3};
 
-use crate::graph::{Event, EventPin, Expr, Graph, Kind, Pure, Target, TransformField};
+use crate::graph::{ArgExpr, Button, Event, EventPin, Expr, Graph, Kind, Pure, Target, TransformField};
 use crate::value::Value;
 
 /// At most this many actions in one run (exec wires don't loop, but a
@@ -22,6 +22,24 @@ pub trait World {
     fn named(&self, me: Self::Entity, name: &str) -> Option<Self::Entity>;
     /// `me`'s variable `var` (its index in [`Graph::variables`]).
     fn variable(&self, me: Self::Entity, var: usize) -> Value<Self::Entity>;
+    /// Where an entity is in the world: translation, rotation, scale.
+    fn world_transform(&self, entity: Self::Entity) -> Option<(Vec3, Quat, Vec3)>;
+    /// The first child of `entity` tagged `tag`.
+    fn child(&self, entity: Self::Entity, tag: &str) -> Option<Self::Entity>;
+    /// Whether the state machine `machine` of `me`'s scene (instance) is in
+    /// `state`, or on its way to it. `None`: it has no such machine.
+    fn in_state(&self, me: Self::Entity, machine: &str, state: &str) -> Option<bool>;
+    /// What a pure block ([`catalogue::block`](crate::catalogue::block))
+    /// gives: its outputs, in their order (short or empty: the rest none).
+    fn block(&self, me: Self::Entity, op: &'static str, args: &[Arg<Self::Entity>]) -> Vec<Value<Self::Entity>>;
+}
+
+/// What a block is given for one of its inputs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Arg<E> {
+    Text(Arc<str>),
+    /// `Value::None`: left out, or nothing there.
+    Value(Value<E>),
 }
 
 /// What reaches an entity.
@@ -34,6 +52,11 @@ pub enum Signal<E> {
     Start,
     /// Sent by a behaviour (`from`), with a value.
     Named { name: Arc<str>, value: Value<E>, from: E },
+    /// The mouse was clicked: the ray from the camera through it.
+    Click { button: Button, origin: Vec3, direction: Vec3 },
+    /// The mouse, or the camera, moved: the ray from the camera through it,
+    /// its origin and direction. `None`: it left the window.
+    MouseMove { ray: Option<(Vec3, Vec3)> },
 }
 
 impl<E> Signal<E> {
@@ -42,6 +65,8 @@ impl<E> Signal<E> {
             Signal::Tick { .. } => Event::Tick,
             Signal::Start => Event::Start,
             Signal::Named { name, .. } => Event::Signal(name.clone()),
+            Signal::Click { button, .. } => Event::Click(*button),
+            Signal::MouseMove { .. } => Event::MouseMove,
         }
     }
 }
@@ -56,6 +81,31 @@ pub enum Effect<E> {
     Stop { animation: Arc<str> },
     Fire { machine: Arc<str>, trigger: Arc<str> },
     Send { to: E, signal: Arc<str>, value: Value<E> },
+    /// An action block's: the program does it ([`catalogue::block`](crate::catalogue::block)).
+    /// One that takes time ([`OpInfo::waits`](crate::catalogue::OpInfo::waits))
+    /// says where to go on from ([`resume`]) once it's over.
+    Block { op: &'static str, args: Vec<Arg<E>>, resume: Option<Resume<E>> },
+}
+
+/// A run waiting at a node that takes time: what's after it runs when the
+/// program says ([`resume`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resume<E> {
+    /// The node's index in the graph.
+    node: usize,
+    /// What started the run: its outputs (`asked.from`) still read as they
+    /// did.
+    signal: Signal<E>,
+}
+
+impl<E: Copy> Resume<E> {
+    /// Its entities through `map`.
+    pub fn map_entities(&mut self, map: &mut dyn FnMut(E) -> E) {
+        if let Signal::Named { value, from, .. } = &mut self.signal {
+            *value = std::mem::take(value).map_entity(map);
+            *from = map(*from);
+        }
+    }
 }
 
 /// Run `graph` for `signal` reaching `me`: every event node waiting for it
@@ -63,13 +113,22 @@ pub enum Effect<E> {
 /// `effects`; nothing else changes.
 pub fn run<W: World>(graph: &Graph, world: &W, me: W::Entity, signal: &Signal<W::Entity>, effects: &mut Vec<Effect<W::Entity>>) {
     let event = signal.event();
-    let mut run = Run { graph, world, me, signal, cache: vec![None; graph.nodes.len()], effects };
+    let mut run = Run::new(graph, world, me, signal, effects);
     let mut budget = MAX_ACTIONS;
     for &start in &graph.events {
         if matches!(&graph.nodes[start].kind, Kind::Event(e) if *e == event) {
             run.exec(&graph.nodes[start].then, &mut budget);
         }
     }
+}
+
+/// Go on with a run that waited: what follows its node, in `then` order.
+/// The event's outputs are as they were; everything else (variables,
+/// transforms, blocks) is read as it is now.
+pub fn resume<W: World>(graph: &Graph, world: &W, me: W::Entity, at: &Resume<W::Entity>, effects: &mut Vec<Effect<W::Entity>>) {
+    // (The graph changed since, when its scene was loaded again: nothing.)
+    let Some(node) = graph.nodes.get(at.node).filter(|n| n.waits()) else { return };
+    Run::new(graph, world, me, &at.signal, effects).exec(&node.then, &mut MAX_ACTIONS.clone());
 }
 
 struct Run<'a, W: World> {
@@ -79,10 +138,16 @@ struct Run<'a, W: World> {
     signal: &'a Signal<W::Entity>,
     /// Each pure node's value, once asked for: the same all run long.
     cache: Vec<Option<Value<W::Entity>>>,
+    /// Each pure block's outputs, once asked for.
+    outputs: Vec<(usize, Vec<Value<W::Entity>>)>,
     effects: &'a mut Vec<Effect<W::Entity>>,
 }
 
-impl<W: World> Run<'_, W> {
+impl<'a, W: World> Run<'a, W> {
+    fn new(graph: &'a Graph, world: &'a W, me: W::Entity, signal: &'a Signal<W::Entity>, effects: &'a mut Vec<Effect<W::Entity>>) -> Self {
+        Self { graph, world, me, signal, cache: vec![None; graph.nodes.len()], outputs: Vec::new(), effects }
+    }
+
     /// Run `actions` in order, each followed by what it leads to (depth
     /// first: a sequence's first wire runs to its end before its second).
     fn exec(&mut self, actions: &[usize], budget: &mut usize) {
@@ -117,7 +182,7 @@ impl<W: World> Run<'_, W> {
                             let mut children = Vec::new();
                             self.world.children(self.me, &mut |c| children.push(c));
                             for to in children {
-                                self.effects.push(Effect::Send { to, signal: signal.clone(), value });
+                                self.effects.push(Effect::Send { to, signal: signal.clone(), value: value.clone() });
                             }
                         }
                         Target::Entity(to) => {
@@ -133,6 +198,15 @@ impl<W: World> Run<'_, W> {
                         next = otherwise.as_slice();
                     }
                 }
+                Kind::Block { op, args, .. } => {
+                    let args = self.args(args);
+                    let mut resume = None;
+                    if node.waits() {
+                        next = &[]; // when it's over
+                        resume = Some(Resume { node: i, signal: self.signal.clone() });
+                    }
+                    self.effects.push(Effect::Block { op, args, resume });
+                }
                 Kind::Sequence => {}
                 Kind::Event(_) | Kind::Pure(_) => {} // never in an exec wire (checked when read)
             }
@@ -142,19 +216,42 @@ impl<W: World> Run<'_, W> {
 
     fn eval(&mut self, expr: &Expr) -> Value<W::Entity> {
         match *expr {
-            Expr::Const(c) => c.constant(),
+            Expr::Const(ref c) => c.constant(),
             Expr::Me => Value::Entity(self.me),
             Expr::Var(var) => self.world.variable(self.me, var),
             Expr::Pin(_, pin) => self.pin(pin),
+            Expr::Output(i, out) => self.output(i, out),
             Expr::Pure(i) => {
-                if let Some(value) = self.cache[i] {
+                if let Some(value) = self.cache[i].clone() {
                     return value;
                 }
                 let value = self.pure(i);
-                self.cache[i] = Some(value);
+                self.cache[i] = Some(value.clone());
                 value
             }
         }
+    }
+
+    fn args(&mut self, args: &[ArgExpr]) -> Vec<Arg<W::Entity>> {
+        args.iter()
+            .map(|arg| match arg {
+                ArgExpr::Text(text) => Arg::Text(text.clone()),
+                ArgExpr::Data(expr) => Arg::Value(expr.as_ref().map_or(Value::None, |e| self.eval(e))),
+            })
+            .collect()
+    }
+
+    /// Output `out` of pure block `i`, run once however many are read.
+    fn output(&mut self, i: usize, out: usize) -> Value<W::Entity> {
+        if !self.outputs.iter().any(|(at, _)| *at == i) {
+            let graph = self.graph;
+            let Kind::Pure(Pure::Block { op, args }) = &graph.nodes[i].kind else { return Value::None };
+            let args = self.args(args);
+            let values = self.world.block(self.me, op, &args);
+            self.outputs.push((i, values));
+        }
+        let values = self.outputs.iter().find(|(at, _)| *at == i).map(|(_, values)| values);
+        values.and_then(|v| v.get(out)).cloned().unwrap_or_default()
     }
 
     /// An event's output, from the signal that started the run. (Only the
@@ -165,8 +262,12 @@ impl<W: World> Run<'_, W> {
             (EventPin::Dt, Signal::Tick { dt, .. }) => Value::Number(*dt),
             (EventPin::Time, Signal::Tick { time, .. }) => Value::Number(*time),
             (EventPin::Step, Signal::Tick { step, .. }) => Value::Number(*step as f32),
-            (EventPin::Value, Signal::Named { value, .. }) => *value,
+            (EventPin::Value, Signal::Named { value, .. }) => value.clone(),
             (EventPin::From, Signal::Named { from, .. }) => Value::Entity(*from),
+            (EventPin::Origin, Signal::Click { origin, .. }) => Value::Vec3(*origin),
+            (EventPin::Direction, Signal::Click { direction, .. }) => Value::Vec3(*direction),
+            (EventPin::Origin, Signal::MouseMove { ray: Some((origin, _)) }) => Value::Vec3(*origin),
+            (EventPin::Direction, Signal::MouseMove { ray: Some((_, direction)) }) => Value::Vec3(*direction),
             _ => Value::None,
         }
     }
@@ -210,8 +311,10 @@ impl<W: World> Run<'_, W> {
                     _ => Value::None,
                 }
             }
-            Pure::Get { of, field } => {
-                let Some((t, r, s)) = self.eval(of).as_entity().and_then(|e| self.world.transform(e)) else { return Value::None };
+            Pure::Get { of, world, field } => {
+                let entity = self.eval(of).as_entity();
+                let placed = entity.and_then(|e| if *world { self.world.world_transform(e) } else { self.world.transform(e) });
+                let Some((t, r, s)) = placed else { return Value::None };
                 Value::Vec3(match field {
                     TransformField::Translation => t,
                     TransformField::Scale => s,
@@ -225,6 +328,14 @@ impl<W: World> Run<'_, W> {
                 Some(parent) => Value::Entity(parent),
                 None => Value::None,
             },
+            Pure::Child { of, tag } => match self.eval(of).as_entity().and_then(|e| self.world.child(e, tag)) {
+                Some(child) => Value::Entity(child),
+                None => Value::None,
+            },
+            Pure::Block { .. } => self.output(i, 0),
+            Pure::InState { machine, state } => {
+                self.world.in_state(self.me, machine, state).map_or(Value::None, Value::Bool)
+            }
             Pure::Var(var) => self.world.variable(self.me, *var),
             Pure::Named(name) => match self.world.named(self.me, name) {
                 Some(entity) => Value::Entity(entity),
@@ -261,7 +372,29 @@ mod tests {
             self.names.iter().position(|n| *n == name)
         }
         fn variable(&self, _: usize, var: usize) -> Value<usize> {
-            self.vars.get(var).copied().unwrap_or_default()
+            self.vars.get(var).cloned().unwrap_or_default()
+        }
+        fn world_transform(&self, e: usize) -> Option<(Vec3, Quat, Vec3)> {
+            self.transform(e).map(|(t, r, s)| (t + Vec3::Y, r, s))
+        }
+        fn child(&self, e: usize, name: &str) -> Option<usize> {
+            self.names.iter().position(|n| *n == name).filter(|&c| c > 0 && e == 0)
+        }
+        /// One machine, `door`, `shut`.
+        fn in_state(&self, _: usize, machine: &str, state: &str) -> Option<bool> {
+            (machine == "door").then_some(state == "shut")
+        }
+        /// `raycast`: a floor at y = 0.
+        fn block(&self, _: usize, op: &'static str, args: &[Arg<usize>]) -> Vec<Value<usize>> {
+            let [Arg::Value(Value::Vec3(origin)), Arg::Value(Value::Vec3(direction))] = args else {
+                assert!(matches!(args, [Arg::Value(Value::None), Arg::Value(Value::None)]), "{op}: {args:?}");
+                return vec![Value::Bool(false)];
+            };
+            let distance = -origin.y / direction.y;
+            if distance <= 0.0 {
+                return vec![Value::Bool(false)];
+            }
+            vec![Value::Bool(true), Value::Vec3(*origin + *direction * distance), Value::Vec3(Vec3::Y)]
         }
     }
 
@@ -296,6 +429,26 @@ mod tests {
         );
         // Only its signal starts it.
         assert!(effects(&g, &world(), 1, Signal::Start).is_empty());
+    }
+
+    #[test]
+    fn asks_which_state_a_machine_is_in() {
+        let sent = |machine: &str, state: &str| {
+            let g = graph(&format!(
+                r#"[nodes]
+                tick = {{ op = "on_tick", then = "say" }}
+                say = {{ op = "send", signal = "x", to = "self", value = {{ op = "in_state", machine = "{machine}", state = "{state}" }} }}
+                "#
+            ));
+            assert_eq!(g.states_used(), [(machine, state)]);
+            match effects(&g, &world(), 1, TICK).remove(0) {
+                Effect::Send { value, .. } => value,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(sent("door", "shut"), Value::Bool(true));
+        assert_eq!(sent("door", "open"), Value::Bool(false));
+        assert_eq!(sent("gate", "shut"), Value::None, "no such machine");
     }
 
     #[test]
@@ -357,6 +510,91 @@ mod tests {
         let Effect::Send { to: 2, value: Value::Number(y), .. } = out[0] else { panic!("{out:?}") };
         assert!((y - 90.0).abs() < 1e-3);
         assert_eq!(out[1], Effect::Send { to: 0, signal: "up".into(), value: Value::Number(2.0) });
+    }
+
+    #[test]
+    fn a_click_casts_a_ray_and_sends_where_it_met() {
+        let g = graph(
+            r#"[nodes]
+            click = { op = "on_click", button = "left", then = "check" }
+            ray = { op = "raycast", origin = "click.origin", direction = "click.direction" }
+            check = { op = "branch", if = "ray.hit", then = "go" }
+            go = { op = "send", signal = "go", to = { op = "child", of = "parent", tag = "b" }, value = { op = "add", a = "ray.point", b = "ray.normal" } }
+            "#,
+        );
+        let click = |button, direction| Signal::Click { button, origin: Vec3::new(1.0, 4.0, 0.0), direction };
+        assert_eq!(
+            effects(&g, &world(), 1, click(Button::Left, Vec3::NEG_Y)),
+            [Effect::Send { to: 2, signal: "go".into(), value: Value::Vec3(Vec3::new(1.0, 1.0, 0.0)) }]
+        );
+        assert!(effects(&g, &world(), 1, click(Button::Left, Vec3::Y)).is_empty(), "missed");
+        assert!(effects(&g, &world(), 1, click(Button::Right, Vec3::NEG_Y)).is_empty(), "another button");
+    }
+
+    #[test]
+    fn a_mouse_move_casts_a_ray_and_leaving_misses() {
+        let g = graph(
+            r#"[nodes]
+            move = { op = "on_mouse_move", then = "keep" }
+            ray = { op = "raycast", origin = "move.origin", direction = "move.direction" }
+            keep = { op = "set_var", var = "over", value = "ray.hit" }
+            "#,
+        );
+        assert!(g.handles(&Event::MouseMove) && !g.handles(&Event::Click(Button::Left)));
+        let over = |ray| effects(&g, &world(), 1, Signal::MouseMove { ray });
+        assert_eq!(over(Some((Vec3::new(1.0, 4.0, 0.0), Vec3::NEG_Y))), [Effect::SetVar { var: 0, value: Value::Bool(true) }]);
+        assert_eq!(over(None), [Effect::SetVar { var: 0, value: Value::Bool(false) }], "it left the window");
+    }
+
+    #[test]
+    fn an_action_block_is_an_effect_with_its_inputs() {
+        use crate::catalogue::{self, OpInfo, data, maybe, text};
+        static HOP: OpInfo = OpInfo::action("test_hop", &[data("to"), maybe("time"), text("signal")], "");
+        catalogue::register(&HOP).unwrap();
+        let g = graph("[nodes]\ns = { op = \"on_start\", then = \"h\" }\nh = { op = \"test_hop\", to = \"parent\", signal = \"done\" }");
+        assert_eq!(
+            effects(&g, &world(), 1, Signal::Start),
+            [Effect::Block { op: "test_hop", args: vec![Arg::Value(Value::Entity(0)), Arg::Value(Value::None), Arg::Text("done".into())], resume: None }]
+        );
+    }
+
+    /// What follows a block that takes time runs when it's over, the event's
+    /// outputs kept; and it may lead back to it.
+    #[test]
+    fn a_run_waits_at_a_block_that_takes_time_and_goes_on() {
+        use crate::catalogue::{self, OpInfo, data};
+        static WALK: OpInfo = OpInfo::timeline("test_walk", &[data("to")], "");
+        catalogue::register(&WALK).unwrap();
+        let text = r#"[variables]
+            there = false
+            [nodes]
+            asked = { op = "on", signal = "go", then = "walk" }
+            walk = { op = "test_walk", to = "asked.value", then = "check" }
+            check = { op = "branch", if = "there", then = "tell", else = "walk" }
+            tell = { op = "send", signal = "arrived", to = "asked.from" }
+            "#;
+        let g = graph(text);
+        let ask = Signal::Named { name: "go".into(), value: Value::Number(3.0), from: 2 };
+        let walked = |out: Vec<Effect<usize>>| match out.as_slice() {
+            [Effect::Block { op: "test_walk", args, resume: Some(resume) }] => {
+                assert_eq!(args, &[Arg::Value(Value::Number(3.0))]);
+                resume.clone()
+            }
+            _ => panic!("only the walk: {out:?}"),
+        };
+        let go_on = |world: &Fake, at: &Resume<usize>| {
+            let mut out = Vec::new();
+            resume(&g, world, 0, at, &mut out);
+            out
+        };
+        let mut at = walked(effects(&g, &world(), 0, ask));
+        at = walked(go_on(&world(), &at)); // round again, to the same place
+        at.map_entities(&mut |e| e + 5);
+        let there = Fake { vars: vec![Value::Bool(true)], ..world() };
+        assert_eq!(go_on(&there, &at), [Effect::Send { to: 7, signal: "arrived".into(), value: Value::None }]);
+        // A loop that takes no time is still refused.
+        let quick = text.replace(r#"else = "walk""#, r#"else = "check""#);
+        assert!(Graph::read(&quick.parse().unwrap()).unwrap_err().contains("comes back"));
     }
 
     #[test]

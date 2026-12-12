@@ -195,6 +195,16 @@ everything, which stdin can't do portably).
   workstream, no address: the extension routes these lines to a session
   of its own (okami-vscode.md, "Piped sessions").
 
+## Editor icons (`src/icons.rs`, `src/icon.wgsl`)
+
+`EditorIcons::show(world)` gives every entity with an `EditorIcon` (and no
+sprite of its own) a camera-facing `SpriteDraw`: the Codicon's distance
+field (`build_atlas`) as a texture, `icon.wgsl` as its shader.
+`show_lights` does the same for `Light`s (a sun, a bulb), in the editor
+only. `show` is used by the
+scene editor (`Editor::settle`) and by thumbnails of scenes that draw
+nothing else.
+
 ## Thumbnails (`src/thumbnails/`, `okami-thumbnails`)
 
 `okami-thumbnails <content> <out>` draws a 128-pixel picture of every

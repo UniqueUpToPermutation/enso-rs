@@ -4,9 +4,10 @@
 
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0.3, 0.24, 0.42]
+rotation_degrees = [-27.6995, 33.5861, 16.1946]
 [entity.Camera]
-eye = [0.3, 0.24, 0.42]
-target = [0.0, 0.03, 0.02]
 tonemap = "agx"
 exposure = 1.0
 

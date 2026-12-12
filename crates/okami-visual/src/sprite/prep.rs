@@ -77,7 +77,8 @@ pub(crate) const VERTEX_BUFFERS: [Option<wgpu::VertexBufferLayout<'static>>; 1] 
 /// pass that draws them.
 ///
 /// The scene's [`SpriteDraw`]s: one instanced quad each, batched by
-/// material (opaque first). Output `list` (tag [`SPRITE_DRAWS`]). Sprites
+/// material, opaque ones first, then the blended ones back to front (by
+/// how far in front of the camera their middles are). Output `list` (tag [`SPRITE_DRAWS`]). Sprites
 /// whose material has no backend yet, or isn't of kind `sprite`, are
 /// skipped.
 #[derive(Ports, Default)]
@@ -122,8 +123,10 @@ impl Block for SpritePrep {
             };
             let values = values.map_or(&[][..], |v| &v.0);
             let key = BatchKey { blended: material.blended(), shader: material.shader, material: material_key, mesh: () };
-            let instance = SpriteRaw::new(draw, transform.map_or(Mat4::IDENTITY, |w| w.matrix()), crate::draws::entity_id(entity));
-            instances.push(key, instance, seen, |out| material.pack_instance(values, out));
+            let world = transform.map_or(Mat4::IDENTITY, |w| w.matrix());
+            let instance = SpriteRaw::new(draw, world, crate::draws::entity_id(entity));
+            let depth = -frame.view.transform_point3(draw.world_bounds(world).center()).z;
+            instances.push(key, depth, instance, seen, |out| material.pack_instance(values, out));
         }
         // Drawn by the camera only: one view.
         instances.upload(context.gpu(), 1);

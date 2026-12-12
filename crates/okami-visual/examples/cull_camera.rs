@@ -18,7 +18,7 @@ use common::{Example, Setup, Sim};
 use field::Field;
 use okami_ecs::Entity;
 use okami_visual::{
-    Camera, CullCamera, Light, Passes, Transform,
+    Camera, CullCamera, Light, Passes, PlacedCamera, Transform,
     glam::{Quat, Vec3, Vec4},
 };
 
@@ -39,10 +39,11 @@ struct CullCameraExample {
 
 /// The culling camera at `time`: looking out from [`EYE`], turning once
 /// every 40 seconds, seeing 40 units far.
-fn cull_camera(time: f64) -> CullCamera {
+fn cull_camera(time: f64) -> PlacedCamera {
     let angle = time as f32 * std::f32::consts::TAU / 40.0 + 0.6;
     let target = EYE + Vec3::new(angle.cos(), -0.1, -angle.sin()) * 10.0;
-    CullCamera(Camera { eye: EYE, target, fov_y: 50f32.to_radians(), near: 0.5, far: 40.0, ..Default::default() })
+    let lens = Camera { fov_y: 50f32.to_radians(), near: 0.5, far: 40.0, ..Default::default() };
+    PlacedCamera::looking_at(lens, EYE, target)
 }
 
 impl Example for CullCameraExample {
@@ -54,18 +55,19 @@ impl Example for CullCameraExample {
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.35, 0.45, 0.6, 1.0);
         // High above, looking down over the middle of the field.
-        sim.set_camera(Camera { eye: Vec3::new(-6.0, 46.0, 22.0), target: Vec3::new(6.0, 0.0, -10.0), far: 300.0, ..Default::default() });
+        sim.set_camera(Camera { far: 300.0, ..Default::default() }, Vec3::new(-6.0, 46.0, 22.0), Vec3::new(6.0, 0.0, -10.0));
         let sun = sim.spawn();
         sim.set(sun, Light::directional(Vec3::new(1.0, 0.92, 0.8), 1.4));
         sim.set(sun, Transform::from_rotation(Quat::from_rotation_y(-0.6) * Quat::from_rotation_x(-0.7)));
         let culler = sim.spawn();
-        sim.set(culler, cull_camera(0.0));
+        sim.set(culler, CullCamera(cull_camera(0.0).camera));
+        sim.set(culler, cull_camera(0.0).transform());
         Self { field, culler }
     }
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         self.field.animate(time, sim);
-        *sim.get_mut::<CullCamera>(self.culler) = cull_camera(time);
+        *sim.get_mut::<Transform>(self.culler) = cull_camera(time).transform();
     }
 }
 
@@ -94,8 +96,8 @@ mod tests {
         assert!(seen.len() > 10 && seen.len() < field.pillars.len() / 4, "{} of {} pillars", seen.len(), field.pillars.len());
 
         // The pillars nearest the points 15 units ahead of it and behind it.
-        let camera = crate::cull_camera(crate::CullCameraExample::GOLDEN_TIME).0;
-        let ahead = (camera.target - camera.eye).with_y(0.0).normalize();
+        let camera = crate::cull_camera(crate::CullCameraExample::GOLDEN_TIME);
+        let ahead = camera.forward().with_y(0.0).normalize();
         let nearest = |to: Vec3| {
             let (i, _) = field.places.iter().enumerate().min_by(|a, b| a.1.distance(to).total_cmp(&b.1.distance(to))).unwrap();
             field.pillars[i]

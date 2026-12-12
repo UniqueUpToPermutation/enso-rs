@@ -115,13 +115,27 @@ scene = "scenes/tree.scene.toml"
 - **Built:** the instance is an entity of its own (the placeholder
   `instantiate` returns, made in its own stage after spawns and before
   writes, so the same step can give it a `Transform`), with the
-  `Prefab`; the scene's roots become its children. **Any** new `Prefab`
+  `Prefab`; the scene's roots become its children (one root alone: below). **Any** new `Prefab`
   does this (a store, `Instantiate`, a nested `[entity.Prefab]` in a
   file): the world marks the entity, and database store expands marked
   entities at the end of every step whose scene data is there (waiting
   otherwise; a failed scene leaves the instance empty). Nesting stops
   at `MAX_SCENE_DEPTH` (32), so a scene that holds itself ends.
   Despawning the instance takes its entities.
+- **A scene with one top entity is that entity** (owner, 2026-12-11: "the
+  way that prefabs are implemented is a little weird. The controller
+  should be querying its parent, not grandparent"): the entity with the
+  `Prefab` becomes it, so there's none between it and where it's placed.
+  - What the placement has itself wins, a component whole: its
+    `Transform`, its name. The rest comes from the scene. Tags are both's.
+  - The scene's tracks of its top entity's `Transform` move it from where
+    it's placed, as they would from where its file has it.
+  - A behaviour setting its `Transform` sets the placed one: its place in
+    the level.
+  - A scene with several top entities (a level), one whose top entity
+    has a `Prefab` itself, and a glTF file's go under the placing entity,
+    as before. (A glTF file's top entity often holds a turn or a scale of
+    its own that a placement's `Transform` would lose.)
 - Nested `Instance` components in a file are expanded the same way.
 
 ## 4. The hierarchy (S6, Proposal)
@@ -218,7 +232,7 @@ ports); the blocks become children of `SimParallel`, linked by tag
   serde. Engine crates register their own (okami-ecs `Transform`,
   `Prefab`; okami-visual, in `okami_visual::register`: `MeshDraw`,
   `SkinnedDraw`, `SpriteDraw`, `TextDraw`, `TextString`, `Pose`,
-  `Camera`, `Sky`); a project registers its own (in its game fn).
+  `Camera`, `Sky`, `EditorIcon`); a project registers its own (in its game fn).
 - `Camera` and `Sky` are components (not fields of the sim's
   `RenderSceneGlobals`, which holds the time and clear colour): a scene
   declares its camera, and a game moves it without racing the sim's

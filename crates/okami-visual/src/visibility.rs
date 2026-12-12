@@ -21,8 +21,9 @@ use std::{
 
 use glam::{Mat4, Vec3};
 use okami_asset::AssetKey;
-use okami_block::{Block, In, Io, Out, Ports, Tag};
+use okami_block::{Block, In, Inbox, Io, Out, Ports, Tag};
 use okami_ecs::{Assets, Changed, Entity, WorldTransform};
+use okami_engine::visualizers::{self, VISUALIZERS, Visualizers};
 use okami_geometry::{Aabb, DynamicTree, Frustum, ProxyId, QueryStack};
 use rayon::prelude::*;
 
@@ -496,7 +497,7 @@ impl Block for Visibility {
 }
 
 /// Draws the bounding volume tree, when the project asks
-/// ([`VisibilitySettings::show_bounds`]): every inner box, tinted by its
+/// ([`VisibilitySettings::show_bounds`]) or VS Code's Debugging tab does: every inner box, tinted by its
 /// height (blue low, magenta high), and every entity's box in green; and,
 /// whenever the scene has a [`CullCamera`](crate::CullCamera), the
 /// frustum it culls with, in orange. As debug drawing (output tag
@@ -507,12 +508,19 @@ pub struct ShowBounds {
     pub frame: In<Option<FrameInfo>>,
     #[input(requests = BOUNDS)]
     pub bounds: In<SceneBounds>,
+    #[inbox(requests = VISUALIZERS)]
+    pub chosen: Inbox<Visualizers>,
     #[output(provides = BOUNDS_DRAW)]
     pub draw: Out<DebugDraw>,
+    #[state]
+    shown: Visualizers,
 }
 
 impl Block for ShowBounds {
     fn process(&mut self, io: &Io) {
+        if let Some(newest) = io.receive(self.chosen).last() {
+            self.shown = newest;
+        }
         let mut draw = io.write(self.draw);
         *draw = DebugDraw::default();
         let frame = io.read(self.frame);
@@ -520,7 +528,7 @@ impl Block for ShowBounds {
         if let Some(view_proj) = frame.cull_camera {
             draw.frustum(view_proj, glam::Vec4::new(1.0, 0.55, 0.1, 1.0));
         }
-        if !frame.visibility.show_bounds {
+        if !frame.visibility.show_bounds && !self.shown.has(visualizers::BOUNDS) {
             return;
         }
         let bounds = io.read(self.bounds);

@@ -220,7 +220,7 @@ fn each_instance_animates_its_own_entities() {
         let instance = world.get::<Parent>(*at).unwrap().get();
         assert!(world.get::<Prefab>(instance).is_some(), "under its instance");
         for &target in animator.targets() {
-            assert!(is_under(&world, target, instance), "animates its own instance's entities");
+            assert!(target == instance || is_under(&world, target, instance), "animates its own instance's entities");
         }
     }
     assert_ne!(animators[0].1.targets(), animators[1].1.targets());
@@ -339,4 +339,76 @@ fn a_machine_plays_its_state_and_blends_on_a_trigger() {
     let err = |from: &str, to: &str| compile(&MACHINE.replace(from, to)).unwrap_err();
     assert!(err("animations = [\"lit\"]", "animations = [\"bright\"]").contains("no animation is named `bright`"));
     assert!(err("[[machine]]", "[[machines]]").contains("`machines`"));
+}
+
+/// Something shown or not, as a state machine's states say.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Hint {
+    show: bool,
+    width: f32,
+}
+impl Default for Hint {
+    fn default() -> Self {
+        Self { show: true, width: 1.0 }
+    }
+}
+impl Component for Hint {}
+
+#[test]
+fn a_states_animation_sets_a_bool() {
+    ComponentRegistry::global().write().unwrap().add::<Hint>("Hint").unwrap();
+    let text = r#"
+[[entity]]
+name = "a"
+[entity.Hint]
+width = 3.0
+[[animation]]
+name = "shown"
+[[animation]]
+name = "hidden"
+[[track]]
+animation = "shown"
+entity = "a"
+field = "Hint.show"
+keys = [{ time = 0, value = true }]
+[[track]]
+animation = "hidden"
+entity = "a"
+field = "Hint.show"
+keys = [{ time = 0, value = false }]
+[[machine]]
+name = "hint"
+initial = "shown"
+[[state]]
+machine = "hint"
+name = "shown"
+animations = ["shown"]
+[[state]]
+machine = "hint"
+name = "hidden"
+animations = ["hidden"]
+[[transition]]
+machine = "hint"
+from = "shown"
+to = "hidden"
+trigger = "hide"
+[[transition]]
+machine = "hint"
+from = "hidden"
+to = "shown"
+trigger = "show"
+duration = 1.0
+"#;
+    let (_, data) = load(text).unwrap();
+    let (_, mut animator) = animator_of(&data);
+    let hint = |animator: &Animator| *animator.values().next().unwrap().1.unwrap().into_any().downcast::<Hint>().unwrap();
+    assert_eq!(hint(&animator), Hint { show: true, width: 3.0 });
+    assert!(animator.fire("hint", "hide"));
+    assert_eq!(hint(&animator), Hint { show: false, width: 3.0 }, "at once, the rest as the file has it");
+    assert!(animator.fire("hint", "show"));
+    animator.advance(0.4);
+    assert!(!hint(&animator).show, "the state being left weighs more");
+    animator.advance(0.2);
+    assert!(hint(&animator).show);
 }

@@ -252,17 +252,36 @@ impl Interpolation {
     }
 }
 
-/// A field's value: a number, or a vector of 2–4 (a file writes `1.5` or
-/// `[1, 2, 3]`).
+/// A field's value: a number, a vector of 2–4, or true or false (a file
+/// writes `1.5`, `[1, 2, 3]` or `true`). There's nothing between true and
+/// false: a track of them holds each key's until the next, whatever the
+/// key's interpolation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Value {
     len: u8,
     values: [f32; 4],
+    /// True or false: its number 1 or 0.
+    switch: bool,
 }
 
 impl Value {
     pub fn number(x: f32) -> Self {
-        Self { len: 1, values: [x, 0.0, 0.0, 0.0] }
+        Self { len: 1, values: [x, 0.0, 0.0, 0.0], switch: false }
+    }
+
+    pub fn bool(on: bool) -> Self {
+        Self { switch: true, ..Self::number(if on { 1.0 } else { 0.0 }) }
+    }
+
+    /// `None`: numbers.
+    pub fn as_bool(&self) -> Option<bool> {
+        self.switch.then_some(self.values[0] > 0.5)
+    }
+
+    /// Whether `other` can be on one track with it: both true or false, or
+    /// as many numbers.
+    pub fn same_shape(&self, other: &Value) -> bool {
+        (self.len, self.switch) == (other.len, other.switch)
     }
 
     /// A vector of 2–4 numbers (`None`: another length).
@@ -272,7 +291,7 @@ impl Value {
         }
         let mut out = [0.0; 4];
         out[..values.len()].copy_from_slice(values);
-        Some(Self { len: values.len() as u8, values: out })
+        Some(Self { len: values.len() as u8, values: out, switch: false })
     }
 
     /// One number or 2–4 (`None`: none, or more).
@@ -283,7 +302,7 @@ impl Value {
         }
     }
 
-    /// Its numbers (one for a number).
+    /// Its numbers (one for a number; 1 or 0 for true or false).
     pub fn as_slice(&self) -> &[f32] {
         &self.values[..self.len as usize]
     }
@@ -298,9 +317,9 @@ impl Value {
         false
     }
 
-    /// A number (not a vector of one).
+    /// A number (not a vector of one, nor true or false).
     pub fn is_number(&self) -> bool {
-        self.len == 1
+        self.len == 1 && !self.switch
     }
 
     /// Each number through `f`, with the other's same one.
@@ -315,6 +334,9 @@ impl Value {
 
 impl Serialize for Value {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(on) = self.as_bool() {
+            return on.serialize(s);
+        }
         if self.is_number() { self.values[0].serialize(s) } else { self.as_slice().serialize(s) }
     }
 }
@@ -324,14 +346,16 @@ impl<'de> Deserialize<'de> for Value {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum File {
+            Bool(bool),
             Number(f32),
             Vector(Vec<f32>),
         }
         match File::deserialize(d) {
+            Ok(File::Bool(on)) => Ok(Value::bool(on)),
             Ok(File::Number(x)) => Ok(Value::number(x)),
             Ok(File::Vector(v)) => Value::vector(&v)
                 .ok_or_else(|| serde::de::Error::custom(format!("a vector has 2 to 4 numbers, not {}", v.len()))),
-            Err(_) => Err(serde::de::Error::custom("a key's value is a number or a list of 2 to 4 numbers")),
+            Err(_) => Err(serde::de::Error::custom("a key's value is a number, a list of 2 to 4 numbers, or true or false")),
         }
     }
 }
@@ -497,10 +521,13 @@ impl Track {
                 if v.as_slice().iter().any(|x| !x.is_finite()) {
                     return Err(format!("the key at {}s: its {} isn't finite numbers", key.time, part.word()));
                 }
-                if part == Part::Scale && v.len() != 1 && v.len() != 3 {
+                if part == Part::Scale && (v.as_bool().is_some() || (v.len() != 1 && v.len() != 3)) {
                     return Err(format!("the key at {}s: a scale is a number or 3", key.time));
                 }
                 match first {
+                    Some((at, f)) if f.as_bool().is_some() != v.as_bool().is_some() => {
+                        return Err(format!("the keys at {at}s and {}s: one is true or false, the other numbers", key.time));
+                    }
                     Some((at, f)) if f.len() != v.len() => {
                         return Err(format!(
                             "the key at {}s: its {} has {} numbers, the one at {}s {}",
@@ -602,7 +629,7 @@ impl Track {
 
     /// Key `k`'s part `part` (zeros if it has none).
     fn at(&self, k: usize, part: Part) -> Value {
-        self.keys[k].part(part).unwrap_or(Value { len: 3, values: [0.0; 4] })
+        self.keys[k].part(part).unwrap_or(Value { len: 3, values: [0.0; 4], switch: false })
     }
 
     /// Key `k`'s rotation.
@@ -659,6 +686,8 @@ impl Track {
         let (a, b) = (self.at(i, part), self.at(j, part));
         let h = self.keys[j].time - self.keys[i].time;
         Some(match self.keys[i].interpolation {
+            // Nothing is between true and false.
+            _ if a.switch => a,
             Interpolation::Constant => a,
             Interpolation::Linear => a.zip(b, |x, y| x + (y - x) * s),
             Interpolation::Bezier => {
@@ -1127,6 +1156,19 @@ keys = [{ time = 1, value = 3 }]
         assert_eq!(t.sample(2.0, None).unwrap().value().unwrap().as_slice(), [1.0, 15.0]);
         assert_eq!(t.sample(3.9, None).unwrap().value().unwrap().as_slice(), [2.0, 20.0]);
         assert_eq!(t.sample(4.0, None).unwrap().value().unwrap().as_slice(), [5.0, 0.0]);
+    }
+
+    #[test]
+    fn true_and_false_hold_until_the_next_key() {
+        let t: Track = toml::from_str("entity = 'e'\nfield = 'C.show'\nkeys = [{ time = 0, value = true }, { time = 1, value = false }]").unwrap();
+        assert_eq!(t.check(), Ok(()));
+        let at = |s: f32| t.sample(s, None).unwrap().value().unwrap().as_bool();
+        assert_eq!([at(0.0), at(0.99), at(1.0), at(5.0)], [Some(true), Some(true), Some(false), Some(false)]);
+        assert!(toml::to_string(&t).unwrap().contains("value = true"), "written back as such");
+        let mixed: Track = toml::from_str("entity = 'e'\nfield = 'C.show'\nkeys = [{ time = 0, value = true }, { time = 1, value = 0 }]").unwrap();
+        assert!(mixed.check().unwrap_err().contains("true or false"));
+        let scale: Track = toml::from_str("entity = 'e'\nfield = 'Transform'\nkeys = [{ time = 0, scale = true }]").unwrap();
+        assert!(scale.check().is_err());
     }
 
     #[test]

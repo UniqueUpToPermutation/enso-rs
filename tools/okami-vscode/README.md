@@ -7,6 +7,10 @@
   previews (images, fonts) and edit how each file is built in the
   **Properties** view (click a content folder under a project in the **Projects**
   view).
+- **Debug visualizers:** navigation graphs, box colliders and culling bounds
+  drawn over the scene, in running games and the scene editor: tick them
+  under **okami Debugging** in the activity bar, or run *okami: Debug
+  Visualizers…*.
 - **Inspection:** a running okami shows every workstream, its block tree,
   and the compute graph (blocks, port links, mailbox links, execution
   order).
@@ -60,8 +64,9 @@ A project's content folders are listed under it in the **Projects** view:
 its own `content/`, and any folder named `content` inside one of its
 crates (`crates/<crate>/…/content`). Expand one to see its folders and
 files (collapsed to start with; settings and Markdown files aren't
-listed). Click a folder to browse it, or a file to select it in the
-browser. Right-click for **New Folder…**, **Rename…** and **Delete** (to
+listed). Click a folder to browse it, or a file to open it (a scene in the
+scene editor, a `.gen.toml` library in the inspector). Right-click for
+**Show in Content Browser** (a file, to change its settings), **New Folder…**, **Rename…** and **Delete** (to
 the trash; a file's settings go with it); drop files or folders from the
 Explorer or your file manager onto any of them to copy them in (no Shift
 needed here; onto a file: next to it). They can be undone (Ctrl/Cmd+Z, or *okami: Undo*). **Build**
@@ -131,7 +136,7 @@ releases need Node ≥ 20.19.
    `cargo run -p okami-examples --example static_mesh`), or
    `cargo run -p okami-vscode --example demo` for a small made-up engine
    that rebuilds itself every 3 s.
-2. Click a workstream in the **Workstreams** view (okami icon in the
+2. Click a workstream in the **Workstreams** view (okami Debugging in the
    activity bar): the graph opens with that workstream's lane open. The
    `okami` status bar item and *okami: Show Compute Graph* open it too; set
    `okami.openGraphOnConnect` to open it whenever okami connects.
@@ -167,7 +172,7 @@ again without bringing it in front of the Timeline.
 
 - **Assets:** tiles with previews. Click a tile to edit its settings,
   click the background to edit the folder's; double-click opens a file
-  (a scene in the scene editor); the arrow in the corner of a scene's
+  (a scene in the scene editor); the open folder in the corner of a scene's
   or `.gen.toml` library's tile goes inside it: its generators, a scene's
   animations, state machines and behaviours (double-click one to open the
   scene and its Timeline, State Machines or Behaviours tab on it), and the
@@ -185,8 +190,7 @@ again without bringing it in front of the Timeline.
   folder tile copies into that folder. Or drop them on a folder in the
   **Projects** view, which needs no Shift.
 - **Project Settings** (an item under each project in the **Projects**
-  view, the gear in the scene editor's toolbar, or selecting the
-  project's `config/engine.toml`): the project's settings that show at
+  view, or selecting the project's `config/engine.toml`): the project's settings that show at
   once, such as shadows' distance, cascades and map size, in
   **Properties**. Edits are written into `config/engine.toml` (with
   Undo/Redo) and the scene editor redraws with them straight away; a
@@ -240,6 +244,9 @@ In the scene editor's **Properties**, a value naming an asset (a file, or
 a generator's output like `#key.material`) is a tile with its preview:
 click it to pick another of the same kind, from the content folder's
 files and the outputs of its scenes and libraries.
+The button at its right opens the asset itself: a scene in the scene
+editor, a generator's output in the inspector. (A file selected in the
+Content view has an **Open** button by its name.)
 
 The scene editor's **Properties** shows every field of a component the
 engine knows the defaults of, the ones the file leaves out dimmed (their

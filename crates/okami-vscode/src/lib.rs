@@ -38,6 +38,7 @@
 
 mod client;
 mod convert;
+pub mod visualizers;
 
 pub use convert::{block_id, graph, interface_id, schema};
 /// The wire protocol (a re-export, so users of the client needn't depend

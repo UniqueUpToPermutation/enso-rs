@@ -17,8 +17,10 @@
 
 mod aabb;
 mod frustum;
+mod ray;
 mod tree;
 
 pub use aabb::Aabb;
 pub use frustum::{Containment, Frustum};
+pub use ray::{BoxHit, Ray};
 pub use tree::{DynamicTree, ProxyId, QueryStack};

@@ -65,11 +65,7 @@ impl Example for MeshPassExample {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.02, 0.02, 0.04, 1.0);
-        sim.set_camera(Camera {
-            eye: Vec3::new(0.0, 2.4, 5.6),
-            target: Vec3::new(0.0, 0.6, 0.0),
-            ..Default::default()
-        });
+        sim.set_camera(Camera::default(), Vec3::new(0.0, 2.4, 5.6), Vec3::new(0.0, 0.6, 0.0));
 
         // Back row: opaque cubes; the last one's texture failed.
         let cubes = (0..5)

@@ -16,6 +16,7 @@
 //!  render (its own thread) … Readback ──Image──▶ AwaitEditor;  AwaitDeltas ──DRAWN──▶ EditScene;
 //!                            IdPass ──PICKED──▶ EditScene (selects it, says `picked`)
 //!  encode ──unsent──▶ AwaitEditor
+//!  while playing: EditScene ──POINTER_INPUT, WINDOW_INPUT, ALL_INPUT──▶ play (the game's blocks)
 //! ```
 //!
 //! **One frame is drawn at a time:** a delta goes to the renderer only once
@@ -35,17 +36,23 @@ use std::{
 };
 
 use okami_block::{Block, In, Inbox, Io, Out, Outbox, Ports, Registrar, Tag, Waited};
-use okami_ecs::Scene;
+use okami_ecs::{Scene, WorldTransform};
+use okami_core::{InputEvent, PointerEvent, WindowEvent};
+use okami_engine::{
+    input::{ALL_INPUT, POINTER_INPUT, WINDOW_INPUT},
+    visualizers::{VISUALIZERS, Visualizers},
+};
 use okami_sim::play::{PLAY, PLAYED, PlayFrame, PlayMail};
 use okami_preview::network::NetworkMail;
 use okami_protocol::scene::{SceneCommand, SceneEvent};
 use okami_visual::{
     Camera, DEBUG_DRAW, DebugDraw, PICK, PICKED, PickRequest, Picked, RenderDelta,
+    glam::Mat4,
     okami_asset::{Asset, Loaded, Release},
     runtime::{DRAWN, FRAME_DELTA, LiveRenderSettings, RENDER_SETTINGS},
 };
 
-use crate::{Image, editor::Editor};
+use crate::{Image, editor::Editor, input::GameInput};
 
 /// At most this many frames a second (and only while fewer than
 /// [`IN_FLIGHT`] wait to be shown).
@@ -213,6 +220,8 @@ pub struct EditScene {
     /// The play's steps since the last frame: all go to the renderer with
     /// the next (none is skipped).
     played_frames: Vec<PlayFrame>,
+    /// The viewport's pointer as the played game's mouse.
+    game_input: GameInput,
     #[input(take, requests = COMMANDS)]
     pub commands: In<Vec<SceneCommand>>,
     #[input(requests = FRAME_DUE)]
@@ -249,6 +258,20 @@ pub struct EditScene {
     /// Its steps' deltas.
     #[inbox(provides = PLAYED)]
     pub played: Inbox<PlayFrame>,
+    /// The played game's input, by the tags a window's has (there's no
+    /// window here): the mouse, while the view is the scene's camera.
+    #[outbox(provides = POINTER_INPUT)]
+    pub pointer_input: Outbox<PointerEvent>,
+    /// The viewport's size, as the window's.
+    #[outbox(provides = WINDOW_INPUT)]
+    pub window_input: Outbox<WindowEvent>,
+    /// Both, in order.
+    #[outbox(provides = ALL_INPUT)]
+    pub all_input: Outbox<InputEvent>,
+    /// The debug visualizers turned on, as a game's connection to VS Code
+    /// says them: to the renderer and the play.
+    #[outbox(provides = VISUALIZERS)]
+    pub visualizers: Outbox<Visualizers>,
 }
 
 /// Whether the scene is playing.
@@ -276,6 +299,7 @@ impl EditScene {
             play_state: PlayState::Off,
             stepping: false,
             played_frames: Vec::new(),
+            game_input: GameInput::default(),
             commands: In::default(),
             frame_due: In::default(),
             loaded: Inbox::default(),
@@ -289,6 +313,10 @@ impl EditScene {
             render_settings: Outbox::default(),
             play: Outbox::default(),
             played: Inbox::default(),
+            pointer_input: Outbox::default(),
+            window_input: Outbox::default(),
+            all_input: Outbox::default(),
+            visualizers: Outbox::default(),
         }
     }
 }
@@ -296,12 +324,23 @@ impl EditScene {
 impl Block for EditScene {
     fn process(&mut self, io: &Io) {
         let say = |event: SceneEvent| io.send(self.events, NetworkMail::event(&event));
+        let to_game = |event: InputEvent| {
+            match &event {
+                InputEvent::Pointer(pointer) => io.send(self.pointer_input, *pointer),
+                InputEvent::Window(window) => io.send(self.window_input, *window),
+                InputEvent::Key(_) | InputEvent::Text(_) => {}
+            }
+            io.send(self.all_input, event);
+        };
         if !std::mem::replace(&mut self.greeted, true) {
             say(SceneEvent::Ready {
                 components: crate::components(),
                 choices: crate::choices(),
                 defaults: crate::defaults(),
                 settings: crate::live_settings(&self.render_module),
+                behaviour_blocks: crate::behaviour_blocks(),
+                tags: okami_ecs::declared_tags(),
+                signals: crate::signals(),
             });
         }
         for loaded in io.receive(self.loaded) {
@@ -336,6 +375,9 @@ impl Block for EditScene {
                 },
                 SceneCommand::Select { entity, entities } => self.editor.select_many(entity, &entities),
                 SceneCommand::Gizmo { mode } => self.editor.set_mode(mode),
+                SceneCommand::Pointer(pointer) if self.play_state == PlayState::On && self.editor.game_has_mouse() => {
+                    self.game_input.pointer(pointer).into_iter().for_each(to_game);
+                }
                 SceneCommand::Pointer(pointer) => {
                     for event in self.editor.pointer(pointer) {
                         say(event);
@@ -346,18 +388,31 @@ impl Block for EditScene {
                 SceneCommand::Time { seconds, animation } => self.editor.set_time(seconds, animation),
                 SceneCommand::Layers { layers } => self.editor.show_layers(layers),
                 SceneCommand::Snap(snap) => self.editor.set_snap(snap),
-                SceneCommand::Through { on } => self.editor.set_through(on),
+                SceneCommand::Through { on } => {
+                    self.editor.set_through(on);
+                    if !self.editor.game_has_mouse() {
+                        self.game_input.release().into_iter().for_each(to_game);
+                    }
+                }
                 SceneCommand::Place { x, y } => self.editor.place(x, y),
                 // A text that doesn't read (half typed) changes nothing.
                 SceneCommand::Config { text } => match crate::live_render_settings(&text, &self.render_module) {
                     Ok(settings) => io.send(self.render_settings, settings),
                     Err(message) => say(SceneEvent::Error { message: format!("config/engine.toml: {message}") }),
                 },
+                SceneCommand::Visualizers { shown } => {
+                    let shown: Visualizers = shown.into_iter().collect();
+                    io.send(self.visualizers, shown.clone());
+                    self.editor.set_visualizers(shown);
+                }
                 SceneCommand::Play { on: true } if self.play_state == PlayState::Off => match self.editor.play() {
                     Ok(scene) => {
                         io.send(self.play, PlayMail::Start(scene));
                         self.play_state = PlayState::On;
                         self.stepping = false;
+                        // The size is said again: this game hasn't heard it.
+                        self.game_input = GameInput::default();
+                        self.game_input.resized(self.editor.size()).into_iter().for_each(to_game);
                         say(SceneEvent::Playing { on: true });
                     }
                     Err(message) => {
@@ -366,6 +421,8 @@ impl Block for EditScene {
                     }
                 },
                 SceneCommand::Play { on: false } if self.play_state == PlayState::On => {
+                    // Before the stop, whose step takes it: the next play starts clean.
+                    self.game_input.release().into_iter().for_each(to_game);
                     io.send(self.play, PlayMail::Stop);
                     self.play_state = PlayState::Stopping(Instant::now());
                 }
@@ -376,7 +433,8 @@ impl Block for EditScene {
         }
         if *io.read(self.frame_due) {
             let mut delta = self.pool.pop().unwrap_or_default();
-            // The play's steps first: its time and camera reach the editor.
+            // The play's steps first: its time and camera reach the editor
+            // (the camera's place in a step of its own, if only it moves).
             let mut stopped = matches!(self.play_state, PlayState::Stopping(at) if at.elapsed() > STOP_TIMEOUT);
             let mut played = Vec::new();
             for mut frame in self.played_frames.drain(..) {
@@ -387,12 +445,22 @@ impl Block for EditScene {
                     }
                     changes.clear();
                 }
+                if let Some(camera) = self.editor.scene_camera()
+                    && let Some(changes) = frame.delta.changes_mut::<WorldTransform>()
+                    && let Some((_, world)) = changes.iter().find(|&(entity, _)| entity == camera)
+                {
+                    self.editor.play_camera_at(world.map_or(Mat4::IDENTITY, |w| w.matrix()));
+                }
                 self.editor.set_play_time(frame.time);
                 stopped |= frame.stopped;
                 played.push(frame.delta);
             }
             let mut draw = DebugDraw::default();
             self.editor.frame(&mut delta, &mut draw);
+            if self.play_state == PlayState::On {
+                // A resize counts from this frame.
+                self.game_input.resized(self.editor.size()).into_iter().for_each(to_game);
+            }
             for mut step in played {
                 delta.append(&mut step);
                 self.pool.push(step);

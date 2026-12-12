@@ -42,6 +42,9 @@
 //!                    behaviour_edit { edit }         (for the Behaviours view followed)
 //!                    settings_edit { text, source }  (config/engine.toml's new text, for the
 //!                                                     project `source`)
+//!                    open { path }                   (an asset's open button: a file of the
+//!                                                     source's content folder, or a generator's
+//!                                                     output, `file#gen.out`)
 //!                    undo  ·  redo
 //!                    preview { command }  ·  preview_start   (for the preview process: a
 //!                                                     frame shown, the camera, what to show;
@@ -174,6 +177,9 @@ pub enum PropertiesRequest {
     /// For the project `source`: `config/engine.toml`'s new text.
     SettingsEdit { text: String, source: String },
     Read { path: String },
+    /// Open an asset of the followed source's content folder: a file, or a
+    /// generator's output (`file#gen.out`).
+    Open { path: String },
     /// Ask for the importers' settings again (after an error).
     Describe,
     /// Select `block` in the graph this view follows (a link's other end
@@ -381,6 +387,7 @@ impl PropertiesApp {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
             let (mut jump, mut open_type, mut reads, mut start_again) = (None, None, Vec::new(), false);
+            let mut open = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match &mut self.shown {
                 Shown::Nothing => {
                     ui.weak("Select a file or folder in an okami content browser, a block in a compute graph, or an entity in a scene.");
@@ -403,11 +410,14 @@ impl PropertiesApp {
                 Shown::Settings(view, _) => view.ui(ui),
                 Shown::Entity(view, _) => {
                     let mut assets =
-                        AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new() };
+                        AssetsAt { listing: self.assets.as_ref(), previews: &mut self.previews, reads: Vec::new(), open: None };
                     view.ui(ui, &mut assets);
-                    reads = assets.reads;
+                    (reads, open) = (assets.reads, assets.open);
                 }
             });
+            if let Some(path) = open {
+                self.post(&PropertiesRequest::Open { path });
+            }
             for path in reads {
                 self.post(&PropertiesRequest::Read { path });
             }
@@ -478,7 +488,14 @@ impl PropertiesApp {
             }
             ui.add_space(4.0);
         }
-        ui.label(RichText::new(&model.title).heading());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&model.title).heading());
+            if let Some(path) = &model.open
+                && ui.button(format!("{} Open", icons::GO_TO_FILE)).on_hover_text("Open the file (as double-clicking its tile does)").clicked()
+            {
+                self.post(&PropertiesRequest::Open { path: path.clone() });
+            }
+        });
         if !model.facts.is_empty() {
             ui.weak(model.facts.join(" · "));
         }

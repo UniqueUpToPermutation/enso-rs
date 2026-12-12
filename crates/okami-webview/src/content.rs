@@ -1225,7 +1225,7 @@ fn assets(ui: &mut Ui, s: &mut State) {
             }
             for file in &files {
                 let response = tile(ui, s, file, false);
-                if inside_arrow(ui, s, &response, file) {
+                if inside_button(ui, s, &response, file) {
                     s.go_inside(file);
                     s.post(&ContentRequest::Picked);
                 } else if response.double_clicked() {
@@ -1279,8 +1279,8 @@ fn assets(ui: &mut Ui, s: &mut State) {
 /// Inside the scene or library `file` ([`crate::inside`]): its
 /// generators' outputs, then the other assets it names, as tiles with
 /// their thumbnails. Double-click: an output (or another file's) opens the
-/// inspector on it; a named file opens (a scene's or library's arrow goes
-/// inside it).
+/// inspector on it; a named file opens (a scene's or library's corner button
+/// goes inside it).
 fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
     let Some(text) = s.text(file).map(str::to_owned) else {
         ui.weak("Reading it…");
@@ -1340,7 +1340,7 @@ fn inside_view(ui: &mut Ui, s: &mut State, file: &str) {
                     Some(_) => s.post(&ContentRequest::InspectMaterial { path: reference.clone() }),
                     None => s.post(&ContentRequest::Open { path: target.to_owned() }),
                 };
-                if part.is_none() && inside_arrow(ui, s, &response, target) {
+                if part.is_none() && inside_button(ui, s, &response, target) {
                     s.go_inside(target);
                 } else if response.double_clicked() {
                     open(s);
@@ -1413,15 +1413,15 @@ fn okami_split(path: &str) -> (&str, Option<&str>) {
 /// A tile inside a scene or library: an output (`file#gen.out`, named by
 /// its part) or a file, with its thumbnail (or its own preview), a drag
 /// source like any file (an asset field takes an output's path too).
-/// The arrow in the corner of a scene's or library's tile (`is_generator`):
+/// The open folder in the corner of a scene's or library's tile (`is_generator`):
 /// whether it was clicked, to go inside (double-clicking the tile opens the
 /// file instead).
-fn inside_arrow(ui: &mut Ui, s: &State, tile: &egui::Response, file: &str) -> bool {
+fn inside_button(ui: &mut Ui, s: &State, tile: &egui::Response, file: &str) -> bool {
     if !is_generator(file) {
         return false;
     }
-    let arrow = icons::by_name("arrow-right").unwrap_or('→');
-    assets::corner_button(ui, tile.rect, s.tile, file, arrow, "Go inside: its generators and the assets it uses").clicked()
+    // An open folder: there are things in it, as in a folder.
+    assets::corner_button(ui, tile.rect, s.tile, file, icons::FOLDER_OPENED, "Look inside: what it holds and the assets it uses").clicked()
 }
 
 fn inside_tile(ui: &mut Ui, s: &mut State, path: &str, kind: String) -> egui::Response {
@@ -1589,7 +1589,7 @@ impl State {
             facts.push(format!("{}×{}", size[0], size[1]));
         }
         let preview = has_preview(path).then(|| PreviewRef { path: path.clone(), mtime: file.map_or(0.0, |f| f.mtime) });
-        let mut model = InspectModel { title: file_name(path).to_owned(), facts, preview, ..Default::default() };
+        let mut model = InspectModel { title: file_name(path).to_owned(), open: Some(path.clone()), facts, preview, ..Default::default() };
         match kind {
             Some(kind) => model.sections.push(self.section(kind, Some(path), None)),
             None => {
@@ -2207,10 +2207,10 @@ mod tests {
         assert!(b.take_outgoing().iter().any(|m| m.contains(r#""type":"trash""#)));
     }
 
-    /// A scene's tile: its corner arrow goes inside; double-clicking the
+    /// A scene's tile: its corner button goes inside; double-clicking the
     /// tile opens it in VS Code (as any file).
     #[test]
-    fn arrow_goes_inside_double_click_opens() {
+    fn the_corner_goes_inside_double_click_opens() {
         let ctx = egui::Context::default();
         let mut b = ContentBrowser::new();
         b.receive(

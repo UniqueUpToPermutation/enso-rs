@@ -279,6 +279,12 @@ impl MachinePlayer {
         }
     }
 
+    /// The state it's in: during a transition, the one it's going to, as
+    /// [`fire`](Self::fire) sees it.
+    pub fn heading(&self, machine: &Machine) -> usize {
+        self.running.and_then(|r| machine.transitions.get(r.transition)).map_or(self.state, |t| t.to)
+    }
+
     /// The trigger `trigger`: the first transition from the state (its own,
     /// then those from any state) waiting for it starts. During a
     /// transition, it's looked for from the target, the transition ending
@@ -420,19 +426,19 @@ impl MachinePlayer {
 
 /// Values weighed together: `Σ wᵢ·vᵢ + (1 − W)·base` while their weights
 /// `W` add to less than 1 (with no base, or `W` at least 1: `Σ wᵢ·vᵢ / W`).
-/// Values of another shape than the first's are left out. `None`: none
-/// weighs anything.
+/// Values of another shape than the first's are left out. True or false:
+/// whichever weighs more. `None`: none weighs anything.
 pub fn blend_values(base: Option<Value>, samples: &[(f32, Value)]) -> Option<Value> {
-    let shape = samples.iter().find(|(w, _)| *w > 0.0)?.1.len();
+    let first = samples.iter().find(|(w, _)| *w > 0.0)?.1;
     let mut sum = [0.0f32; 4];
     let mut total = 0.0;
-    for (w, v) in samples.iter().filter(|(w, v)| *w > 0.0 && v.len() == shape) {
+    for (w, v) in samples.iter().filter(|(w, v)| *w > 0.0 && v.same_shape(&first)) {
         for (s, x) in sum.iter_mut().zip(v.as_slice()) {
             *s += w * x;
         }
         total += w;
     }
-    let base = base.filter(|b| b.len() == shape);
+    let base = base.filter(|b| b.same_shape(&first));
     match base {
         Some(base) if total < 1.0 => {
             for (s, x) in sum.iter_mut().zip(base.as_slice()) {
@@ -441,7 +447,10 @@ pub fn blend_values(base: Option<Value>, samples: &[(f32, Value)]) -> Option<Val
         }
         _ => sum.iter_mut().for_each(|s| *s /= total),
     }
-    Value::from_slice(&sum[..shape])
+    if first.as_bool().is_some() {
+        return Some(Value::bool(sum[0] > 0.5));
+    }
+    Value::from_slice(&sum[..first.len()])
 }
 
 /// Rotations weighed together as [`blend_values`] does numbers: a
@@ -694,5 +703,14 @@ on_finish = true
         assert_eq!(blend_values(Some(v(&[1.0])), &[(0.0, v(&[9.0]))]), None, "nothing weighs: the caller keeps its value");
         let half = blend_rotations(None, &[(0.5, Quat::IDENTITY), (0.5, -Quat::from_rotation_y(1.0))], None).unwrap();
         assert!(half.angle_between(Quat::from_rotation_y(0.5)) < 1e-3, "the short way, whatever the sign");
+    }
+
+    #[test]
+    fn true_and_false_blend_to_the_heavier() {
+        let (on, off) = (Value::bool(true), Value::bool(false));
+        assert_eq!(blend_values(None, &[(0.6, on), (0.4, off)]), Some(on));
+        assert_eq!(blend_values(None, &[(0.4, on), (0.6, off)]), Some(off));
+        assert_eq!(blend_values(Some(on), &[(0.3, off)]), Some(on), "the file's, while it weighs more");
+        assert_eq!(blend_values(Some(Value::number(1.0)), &[(0.3, off)]), Some(off), "a number isn't one");
     }
 }

@@ -1,4 +1,4 @@
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Position, rotation and scale of an object.
@@ -38,6 +38,21 @@ impl Transform {
 
     pub fn from_rotation(rotation: Quat) -> Self {
         Self { rotation, ..Self::IDENTITY }
+    }
+
+    /// At `eye`, its -Z axis (the way a camera looks, and a directional light
+    /// shines) towards `target`, its +Y axis as close to the world's as that
+    /// allows. Looking straight up or down, where that says nothing, +X stays
+    /// the world's; at itself, it isn't turned.
+    pub fn looking_at(eye: Vec3, target: Vec3) -> Self {
+        let rotation = match (eye - target).try_normalize() {
+            Some(back) => {
+                let right = Vec3::Y.cross(back).try_normalize().unwrap_or(Vec3::X);
+                Quat::from_mat3(&Mat3::from_cols(right, back.cross(right), back))
+            }
+            None => Quat::IDENTITY,
+        };
+        Self { translation: eye, rotation, scale: Vec3::ONE }
     }
 
     pub fn with_translation(mut self, translation: Vec3) -> Self {
@@ -126,6 +141,20 @@ impl TryFrom<TransformFile> for Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looking_at_points_minus_z() {
+        let eye = Vec3::new(3.0, 2.0, 5.0);
+        for target in [Vec3::ZERO, Vec3::new(-4.0, 9.0, 8.0), eye + Vec3::Y, eye - Vec3::Y * 3.0] {
+            let t = Transform::looking_at(eye, target);
+            let ahead = (target - eye).normalize();
+            assert!((t.rotation * Vec3::NEG_Z).abs_diff_eq(ahead, 1e-6), "towards {target}");
+            assert!((t.rotation * Vec3::X).y.abs() < 1e-6, "level");
+            assert!((t.rotation * Vec3::Y).y > -1e-6, "not upside down");
+            assert_eq!(t.translation, eye);
+        }
+        assert_eq!(Transform::looking_at(eye, eye), Transform::from_translation(eye));
+    }
 
     #[test]
     fn lerp_endpoints_and_midpoint() {

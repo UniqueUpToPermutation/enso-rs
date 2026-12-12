@@ -32,11 +32,13 @@ fn main() {
 /// names the setup it draws, as a type, with nothing passed at run time.
 struct TonemapExample<const T: usize, const GAMMA_TENTHS: u32 = 10, const LINEAR: bool = false>;
 
+/// Looking straight along -Z, as the sky's patches are laid out.
+const AHEAD: Vec3 = Vec3::NEG_Z;
+
 impl<const T: usize, const GAMMA_TENTHS: u32, const LINEAR: bool> TonemapExample<T, GAMMA_TENTHS, LINEAR> {
     fn camera(tonemap: Tonemap) -> Camera {
-        // Straight along -Z, as the sky's patches are laid out.
         let gamma = GAMMA_TENTHS as f32 / 10.0;
-        Camera { eye: Vec3::ZERO, target: Vec3::NEG_Z, tonemap, gamma, ..Default::default() }
+        Camera { tonemap, gamma, ..Default::default() }
     }
 }
 
@@ -49,14 +51,14 @@ impl<const T: usize, const GAMMA_TENTHS: u32, const LINEAR: bool> Example for To
     fn init(setup: &mut Setup<'_>) -> Self {
         let sky = setup.graph_material("hdr ramp", "hdr_ramp", |m| m);
         setup.sim.set_sky(sky);
-        setup.sim.set_camera(Self::camera(ALL[if T == CYCLE { 0 } else { T }]));
+        setup.sim.set_camera(Self::camera(ALL[if T == CYCLE { 0 } else { T }]), Vec3::ZERO, AHEAD);
         Self
     }
 
     fn simulate(&mut self, time: f64, sim: &mut Sim<'_>) {
         if T == CYCLE {
             let which = (time / 2.0) as usize % ALL.len();
-            sim.set_camera(Self::camera(ALL[which]));
+            sim.set_camera(Self::camera(ALL[which]), Vec3::ZERO, AHEAD);
         }
     }
 }

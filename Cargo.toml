@@ -30,11 +30,12 @@ okami-sim = { path = "crates/okami-sim" }
 okami-ecs = { path = "crates/okami-ecs" }
 okami-animation = { path = "crates/okami-animation" }
 okami-behaviour = { path = "crates/okami-behaviour" }
+okami-behaviour-derive = { path = "crates/okami-behaviour-derive" }
 okami-preview = { path = "crates/okami-preview" }
 okami-editor = { path = "crates/okami-editor" }
 okami-geometry = { path = "crates/okami-geometry" }
 
-# Procedural macros (okami-block-derive). syn 2: already in the tree via
+# Procedural macros (okami-block-derive, okami-behaviour-derive). syn 2: already in the tree via
 # other dependencies; "full" parses arbitrary expressions in attributes.
 syn = { version = "2", features = ["full"] }
 quote = "1"

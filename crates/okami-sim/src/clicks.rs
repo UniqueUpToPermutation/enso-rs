@@ -1,0 +1,120 @@
+//! [`Clicks`]: the mouse's clicks and moves as rays into the scene, for
+//! behaviours' `on_click` and `on_mouse_move` (docs/design/behaviours.md §8).
+
+use glam::{Mat4, UVec2, Vec2, Vec3};
+use okami_behaviour::Button;
+use okami_block::{Block, In, Inbox, Io, Out, Ports, Tag};
+use okami_core::{MouseButton, PointerEvent, PointerEventKind, WindowEvent, WindowEventKind};
+use okami_ecs::{Query, WorldTransform};
+use okami_engine::input::{POINTER_INPUT, WINDOW_INPUT};
+use okami_geometry::Ray;
+use okami_visual::{Camera, PlacedCamera};
+
+/// This step's clicks ([`Clicks`]'s output).
+pub const CLICKS: Tag<Vec<Click>> = Tag::named("okami_sim::clicks");
+
+/// Set the steps where what the mouse points at may have changed
+/// ([`Clicks`]'s output).
+pub const MOUSE_MOVE: Tag<Option<MouseMove>> = Tag::named("okami_sim::mouse_move");
+
+/// The mouse moved, or the camera did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouseMove {
+    /// From the scene's camera through the pointer: origin and direction (of
+    /// length 1). `None`: it isn't over the window any more.
+    pub ray: Option<(Vec3, Vec3)>,
+}
+
+/// A button pressed: the ray from the scene's camera through the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Click {
+    pub button: Button,
+    pub origin: Vec3,
+    /// Of length 1.
+    pub direction: Vec3,
+}
+
+/// Turns the window's mouse presses (or the scene editor's, while it plays
+/// the scene) into rays through the scene's first camera, the one drawn
+/// through. At most one per button a step, the last: behaviours read what
+/// they wrote only the step after, so a second press would be taken as the
+/// first was. Likewise one move a step at most: where the mouse ends up, if
+/// its ray isn't what it was.
+#[derive(Ports, Default)]
+pub struct Clicks {
+    #[inbox(capacity = 256, requests = POINTER_INPUT)]
+    pub pointer: Inbox<PointerEvent>,
+    #[inbox(capacity = 16, requests = WINDOW_INPUT)]
+    pub window: Inbox<WindowEvent>,
+    #[input]
+    pub cameras: In<Query<(Camera, Option<WorldTransform>)>>,
+    #[output(provides = CLICKS)]
+    pub clicks: Out<Vec<Click>>,
+    #[output(provides = MOUSE_MOVE)]
+    pub moved: Out<Option<MouseMove>>,
+    /// Where the pointer is (physical pixels), if over the window.
+    #[state]
+    cursor: Option<Vec2>,
+    /// The window's inside (physical pixels).
+    #[state]
+    size: UVec2,
+    /// The ray last told.
+    #[state]
+    ray: Option<(Vec3, Vec3)>,
+}
+
+impl Block for Clicks {
+    fn process(&mut self, io: &Io) {
+        for event in io.receive(self.window) {
+            if let WindowEventKind::Resized { width, height } = event.kind {
+                self.size = UVec2::new(width, height);
+            }
+        }
+        let mut clicks = io.write(self.clicks);
+        clicks.clear();
+        let cameras = io.read(self.cameras);
+        let camera = cameras.view().iter().next().map(|(_, (camera, world))| {
+            PlacedCamera::new(*camera, world.map_or(Mat4::IDENTITY, |w| w.matrix()))
+        });
+        for event in io.receive(self.pointer) {
+            match event.kind {
+                PointerEventKind::Moved { x, y } => self.cursor = Some(Vec2::new(x, y)),
+                PointerEventKind::Left => self.cursor = None,
+                PointerEventKind::Button { button, pressed: true } => {
+                    let button = match button {
+                        MouseButton::Left => Button::Left,
+                        MouseButton::Middle => Button::Middle,
+                        MouseButton::Right => Button::Right,
+                        _ => continue,
+                    };
+                    let (Some(camera), Some(ray)) = (camera, self.cursor) else {
+                        continue;
+                    };
+                    if let Some((origin, direction)) = ray_through(&camera, ray, self.size) {
+                        clicks.retain(|c: &Click| c.button != button);
+                        clicks.push(Click { button, origin, direction });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ray = camera.zip(self.cursor).and_then(|(camera, at)| ray_through(&camera, at, self.size));
+        // Compared with the last ray, not the last pointer: a camera moving
+        // over a still mouse changes what's under it too.
+        let moved = ray != self.ray;
+        self.ray = ray;
+        *io.write(self.moved) = moved.then_some(MouseMove { ray });
+    }
+}
+
+/// The ray from `camera` through pixel `at` of a view `size` pixels big.
+pub fn ray_through(camera: &PlacedCamera, at: Vec2, size: UVec2) -> Option<(Vec3, Vec3)> {
+    if size.x == 0 || size.y == 0 {
+        return None; // minimised
+    }
+    let size = size.as_vec2();
+    let ndc = Vec2::new(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0);
+    let ray = Ray::from_ndc(camera.view_proj(size.x / size.y).inverse(), ndc);
+    let direction = ray.dir.try_normalize()?;
+    ray.origin.is_finite().then_some((ray.origin, direction))
+}

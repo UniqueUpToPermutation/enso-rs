@@ -14,11 +14,17 @@
 //!   wired shows what it is: a constant, a variable, `self`, `parent`.
 //!   Names (a signal, a component, an animation) are listed under the pins.
 //!
+//! Selecting: click a node (shift or Cmd/Ctrl adds or takes one), or drag
+//! the background for a rectangle (shift adds to the selection, Cmd/Ctrl
+//! takes from it); the right or middle button pans. What's selected is
+//! dragged and deleted together.
+//!
 //! Editing: drag nodes (their places, `[behaviours.<name>.places]`); drag
 //! from a pin to another to wire them (an exec output to an action, a
 //! value to a data input; a node written inline is given a name first);
 //! the background's menu adds a node (by group), a node's menu deletes it
-//! or unwires its `then`. The bar picks, adds, renames and deletes a
+//! (as Delete or Cmd/Ctrl+Backspace does the selected ones) or unwires its
+//! `then`. The bar picks, adds, renames and deletes a
 //! behaviour and edits its variables. The selected node's pins are edited
 //! in the Properties view ([`crate::behaviour_form`]), whose changes come
 //! back here as [`BehaviourEdit`]s (`apply`).
@@ -32,20 +38,21 @@
 //!           ◀──text { base, text } · select { item? } · undo · redo──
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, pos2, vec2};
 use okami_behaviour::{
-    Graph,
-    catalogue::{self, NodeKind, OpInfo, PinKind},
+    Choice, Graph, TRANSFORM_FIELDS,
+    catalogue::{self, NodeKind, OpInfo, PinInfo, PinKind},
 };
 use okami_ui::{
     canvas::{
         CanvasNode, CanvasText, CanvasViewer, CanvasWire, GraphCanvas, NodeFrame, NodeHeader, NodeState, PinLook,
-        PinRef, PinShape, ROW_HEIGHT, node_stroke,
+        PinRef, PinShape, ROW_HEIGHT, SelectMode, node_stroke,
     },
     icons,
 };
+use okami_protocol::scene::{BehaviourBlock, BehaviourChoice, BehaviourPin};
 use serde::{Deserialize, Serialize};
 
 use crate::history::{self, HistoryRequest};
@@ -76,12 +83,33 @@ const INLINE_DROP: f32 = 68.0;
 pub enum BehavioursMessage {
     Scene { file: String, text: String },
     Clear,
+    /// What the game has, once the scene editor's helper is up: its own
+    /// blocks, and the names pins choose from.
+    Blocks {
+        blocks: Vec<BehaviourBlock>,
+        #[serde(flatten)]
+        names: GameNames,
+    },
     /// A change from the Properties view's form.
     Apply { edit: BehaviourEdit },
     /// Show this behaviour (the content browser asked).
     Show { name: String },
     #[serde(other)]
     Unknown,
+}
+
+/// The names the game and its project have, for name pins.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct GameNames {
+    /// The project's tags.
+    #[serde(default)]
+    tags: Vec<String>,
+    /// The game's signals; `None`: it isn't up, or too old to say.
+    #[serde(default)]
+    signals: Option<Vec<BehaviourChoice>>,
+    /// Each component's fields.
+    #[serde(default)]
+    fields: BTreeMap<String, Vec<String>>,
 }
 
 /// What the view asks of the extension.
@@ -132,10 +160,8 @@ pub struct BehaviourItem {
     /// Written inline in another node's pin (it can't be renamed).
     pub inline: bool,
     pub pins: Vec<ItemPin>,
-    /// The behaviour's variables, the scene's entity names and animations,
-    /// for the form's suggestions.
+    /// The behaviour's variables, the scene's animations.
     pub variables: Vec<String>,
-    pub entities: Vec<String>,
     pub animations: Vec<String>,
     /// The scene's state machines (for a `fire` node's `machine`).
     #[serde(default)]
@@ -162,6 +188,9 @@ pub struct ItemPin {
     /// As the file has it (TOML for a value; the name for a name pin);
     /// empty if left out.
     pub value: String,
+    /// A name pin's: what it can be, if that's known.
+    #[serde(default)]
+    pub options: Vec<BehaviourChoice>,
     /// Fed by another node: its path and output (`tick.time`).
     pub wired: Option<String>,
 }
@@ -209,10 +238,16 @@ impl Node {
             "send" => (text("signal"), "send".into(), vec!["signal"]),
             "play" | "stop" => (text("animation"), op.into(), vec!["animation"]),
             "fire" => (text("trigger"), format!("fire · {}", text("machine")), vec!["trigger", "machine"]),
+            "in_state" => (text("state"), format!("in state · {}", text("machine")), vec!["state", "machine"]),
             "set" | "get" => (format!("{}.{}", text("component"), text("field")), op.into(), vec!["component", "field"]),
             "get_var" | "set_var" => (text("var"), (if op == "set_var" { "set" } else { "get" }).into(), vec!["var"]),
-            "entity" => (text("name"), "entity".into(), vec!["name"]),
-            _ => (op.into(), String::new(), vec![]),
+            "entity" => (text("name"), op.into(), vec!["name"]),
+            "child" => (text("tag"), "child tagged".into(), vec!["tag"]),
+            "on_click" => ("click".into(), format!("{} button", text("button")), vec!["button"]),
+            "on_mouse_move" => ("mouse move".into(), "what it points at".into(), vec![]),
+            // Its `then` is when it's over.
+            _ if self.info.is_some_and(|i| i.waits) => (op.into(), "takes time, then goes on".into(), vec![]),
+            _ => (self.info.map_or(op, |i| i.label()).into(), String::new(), vec![]),
         }
     }
 
@@ -227,7 +262,7 @@ impl Node {
     }
 
     fn text_pins(&self) -> Vec<&'static str> {
-        self.info.map_or(Vec::new(), |i| i.inputs.iter().filter(|p| p.kind == PinKind::Text).map(|p| p.name).collect())
+        self.info.map_or(Vec::new(), |i| i.inputs.iter().filter(|p| p.kind.is_name()).map(|p| p.name).collect())
     }
 
     fn exec_outputs(&self) -> &'static [&'static str] {
@@ -272,6 +307,10 @@ struct SceneNames {
     entities: Vec<String>,
     animations: Vec<String>,
     machines: Vec<String>,
+    /// Each transition's machine and trigger.
+    triggers: Vec<(String, String)>,
+    /// Each state's machine and name.
+    states: Vec<(String, String)>,
 }
 
 pub struct BehavioursApp {
@@ -289,9 +328,13 @@ pub struct BehavioursApp {
     canvas: GraphCanvas,
     places: Vec<Pos2>,
     settled: Vec<Pos2>,
-    selected: Option<String>,
+    /// The selected nodes' paths. One alone is shown in Properties.
+    selected: BTreeSet<String>,
     last_select: Option<String>,
     fit_pending: bool,
+    /// The game said which blocks it has: a node none does is a mistake.
+    game_known: bool,
+    names: GameNames,
     outgoing: Vec<String>,
 }
 
@@ -305,9 +348,12 @@ fn json(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-/// `base` the first name not in `taken`: `base`, `base_2`, ...
+/// `base` the first name not in `taken`: `base`, `base_2`, ... A name that
+/// means something in a pin (a new `parent` node's) gets `_node` after it:
+/// the engine refuses a node called just that.
 fn unique(taken: &[String], base: &str) -> String {
-    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}_{i}") }).find(|n| !taken.contains(n)).expect("endless")
+    let base = if okami_behaviour::RESERVED.contains(&base) { format!("{base}_node") } else { base.to_owned() };
+    (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}_{i}") }).find(|n| !taken.contains(n)).expect("endless")
 }
 
 /// A value as a file writes it, on one line.
@@ -335,12 +381,14 @@ impl BehavioursApp {
             shown_name: None,
             shown: Shown::default(),
             name_edit: String::new(),
-            canvas: GraphCanvas::new("okami-behaviours").with_wiring(),
+            canvas: GraphCanvas::new("okami-behaviours").with_wiring().with_drag_select(),
             places: Vec::new(),
             settled: Vec::new(),
-            selected: None,
+            selected: BTreeSet::new(),
             last_select: None,
             fit_pending: true,
+            game_known: false,
+            names: GameNames::default(),
             outgoing: Vec::new(),
         }
     }
@@ -350,15 +398,26 @@ impl BehavioursApp {
             Ok(BehavioursMessage::Scene { file, text }) => {
                 if self.file.as_deref() != Some(file.as_str()) {
                     self.fit_pending = true;
-                    self.selected = None;
+                    self.selected.clear();
                     self.shown_name = None;
                 }
                 self.file = Some(file);
                 self.read(text);
             }
             Ok(BehavioursMessage::Clear) => {
-                *self = Self { outgoing: std::mem::take(&mut self.outgoing), ..Self::new() };
+                let (outgoing, names) = (std::mem::take(&mut self.outgoing), std::mem::take(&mut self.names));
+                *self = Self { outgoing, names, game_known: self.game_known, ..Self::new() };
                 self.send_select();
+            }
+            Ok(BehavioursMessage::Blocks { blocks, names }) => {
+                self.names = names;
+                for block in &blocks {
+                    register(block);
+                }
+                self.game_known = true;
+                if let Some(text) = self.file.is_some().then(|| self.text.clone()) {
+                    self.read(text);
+                }
             }
             Ok(BehavioursMessage::Apply { edit }) => self.apply(edit),
             Ok(BehavioursMessage::Show { name }) => self.pick(name),
@@ -373,7 +432,7 @@ impl BehavioursApp {
         }
         self.shown_name = Some(name.clone());
         self.name_edit = name.clone();
-        self.selected = None;
+        self.selected.clear();
         self.fit_pending = true;
         self.shown = self.build(&name);
         self.lay_out();
@@ -408,18 +467,24 @@ impl BehavioursApp {
         let machines = table.get("machine").and_then(|m| m.as_array()).map_or(Vec::new(), |list| {
             list.iter().filter_map(|m| m.get("name")?.as_str().map(str::to_owned)).collect()
         });
-        self.scene = SceneNames { entities: entity_names, animations: animations.unwrap_or_default(), machines };
+        // Of every `[[tables]]`, its machine and its `key`.
+        let of_machines = |tables: &str, key: &str| -> Vec<(String, String)> {
+            let name = |t: &toml::Value, key: &str| Some(t.get(key)?.as_str()?.to_owned());
+            let list = table.get(tables).and_then(|t| t.as_array());
+            list.into_iter().flatten().filter_map(|t| Some((name(t, "machine")?, name(t, key)?))).collect()
+        };
+        let (triggers, states) = (of_machines("transition", "trigger"), of_machines("state", "name"));
+        self.scene = SceneNames { entities: entity_names, animations: animations.unwrap_or_default(), machines, triggers, states };
         let names = self.names();
         if self.shown_name.as_ref().is_none_or(|s| !names.contains(s)) {
             self.shown_name = names.first().cloned();
             self.fit_pending = true;
-            self.selected = None;
+            self.selected.clear();
         }
         self.name_edit = self.shown_name.clone().unwrap_or_default();
         self.shown = self.shown_name.as_ref().map(|n| self.build(n)).unwrap_or_default();
-        if self.selected.as_ref().is_some_and(|s| !self.shown.nodes.iter().any(|n| &n.path == s)) {
-            self.selected = None;
-        }
+        let nodes = &self.shown.nodes;
+        self.selected.retain(|s| nodes.iter().any(|n| &n.path == s));
         self.lay_out();
         self.last_select = None; // its pins may have changed
         self.send_select();
@@ -432,7 +497,17 @@ impl BehavioursApp {
     /// Behaviour `name`'s nodes (inline ones too), places and variables.
     fn build(&self, name: &str) -> Shown {
         let Some((_, table)) = self.behaviours.iter().find(|(n, _)| n == name) else { return Shown::default() };
-        let mut shown = Shown { error: Graph::read(table).err(), ..Shown::default() };
+        // A node nothing does: wrong only once the game's blocks are known.
+        let error = match Graph::read_open(table) {
+            Err(err) => Some(err),
+            Ok(graph) => (graph.unknown().first().filter(|_| self.game_known))
+                .map(|(node, op)| format!("node `{node}`: no node does `{op}`"))
+                .or_else(|| {
+                    let signals = self.names.signals.as_ref()?;
+                    graph.check_signals(&signals.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()).err()
+                }),
+        };
+        let mut shown = Shown { error, ..Shown::default() };
         if let Some(toml::Value::Table(variables)) = table.get("variables") {
             shown.variables = variables.iter().map(|(n, v)| (n.clone(), show(v))).collect();
         }
@@ -476,12 +551,16 @@ impl BehavioursApp {
         let nodes = &self.shown.nodes;
         let index: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.as_str(), i)).collect();
         let mut column = vec![0usize; nodes.len()];
-        // Exec depth (wires don't loop when the file reads; capped anyway).
+        // Exec depth, but for the wires leading back (a loop through a
+        // block that takes time); capped anyway.
+        let back = back_wires(nodes, &index);
         for _ in 0..nodes.len().min(32) {
             for (i, node) in nodes.iter().enumerate() {
                 for pin in node.exec_outputs() {
                     for target in node.targets(pin) {
-                        if let Some(&t) = index.get(target.as_str()) {
+                        if let Some(&t) = index.get(target.as_str())
+                            && !back.contains(&(i, t))
+                        {
                             column[t] = column[t].max(column[i] + 1);
                         }
                     }
@@ -621,9 +700,48 @@ impl BehavioursApp {
         self.settled = self.places.clone();
     }
 
+    /// What a name pin can be: the game's signals, an enum's words, and
+    /// what the scene and the project have for the engine's nodes. Empty:
+    /// nobody knows.
+    fn options(&self, node: &Node, pin: &PinInfo) -> Vec<BehaviourChoice> {
+        let names = |list: &mut dyn Iterator<Item = &String>| {
+            let mut out: Vec<BehaviourChoice> = Vec::new();
+            for name in list {
+                if !out.iter().any(|c| c.name == *name) {
+                    out.push(BehaviourChoice { name: name.clone(), doc: String::new() });
+                }
+            }
+            out
+        };
+        let said = |pin: &str| node.table.get(pin).and_then(|v| v.as_str()).unwrap_or("");
+        match (pin.kind, node.op.as_str(), pin.name) {
+            (PinKind::Signal, ..) => self.names.signals.clone().unwrap_or_default(),
+            (PinKind::Enum(choices), ..) => {
+                choices.iter().map(|c| BehaviourChoice { name: c.name.into(), doc: c.doc.into() }).collect()
+            }
+            (PinKind::Text, "child", "tag") => names(&mut self.names.tags.iter()),
+            (PinKind::Text, "entity", "name") => names(&mut self.scene.entities.iter()),
+            (PinKind::Text, "fire", "trigger") => {
+                let machine = said("machine");
+                names(&mut self.scene.triggers.iter().filter(|(m, _)| m == machine).map(|(_, t)| t))
+            }
+            (PinKind::Text, "in_state", "state") => {
+                let machine = said("machine");
+                names(&mut self.scene.states.iter().filter(|(m, _)| m == machine).map(|(_, s)| s))
+            }
+            (PinKind::Text, "set", "component") => names(&mut self.names.fields.keys()),
+            (PinKind::Text, "set", "field") => match said("component") {
+                "Transform" => names(&mut TRANSFORM_FIELDS.map(str::to_owned).iter()),
+                component => names(&mut self.names.fields.get(component).into_iter().flatten()),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     fn item(&self) -> Option<BehaviourItem> {
         let behaviour = self.shown_name.clone()?;
-        let path = self.selected.as_ref()?;
+        let mut selected = self.selected.iter();
+        let (Some(path), None) = (selected.next(), selected.next()) else { return None };
         let node = self.shown.nodes.iter().find(|n| &n.path == path)?;
         let info = node.info?;
         let pins = info
@@ -642,8 +760,9 @@ impl BehavioursApp {
                 };
                 ItemPin {
                     name: pin.name.to_owned(),
-                    text: pin.kind == PinKind::Text,
+                    text: pin.kind.is_name(),
                     optional: pin.optional,
+                    options: self.options(node, pin),
                     value: value.map(show).unwrap_or_default(),
                     wired,
                 }
@@ -657,7 +776,6 @@ impl BehavioursApp {
             inline: node.inline(),
             pins,
             variables: self.shown.variables.iter().map(|(n, _)| n.clone()).collect(),
-            entities: self.scene.entities.clone(),
             animations: self.scene.animations.clone(),
             machines: self.scene.machines.clone(),
             title: node.title().0,
@@ -710,7 +828,7 @@ impl BehavioursApp {
         match edit {
             BehaviourEdit::SetPin { behaviour, node, pin, value } => {
                 let text_pin = self.shown.nodes.iter().find(|n| n.path == node).and_then(|n| n.info).and_then(|i| {
-                    i.inputs.iter().find(|p| p.name == pin).map(|p| (p.kind == PinKind::Text, p.optional))
+                    i.inputs.iter().find(|p| p.name == pin).map(|p| (p.kind.is_name(), p.optional))
                 });
                 let Some((text_pin, optional)) = text_pin else { return };
                 let value = value.trim().to_owned();
@@ -734,27 +852,22 @@ impl BehavioursApp {
             BehaviourEdit::RenameNode { behaviour, node, to } => {
                 let to = to.trim().to_owned();
                 let taken: Vec<String> = self.shown.nodes.iter().map(|n| n.path.clone()).collect();
-                let reserved = ["self", "parent", "children"].contains(&to.as_str());
+                let reserved = okami_behaviour::RESERVED.contains(&to.as_str());
                 let variable = self.shown.variables.iter().any(|(n, _)| *n == to);
                 if to.is_empty() || to.contains('.') || reserved || variable || taken.contains(&to) || node.contains('.') {
                     return;
                 }
-                if self.selected.as_deref() == Some(node.as_str()) {
-                    self.selected = Some(to.clone());
+                if self.selected.remove(&node) {
+                    self.selected.insert(to.clone());
                 }
                 self.change(|doc| rename_node(doc, &behaviour, &node, &to));
             }
             BehaviourEdit::DeleteNode { behaviour, node } => {
-                self.selected = None;
-                self.change(|doc| {
-                    delete_node(doc, &behaviour, &node)?;
-                    prune_variables(doc, &behaviour);
-                    Some(())
-                });
+                self.delete_nodes(&behaviour, &BTreeSet::from([node]));
             }
             BehaviourEdit::RenameVariable { behaviour, from, to } => {
                 let to = to.trim().to_owned();
-                let reserved = ["self", "parent", "children"].contains(&to.as_str());
+                let reserved = okami_behaviour::RESERVED.contains(&to.as_str());
                 let taken = self.shown.variables.iter().any(|(n, _)| *n == to) || self.shown.nodes.iter().any(|n| n.path == to);
                 if to.is_empty() || to.contains('.') || reserved || taken {
                     return;
@@ -858,7 +971,14 @@ impl BehavioursApp {
             Some(var) => unique(&taken, &format!("{}_{var}", if op.op == "set_var" { "set" } else { "get" })),
             None => unique(&taken, op.op),
         };
-        self.selected = Some(name.clone());
+        self.selected = BTreeSet::from([name.clone()]);
+        // One there is, where it's known: a signal, a tag.
+        let first = |kind: PinKind, pin: &str| match (kind, op.op, pin) {
+            (PinKind::Signal, ..) => self.names.signals.iter().flatten().next().map(|s| s.name.clone()),
+            (PinKind::Text, "child", "tag") => self.names.tags.first().cloned(),
+            _ => None,
+        };
+        let first: HashMap<&str, String> = op.inputs.iter().filter_map(|p| Some((p.name, first(p.kind, p.name)?))).collect();
         self.change(|doc| {
             let b = doc.get_mut("behaviours")?.get_mut(&behaviour)?.as_table_like_mut()?;
             if b.get("nodes").is_none() {
@@ -868,7 +988,9 @@ impl BehavioursApp {
             table.insert("op", op.op.into());
             let new = op.new_table();
             for pin in op.inputs {
-                if let Some(value) = new.get(pin.name) {
+                if let Some(name) = first.get(pin.name) {
+                    table.insert(pin.name, name.as_str().into());
+                } else if let Some(value) = new.get(pin.name) {
                     table.insert(pin.name, to_edit(value));
                 }
             }
@@ -975,8 +1097,8 @@ impl BehavioursApp {
         } else {
             (source.path.clone(), false)
         };
-        let reference = match source.kind() {
-            NodeKind::Event => format!("{name}.{output}"),
+        let reference = match source.info {
+            Some(info) if info.named_outputs() => format!("{name}.{output}"),
             _ => name.clone(),
         };
         let at = self.places.get(from.node).copied().unwrap_or_default();
@@ -1051,6 +1173,7 @@ impl BehavioursApp {
             (_, true) => self.outgoing.push(json(&HistoryRequest::Redo)),
             _ => {}
         }
+        self.delete_key(ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| {
             if self.file.is_none() {
                 ui.weak("Open a scene (a .scene.toml) to edit its behaviours.");
@@ -1071,6 +1194,37 @@ impl BehavioursApp {
             self.graph(ui);
         });
         self.send_select();
+    }
+
+    /// Delete, or Cmd/Ctrl+Backspace (a Mac's delete key is Backspace): the
+    /// selected nodes go, as from their menu. Not while typing in a box, or
+    /// with a menu open.
+    fn delete_key(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let pressed = ctx.input(|i| i.key_pressed(egui::Key::Delete) || (i.modifiers.command && i.key_pressed(egui::Key::Backspace)));
+        if pressed
+            && !self.selected.is_empty()
+            && let Some(behaviour) = self.shown_name.clone()
+        {
+            self.delete_nodes(&behaviour, &self.selected.clone());
+        }
+    }
+
+    /// All of `nodes` gone, in one change (one undo step).
+    fn delete_nodes(&mut self, behaviour: &str, nodes: &BTreeSet<String>) {
+        self.selected.clear();
+        // One written inside another that goes, goes with it.
+        let inside = |node: &str| node.match_indices('.').any(|(dot, _)| nodes.contains(&node[..dot]));
+        // Inline ones first: their owner, if it stays, gets a default back.
+        let (inline, named): (Vec<&String>, Vec<&String>) = nodes.iter().filter(|n| !inside(n)).partition(|n| n.contains('.'));
+        self.change(|doc| {
+            // One that isn't there doesn't keep the others.
+            let gone = inline.into_iter().chain(named).filter(|node| delete_node(doc, behaviour, node).is_some()).count();
+            prune_variables(doc, behaviour);
+            (gone > 0).then_some(())
+        });
     }
 
     fn bar(&mut self, ui: &mut Ui) {
@@ -1110,7 +1264,7 @@ impl BehavioursApp {
                 if ui.button("⛶").on_hover_text("Show the whole behaviour").clicked() {
                     self.fit_pending = true;
                 }
-                ui.weak("Right-click to add a node; drag from a pin to wire it");
+                ui.weak("Right-click: add a node · drag a pin: wire · drag: select · right-drag: pan");
             });
         });
     }
@@ -1134,7 +1288,7 @@ impl BehavioursApp {
             .enumerate()
             .map(|(i, n)| CanvasNode {
                 movable: true,
-                selected: self.selected.as_deref() == Some(n.path.as_str()),
+                selected: self.selected.contains(&n.path),
                 min_size: vec2(140.0, 0.0),
                 ..CanvasNode::new(egui::Id::unique(("okami-behaviour-node", &self.shown_name, &n.path)), self.places[i], n.inputs(), n.outputs())
             })
@@ -1185,16 +1339,34 @@ impl BehavioursApp {
             }
         }
         let variables: Vec<String> = self.shown.variables.iter().map(|(n, _)| n.clone()).collect();
-        let mut viewer = Viewer { nodes, variables: &variables, numbers: &numbers, actions: Vec::new() };
+        let mut viewer = Viewer { nodes, selected: &self.selected, variables: &variables, numbers: &numbers, actions: Vec::new() };
         let response = self.canvas.show(ui, &mut canvas_nodes, &wires, &mut viewer);
         let actions = std::mem::take(&mut viewer.actions);
         for (place, node) in self.places.iter_mut().zip(&canvas_nodes) {
             *place = node.pos;
         }
         match response.clicked {
-            Some((n, _)) => self.selected = self.shown.nodes.get(n).map(|n| n.path.clone()),
-            None if response.background_clicked => self.selected = None,
+            Some((n, add)) => {
+                if let Some(path) = self.shown.nodes.get(n).map(|n| n.path.clone()) {
+                    if !add {
+                        self.selected = BTreeSet::from([path]);
+                    } else if !self.selected.remove(&path) {
+                        self.selected.insert(path);
+                    }
+                }
+            }
+            None if response.background_clicked => self.selected.clear(),
             None => {}
+        }
+        if let Some((touched, mode)) = response.selected {
+            let paths = touched.into_iter().filter_map(|n| self.shown.nodes.get(n)).map(|n| n.path.clone());
+            match mode {
+                SelectMode::Replace => self.selected = paths.collect(),
+                SelectMode::Add => self.selected.extend(paths),
+                SelectMode::Remove => paths.for_each(|path| {
+                    self.selected.remove(&path);
+                }),
+            }
         }
         if let Some((from, to)) = response.wired {
             self.wire(from, to);
@@ -1206,7 +1378,9 @@ impl BehavioursApp {
                 Action::NewVariable(at) => self.new_variable(at),
                 Action::Delete(node) => {
                     if let Some(behaviour) = self.shown_name.clone() {
-                        self.apply(BehaviourEdit::DeleteNode { behaviour, node });
+                        // One of those selected: all of them.
+                        let nodes = if self.selected.contains(&node) { self.selected.clone() } else { BTreeSet::from([node]) };
+                        self.delete_nodes(&behaviour, &nodes);
                     }
                 }
                 Action::Unwire(node, pin) => self.unwire(&node, pin),
@@ -1229,6 +1403,7 @@ enum Action {
 
 struct Viewer<'a> {
     nodes: &'a [Node],
+    selected: &'a BTreeSet<String>,
     /// The behaviour's variables' names.
     variables: &'a [String],
     /// (node, its place in a `then`, the node whose `then` it is).
@@ -1359,7 +1534,8 @@ impl CanvasViewer for Viewer<'_> {
 
     fn graph_menu(&mut self, at: Pos2, ui: &mut Ui) {
         let mut groups: Vec<&str> = Vec::new();
-        for op in catalogue::OPS {
+        let all = catalogue::all();
+        for op in &all {
             if !groups.contains(&op.group) {
                 groups.push(op.group);
             }
@@ -1389,8 +1565,8 @@ impl CanvasViewer for Viewer<'_> {
                 continue;
             }
             ui.menu_button(group, |ui| {
-                for op in catalogue::OPS.iter().filter(|o| o.group == group && o.op != "set_var") {
-                    if ui.button(op.op).on_hover_text(op.doc).clicked() {
+                for op in all.iter().copied().filter(|o| o.group == group && o.op != "set_var") {
+                    if ui.button(op.label()).on_hover_text(op.doc).clicked() {
                         self.actions.push(Action::Add(op, at));
                         ui.close();
                     }
@@ -1411,7 +1587,11 @@ impl CanvasViewer for Viewer<'_> {
                 ui.close();
             }
         }
-        if ui.button(format!("{} Delete", icons::TRASH)).clicked() {
+        let delete = match self.selected.len() {
+            count if count > 1 && self.selected.contains(&n.path) => format!("{} Delete {count} nodes", icons::TRASH),
+            _ => format!("{} Delete", icons::TRASH),
+        };
+        if ui.button(delete).clicked() {
             self.actions.push(Action::Delete(n.path.clone()));
             ui.close();
         }
@@ -1419,6 +1599,33 @@ impl CanvasViewer for Viewer<'_> {
 }
 
 // ---- the text ----------------------------------------------------------------------
+
+/// The exec wires leading back to a node they come from (from, to), events
+/// followed first.
+fn back_wires(nodes: &[Node], index: &HashMap<&str, usize>) -> HashSet<(usize, usize)> {
+    /// `open`: the nodes on the way here.
+    fn visit(i: usize, nodes: &[Node], index: &HashMap<&str, usize>, open: &mut Vec<usize>, seen: &mut [bool], back: &mut HashSet<(usize, usize)>) {
+        if std::mem::replace(&mut seen[i], true) {
+            return;
+        }
+        open.push(i);
+        for target in nodes[i].exec_outputs().iter().flat_map(|pin| nodes[i].targets(pin)) {
+            let Some(&t) = index.get(target.as_str()) else { continue };
+            if open.contains(&t) {
+                back.insert((i, t));
+            } else {
+                visit(t, nodes, index, open, seen, back);
+            }
+        }
+        open.pop();
+    }
+    let (mut seen, mut back) = (vec![false; nodes.len()], HashSet::new());
+    let events = (0..nodes.len()).filter(|&i| nodes[i].kind() == NodeKind::Event);
+    for i in events.chain(0..nodes.len()) {
+        visit(i, nodes, index, &mut Vec::new(), &mut seen, &mut back);
+    }
+    back
+}
 
 /// `path`'s node with its inline ones after it, into `out`.
 /// A variable read by name (`b = "place"`) is shown as a get node there,
@@ -1550,6 +1757,57 @@ fn parse_value(text: &str) -> toml_edit::Value {
         },
         Err(_) => text.into(),
     }
+}
+
+fn same_kind(kind: PinKind, pin: &BehaviourPin) -> bool {
+    match kind {
+        PinKind::Data => !pin.text,
+        PinKind::Signal => pin.signal,
+        PinKind::Text => pin.text && !pin.signal && pin.choices.is_empty(),
+        PinKind::Enum(choices) => {
+            pin.text && choices.iter().map(|c| (c.name, c.doc)).eq(pin.choices.iter().map(|c| (c.name.as_str(), c.doc.as_str())))
+        }
+    }
+}
+
+/// Give the catalogue a game's block. A description lives as long as the
+/// view: one that says nothing new isn't kept again.
+fn register(block: &BehaviourBlock) {
+    let same = |i: &&OpInfo| {
+        i.doc == block.doc
+            && (i.kind == NodeKind::Action) == block.action
+            && i.waits == block.waits
+            && i.outputs.iter().eq(block.outputs.iter())
+            && i.inputs.len() == block.inputs.len()
+            && i.inputs.iter().zip(&block.inputs).all(|(a, b)| {
+                a.name == b.name && a.optional == b.optional && same_kind(a.kind, b)
+            })
+    };
+    if catalogue::op(&block.op).as_ref().is_some_and(same) {
+        return;
+    }
+    let keep = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    let pin = |p: &BehaviourPin| PinInfo {
+        name: keep(&p.name),
+        kind: match p {
+            BehaviourPin { text: false, .. } => PinKind::Data,
+            BehaviourPin { signal: true, .. } => PinKind::Signal,
+            BehaviourPin { choices, .. } if choices.is_empty() => PinKind::Text,
+            BehaviourPin { choices, .. } => {
+                PinKind::Enum(Box::leak(choices.iter().map(|c| Choice { name: keep(&c.name), doc: keep(&c.doc) }).collect()))
+            }
+        },
+        optional: p.optional,
+    };
+    let inputs: &'static [PinInfo] = Box::leak(block.inputs.iter().map(pin).collect());
+    let (op, doc) = (keep(&block.op), keep(&block.doc));
+    let info = if block.action {
+        OpInfo { waits: block.waits, ..OpInfo::action(op, inputs, doc) }
+    } else {
+        OpInfo::pure(op, inputs, Box::leak(block.outputs.iter().map(|o| keep(o)).collect()), doc)
+    };
+    // Refused (the engine's name): the game's start says so.
+    let _ = catalogue::register(Box::leak(Box::new(info)));
 }
 
 /// A data pin's default (a node's input with nothing in it).
@@ -1791,10 +2049,9 @@ fn delete_node(doc: &mut toml_edit::DocumentMut, behaviour: &str, node: &str) ->
     match node.rsplit_once('.') {
         // Inline: its owner's pin back to its default (or left out).
         Some((owner, pin)) => {
-            let optional = matches!(pin, "of" | "value");
             let table = node_mut(doc, behaviour, owner)?;
             let op = table.get("op").and_then(|o| o.as_str()).unwrap_or("").to_owned();
-            if optional && catalogue::op(&op).is_some_and(|i| i.inputs.iter().any(|p| p.name == pin && p.optional)) {
+            if catalogue::op(&op).is_some_and(|i| i.inputs.iter().any(|p| p.name == pin && p.optional)) {
                 table.remove(pin);
             } else {
                 table.insert(pin, toml_edit::Item::Value(default_value(pin)));
@@ -1908,6 +2165,148 @@ halt  = { op = "stop", animation = "spin" }
         assert!(at("mine").y >= at("end").y + INLINE_DROP);
     }
 
+    /// Maths and logic are titled as they're written, in letters the view's
+    /// font has.
+    #[test]
+    fn maths_nodes_say_what_they_compute() {
+        let mut app = app();
+        app.add_node(catalogue::op("gt").unwrap(), pos2(0.0, 0.0));
+        let text = written(&mut app);
+        assert!(text.contains(r#"gt = { op = "gt""#), "the file's word is the same: {text}");
+        assert_eq!(app.shown.nodes.iter().find(|n| n.path == "gt").unwrap().title().0, "a > b");
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            for op in catalogue::OPS {
+                assert!(ui.fonts_mut(|f| f.has_glyphs(&font, op.label())), "{}: {}", op.op, op.label());
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Delete or Cmd/Ctrl+Backspace: the node clicked, alone; nothing with
+    /// none selected, with Backspace alone, or while typing.
+    #[test]
+    fn delete_removes_the_selected_node() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let frame = |app: &mut BehavioursApp, events: Vec<Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)));
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        // The keys held are said apart from the key pressed, as on the page.
+        let key = |key, modifiers| {
+            vec![Event::ModifiersChanged(modifiers), Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+        };
+        let asks = |app: &mut BehavioursApp| app.take_outgoing().iter().any(|m| m.contains(r#""type":"text""#));
+        for (press, modifiers) in [(Key::Delete, Modifiers::NONE), (Key::Backspace, Modifiers::COMMAND)] {
+            let mut app = app();
+            (0..3).for_each(|_| frame(&mut app, vec![]));
+            app.take_outgoing();
+            frame(&mut app, key(press, modifiers));
+            assert!(!asks(&mut app), "none selected");
+            // Click `mark`.
+            let mark = app.shown.nodes.iter().position(|n| n.path == "mark").unwrap();
+            // The view is put around it: it's in the middle, below the bar.
+            let view = egui::Rect::from_center_size(app.places[mark] + vec2(60.0, 25.0), vec2(1200.0, 760.0));
+            app.canvas.set_view_rect(view);
+            frame(&mut app, vec![]);
+            let at = Pos2::new(600.0, 415.0);
+            frame(&mut app, vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            assert_eq!(app.selected, BTreeSet::from(["mark".to_owned()]));
+            app.take_outgoing();
+            frame(&mut app, key(Key::Backspace, Modifiers::NONE));
+            assert!(!asks(&mut app), "Backspace alone");
+            let typing = egui::Id::unique("a text box");
+            ctx.memory_mut(|m| m.request_focus(typing));
+            frame(&mut app, key(press, modifiers));
+            assert!(!asks(&mut app), "typing");
+            ctx.memory_mut(|m| m.surrender_focus(typing));
+            frame(&mut app, key(press, modifiers));
+            let text = written(&mut app);
+            assert!(!text.contains("mark  =") && text.contains("reply ="), "{text}");
+            assert!(app.selected.is_empty());
+        }
+    }
+
+    /// The background dragged: what the rectangle touches is selected, then
+    /// dragged and deleted together, each one change.
+    #[test]
+    fn a_rectangle_selects_nodes_to_move_and_delete() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let frame = |app: &mut BehavioursApp, events: Vec<Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)));
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        let drag = |app: &mut BehavioursApp, from: Pos2, to: Pos2| {
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let steps = [
+                Event::PointerMoved(from),
+                button(from, true),
+                Event::PointerMoved(from.lerp(to, 0.5)),
+                Event::PointerMoved(to),
+                button(to, false),
+            ];
+            steps.into_iter().for_each(|event| frame(app, vec![event]));
+        };
+        let mut app = app();
+        // Their places, far apart but for `mark` and `reply`.
+        let mut scene = SCENE.to_owned();
+        scene += "\n[behaviours.door.places]\nasked = [-900, 0]\ncheck = [-500, 0]\n\"check.if\" = [-700, 300]\n\"check.if.x\" = [-900, 300]\nmark = [0, 0]\nreply = [0, 200]\n";
+        app.receive(&serde_json::json!({ "type": "scene", "file": "main.scene.toml", "text": scene }).to_string());
+        frame(&mut app, vec![]);
+        app.canvas.set_view_rect(egui::Rect::from_min_size(Pos2::new(-200.0, -200.0), vec2(1200.0, 760.0)));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        app.take_outgoing();
+
+        drag(&mut app, Pos2::new(100.0, 100.0), Pos2::new(600.0, 600.0));
+        assert_eq!(app.selected, BTreeSet::from(["mark".to_owned(), "reply".to_owned()]));
+        assert!(app.item().is_none(), "Properties shows one node, not two");
+
+        // `mark`, dragged 100 right: `reply` too, and no other.
+        let place = |app: &BehavioursApp, node: &str| app.places[node_index(app, node)];
+        let at = Pos2::new(230.0, 250.0);
+        drag(&mut app, at, at + vec2(100.0, 0.0));
+        let moved = place(&app, "mark").x;
+        assert!(moved > 50.0, "{moved}");
+        assert_eq!((place(&app, "reply").x, place(&app, "check").x), (moved, -500.0));
+        let text = written(&mut app);
+        assert!(text.contains("check = [-500, 0]"), "{text}");
+        assert_eq!(app.selected.len(), 2, "still selected");
+
+        frame(&mut app, vec![Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        let text = written(&mut app);
+        assert!(!text.contains("mark") && !text.contains("reply"), "{text}");
+        assert!(text.contains("asked =") && text.contains("check ="), "{text}");
+        assert!(app.selected.is_empty());
+
+        // Nodes written one in the other, and their owner's other pins.
+        app.delete_nodes("door", &BTreeSet::from(["check.if".to_owned(), "check.if.x".to_owned()]));
+        assert!(written(&mut app).contains("if = true"));
+    }
+
+    /// A `parent` node isn't called `parent`: in a pin that's the entity's
+    /// parent, and the scene wouldn't read.
+    #[test]
+    fn a_new_node_gets_a_name_the_engine_takes() {
+        let mut app = app();
+        let parent = catalogue::op("parent").unwrap();
+        app.add_node(parent, pos2(0.0, 0.0));
+        written(&mut app); // the file has it: the next one is named beside it
+        app.add_node(parent, pos2(0.0, 0.0));
+        let text = written(&mut app);
+        assert!(text.contains(r#"parent_node = { op = "parent""#) && text.contains("parent_node_2 = "), "{text}");
+        let scene: toml::Table = toml::from_str(&text).unwrap();
+        okami_behaviour::Graph::read(scene["behaviours"]["door"].as_table().unwrap()).unwrap();
+    }
+
     /// Variables are their nodes: made with one, renamed everywhere, gone
     /// with the last; no list of them besides.
     #[test]
@@ -2013,6 +2412,91 @@ halt  = { op = "stop", animation = "spin" }
         Graph::read(table["behaviours"]["door"].as_table().unwrap()).unwrap();
     }
 
+    /// A game's block: a node with no pins and no complaint until the game
+    /// says what it is, then one with its pins, wired by its outputs' names.
+    #[test]
+    fn a_games_blocks_come_with_the_game() {
+        let mut app = BehavioursApp::new();
+        let text = "[behaviours.go.nodes]\nt = { op = \"on_tick\", then = \"hop\" }\nway = { op = \"test_way\", to = 1 }\nhop = { op = \"test_hop\", to = 0, signal = \"x\" }\n";
+        app.receive(&serde_json::json!({ "type": "scene", "file": "a.scene.toml", "text": text }).to_string());
+        assert_eq!(app.shown.error, None);
+        assert!(app.shown.nodes.iter().any(|n| n.path == "way" && n.info.is_none()));
+        let way = serde_json::json!({ "op": "test_way", "inputs": [{ "name": "to" }], "outputs": ["found", "next"], "doc": "A way." });
+        app.receive(&serde_json::json!({ "type": "blocks", "blocks": [way] }).to_string());
+        assert!(app.shown.error.as_deref().is_some_and(|e| e.contains("no node does `test_hop`")), "{:?}", app.shown.error);
+        let hop = serde_json::json!({ "op": "test_hop", "action": true, "doc": "Hop.",
+            "inputs": [{ "name": "to" }, { "name": "signal", "text": true }] });
+        app.receive(&serde_json::json!({ "type": "blocks", "blocks": [way, hop] }).to_string());
+        assert_eq!(app.shown.error, None);
+        let at = |path: &str| app.shown.nodes.iter().position(|n| n.path == path).unwrap();
+        let (way, hop) = (at("way"), at("hop"));
+        // Its second output, onto the action's first value (row 1, under the exec pin).
+        app.take_outgoing();
+        app.wire(PinRef { node: way, pin: 1, output: true }, PinRef { node: hop, pin: 1, output: false });
+        let text = written(&mut app);
+        assert!(text.contains("to = \"way.next\""), "{text}");
+    }
+
+    /// A loop through a block that takes time reads, and is laid out along
+    /// its way there, the wire back left out.
+    #[test]
+    fn a_loop_through_a_block_that_takes_time() {
+        let mut app = BehavioursApp::new();
+        let text = "[behaviours.go.nodes]\na = { op = \"on\", signal = \"go\", then = \"walk\" }\n\
+            walk = { op = \"test_wait\", then = \"check\" }\n\
+            check = { op = \"branch\", if = true, then = \"walk\", else = \"done\" }\ndone = { op = \"sequence\" }\n";
+        let scene = serde_json::json!({ "type": "scene", "file": "a.scene.toml", "text": text }).to_string();
+        app.receive(&scene);
+        assert_eq!(app.shown.error, None, "nor before the game says what it is");
+        let wait = serde_json::json!({ "op": "test_wait", "action": true, "waits": true });
+        app.receive(&serde_json::json!({ "type": "blocks", "blocks": [wait] }).to_string());
+        assert_eq!(app.shown.error, None);
+        let x: Vec<f32> = ["a", "walk", "check", "done"].iter().map(|n| app.places[node_index(&app, n)].x).collect();
+        assert_eq!(x, [0.0, COLUMN, 2.0 * COLUMN, 3.0 * COLUMN]);
+    }
+
+    /// The game's signals and enums, defined in Rust: one it hasn't is
+    /// said, and the form offers those it has.
+    #[test]
+    fn name_pins_offer_what_there_is() {
+        let mut app = BehavioursApp::new();
+        let text = "[[state]]\nmachine = \"m\"\nname = \"a\"\n[[state]]\nmachine = \"other\"\nname = \"c\"\n[[transition]]\nmachine = \"m\"\nfrom = \"a\"\nto = \"b\"\ntrigger = \"roll\"\n\
+            [behaviours.go.nodes]\nasked = { op = \"on\", signal = \"mvoe\", then = [\"turn\", \"fire\", \"set\"] }\n\
+            turn = { op = \"test_choose\", way = \"left\", signal = \"done\" }\n\
+            fire = { op = \"fire\", machine = \"m\", trigger = \"roll\" }\n\
+            set = { op = \"set\", component = \"Standing\", field = \"on\", value = 1 }\n\
+            state = { op = \"in_state\", machine = \"m\", state = \"a\" }\n";
+        app.receive(&serde_json::json!({ "type": "scene", "file": "a.scene.toml", "text": text }).to_string());
+        assert_eq!(app.shown.error, None, "the game isn't up: nobody knows its signals");
+        app.receive(
+            &serde_json::json!({ "type": "blocks", "tags": ["player"],
+                "signals": [{ "name": "move", "doc": "Go there." }, { "name": "done" }],
+                "fields": { "Standing": ["on"], "Transform": [] },
+                "blocks": [{ "op": "test_choose", "action": true, "inputs": [
+                    { "name": "way", "text": true, "choices": [{ "name": "left" }, { "name": "right" }] },
+                    { "name": "signal", "text": true, "signal": true }] }] })
+            .to_string(),
+        );
+        assert_eq!(app.shown.error.as_deref(), Some("node `asked`: there's no signal `mvoe`: the game's are move, done"));
+        let options = |app: &mut BehavioursApp, node: &str, pin: &str| -> Vec<String> {
+            app.selected = BTreeSet::from([node.into()]);
+            let pins = app.item().unwrap().pins;
+            pins.into_iter().find(|p| p.name == pin).unwrap().options.into_iter().map(|c| c.name).collect()
+        };
+        assert_eq!(options(&mut app, "asked", "signal"), ["move", "done"]);
+        assert_eq!(options(&mut app, "turn", "way"), ["left", "right"]);
+        assert_eq!(options(&mut app, "turn", "signal"), ["move", "done"]);
+        assert_eq!(options(&mut app, "fire", "trigger"), ["roll"]);
+        assert_eq!(options(&mut app, "state", "state"), ["a"], "its machine's");
+        assert_eq!(options(&mut app, "set", "component"), ["Standing", "Transform"]);
+        assert_eq!(options(&mut app, "set", "field"), ["on"]);
+
+        // A new node has one there is.
+        app.take_outgoing();
+        app.add_node_with(catalogue::op("on").unwrap(), Pos2::ZERO, None);
+        assert!(written(&mut app).contains(r#"on = { op = "on", signal = "move" }"#), "{}", app.text);
+    }
+
     /// A variable read by name is a get node, wired in; written out as one
     /// when it's wired elsewhere or edited; get and set nodes are added
     /// for a variable.
@@ -2022,7 +2506,7 @@ halt  = { op = "stop", animation = "spin" }
         let get = node_index(&app, "check.if.x");
         assert_eq!(app.shown.nodes[get].op, "get_var");
         let item = |app: &mut BehavioursApp, node: &str| {
-            app.selected = Some(node.into());
+            app.selected = BTreeSet::from([node.into()]);
             app.item().unwrap()
         };
         let not = item(&mut app, "check.if");
@@ -2130,7 +2614,7 @@ halt  = { op = "stop", animation = "spin" }
     #[test]
     fn the_selection_goes_to_properties() {
         let mut app = app();
-        app.selected = Some("reply".into());
+        app.selected = BTreeSet::from(["reply".into()]);
         app.send_select();
         let out = app.take_outgoing();
         let v: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
@@ -2140,7 +2624,11 @@ halt  = { op = "stop", animation = "spin" }
         let to = pins.iter().find(|p| p["name"] == "to").unwrap();
         assert_eq!(to["wired"], "asked.from");
         assert_eq!(v["item"]["variables"], serde_json::json!(["open"]));
-        assert_eq!(v["item"]["entities"], serde_json::json!(["door"]));
+        // An `entity` node's name: one of the scene's.
+        let info = catalogue::op("entity").unwrap();
+        let node = Node { path: "e".into(), op: "entity".into(), info: Some(info), table: toml::Table::new() };
+        let names: Vec<String> = app.options(&node, &info.inputs[0]).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["door"]);
     }
 
     #[test]

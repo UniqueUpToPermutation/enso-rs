@@ -4,25 +4,82 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use okami_behaviour::{Effect, Event, Signal, Value, World};
-use okami_block::{Block, In, Io, Out, Ports};
-use okami_ecs::{Behaviour, Children, DynamicStore, Entity, Parent, Query, QueryView, Store, TrackControl};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use okami_behaviour::{Arg, Effect, Event, Resume, Signal, SignalName, Value, World};
+use okami_block::{Block, In, Inbox, Io, Out, Ports, Tag};
+use okami_ecs::{
+    Animator, Behaviour, Children, Component, Despawn, DynamicStore, Entity, Parent, Query, QueryView, Spawn, Store,
+    Tagged, TaggedView, TrackControl, WorldTransform,
+};
 use okami_visual::Transform;
-use glam::{EulerRot, Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{SIM_STEP, SimStep};
+use crate::{
+    CLICKS, COLLIDERS, Click, Colliders, MOUSE_MOVE, MouseMove, NavGraph, SIM_STEP, SimStep,
+    behaviour_blocks::{BehaviourBlocks, BlockContext, BlockWrites, NewTimeline, TimelineSet},
+};
 
 /// At most this many waves a step: past it the signals still pending are
 /// dropped (a behaviour that keeps signalling itself mustn't hang the sim).
 pub const MAX_WAVES: usize = 64;
+
+/// The tag of [`RunBehaviours`]'s inbox: how a game's own block signals an
+/// entity's behaviours (`#[outbox(requests = SIGNALS)] signals: Outbox<SignalMail>`).
+pub const SIGNALS: Tag<SignalMail> = Tag::named("okami_sim::signals");
+
+/// A signal a game's block sends ([`SIGNALS`]), as a behaviour's `send`.
+#[derive(Debug, Clone)]
+pub struct SignalMail {
+    pub to: Entity,
+    /// One of the game's (`Signal::Move.into()`).
+    pub signal: SignalName,
+    pub value: Value<Entity>,
+    /// Who it's from: where an answer goes.
+    pub from: Entity,
+}
+
+/// On a timeline a behaviour made ([`NewTimeline`]), beside its
+/// [`Animator`]: what it moves and where that ends, and the run
+/// that waits for it.
+#[derive(Debug, Clone)]
+pub struct TimelineEnd {
+    pub target: Entity,
+    pub pose: Transform,
+    /// What it gives `target` on the way, by time.
+    pub(crate) sets: Arc<[TimelineSet]>,
+    /// Whose behaviour made it, and which of its behaviours.
+    pub owner: Entity,
+    pub run: usize,
+    pub resume: Resume<Entity>,
+}
+
+impl TimelineEnd {
+    /// What it gives `target` as it plays on from `before` to `now`
+    /// (seconds; from 0: what's at 0 too), all that's left once `finished`.
+    pub(crate) fn passed(&self, before: f32, now: f32, finished: bool) -> impl Iterator<Item = &TimelineSet> {
+        let due = move |time: f32| (time > before || before == 0.0) && (time <= now || finished);
+        self.sets.iter().filter(move |set| due(set.time))
+    }
+}
+
+impl Component for TimelineEnd {
+    fn map_entities(&mut self, map: &mut dyn FnMut(Entity) -> Entity) {
+        self.target = map(self.target);
+        self.owner = map(self.owner);
+        self.resume.map_entities(map);
+    }
+}
 
 /// Runs every entity's [`Behaviour`]: the sim's one "dynamic" block, whose
 /// work comes from the world rather than from its links.
 ///
 /// - **Wave 0:** each behaviour with an `on_start` gets `start` the first
 ///   step it's seen, and each with an `on_tick` gets `tick` (the scene's
-///   step: `dt`, `time`, `step`).
+///   step: `dt`, `time`, `step`); `click`s ([`CLICKS`]) go to each with an
+///   `on_click`, the mouse's move ([`MOUSE_MOVE`]) to each with an
+///   `on_mouse_move`; the signals of the game's blocks ([`SIGNALS`]) go to whom
+///   they're for; and the runs waiting for a timeline that ended
+///   ([`TimelineEnd`], then despawned) go on.
 /// - **Each wave** runs the entities with signals pending **in parallel**
 ///   (rayon), each its signals in the order they came. A run reads only
 ///   the world as it was when the step began, and returns what it did;
@@ -35,7 +92,8 @@ pub const MAX_WAVES: usize = 64;
 ///   places them this step), other components through a [`DynamicStore`]
 ///   (made over the file's value), animations and state machines through
 ///   [`TrackControl`] to [`Animate`](crate::Animate) (the behaviour's own
-///   scene instance), and the behaviours' variables.
+///   scene instance), the behaviours' variables, and the components the
+///   game's own blocks give and the timelines they make ([`BehaviourBlocks`]).
 #[derive(Ports, Default)]
 pub struct RunBehaviours {
     #[input(requests = SIM_STEP)]
@@ -48,10 +106,33 @@ pub struct RunBehaviours {
     pub parents: In<Query<(Parent,)>>,
     #[input]
     pub children: In<Query<(Children,)>>,
+    #[input]
+    pub worlds: In<Query<(WorldTransform,)>>,
+    #[input]
+    pub tagged: In<Tagged>,
+    /// What `raycast` (and the game's blocks) meet.
+    #[input(requests = COLLIDERS)]
+    pub colliders: In<Colliders>,
+    #[input(requests = CLICKS)]
+    pub clicks: In<Vec<Click>>,
+    #[input(requests = MOUSE_MOVE)]
+    pub mouse_move: In<Option<MouseMove>>,
+    /// Signals the game's blocks send.
+    #[inbox(capacity = 64, provides = SIGNALS)]
+    pub signals: Inbox<SignalMail>,
+    /// What `find_path` goes through.
+    #[input]
+    pub nav_graphs: In<Query<(NavGraph,)>>,
+    /// The scenes' animations: which state their machines are in.
+    #[input]
+    pub animations: In<Query<(Animator,)>>,
+    /// The timelines behaviours made.
+    #[input]
+    pub timelines: In<Query<(Animator, TimelineEnd)>>,
     /// The `Transform`s behaviours set. Named like the input it updates.
     #[output(name = "transforms")]
     pub set_transforms: Out<Store<Transform>>,
-    /// Every other component behaviours set.
+    /// Every other component behaviours set, and those the game's blocks give.
     #[output]
     pub components: Out<DynamicStore>,
     /// Animations played and triggers fired, linked to `animate` by
@@ -61,6 +142,20 @@ pub struct RunBehaviours {
     /// The behaviours whose variables changed.
     #[output(name = "behaviours")]
     pub set_behaviours: Out<Store<Behaviour>>,
+    /// New timelines: an entity each, its animator, what waits for it, its place.
+    #[output]
+    pub spawn: Out<Spawn>,
+    #[output]
+    pub animators: Out<Store<Animator>>,
+    #[output]
+    pub ends: Out<Store<TimelineEnd>>,
+    #[output(name = "parents")]
+    pub set_parents: Out<Store<Parent>>,
+    /// The timelines that ended.
+    #[output]
+    pub despawn: Out<Despawn>,
+    /// What the engine's and the game's blocks do.
+    pub(crate) blocks: BehaviourBlocks,
     /// The entities that have had `start`.
     #[state]
     started: HashSet<Entity>,
@@ -75,19 +170,40 @@ pub struct RunBehaviours {
 type ComponentSets = (Entity, Arc<str>, Entity, Vec<(Arc<str>, toml::Value)>);
 
 /// The start-of-step world, as behaviours read it.
-struct View<'a> {
+pub(crate) struct View<'a> {
     behaviours: &'a QueryView<'a, (Behaviour,)>,
     transforms: &'a QueryView<'a, (Transform,)>,
     parents: &'a QueryView<'a, (Parent,)>,
     children: &'a QueryView<'a, (Children,)>,
+    worlds: &'a QueryView<'a, (WorldTransform,)>,
+    tagged: &'a TaggedView<'a>,
+    animations: &'a QueryView<'a, (Animator,)>,
+    nav_graphs: &'a QueryView<'a, (NavGraph,)>,
+    pub(crate) colliders: &'a Colliders,
+    blocks: &'a BehaviourBlocks,
 }
 
-impl View<'_> {
-    fn transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
+impl<'a> View<'a> {
+    /// (An entity with no place of its own is at the world's origin.)
+    pub(crate) fn nav_graph(&self, entity: Entity) -> Option<(&'a NavGraph, Mat4)> {
+        let (graph,) = self.nav_graphs.get(entity)?;
+        Some((graph, self.world(entity).unwrap_or(Mat4::IDENTITY)))
+    }
+
+    pub(crate) fn world(&self, entity: Entity) -> Option<Mat4> {
+        self.worlds.get(entity).map(|(w,)| w.matrix())
+    }
+
+    pub(crate) fn child(&self, entity: Entity, tag: &str) -> Option<Entity> {
+        let (children,) = self.children.get(entity)?;
+        children.iter().find(|&c| self.tagged.has(c, tag))
+    }
+
+    pub(crate) fn transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
         self.transforms.get(entity).map(|(t,)| (t.translation, t.rotation, t.scale))
     }
 
-    fn parent(&self, entity: Entity) -> Option<Entity> {
+    pub(crate) fn parent(&self, entity: Entity) -> Option<Entity> {
         self.parents.get(entity).map(|(p,)| p.get())
     }
 
@@ -95,6 +211,12 @@ impl View<'_> {
         if let Some((children,)) = self.children.get(entity) {
             children.iter().for_each(each);
         }
+    }
+
+    /// A scene's animator is a child of the entity placing it.
+    fn in_state(&self, me: Entity, machine: &str, state: &str) -> Option<bool> {
+        let (children,) = self.children.get(instance(self, me)?)?;
+        children.iter().filter_map(|c| self.animations.get(c)).find_map(|(a,)| a.in_state(machine, state))
     }
 
     fn named(&self, me: Entity, name: &str) -> Option<Entity> {
@@ -131,6 +253,32 @@ impl World for RunView<'_> {
     fn variable(&self, me: Entity, var: usize) -> Value<Entity> {
         self.world.behaviours.get(me).map(|(b,)| b.variable(self.run, var)).unwrap_or_default()
     }
+
+    fn world_transform(&self, entity: Entity) -> Option<(Vec3, Quat, Vec3)> {
+        let (scale, rotation, translation) = self.world.world(entity)?.to_scale_rotation_translation();
+        Some((translation, rotation, scale))
+    }
+
+    fn child(&self, entity: Entity, tag: &str) -> Option<Entity> {
+        self.world.child(entity, tag)
+    }
+
+    fn in_state(&self, me: Entity, machine: &str, state: &str) -> Option<bool> {
+        self.world.in_state(me, machine, state)
+    }
+
+    fn block(&self, me: Entity, op: &'static str, args: &[Arg<Entity>]) -> Vec<Value<Entity>> {
+        self.world.blocks.value(op, &BlockContext::new(self.world, me), args)
+    }
+}
+
+/// What an entity has to do in a wave.
+enum Pending {
+    /// For each of its behaviours handling it.
+    Signal(Signal<Entity>),
+    /// A run of its behaviour `0` (its place in the entity's list) that
+    /// waited.
+    Resume(usize, Resume<Entity>),
 }
 
 /// What one entity's behaviours did in a wave: each effect with which of
@@ -145,10 +293,10 @@ struct Waves {
     dropped: usize,
 }
 
-/// Run the step's waves: `first`, each entity's wave-0 signals, then what
+/// Run the step's waves: `first`, what each entity has in wave 0, then what
 /// they send, until nothing is pending. A pure function of the world, so
 /// tests can call it.
-fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Waves {
+fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Pending>>) -> Waves {
     let mut pending = first;
     let mut effects = Vec::new();
     let mut waves = 0;
@@ -156,7 +304,7 @@ fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Wave
         waves += 1;
         // In entity order (a BTreeMap's), and `collect` keeps it: the same
         // result however rayon splits the work.
-        let work: Vec<(Entity, Vec<Signal<Entity>>)> = std::mem::take(&mut pending).into_iter().collect();
+        let work: Vec<(Entity, Vec<Pending>)> = std::mem::take(&mut pending).into_iter().collect();
         let done: Vec<(Entity, RunEffects)> = work
             .par_iter()
             .map(|(entity, signals)| {
@@ -164,6 +312,17 @@ fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Wave
                 if let Some((behaviour,)) = world.behaviours.get(*entity) {
                     let mut effects = Vec::new();
                     for signal in signals {
+                        let signal = match signal {
+                            Pending::Signal(signal) => signal,
+                            Pending::Resume(run, at) => {
+                                if let Some(graph) = behaviour.graphs().nth(*run) {
+                                    let view = RunView { world, run: *run };
+                                    okami_behaviour::resume(graph, &view, *entity, at, &mut effects);
+                                    out.extend(effects.drain(..).map(|e| (*run, e)));
+                                }
+                                continue;
+                            }
+                        };
                         // Each of its behaviours, in order (one not handling it does nothing).
                         for (run, graph) in behaviour.graphs().enumerate() {
                             okami_behaviour::run(graph, &RunView { world, run }, *entity, signal, &mut effects);
@@ -183,7 +342,7 @@ fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Wave
                             .get(to)
                             .is_some_and(|(b,)| b.handles(&Event::Signal(signal.clone())));
                         if handles {
-                            pending.entry(to).or_default().push(Signal::Named { name: signal, value, from });
+                            pending.entry(to).or_default().push(Pending::Signal(Signal::Named { name: signal, value, from }));
                         }
                     }
                     other => effects.push((from, run, other)),
@@ -195,32 +354,84 @@ fn waves(world: &View<'_>, first: BTreeMap<Entity, Vec<Signal<Entity>>>) -> Wave
     Waves { effects, dropped }
 }
 
+impl RunBehaviours {
+    /// With what behaviours' blocks do (the engine's alone by `default`).
+    pub fn with_blocks(blocks: BehaviourBlocks) -> Self {
+        Self { blocks, ..Self::default() }
+    }
+}
+
 impl Block for RunBehaviours {
     fn process(&mut self, io: &Io) {
         let step = io.read(self.step);
         let (behaviours, transforms) = (io.read(self.behaviours), io.read(self.transforms));
         let (parents, children) = (io.read(self.parents), io.read(self.children));
-        let (behaviours, transforms, parents, children) = (behaviours.view(), transforms.view(), parents.view(), children.view());
-        let world = View { behaviours: &behaviours, transforms: &transforms, parents: &parents, children: &children };
+        let (behaviours, transforms, parents, children) =
+            (behaviours.view(), transforms.view(), parents.view(), children.view());
+        let (worlds, tagged, colliders) = (io.read(self.worlds), io.read(self.tagged), io.read(self.colliders));
+        let (worlds, tagged) = (worlds.view(), tagged.view());
+        let animations = io.read(self.animations);
+        let animations = animations.view();
+        let nav_graphs = io.read(self.nav_graphs);
+        let nav_graphs = nav_graphs.view();
+        let world = View {
+            behaviours: &behaviours,
+            transforms: &transforms,
+            parents: &parents,
+            children: &children,
+            worlds: &worlds,
+            tagged: &tagged,
+            animations: &animations,
+            nav_graphs: &nav_graphs,
+            colliders: &colliders,
+            blocks: &self.blocks,
+        };
 
-        // Wave 0: start, then tick.
+        // Wave 0: start, tick, clicks, the mouse's move, the signals from outside, then the
+        // runs whose timelines ended.
+        let clicks = io.read(self.clicks);
+        let mouse_move = *io.read(self.mouse_move);
         let tick = Signal::Tick { dt: step.dt, time: step.time as f32, step: step.index };
-        let mut first: BTreeMap<Entity, Vec<Signal<Entity>>> = BTreeMap::new();
+        let mut first: BTreeMap<Entity, Vec<Pending>> = BTreeMap::new();
         let mut present = HashSet::new();
         for (entity, (behaviour,)) in behaviours.iter() {
             present.insert(entity);
             let mut signals = Vec::new();
             if self.started.insert(entity) && behaviour.handles(&Event::Start) {
-                signals.push(Signal::Start);
+                signals.push(Pending::Signal(Signal::Start));
             }
             if behaviour.handles(&Event::Tick) {
-                signals.push(tick.clone());
+                signals.push(Pending::Signal(tick.clone()));
+            }
+            for &Click { button, origin, direction } in clicks.iter() {
+                if behaviour.handles(&Event::Click(button)) {
+                    signals.push(Pending::Signal(Signal::Click { button, origin, direction }));
+                }
+            }
+            if let Some(MouseMove { ray }) = mouse_move
+                && behaviour.handles(&Event::MouseMove)
+            {
+                signals.push(Pending::Signal(Signal::MouseMove { ray }));
             }
             if !signals.is_empty() {
                 first.insert(entity, signals);
             }
         }
         self.started.retain(|e| present.contains(e));
+        for SignalMail { to, signal, value, from } in io.receive(self.signals) {
+            let name: Arc<str> = signal.into();
+            if behaviours.get(to).is_some_and(|(b,)| b.handles(&Event::Signal(name.clone()))) {
+                first.entry(to).or_default().push(Pending::Signal(Signal::Named { name, value, from }));
+            }
+        }
+        let timelines = io.read(self.timelines);
+        for (timeline, (animator, end)) in timelines.view().iter() {
+            // Its last pose was written the step it ended.
+            if animator.finished() {
+                io.write(self.despawn).despawn(timeline);
+                first.entry(end.owner).or_default().push(Pending::Resume(end.run, end.resume.clone()));
+            }
+        }
         if first.is_empty() {
             return;
         }
@@ -238,6 +449,8 @@ impl Block for RunBehaviours {
         let mut set_transforms: Vec<(Entity, Transform)> = Vec::new();
         let mut components: Vec<ComponentSets> = Vec::new();
         let mut variables: Vec<(Entity, Behaviour)> = Vec::new();
+        let mut made: Vec<(Entity, usize, Resume<Entity>, NewTimeline)> = Vec::new();
+        let mut given = BlockWrites::default();
         let mut control = io.write(self.control);
         for (from, run, effect) in done.effects {
             match effect {
@@ -261,7 +474,9 @@ impl Block for RunBehaviours {
                     }
                 }
                 Effect::Set { entity, component, field, value } => {
-                    let Some(value) = value.to_toml() else { continue };
+                    let Some(value) = value.to_toml() else {
+                        continue;
+                    };
                     match components.iter_mut().find(|(e, c, ..)| *e == entity && *c == component) {
                         Some((_, _, by, fields)) => {
                             *by = from;
@@ -296,7 +511,42 @@ impl Block for RunBehaviours {
                     None => drop(control.fire(&machine, &trigger)),
                 },
                 Effect::Send { .. } => {} // delivered by `waves`
+                Effect::Block { op, args, resume: None } => {
+                    self.blocks.act(op, &BlockContext::new(&world, from), &args, &mut given)
+                }
+                Effect::Block { op, args, resume: Some(resume) } => {
+                    match self.blocks.timeline(op, &BlockContext::new(&world, from), &args) {
+                        Some(timeline) => made.push((from, run, resume, timeline)),
+                        None => log::warn!("sim: a behaviour's `{op}` made no timeline: nothing after it runs"),
+                    }
+                }
             }
+        }
+        for (owner, run, resume, NewTimeline { entity, within, poses, mut sets }) in made {
+            // From the world's space to its parent's.
+            let scale = transforms.get(entity).map_or(Vec3::ONE, |(t,)| t.scale);
+            let above = world.parent(entity).and_then(|p| world.world(p)).unwrap_or(Mat4::IDENTITY);
+            let (to_local, turn_back) = (above.inverse(), above.to_scale_rotation_translation().1.inverse());
+            let poses: Vec<(f32, Vec3, Quat)> = poses
+                .into_iter()
+                .map(|(time, at, turned)| (time, to_local.transform_point3(at), (turn_back * turned).normalize()))
+                .collect();
+            sets.sort_by(|a, b| a.time.total_cmp(&b.time));
+            let length = poses.last().map_or(0.0, |p| p.0);
+            let timed = sets.iter().all(|set| (0.0..=length).contains(&set.time));
+            let Some((animator, &(_, translation, rotation))) =
+                Animator::through(entity, &poses, scale).filter(|_| timed).zip(poses.last())
+            else {
+                log::warn!(
+                    "sim: a behaviour's timeline wasn't made, and nothing after it runs: its poses must be finite, their times increasing from 0, and what it sets within them"
+                );
+                continue;
+            };
+            let at = io.write(self.spawn).spawn();
+            io.write(self.set_parents).set(at, Parent::new(within));
+            io.write(self.animators).set(at, animator);
+            let pose = Transform { translation, rotation, scale };
+            io.write(self.ends).set(at, TimelineEnd { target: entity, pose, sets: sets.into(), owner, run, resume });
         }
         let mut store = io.write(self.set_transforms);
         for (entity, transform) in set_transforms {
@@ -304,12 +554,17 @@ impl Block for RunBehaviours {
         }
         let mut store = io.write(self.components);
         for (entity, component, by, fields) in components {
-            let Some((behaviour,)) = behaviours.get(by) else { continue };
+            let Some((behaviour,)) = behaviours.get(by) else {
+                continue;
+            };
             let fields: Vec<(&str, toml::Value)> = fields.iter().map(|(f, v)| (&**f, v.clone())).collect();
             // Not an entity of its scene, or a value the component refuses: skipped.
             if let Some(Ok(value)) = behaviour.make(entity, &component, &fields) {
                 store.set(entity, value);
             }
+        }
+        for (entity, value) in given.components {
+            store.set(entity, value);
         }
         let mut store = io.write(self.set_behaviours);
         for (entity, behaviour) in variables {
@@ -318,11 +573,8 @@ impl Block for RunBehaviours {
     }
 }
 
-/// The scene instance `entity`'s behaviour belongs to: its scene's top
-/// entity's parent, the entity holding the instance's `Prefab` (the
-/// default scene has one too). None only for a scene's entities spawned
-/// without an instance: then every instance hears it.
+/// The scene instance `entity`'s behaviour belongs to. None only for a
+/// scene's entities made without one: then every instance hears it.
 fn instance(world: &View<'_>, entity: Entity) -> Option<Entity> {
-    let (behaviour,) = world.behaviours.get(entity)?;
-    world.parents.get(behaviour.top()).map(|(p,)| p.get())
+    world.behaviours.get(entity)?.0.instance()
 }

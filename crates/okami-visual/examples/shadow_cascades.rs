@@ -57,7 +57,7 @@ impl<const N: u32> Example for CascadesExample<N> {
 
         let sim = &mut setup.sim;
         sim.globals().clear_color = Vec4::new(0.35, 0.45, 0.6, 1.0);
-        sim.set_camera(Camera { eye: Vec3::new(1.5, 1.6, 4.0), target: Vec3::new(-0.5, 0.6, -6.0), ..Default::default() });
+        sim.set_camera(Camera::default(), Vec3::new(1.5, 1.6, 4.0), Vec3::new(-0.5, 0.6, -6.0));
 
         let floor = sim.spawn();
         sim.set(floor, MeshDraw::new(floor_mesh, flat.clone()).with_color(Vec4::new(0.8, 0.78, 0.72, 1.0)));

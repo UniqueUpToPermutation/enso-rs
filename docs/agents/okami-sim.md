@@ -45,11 +45,22 @@ values) and every later one only the time.
   over the start-of-step value (`Store<Transform>`), other components made
   by `Behaviour::make` over the file's table (`DynamicStore`; a target
   outside the setter's scene is skipped), `play`/`stop`/`fire` on its
-  `Out<TrackControl>` for the instance (the parent of `Behaviour::top()`,
-  the entity holding the instance's `Prefab`, the default scene's too;
+  `Out<TrackControl>` for the instance (`Behaviour::instance()`,
+  the entity placing its scene, the default scene's too;
   none only for entities spawned without one: every instance), variables as
-  `Store<Behaviour>`; added before `animate`, whose input its track
-  control is), `animate` (`Animate`, `animate.rs`: plays every
+  `Store<Behaviour>`, then the timelines its blocks make; added before
+  `animate`, whose input its track control is; design/behaviours.md §8:
+  `clicks` (`Clicks`, `clicks.rs`: mouse presses as rays, tag `CLICKS`),
+  the `SIGNALS` inbox (the game's signals: `Game::signals::<S>()`, given by
+  the module's `configure` to `okami_behaviour::declare_signals`), and `BehaviourBlocks` (`behaviour_blocks.rs`: the
+  engine's `raycast` and `find_path` (`NavGraph`, `navigation.rs`: nodes, edges
+  with optional costs, A*; design/navigation.md; drawn by `DrawVisualizers`,
+  `visualizers.rs`, when VS Code turns them on) and the game's, run through `World::block` and
+  `Effect::Block`). A `NewTimeline` becomes an entity with an
+  `Animator::through` and a `TimelineEnd`; `animate` gives what it moves the
+  components `NewTimeline::set` timed (`TimelineEnd::passed`), writes that exact
+  pose once it's `finished`, and the step after, `RunBehaviours` despawns
+  it and goes on with the run that waited, `TimelineEnd::resume`), `animate` (`Animate`, `animate.rs`: plays every
   `okami_ecs::Animator`, its state machines too: the game's triggers
   applied after its other commands, the blended values written, rotations
   kept near the transforms as last shown (its `transforms` query);
@@ -59,7 +70,8 @@ values) and every later one only the time.
   animations (by name), no tag), `collect debug drawing`
   (`okami_visual::debug::CollectDebugDraw`, the aggregator: every block's
   `Out<DebugDraw>`, linked by the late `debug drawing links`, mailed to the
-  renderer each step; design/debug-draw.md), `propagate transforms` (`okami_ecs::PropagateTransforms`) and the game's
+  renderer each step; design/debug-draw.md), `collision tree`
+  (`CollisionTree`, `collision.rs`, below), `propagate transforms` (`okami_ecs::PropagateTransforms`) and the game's
   blocks (`with_game(GameBlock…)`, added with `child_boxed` under their
   labels; `with_scene(Option<Resource<Scene>>)` for the default scene:
   the builder hands it to `SimBegin`, which outputs it on `START_SCENE` on
@@ -170,6 +182,38 @@ n − 1 steps ahead of the renderer.
   frame has its meshes and materials.
 - okami-engine can't host this module (okami-visual depends on it, and the
   sim needs `RenderSet`), hence the crate.
+
+## Collision (`collision.rs`)
+
+Built 2026-12-11 (owner: "creating a Box Collider on the object and have a
+block in the sim that builds a collision BVH like the renderer does for its
+culling BVH"). Queries only: nothing is pushed apart, there's no physics.
+
+- `BoxCollider { size, center, layers }` (scene files: `[entity.BoxCollider]`,
+  registered by `register_components`, which `register` and
+  `register_with_game` call): a box in the entity's own space, placed by its
+  `WorldTransform` (turned and scaled with it: an oriented box). `layers` is
+  a bit mask queries filter by (default every bit).
+- `CollisionTree`, a child of `SimParallel` (`collision tree`): from
+  `Changed<BoxCollider>` and `Changed<WorldTransform>` keeps `Colliders` (a
+  `DynamicTree<Entity>` of the world AABBs plus each collider's local box,
+  world matrix and inverse) in its output, tag **`COLLIDERS`**: a game block
+  asks with `#[input(requests = COLLIDERS)] colliders: In<Colliders>`
+  (siblings in `SimParallel`, so the tag resolves in the tree; it also
+  orders the game block after the tree).
+- `Colliders`: `raycast(ray, max_distance, layers) -> Option<RayHit {
+  entity, distance, point, normal }>` (the tree's `query_ray`, closest
+  first; the exact test in the collider's own space, where a ray's `t` is
+  the same; the normal back through the inverse transpose), `at_point`,
+  `is_solid`, `overlapping(aabb)`, `get`, `contains`, `tree`.
+- **A step behind the transforms:** the tree is updated from the
+  start-of-step world (database load's `Changed<T>`), and `WorldTransform`
+  is written late in the step by `PropagateTransforms`, so a collider moved
+  in step n is found there from step n + 1. A static level doesn't care;
+  a game waiting for its colliders checks `Colliders::contains`.
+- Tests: the unit tests in `collision.rs` (nearest hit and face, layers, a
+  turned box, points, moves and removals); `tests/collision.rs` (a real sim:
+  a game block requesting `COLLIDERS`, the step's lag).
 
 ## Play (`play.rs`)
 

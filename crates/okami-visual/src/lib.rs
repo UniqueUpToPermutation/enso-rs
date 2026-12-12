@@ -58,6 +58,7 @@ mod uploader;
 mod camera;
 mod context;
 pub mod debug;
+mod editor_icon;
 mod draws;
 mod kind_pass;
 mod error;
@@ -87,9 +88,10 @@ pub use backend::{
     BackendDelta, Backends, FontBackend, MaterialBackend, MeshBackend, ShaderBackend, SkeletonBackend, TextureBackend,
 };
 pub use uploader::GpuUploader;
-pub use camera::{Camera, CullCamera, Tonemap};
+pub use camera::{Camera, CullCamera, PlacedCamera, Tonemap};
 pub use context::{DEPTH_FORMAT, HDR_FORMAT, MAX_TEXTURES, RenderContext};
 pub use okami_asset::{BlendMode, Transform};
+pub use editor_icon::{EditorIcon, Icon};
 pub use error::RenderError;
 pub use debug::{DEBUG_DRAW, DebugDraw, DebugLayer};
 pub use draws::{DEBUG_DRAWS, DrawList, MESH_DRAWS, PassBundle, SKINNED_DRAWS, SKY_DRAWS, SPRITE_DRAWS, TEXT_DRAWS};

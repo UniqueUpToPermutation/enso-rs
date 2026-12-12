@@ -21,7 +21,8 @@ let water = (*lit.get().unwrap()).clone()                // a material, changed 
 
 // The scene: components on entities of an ECS world (the sim's)
 world.insert(scene, RenderSceneGlobals { time, clear_color })  // one entity (the sim's)
-world.insert(e, Camera { eye, target, ..Default::default() })  // the first entity's with one
+world.insert(e, Camera { fov_y, ..Default::default() })         // the first entity's with one: the lens,
+world.insert(e, Transform::looking_at(eye, target))             // its entity's place (it looks along -Z)
 world.insert(e, Sky::new(sky_material))                        // likewise
 world.insert(e, MeshDraw::new(cube.clone(), material.clone()).with_color(c))
 world.insert(e, transform)                       // local; the sim's PropagateTransforms makes the
@@ -87,6 +88,7 @@ let root = runtime::root(&Ecs::new(), Target::offscreen(gpu, offscreen), Passes:
 | `src/skinned_mesh/` | `SkinnedDraw`, `PRELUDE` (loc 0-4 vertex, 5-11 instance, group 2 joints, group 3 `instances`); `skeleton.rs`: private `Skeleton` (asset + inverse binds, skinning matrices) + tests; `prep.rs`: `SkinnedPrep` (joint storage buffer) |
 | `src/sky/` | `PRELUDE` (fixed `sky_vs_main` outputting `SkyIn { view_dir, uv, ndc }`); `prep.rs`: `SkyPrep` |
 | `src/text/` | `TextDraw`, `TextAlign`, `PRELUDE`; `font.rs`: `FontLayout` (`new(glyphs, line_height)`, `layout()`, `bounds()`: the glyphs' box, for visibility) + tests; `prep.rs`: `TextPrep` |
+| `src/editor_icon.rs` | `EditorIcon`, `Icon`: an icon for the scene editor only, data alone (okami-preview's `icons.rs` makes it a sprite; design/scene-editor.md §2) |
 | `src/sprite/` | `SpriteDraw` (`world_bounds`: the box a sprite or billboard can cover, for visibility), `Billboard`, `PRELUDE`; `prep.rs`: `SpritePrep` |
 | `tests/render_module.rs` | The module without a real window: startup fails without a window, settings checked; the workstream applies every delta in order, feeds the prep blocks' query pins, returns deltas emptied |
 | `tests/render_scene.rs` | A sim world's changes mirrored into a render ECS, without a GPU |
@@ -370,8 +372,9 @@ globals + parts length. Mapping them back to the user file is a known TODO.
 2. **Database load:** both deltas applied; pins refreshed.
 3. **`Frame`:** time and clear colour from the scene's
    `RenderSceneGlobals` (the `globals` query's one match; defaults if
-   none), the camera from the first `Camera` (`cameras` query; default
-   if none), the sky from the first `Sky` (`skies`); `delta_time` = the scene's time minus the last drawn one's;
+   none), the camera from the first `Camera` and its entity's
+   `WorldTransform` (`cameras` query; a `PlacedCamera`, whose view is the
+   inverse of the transform without its scale; the default if none), the sky from the first `Sky` (`skies`); `delta_time` = the scene's time minus the last drawn one's;
    globals uniform written; `views`: the camera's frustum (the first
    `CullCamera`'s instead, if any: `FrameInfo::cull_camera`), then each
    cascade's (from its `view_proj`). Per material backend: its default bytes,
@@ -398,7 +401,8 @@ globals + parts length. Mapping them back to the user file is a known TODO.
      makes it from `Transform` and the hierarchy, and `RenderSet` sends
      it, not `Transform`; examples/common syncs it by hand); `InstanceValues` packed into the shader's
      `struct Instance` (by name); pushed into `InstanceBatches`, whose
-     `upload` sorts by `(blended, shader, material, mesh)`, assigns
+     `upload` sorts by `(blended, shader, material, mesh)` (blended
+     sprites by depth first), assigns
      `param_slot`s per shader segment, uploads. Text lays each string out
      (one instance per glyph).
    - **skinned**: as mesh, plus per draw `Skeleton::skinning_matrices`
@@ -454,7 +458,7 @@ globals + parts length. Mapping them back to the user file is a known TODO.
   every step (the time), and a store writes a whole component, so a game
   writing the camera there would lose to it, or overwrite the time;
   switching to another sky material is a cut (no crossfade).
-- Blended things in one batch draw in the order their objects first got
+- Blended things (but sprites, sorted by depth) in one batch draw in the order their objects first got
   their draw component in the render ECS (storage order; a removal swaps
   the last one into its place). That's the order of the delta's column,
   which is the sim's storage order in the first delta and first-change
@@ -507,9 +511,13 @@ globals + parts length. Mapping them back to the user file is a known TODO.
     (column lengths), not its rotation.
 - Texture = material `texture0` (Repeat sampler: keep texture borders
   transparent). Cut-outs: `discard` + `BlendMode::Opaque` (depth-correct).
-  Soft sprites: Alpha/Additive. **Blended sprites are not depth-sorted**
-  (batches sort by shader/material; within a batch, submission order), so
-  overlapping alpha sprites can composite out of order. Additive doesn't care.
+  Soft sprites: Alpha/Additive. **Blended sprites draw back to front**
+  (2026-12-11), by how far in front of the camera the middle of each is
+  (`SpriteDraw::world_bounds`), after the opaque ones: `SpritePrep` gives
+  `InstanceBatches::push` a `depth`. Only neighbours in that order with the
+  same material share a batch, so interleaved materials cost more draws.
+  Two that cross each other are still drawn one whole after the other.
+  Text and blended meshes aren't sorted.
 - One shader with several materials of different blend modes: blend is
   the material's (a pipeline each); the sprites example does this.
 

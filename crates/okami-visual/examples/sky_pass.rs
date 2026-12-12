@@ -36,11 +36,7 @@ impl Example for SkyPassExample {
         let sim = &mut setup.sim;
         sim.set_sky(sky.clone());
         // Looking a little above the horizon, towards the sun.
-        sim.set_camera(Camera {
-            eye: Vec3::ZERO,
-            target: Vec3::new(0.0, 0.25, -1.0),
-            ..Default::default()
-        });
+        sim.set_camera(Camera::default(), Vec3::ZERO, Vec3::new(0.0, 0.25, -1.0));
         Self { sky, sun_dir: Param::new("sun_dir") }
     }
 

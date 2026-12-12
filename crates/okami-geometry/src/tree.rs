@@ -275,6 +275,53 @@ impl<T: Copy> DynamicTree<T> {
         self.walk(stack, &mut hit, |b| frustum.test(b));
     }
 
+    /// The nearest leaf along `ray` within `max_t` (in lengths of its
+    /// `dir`), by the caller's own test: `hit` gets each leaf whose
+    /// enlarged box the ray crosses before the nearest hit so far, and says
+    /// where the ray really meets what the leaf holds (`None`: it
+    /// doesn't). Returns that nearest one and its `t`.
+    ///
+    /// Only nodes the ray reaches before the best hit so far are opened,
+    /// nearer child first, so a ray into a crowd opens few.
+    pub fn query_ray(
+        &self,
+        ray: crate::Ray,
+        max_t: f32,
+        stack: &mut QueryStack,
+        mut hit: impl FnMut(ProxyId, T) -> Option<f32>,
+    ) -> Option<(ProxyId, T, f32)> {
+        let stack = &mut stack.nodes;
+        stack.clear();
+        if self.root != NULL {
+            stack.push((self.root, false));
+        }
+        let mut best: Option<(ProxyId, T, f32)> = None;
+        let mut reach = max_t;
+        while let Some((i, _)) = stack.pop() {
+            let n = &self.nodes[i as usize];
+            if n.aabb.ray_interval(ray, reach).is_none() {
+                continue;
+            }
+            if n.is_leaf() {
+                if let Some(data) = n.data
+                    && let Some(t) = hit(ProxyId(i), data)
+                    && t <= reach
+                {
+                    reach = t;
+                    best = Some((ProxyId(i), data, t));
+                }
+                continue;
+            }
+            // The nearer child last, so it's opened first.
+            let enter = |c: u32| self.nodes[c as usize].aabb.ray_interval(ray, reach).map_or(f32::INFINITY, |(t, _)| t);
+            let (a, b) = (n.child1, n.child2);
+            let (near, far) = if enter(a) <= enter(b) { (a, b) } else { (b, a) };
+            stack.push((far, false));
+            stack.push((near, false));
+        }
+        best
+    }
+
     /// Every invariant, for tests: parents and children agree, every
     /// internal node's box is its children's union and its height theirs
     /// plus one, the leaf count and the free list add up.
@@ -621,6 +668,27 @@ mod tests {
             assert!(out.insert(d), "{d} reported twice");
         });
         out
+    }
+
+    #[test]
+    fn a_ray_finds_the_nearest_box_as_a_brute_force_search_does() {
+        let mut rng = Rng(0x5eed_1234);
+        let boxes: Vec<Aabb> = (0..400).map(|_| rng.aabb()).collect();
+        let mut tree = DynamicTree::new();
+        for (i, b) in boxes.iter().enumerate() {
+            tree.insert(*b, i as u32);
+        }
+        let mut stack = QueryStack::default();
+        for _ in 0..200 {
+            let ray = crate::Ray::new(rng.vec3(-60.0, 60.0), rng.vec3(-1.0, 1.0));
+            let exact = |i: u32| boxes[i as usize].ray_hit(ray, 200.0).map(|h| h.t);
+            let brute = (0..boxes.len() as u32)
+                .filter_map(|i| exact(i).map(|t| (i, t)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let found = tree.query_ray(ray, 200.0, &mut stack, |_, i| exact(i)).map(|(_, i, t)| (i, t));
+            assert_eq!(found.map(|f| f.1), brute.map(|b| b.1), "{ray:?}");
+        }
+        assert_eq!(tree.query_ray(crate::Ray::new(Vec3::splat(500.0), Vec3::X), 10.0, &mut stack, |_, _| Some(0.0)), None);
     }
 
     fn hits_frustum(tree: &DynamicTree<u32>, f: &Frustum) -> BTreeSet<u32> {

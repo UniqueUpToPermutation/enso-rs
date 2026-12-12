@@ -113,6 +113,10 @@ function create() {
       const target = byKey.get(message.source);
       if (target) target.handle(message);
       else post({ type: "error", message: "That content browser is closed, so its change can't be made." });
+    } else if (message.type === "open") {
+      // An asset's open button: in another column than this tab's.
+      const column = panel.viewColumn === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One;
+      if (active) active.handle({ ...message, column });
     } else if (active) {
       active.handle(message);
     }

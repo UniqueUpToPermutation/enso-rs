@@ -18,11 +18,18 @@ use okami_ecs::{
     propagate_transforms,
 };
 use okami_animation::Layer;
+use okami_engine::visualizers::{self, Visualizers};
+use okami_sim::{
+    BoxCollider, NavGraph,
+    visualizers::{draw_collider, draw_nav_graph},
+};
 use okami_protocol::scene::{GizmoMode, Pointer, PointerButton, PointerKind, SceneEvent, ShownLayer, Snap};
 use okami_visual::{
-    Camera, DebugDraw, DebugLayer, PickRequest, RenderDelta, RenderSceneGlobals, Transform,
+    Camera, DebugDraw, DebugLayer, EditorIcon, Icon, PickRequest, PlacedCamera, RenderDelta, RenderSceneGlobals, Transform,
     skinned_mesh::SkinnedDraw,
+    sprite::SpriteDraw,
     static_mesh::MeshDraw,
+    text::TextDraw,
     okami_asset::{
         Asset, ContentPort, Font, Loaded, Material, Mesh, Release, Shader, Skeleton, Texture,
         import::{Importer, LoadContext},
@@ -34,7 +41,10 @@ use crate::{
     camera::OrbitCamera,
     gizmo::{AXES, Gizmo, Handle},
 };
-use okami_preview::viewport::{MAX_SIZE, Viewport};
+use okami_preview::{
+    icons::EditorIcons,
+    viewport::{MAX_SIZE, Viewport},
+};
 
 /// Rendered pixels: RGBA8, sRGB, rows top-down.
 pub type Image = okami_preview::Image;
@@ -67,6 +77,19 @@ const SELECTED: Vec4 = Vec4::new(1.0, 0.5, 0.1, 0.8);
 const MARKER: f32 = 0.3;
 /// Their lines' width (pixels): wider than debug drawing's, to be seen.
 const OUTLINE_WIDTH: f32 = 3.0;
+
+/// How near the view's eye (world units) a camera's icon isn't drawn: from
+/// Home the view is the camera's, its icon all over it.
+const CAMERA_ICON_NEAR: f32 = 1.5;
+
+/// A camera of the scene and its icon, shown or not by where the view is.
+struct CameraIcon {
+    camera: Entity,
+    /// Its own `EditorIcon` (taken off it: the world's are always shown),
+    /// else a camera.
+    look: EditorIcon,
+    shown: bool,
+}
 
 /// A gizmo handle being dragged.
 #[derive(Debug, Clone)]
@@ -109,6 +132,9 @@ enum Look {
 pub struct Editor {
     /// Loads what the scene text names, through content.
     load: LoadContext,
+    /// What entities' `EditorIcon`s are drawn with (`None`: no content).
+    icons: Option<EditorIcons>,
+    camera_icons: Vec<CameraIcon>,
     viewport: Viewport,
     /// Asked for (`resize`): the size from the next frame on.
     resize: Option<(u32, u32)>,
@@ -125,7 +151,7 @@ pub struct Editor {
     entities: Vec<Entity>,
     /// The scene's own camera (the first in the file) and its entity, as
     /// the playhead has it: where Home goes, what `through` looks through.
-    scene_camera: Option<(Entity, Camera)>,
+    scene_camera: Option<(Entity, PlacedCamera)>,
     orbit: OrbitCamera,
     /// Looking through the scene's camera (only while it has one): the
     /// orbit camera takes over, from there, once the view is turned.
@@ -171,9 +197,14 @@ pub struct Editor {
     /// Playing ([`play`](Self::play)): the text's scene is out of the
     /// world (the play's is drawn instead); texts are only kept.
     playing: bool,
+    /// Whether the view was the scene's camera before playing: again so
+    /// once it stops.
+    through_before: bool,
     /// The text is to be put into the world again, though it's the same
     /// (it was out while playing).
     respawn: bool,
+    /// The debug visualizers turned on.
+    visualizers: Visualizers,
 }
 
 impl Editor {
@@ -196,10 +227,12 @@ impl Editor {
         world.insert(globals, RenderSceneGlobals { time: 0.0, clear_color: Vec4::new(r, g, b, 1.0) });
         let camera = world.spawn();
         let orbit = OrbitCamera::default();
-        world.insert(camera, orbit.camera());
         Self {
+            icons: EditorIcons::new(&load),
+            camera_icons: Vec::new(),
             load,
             viewport,
+            visualizers: Visualizers::default(),
             resize: None,
             world,
             camera,
@@ -229,6 +262,7 @@ impl Editor {
             animate_due: false,
             globals,
             playing: false,
+            through_before: false,
             respawn: false,
         }
     }
@@ -236,7 +270,8 @@ impl Editor {
     /// Play: the text's scene, as its importer reads it, made a scene asset
     /// of its own (for the play to place as the game places its scene, in a
     /// world of its own), taken out of this world until
-    /// [`stop`](Self::stop). Nothing selected is shown meanwhile.
+    /// [`stop`](Self::stop). Nothing selected is shown meanwhile. The view
+    /// is the scene's camera (if it has one), as the game's is.
     pub fn play(&mut self) -> Result<PlayScene, String> {
         // A registry hands out a path's first asset: each play its own path.
         static PLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -251,16 +286,22 @@ impl Editor {
         self.entities.clear();
         self.drag = None;
         self.hover = None;
+        self.look = None;
+        self.click = None;
         self.playing = true;
+        self.through_before = self.through;
+        self.set_through(true);
         Ok(PlayScene { scene, data: Arc::new(data) })
     }
 
-    /// Stop playing: the text's scene (as it is now) back in the world.
+    /// Stop playing: the text's scene (as it is now) back in the world,
+    /// seen as it was before.
     pub fn stop(&mut self) {
         if !std::mem::take(&mut self.playing) {
             return;
         }
         self.set_play_time(0.0);
+        self.through = self.through_before;
         self.respawn = true;
         if let Some(text) = self.text.clone() {
             let _ = self.scene(&text);
@@ -271,12 +312,37 @@ impl Editor {
         self.playing
     }
 
+    /// Whether the mouse is the played game's: while the view is the
+    /// camera the game knows. Else it's the editor's (turning the view).
+    pub fn game_has_mouse(&self) -> bool {
+        self.playing && self.through
+    }
+
     /// The played scene's camera (its `entity` in the play's world) as the
     /// play left it: what Home and `through` use while playing.
     pub fn play_camera(&mut self, entity: Entity, camera: Camera) {
         if self.playing {
-            self.scene_camera = Some((entity, camera));
+            // Its place comes with it or after (`play_camera_at`).
+            let placed = match self.scene_camera {
+                Some((was, placed)) if was == entity => PlacedCamera { camera, ..placed },
+                _ => PlacedCamera::new(camera, Mat4::IDENTITY),
+            };
+            self.scene_camera = Some((entity, placed));
         }
+    }
+
+    /// The played scene's camera moved: its world transform now.
+    pub fn play_camera_at(&mut self, world: Mat4) {
+        if self.playing
+            && let Some((_, placed)) = &mut self.scene_camera
+        {
+            *placed = PlacedCamera::new(placed.camera, world);
+        }
+    }
+
+    /// The scene's camera's entity (in the play's world while playing).
+    pub fn scene_camera(&self) -> Option<Entity> {
+        self.scene_camera.map(|(entity, _)| entity)
     }
 
     /// The scene's time (what materials read), as the play has it.
@@ -330,7 +396,7 @@ impl Editor {
     /// camera, stays off.
     pub fn set_through(&mut self, on: bool) {
         if !on && let Some((_, camera)) = self.scene_camera.filter(|_| self.through) {
-            self.orbit = OrbitCamera::looking(&camera);
+            self.orbit = OrbitCamera::looking(&camera, self.distance_ahead(&camera));
         }
         self.through = on && self.scene_camera.is_some();
     }
@@ -348,14 +414,38 @@ impl Editor {
     /// The camera drawn through: the scene's, or the orbit camera, which
     /// takes the scene camera's exposure, tone mapping and gamma (the picture
     /// looks as the game's does from anywhere).
-    pub fn view(&self) -> Camera {
+    pub fn view(&self) -> PlacedCamera {
+        let orbit = self.orbit.camera();
         match self.scene_camera {
-            Some((_, camera)) if self.through => camera,
-            Some((_, camera)) => {
-                Camera { exposure: camera.exposure, tonemap: camera.tonemap, gamma: camera.gamma, ..self.orbit.camera() }
+            Some((_, scene)) if self.through => scene,
+            Some((_, scene)) => {
+                let Camera { exposure, tonemap, gamma, .. } = scene.camera;
+                PlacedCamera { camera: Camera { exposure, tonemap, gamma, ..orbit.camera }, ..orbit }
             }
-            None => self.orbit.camera(),
+            None => orbit,
         }
+    }
+
+    /// How far ahead of `camera` the scene is (the middle of what it draws,
+    /// else of everything but cameras): what the view turns around from
+    /// there. A camera doesn't say what it looks at. Nothing ahead: as far
+    /// as the view's was.
+    fn distance_ahead(&self, camera: &PlacedCamera) -> f32 {
+        let world = &self.world;
+        let drawn = |e: Entity| {
+            world.get::<MeshDraw>(e).is_some() || world.get::<SkinnedDraw>(e).is_some() || world.get::<TextDraw>(e).is_some()
+        };
+        let places = |pick: &dyn Fn(Entity) -> bool| -> Vec<Vec3> {
+            let all = world.storage::<WorldTransform>().into_iter().flat_map(|s| s.iter());
+            all.filter(|&(e, _)| pick(e)).map(|(_, w)| w.matrix().w_axis.truncate()).collect()
+        };
+        let mut points = places(&drawn);
+        if points.is_empty() {
+            points = places(&|e| e != self.camera && self.camera_icons.iter().all(|c| c.camera != e));
+        }
+        let middle = points.iter().sum::<Vec3>() / points.len().max(1) as f32;
+        let ahead = (middle - camera.eye).dot(camera.forward());
+        if points.is_empty() || ahead.is_nan() || ahead < 0.1 { self.orbit.distance } else { ahead }
     }
 
     /// How many entities the file has (as last loaded).
@@ -645,8 +735,8 @@ impl Editor {
     }
 
     /// Something dropped at pixel (`x`, `y`): where its ray meets the
-    /// ground (y = 0), else in front of the camera (its target's
-    /// distance); and a pick there, to say what's under it
+    /// ground (y = 0), else in front of the camera (as far as what
+    /// it turns around); and a pick there, to say what's under it
     /// ([`placed`](Self::placed)).
     pub fn place(&mut self, x: f32, y: f32) {
         let size = self.size_vec();
@@ -655,7 +745,8 @@ impl Editor {
         let ndc = Vec2::new(x / size.x.max(1.0) * 2.0 - 1.0, 1.0 - y / size.y.max(1.0) * 2.0);
         let near = inverse.project_point3(ndc.extend(0.0));
         let ray = (inverse.project_point3(ndc.extend(1.0)) - near).normalize_or_zero();
-        let ahead = camera.eye + ray * camera.eye.distance(camera.target);
+        let distance = if self.through { self.distance_ahead(&camera) } else { self.orbit.distance };
+        let ahead = camera.eye + ray * distance;
         let ground = (ray.y < -1e-3).then(|| near + ray * (-near.y / ray.y)).filter(|p| p.is_finite() && p.distance(camera.eye) < 1e4);
         self.placing = Some(ground.unwrap_or(ahead));
         self.pick = Some(PickRequest { x: x.max(0.0) as u32, y: y.max(0.0) as u32, radius: 0 });
@@ -670,16 +761,22 @@ impl Editor {
         Some((point, self.file_entity(entity)))
     }
 
-    /// The gizmo on the selected entity, if it's in the world.
+    /// The gizmo on the selected entity, if it's in the world. None on what
+    /// the view is at (the scene's camera, looked through or from Home):
+    /// there's no seeing it from inside.
     pub fn gizmo(&self) -> Option<Gizmo> {
         let entity = *self.entities.get(self.selected()?)?;
         let (_, rotation, origin) = self.world.get::<WorldTransform>(entity)?.matrix().to_scale_rotation_translation();
+        let view = self.view();
+        if origin.distance(view.eye) < view.camera.near {
+            return None;
+        }
         // Scaling is along the entity's own axes; moving and turning, the world's.
         let axes = match self.mode {
             GizmoMode::Scale => AXES.map(|axis| (rotation * axis).normalize_or(axis)),
             GizmoMode::Translate | GizmoMode::Rotate => AXES,
         };
-        Some(Gizmo::new(self.mode, origin, axes, &self.view(), self.size_vec()))
+        Some(Gizmo::new(self.mode, origin, axes, &view, self.size_vec()))
     }
 
     fn start_drag(&mut self, gizmo: Gizmo, handle: Handle, at: Vec2) {
@@ -884,28 +981,57 @@ impl Editor {
         self.settle();
         if std::mem::take(&mut self.home_pending) {
             self.orbit = match &self.scene_camera {
-                Some((_, camera)) => OrbitCamera::looking(camera),
+                Some((_, camera)) => OrbitCamera::looking(camera, self.distance_ahead(camera)),
                 None => self.framing(),
             };
         }
-        let camera = self.view();
-        if self.world.get::<Camera>(self.camera) != Some(&camera) {
-            self.world.insert(self.camera, camera);
+        let view = self.view();
+        if self.world.get::<Camera>(self.camera) != Some(&view.camera) {
+            self.world.insert(self.camera, view.camera);
         }
+        if self.world.get::<Transform>(self.camera) != Some(&view.transform()) {
+            self.world.insert(self.camera, view.transform());
+            // (`settle`'s is done.)
+            self.world.insert(self.camera, WorldTransform(view.transform().to_matrix()));
+        }
+        self.show_camera_icons(view.eye);
         self.world.collect(delta);
         if self.playing {
             return; // the play draws (its own debug drawing)
         }
+        self.visualize(draw);
         self.outline(&mut draw.on_top);
         if let Some(gizmo) = self.gizmo() {
             gizmo.debug(&mut draw.on_top, self.active_handle());
         }
     }
 
+    /// The debug visualizers to draw (VS Code's Debugging tab).
+    pub fn set_visualizers(&mut self, shown: Visualizers) {
+        self.visualizers = shown;
+    }
+
+    /// The visualizers that are on, of the scene as the file has it, as the
+    /// sim draws them when it runs (`DrawVisualizers`; the renderer draws
+    /// its own). What only the game makes isn't here.
+    fn visualize(&self, draw: &mut DebugDraw) {
+        let placed = |entity| self.world.get::<WorldTransform>(entity).map_or(Mat4::IDENTITY, |w| w.matrix());
+        if self.visualizers.has(visualizers::NAVIGATION) {
+            for (entity, graph) in self.world.storage::<NavGraph>().into_iter().flat_map(|s| s.iter()) {
+                draw_nav_graph(draw, graph, placed(entity));
+            }
+        }
+        if self.visualizers.has(visualizers::COLLIDERS) {
+            for (entity, collider) in self.world.storage::<BoxCollider>().into_iter().flat_map(|s| s.iter()) {
+                draw_collider(draw, collider.local(), placed(entity));
+            }
+        }
+    }
+
     /// A box round each selected entity (the active one brighter): one
     /// mesh's own (turned with it), the box holding all it draws (a group,
-    /// a nested scene), or a small one where it is (nothing drawn: a light,
-    /// the camera).
+    /// a nested scene), or a small one where it is (nothing drawn), as
+    /// big as its icon if it has one (a light, a camera, an `EditorIcon`).
     fn outline(&self, layer: &mut DebugLayer) {
         let active = self.selected();
         for &index in &self.selected {
@@ -920,10 +1046,11 @@ impl Editor {
                     let at = self.world.get::<WorldTransform>(entity).map_or(Vec3::ZERO, |w| w.matrix().w_axis.truncate());
                     // Not one round the eye (the scene's camera, looked
                     // through or from Home): it would cross the whole view.
-                    if (at - self.view().eye).abs().max_element() <= MARKER {
+                    let size = self.world.get::<SpriteDraw>(entity).map_or(MARKER, |icon| icon.size.max_element());
+                    if (at - self.view().eye).abs().max_element() <= size {
                         continue;
                     }
-                    layer.box_lines_width(Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(MARKER)), OUTLINE_WIDTH, color);
+                    layer.box_lines_width(Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)), OUTLINE_WIDTH, color);
                 }
                 _ => {
                     let corners = boxes.iter().flat_map(|&b| {
@@ -982,7 +1109,7 @@ impl Editor {
         if let Some(entity) = entity
             && let Some(&camera) = self.world.get::<Camera>(entity)
         {
-            self.scene_camera = Some((entity, camera));
+            self.scene_camera = Some((entity, PlacedCamera::new(camera, Mat4::IDENTITY))); // (placed below)
         }
         self.through &= self.scene_camera.is_some();
         let cameras: Vec<Entity> = self
@@ -992,8 +1119,43 @@ impl Editor {
             .unwrap_or_default();
         for entity in cameras {
             self.world.remove::<Camera>(entity);
+            if self.camera_icons.iter().all(|c| c.camera != entity) {
+                let own = self.world.remove::<EditorIcon>(entity);
+                let look = own.unwrap_or(EditorIcon { icon: Icon::DeviceCameraVideo, ..EditorIcon::default() });
+                self.camera_icons.push(CameraIcon { camera: entity, look, shown: false });
+            }
+        }
+        // Those of a scene gone from the world (another text, a play).
+        self.camera_icons.retain(|c| self.world.contains(c.camera));
+        if let Some(icons) = &mut self.icons {
+            icons.show(&mut self.world);
+            icons.show_lights(&mut self.world);
         }
         propagate_transforms(&mut self.world);
+        // A play's camera is in its own world (`play_camera_at`).
+        if !self.playing
+            && let Some((entity, placed)) = &mut self.scene_camera
+        {
+            let world = self.world.get::<WorldTransform>(*entity).map_or(Mat4::IDENTITY, |w| w.matrix());
+            *placed = PlacedCamera::new(placed.camera, world);
+        }
+    }
+
+    /// The cameras' icons shown, but those the view's `eye` is at. One that
+    /// draws a sprite of its own keeps that.
+    fn show_camera_icons(&mut self, eye: Vec3) {
+        let Some(icons) = &mut self.icons else { return };
+        for c in &mut self.camera_icons {
+            let at = self.world.get::<WorldTransform>(c.camera).map_or(Vec3::ZERO, |w| w.matrix().w_axis.truncate());
+            let near = at.distance(eye) < CAMERA_ICON_NEAR;
+            if near && c.shown {
+                self.world.remove::<SpriteDraw>(c.camera);
+                c.shown = false;
+            } else if !near && !c.shown && self.world.get::<SpriteDraw>(c.camera).is_none() {
+                icons.show_one(&mut self.world, c.camera, &c.look);
+                c.shown = true;
+            }
+        }
     }
 
     /// Every animated component as its tracks make it at the playhead, or

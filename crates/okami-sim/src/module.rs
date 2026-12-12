@@ -9,7 +9,10 @@ use okami_engine::{Configure, Context, Module, ModuleError, Schedule};
 use okami_visual::okami_asset::{ContentPort, import::check_path, registry};
 use serde::Deserialize;
 
-use crate::{GameBlock, SimParallel, WORKSTREAM};
+use okami_behaviour::{BehaviourEnum, Choice, Value, catalogue::OpInfo};
+use okami_ecs::Entity;
+
+use crate::{BehaviourBlocks, BlockArgs, BlockContext, BlockWrites, GameBlock, NewTimeline, SimParallel, WORKSTREAM};
 
 /// `[modules.sim]`.
 #[derive(Debug, Clone, Deserialize)]
@@ -36,6 +39,9 @@ pub struct SimSettings {
     /// which must come before the sim in `engine.modules`) and
     /// instantiated once it's here. The scene's time starts then.
     pub scene: Option<String>,
+    /// The project's tags: what scenes' `[entity.Tags]` may hold and
+    /// behaviours look for ([`okami_ecs::Tags`]).
+    pub tags: Vec<String>,
     /// Configured, never run: the game's setup runs (its components are
     /// registered, so scene files can name them) but no sim workstream is
     /// added. The scene editor's helper (okami-editor) runs the project so:
@@ -49,7 +55,7 @@ pub struct SimSettings {
 
 impl Default for SimSettings {
     fn default() -> Self {
-        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None, paused: false, play: false }
+        Self { deltas: 2, max_dt: 0.1, fixed_dt: None, clear_color: [0.0; 3], scene: None, tags: Vec::new(), paused: false, play: false }
     }
 }
 
@@ -86,6 +92,8 @@ pub type GameFn = Rc<dyn Fn(&mut Game<'_>) -> Result<(), ModuleError>>;
 pub struct Game<'a> {
     cx: &'a Context<'a>,
     blocks: Vec<GameBlock>,
+    behaviour_blocks: BehaviourBlocks,
+    signals: Vec<Choice>,
 }
 
 impl<'a> Game<'a> {
@@ -98,6 +106,51 @@ impl<'a> Game<'a> {
     pub fn add<B: Block>(&mut self, label: &str, block: B) -> &mut Self {
         self.blocks.push(GameBlock::new(label, block));
         self
+    }
+
+    /// The game's signals: `S`'s variants (`#[derive(BehaviourEnum)]`). All
+    /// there are: a scene whose behaviours name another doesn't load. Called
+    /// again, they add up.
+    pub fn signals<S: BehaviourEnum>(&mut self) -> &mut Self {
+        self.signals.extend_from_slice(S::CHOICES);
+        self
+    }
+
+    /// A block of the game's own for its behaviours, computing values:
+    /// `info` ([`OpInfo::pure`]) names it and its pins, `run` gives its
+    /// outputs, in their order. It only reads, from any thread: behaviours
+    /// run in parallel.
+    pub fn behaviour_value(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Vec<Value<Entity>> + Send + Sync + 'static,
+    ) -> Result<&mut Self, ModuleError> {
+        self.behaviour_blocks.add_value(info, run)?;
+        Ok(self)
+    }
+
+    /// A block of the game's own that does something ([`OpInfo::action`]), in
+    /// an exec wire: `run` gives entities components, at the end of the step
+    /// ([`BlockWrites::set`]), for the game's other blocks to read.
+    pub fn behaviour_action(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>, &mut BlockWrites) + Send + Sync + 'static,
+    ) -> Result<&mut Self, ModuleError> {
+        self.behaviour_blocks.add_action(info, run)?;
+        Ok(self)
+    }
+
+    /// A block of the game's own that makes a timeline ([`OpInfo::timeline`]):
+    /// `run` describes it. The node's `then` runs once it has played. With
+    /// `None` nothing is made, and nothing after the node runs.
+    pub fn behaviour_timeline(
+        &mut self,
+        info: &'static OpInfo,
+        run: impl Fn(&BlockContext<'_>, &BlockArgs<'_>) -> Option<NewTimeline> + Send + Sync + 'static,
+    ) -> Result<&mut Self, ModuleError> {
+        self.behaviour_blocks.add_timeline(info, run)?;
+        Ok(self)
     }
 }
 
@@ -122,6 +175,8 @@ impl SimModule {
 
 impl Module for SimModule {
     fn configure(&mut self, cx: &mut Configure<'_>) -> Result<(), ModuleError> {
+        // Before any scene loads: they're checked against them.
+        okami_ecs::declare_tags(&self.settings.tags)?;
         let scene = match &self.settings.scene {
             None => None,
             Some(path) => {
@@ -131,21 +186,26 @@ impl Module for SimModule {
                 Some(registry().load(&port, path))
             }
         };
-        let mut game = Game { cx, blocks: Vec::new() };
+        let mut game = Game { cx, blocks: Vec::new(), behaviour_blocks: BehaviourBlocks::default(), signals: Vec::new() };
         if let Some(make) = &self.game {
             make(&mut game)?;
         }
+        okami_behaviour::declare_signals(std::mem::take(&mut game.signals));
         if self.settings.paused {
             if self.settings.play {
                 // The game waits for the editor's Play.
-                let parallel = SimParallel::default().with_game(game.blocks);
+                let parallel =
+                    SimParallel::default().with_game(game.blocks).with_behaviour_blocks(game.behaviour_blocks);
                 let workstream = crate::play::play_workstream(&self.settings, &okami_ecs::Ecs::new(), parallel)?;
                 let id = cx.add_workstream(crate::play::WORKSTREAM, workstream, Schedule::Thread)?;
                 cx.engine().set_icon(id, "play")?;
             }
             return Ok(()); // the game's blocks are never stepped (but by Play)
         }
-        let parallel = SimParallel::default().with_scene(scene).with_game(game.blocks);
+        let parallel = SimParallel::default()
+            .with_scene(scene)
+            .with_game(game.blocks)
+            .with_behaviour_blocks(game.behaviour_blocks);
         let workstream = crate::workstream_with_parallel(&self.settings, &okami_ecs::Ecs::new(), parallel)?;
         let id = cx.add_workstream(WORKSTREAM, workstream, Schedule::Thread)?;
         cx.engine().set_icon(id, "globe")?;

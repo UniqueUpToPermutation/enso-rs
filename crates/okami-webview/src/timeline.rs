@@ -89,14 +89,14 @@ pub enum EditKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         time: Option<f32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        value: Option<Vec<f32>>,
+        value: Option<TrackValue>,
         #[serde(skip_serializing_if = "Option::is_none")]
         interpolation: Option<&'static str>,
     },
     /// A `Transform` track's key `key`: its part `part` set (`None`: taken
     /// away; its last: the key goes).
     #[serde(rename = "set_key")]
-    SetPart { key: usize, part: &'static str, value: Option<Vec<f32>> },
+    SetPart { key: usize, part: &'static str, value: Option<TrackValue> },
     DeleteKey { key: usize },
     DeleteTrack,
 }
@@ -133,7 +133,7 @@ pub enum TimelineRequest {
     TrackEdit { edit: TrackEdit },
     /// `value` keyed at `time` on `entity`'s `field` in `animation` (into
     /// its track there, or a new one).
-    Key { animation: String, entity: String, field: String, time: f32, value: Vec<f32> },
+    Key { animation: String, entity: String, field: String, time: f32, value: TrackValue },
     AnimationEdit { edit: AnimationEdit },
     /// The scene's frame rate (`[timeline] fps`).
     Fps { fps: f32 },
@@ -431,15 +431,16 @@ impl TimelineApp {
     /// Track `track`'s parts at `time` as keys write them (a rotation in
     /// degrees near the nearest rotation key's), each with the field it
     /// keys (`Light.intensity`; `Transform.translation`).
-    fn keyable_at(&self, track: &Track, time: f32) -> Vec<(Part, String, Vec<f32>)> {
+    fn keyable_at(&self, track: &Track, time: f32) -> Vec<(Part, String, TrackValue)> {
         let Some(sample) = self.value_at(track, time) else { return Vec::new() };
         match sample {
-            Sample::Value(value) => vec![(Part::Value, track.field.clone(), value.as_slice().to_vec())],
+            Sample::Value(value) => vec![(Part::Value, track.field.clone(), value)],
             Sample::Pose(pose) => {
                 let field = |part: Part| format!("{}.{}", track.field, part.word());
+                let three = |v: [f32; 3]| TrackValue::vector(&v).expect("3 numbers");
                 let mut out = Vec::new();
                 if let Some(t) = pose.translation {
-                    out.push((Part::Translation, field(Part::Translation), t.to_array().to_vec()));
+                    out.push((Part::Translation, field(Part::Translation), three(t.to_array())));
                 }
                 if let Some(q) = pose.rotation {
                     let nearest = track
@@ -448,10 +449,10 @@ impl TimelineApp {
                         .filter_map(|k| k.rotation_degrees.map(|d| (k.time, d)))
                         .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
                         .map_or([0.0; 3], |(_, d)| d);
-                    out.push((Part::Rotation, field(Part::Rotation), degrees_near(q, nearest).to_vec()));
+                    out.push((Part::Rotation, field(Part::Rotation), three(degrees_near(q, nearest))));
                 }
                 if let Some(s) = pose.scale {
-                    out.push((Part::Scale, field(Part::Scale), s.as_slice().to_vec()));
+                    out.push((Part::Scale, field(Part::Scale), s));
                 }
                 out
             }
@@ -763,6 +764,17 @@ impl TimelineApp {
             if !label.is_empty() {
                 ui.label(label);
             }
+            if let Some(mut on) = value.as_bool() {
+                let word = value_text(value);
+                if ui.checkbox(&mut on, word).changed() {
+                    let value = TrackValue::bool(on);
+                    self.set_key_local(track, k, |key| {
+                        key.set_part(part, Some(value));
+                    });
+                    self.edit(track, EditKind::SetKey { key: k, time: None, value: Some(value), interpolation: None });
+                }
+                continue;
+            }
             let mut values = match &self.value_edit {
                 Some((p, values)) if *p == part => values.clone(),
                 _ => value.as_slice().to_vec(),
@@ -784,9 +796,10 @@ impl TimelineApp {
             }
             if done {
                 self.value_edit = None;
+                let value = TrackValue::from_slice(&values);
                 let kind = match part {
-                    Part::Value => EditKind::SetKey { key: k, time: None, value: Some(values), interpolation: None },
-                    _ => EditKind::SetPart { key: k, part: part.word(), value: Some(values) },
+                    Part::Value => EditKind::SetKey { key: k, time: None, value, interpolation: None },
+                    _ => EditKind::SetPart { key: k, part: part.word(), value },
                 };
                 self.edit(track, kind);
             }
@@ -796,14 +809,16 @@ impl TimelineApp {
                 self.edit(track, EditKind::SetPart { key: k, part: part.word(), value: None });
             }
         }
+        // True or false only holds: nothing to choose.
+        let switch = key.value.is_some_and(|v| v.as_bool().is_some());
         let mut picked = None;
-        egui::ComboBox::from_id_salt("interpolation").selected_text(key.interpolation.word()).show_ui(ui, |ui| {
+        ui.add_enabled_ui(!switch, |ui| egui::ComboBox::from_id_salt("interpolation").selected_text(if switch { Interpolation::Constant } else { key.interpolation }.word()).show_ui(ui, |ui| {
             for way in Interpolation::ALL {
                 if ui.selectable_label(way == key.interpolation, way.word()).clicked() && way != key.interpolation {
                     picked = Some(way);
                 }
             }
-        });
+        }));
         if let Some(way) = picked {
             self.set_key_local(track, k, |key| key.interpolation = way);
             self.edit(track, EditKind::SetKey { key: k, time: None, value: None, interpolation: Some(way.word()) });
@@ -1059,7 +1074,8 @@ impl TimelineApp {
         for (a, b) in track.keys.iter().zip(track.keys.iter().skip(1)) {
             let (xa, xb) = (self.window.x(lane, a.time), self.window.x(lane, b.time));
             let color = visuals.weak_text_color();
-            match a.interpolation {
+            let switch = a.value.is_some_and(|v| v.as_bool().is_some());
+            match if switch { Interpolation::Constant } else { a.interpolation } {
                 Interpolation::Linear => {
                     painter.line_segment([pos2(xa, mid), pos2(xb, mid)], Stroke::new(1.0, color.gamma_multiply(0.7)));
                 }
@@ -1147,7 +1163,7 @@ fn part_label(part: Part) -> &'static str {
 fn key_text(key: &Key) -> String {
     key.parts()
         .filter_map(|part| {
-            let value = values_text(key.part(part)?.as_slice());
+            let value = value_text(key.part(part)?);
             Some(if part == Part::Value { value } else { format!("{} {value}", part_label(part)) })
         })
         .collect::<Vec<_>>()
@@ -1157,7 +1173,7 @@ fn key_text(key: &Key) -> String {
 /// A track's value at a time, for a tooltip (a rotation in degrees).
 fn sample_text(sample: &Sample) -> String {
     match sample {
-        Sample::Value(v) => values_text(v.as_slice()),
+        Sample::Value(v) => value_text(*v),
         Sample::Pose(pose) => {
             let mut parts = Vec::new();
             if let Some(t) = pose.translation {
@@ -1189,6 +1205,14 @@ fn trim(x: f32) -> String {
     let s = format!("{:.3}", x);
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// A field's value: `2.5`, `[0, 1, 0]`, `on`.
+fn value_text(value: TrackValue) -> String {
+    match value.as_bool() {
+        Some(on) => if on { "on" } else { "off" }.into(),
+        None => values_text(value.as_slice()),
+    }
 }
 
 /// `2.5`, `[0, 1.5, 0]`.

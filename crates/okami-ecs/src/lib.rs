@@ -94,6 +94,7 @@ mod animation;
 mod behaviour;
 mod storage;
 mod store;
+mod tags;
 mod world;
 
 pub use animation::{Animator, InstanceTracks, Playback, TrackAction, TrackCommand, TrackControl, TrackControlLinks, TriggerCommand};
@@ -110,6 +111,7 @@ pub use registry::{ComponentError, ComponentRegistry, DynamicValue, MakeFn};
 pub use scene::{MAX_SCENE_DEPTH, Prefab, Scene, SceneBackend, SceneUploader, SceneEntity, SceneImporter, SceneParams};
 pub use storage::{AssetSet, SparseSet};
 pub use store::{AssetStore, Despawn, DynamicStore, Instantiate, Spawn, Store};
+pub use tags::{Tagged, TaggedView, Tags, check_tag, declare_tags, declared_tags};
 pub use world::World;
 
 use std::sync::Arc;

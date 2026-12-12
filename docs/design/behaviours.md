@@ -4,7 +4,8 @@
 `Behaviour` component, the `RunBehaviours` block, the nodes of §3, the
 `signals` example. Step 2 in part (2026-12-10): the Behaviours tab in VS
 Code edits the graphs; signals shown live from the helper are still to
-come.
+come. Step 3 in part (2026-12-11, §8): mouse clicks, raycasts, a game's
+own blocks, and timelines made while the game runs.
 Owner's decisions are under *Decisions*; **Proposal** marks the agent's.
 
 ## Owner's brief (2026-12-10)
@@ -174,8 +175,8 @@ signals it gets in one step counts one.
   different fields of one component in one step both land, but a value
   set by game code is overwritten. Reading any registered component
   through the registry is later.
-- No timers (`delay`), loops over entities, or events from input (MIDI,
-  keys) yet; nor the editor.
+- No timers (`delay`), loops over entities, or events from MIDI and keys
+  yet (the mouse: §8).
 
 ## 7. Steps
 
@@ -190,11 +191,14 @@ signals it gets in one step counts one.
    right-click menu (`okami_behaviour::catalogue`: every op's pins,
    grouped), wired by dragging from pin to pin (`GraphCanvas::with_wiring`;
    wiring from an inline node first makes it a named one), moved (saved
-   as `[behaviours.<name>.places]`), unwired and deleted; behaviours
+   as `[behaviours.<name>.places]`), unwired and deleted (its menu, Delete or
+   Cmd/Ctrl+Backspace), several at once (the background dragged, or
+   shift-click, selects; the right or middle button pans); behaviours
    added, renamed (entities' `graph` follow) and deleted. **Nodes have no
    names to show** (owner, 2026-12-10): each is titled by what it does to
    what (an `on` node by its signal, `play`/`stop` by the animation, a
-   variable's node by the variable, `set` by `Component.field`); the
+   variable's node by the variable, `set` by `Component.field`, maths and
+   comparisons as they're written: `gt` is *a > b*, `OpInfo::label`); the
    file's keys are made up (`get_var`, `branch2`) and only wires use
    them; a node may have a `comment` (shown over it). **A variable is its
    nodes:** *New variable* in the background menu makes one (starting at
@@ -205,4 +209,152 @@ signals it gets in one step counts one.
    are edited in Properties (`BehaviourForm`). Every change is an edit of the scene file through
    `toml_edit` (undo, save), written only if the file hasn't changed under
    it.
-3. More nodes and events (timers, input, reading any component).
+3. More nodes and events (timers, input, reading any component). **In
+   part:** §8.
+
+## 8. Clicks, raycasts, a game's own blocks, timelines (2026-12-11)
+
+The owner's brief, for a game whose cube rolls where you click:
+
+> The controller should have a controller behavior that has an event for
+> mouse click, performs a raycast, finds the location associated with it,
+> and then sends a signal to the player that he should move there. At that
+> point, the player creates a timeline in the scene above him that moves
+> him, waits for that timeline to signal him back, at which point, he
+> signals back to the controller, the whole while keeping the controller as
+> a variable. [...] a behavior block for raycast (in engine), a behavior
+> block for figuring out pathing to that location (our game), and a
+> behavior block for creating the timeline (our game).
+
+(The timeline signalled back at first; since the same day its block's
+`then` waits for it instead.)
+
+**New nodes** (the engine's):
+
+| Node | |
+|---|---|
+| `on_click { button }` | Event: `left`, `middle` or `right` pressed. Outputs `origin`, `direction`: the ray from the scene's first camera through the mouse |
+| `on_mouse_move` | Event: what the mouse points at may have changed (it moved, or the camera did), once a step at most. `origin`, `direction` as `on_click`'s; none once it leaves the window, so a `raycast` from it misses |
+| `raycast { origin, direction }` | Pure: `hit`, `point`, `normal`, `entity`, `distance` of the first `BoxCollider` (colliders as the step began) |
+| `find_path { graph, from, to }` | Pure: `found`, `path`, `cost`: the shortest way through the `NavGraph` on `graph` ([navigation](navigation.md)) |
+| `child { of?, tag }` | Pure: the child with a tag ([tags](tags.md)) |
+| `get` of `WorldTransform` | Where an entity is in the world |
+| `in_state { machine, state }` | Pure: whether the scene's [state machine](state-machines.md) is in a state, or on its way to it (as the step began) |
+
+**What a behaviour remembers can be a state machine** (owner, 2026-12-11:
+"get rid of the waiting variable in controller and a state machine
+instead"): `fire` moves it on, `in_state` asks it, and its states'
+animations show it. One thing says where it is, rather than a variable and
+a machine kept in step. A scene asking about a machine or a state it hasn't
+doesn't load.
+
+A node with several outputs is read by name (`"ray.point"`). A variable
+holds an entity like any value: `set_var { var = "controller", value =
+"asked.from" }`, not listed under `[variables]` (it starts as none).
+
+**A game's own blocks** are an `OpInfo` (name, pins, doc) and a Rust
+function, given to the sim where the game adds its blocks:
+
+```rust
+static FACE_AT: OpInfo = OpInfo::pure("face_at", &[data("point"), data("normal")], &["face"], "...");
+game.behaviour_value(&FACE_AT, |cx, args| vec![/* face */])?;
+static DRAW_PATH: OpInfo = OpInfo::action("draw_path", &[maybe("path")], "...");
+game.behaviour_action(&DRAW_PATH, |cx, args, writes| writes.set(cx.me(), PathHint { /* ... */ }))?;
+static ROLL: OpInfo = OpInfo::timeline("roll_timeline", &[data("in"), data("path")], "...");
+game.behaviour_timeline(&ROLL, |cx, args| Some(NewTimeline::new(entity, within, poses).set(time, component)))?;
+```
+
+A value block only reads (the start-of-step world, through `BlockContext`),
+so waves stay parallel and a step deterministic; one node runs once per
+run, however many pins read it. An action block gives entities components
+(the game's own Rust types), with the other effects after the last wave:
+how a graph tells the game's blocks something that lasts, such as what to
+draw every step until told otherwise. A timeline block describes one, made
+with the other effects after the last wave. `raycast` is
+such a block too: the interpreter knows neither colliders nor timelines.
+
+A scene naming a block nobody registered doesn't load in the game. Reading
+the graph alone (`Graph::read_open`: the content build, the Behaviours tab)
+lets it by, as it does components: only the program knows what it has.
+
+**Timelines: `then` is when it's over** (owner, 2026-12-11: "could we just
+have the roll_timeline block call its then after the timeline finishes
+instead of having a signal?"). `NewTimeline::new(entity, within, poses)` is
+made as an entity under `within` with an `Animator` of its own, moving
+`entity` through `poses` (in the world; kept in its parent's space), and a
+`TimelineEnd`. It plays from the next step; the step after it ends it's
+despawned, and the run goes on from the node's `then`:
+
+- **The event's outputs are as they were** (`asked.from`, `asked.value`):
+  no variables to keep them in. Everything else (variables, transforms,
+  other blocks) is read as it is by then.
+- **A wire may lead back through such a node**: roll, look, roll again.
+  A loop that takes no time is still refused.
+- Nothing else of the behaviour waits: it goes on hearing signals (a
+  state machine or a variable says it's busy), and several runs may wait at once.
+- If `within` or the entity goes, or the block makes no timeline (`None`,
+  with a warning), what follows never runs.
+
+**A path goes along a wire** (owner, 2026-12-11: "have find_path pass a
+path into roll_timeline that then sets up the entire timeline").
+`Value::Points`: places in order, made by one block and read by another
+(`args.points("path")`); no scene file writes one, and maths on it is none.
+So the game's whole way is one timeline, rather than a loop in the graph
+making one a roll.
+
+**What happens on the way** is the timeline's too: `.set(time, component)`
+gives the entity a component once it gets there, which the game's blocks
+read. Two of one type reached in the same step leave the last, so one that
+mustn't miss any says all there has been (the game's `Standing` lists every
+face landed on so far).
+
+Its last pose is written exactly, not through its rounded keys, so a cube
+rolled a thousand times is still square.
+
+**From Rust:** a game's block signals a behaviour by mail:
+`#[outbox(requests = SIGNALS)] signals: Outbox<SignalMail>`.
+
+## 9. Signals and enums, defined in Rust (2026-12-11)
+
+> The behaviours' block parameters for things like signals should be enums
+> and we should be able to define the signals all in Rust.
+
+**The game's signals are an enum's variants:**
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BehaviourEnum)]
+pub enum Signal {
+    /// To the player: go to a face (its value).
+    Move,
+    /// A roll's timeline is over.
+    RollDone,
+}
+game.signals::<Signal>();
+```
+
+Files write them in `snake_case` (`signal = "roll_done"`). They're all
+there are: a scene naming another doesn't load, and the message says the
+node and the signals there are (a misspelt one reached nobody, silently).
+Rust sends the variant, never a string: `SignalMail { signal:
+Signal::Move.into(), .. }`.
+
+**A block's pins** can be:
+
+| Pin | In the file | In Rust |
+|---|---|---|
+| `data("time")` | a value, or where it's wired from | `args.number("time")`, … |
+| `signal("signal")` | one of the game's signals | `args.signal("signal")` |
+| `choice::<Turn>("turn")` | one of `Turn`'s variants (`Turn: BehaviourEnum`) | `args.choice::<Turn>("turn")` |
+| `text("name")` | any name | `args.text("name")` |
+
+The engine's nodes too: `on`/`send`'s `signal`, `on_click`'s `button`,
+`get`'s `component` and `field`.
+
+**In VS Code** a name pin is a drop-down wherever what it can be is known,
+each word with its variant's doc comment: the above, and what the scene and
+project have (tags, entities, a machine's triggers, components and fields).
+What the game has comes from the scene editor's helper; until it's up, a
+signal is typed.
+
+**A program without the game** (the content build, thumbnails) has declared
+no signals, so it lets any by, as it does tags and unknown blocks.

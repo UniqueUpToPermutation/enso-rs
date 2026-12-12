@@ -105,6 +105,9 @@ ping = { op = "send", signal = "ping", to = "self" }
 
 fn load(text: &str) -> Result<(okami_ecs::Scene, okami_ecs::DynamicDelta), String> {
     ComponentRegistry::global().write().unwrap().add::<Level>("Level").unwrap();
+    ComponentRegistry::global().write().unwrap().add::<okami_sim::BoxCollider>("BoxCollider").unwrap();
+    ComponentRegistry::global().write().unwrap().add::<okami_sim::NavGraph>("NavGraph").unwrap();
+    ComponentRegistry::global().write().unwrap().add::<okami_visual::Camera>("Camera").unwrap();
     let cx = LoadContext::new(Registry::new());
     let compiled = SceneImporter::compile(text.as_bytes(), &SceneParams::default()).map_err(|e| e.to_string())?;
     SceneImporter::load(&compiled, &cx).map_err(|e| e.to_string())
@@ -115,12 +118,16 @@ fn sim(ecs: &Ecs) -> Workstream {
 }
 
 fn sim_of(ecs: &Ecs, text: &str) -> Workstream {
+    sim_with(ecs, text, SimParallel::default())
+}
+
+fn sim_with(ecs: &Ecs, text: &str, parallel: SimParallel) -> Workstream {
     let (front, data) = load(text).unwrap();
     let registry = Registry::new();
     let scene = registry.insert(&ContentPort::made_in_code(|_| {}), "gen:behaviours", front, data.clone());
     ecs.world_mut().set_asset(scene.key(), SceneBackend::Loaded(Arc::new(data)));
     let settings = SimSettings { deltas: 1000, fixed_dt: Some(0.5), ..SimSettings::default() };
-    okami_sim::workstream_with_parallel(&settings, ecs, SimParallel::default().with_scene(Some(scene))).unwrap()
+    okami_sim::workstream_with_parallel(&settings, ecs, parallel.with_scene(Some(scene))).unwrap()
 }
 
 fn named(ecs: &Ecs, name: &str) -> Entity {
@@ -167,6 +174,16 @@ fn mistakes_in_a_scenes_behaviours_fail_its_load() {
     assert!(e.contains("no animation is named `dance`"), "{e}");
     let e = err("[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"f\" }\nf = { op = \"fire\", machine = \"door\", trigger = \"open\" }");
     assert!(e.contains("no state machine is named `door`"), "{e}");
+    let asks = |machine: &str, state: &str| {
+        err(&format!(
+            "[[machine]]\nname = \"m\"\ninitial = \"idle\"\n[[state]]\nmachine = \"m\"\nname = \"idle\"\n\
+             [behaviours.b.nodes]\ns = {{ op = \"in_state\", machine = \"{machine}\", state = \"{state}\" }}"
+        ))
+    };
+    let e = asks("door", "idle");
+    assert!(e.contains("no state machine is named `door`"), "{e}");
+    let e = asks("m", "busy");
+    assert!(e.contains("`m` has no state `busy`"), "{e}");
     let e = err("[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"s\" }\ns = { op = \"set\", component = \"Glow\", field = \"x\", value = 1 }");
     assert!(e.contains("no component type is registered as `Glow`"), "{e}");
     let e = err("[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"s\" }\ns = { op = \"sequence\", then = \"s\" }");
@@ -221,6 +238,52 @@ add = { op = "set_var", var = "n", value = { op = "add", a = "n", b = "by" } }
     assert_eq!((b.variable(1, 0), b.variable(1, 1)), (okami_behaviour::Value::Number(1.0), okami_behaviour::Value::Number(2.0)));
 }
 
+/// A state machine as what a behaviour remembers: it counts a tick only in
+/// `ready`, which it then leaves; a transition under way counts as where
+/// it's going.
+#[test]
+fn a_behaviour_asks_its_scenes_state_machine() {
+    let text = r#"
+[[entity]]
+name = "counter"
+[entity.Transform]
+[entity.Behaviour]
+graph = "count"
+
+[[machine]]
+name = "gate"
+initial = "ready"
+[[state]]
+machine = "gate"
+name = "ready"
+[[state]]
+machine = "gate"
+name = "waiting"
+[[transition]]
+machine = "gate"
+from = "ready"
+to = "waiting"
+trigger = "wait"
+duration = 100.0
+
+[behaviours.count.variables]
+n = 0
+[behaviours.count.nodes]
+tick = { op = "on_tick", then = "free" }
+free = { op = "branch", if = { op = "in_state", machine = "gate", state = "ready" }, then = "add" }
+add = { op = "set_var", var = "n", value = { op = "add", a = "n", b = 1 }, then = "wait" }
+wait = { op = "fire", machine = "gate", trigger = "wait" }
+"#;
+    let ecs = Ecs::new();
+    let mut ws = sim_of(&ecs, text);
+    for _ in 0..6 {
+        ws.step();
+    }
+    let counter = named(&ecs, "counter");
+    let n = ecs.world().get::<Behaviour>(counter).unwrap().variable(0, 0);
+    assert_eq!(n, okami_behaviour::Value::Number(1.0), "once, then it waits");
+}
+
 /// Places two instances of [`DOOR`] on its first step: one at x = -1, one
 /// at x = 1.
 #[derive(okami_block::Ports, Default)]
@@ -235,7 +298,9 @@ struct TwoDoors {
 
 impl okami_block::Block for TwoDoors {
     fn process(&mut self, io: &okami_block::Io) {
-        let Some(scene) = self.scene.take() else { return };
+        let Some(scene) = self.scene.take() else {
+            return;
+        };
         for x in [-1.0, 1.0] {
             let instance = io.write(self.instantiate).instantiate(&scene, None);
             io.write(self.transforms).set(instance, Transform::from_translation(glam::Vec3::new(x, 0.0, 0.0)));
@@ -264,7 +329,7 @@ keys = [{ time = 0, rotation_degrees = [0, 0, 0], interpolation = "linear" }, { 
 
 [behaviours.door.nodes]
 start = { op = "on_start", then = "check" }
-check = { op = "branch", if = { op = "gt", a = { op = "x", of = { op = "get", of = "parent", component = "Transform", field = "translation" } }, b = 0 }, then = "spin" }
+check = { op = "branch", if = { op = "gt", a = { op = "x", of = { op = "get", component = "Transform", field = "translation" } }, b = 0 }, then = "spin" }
 spin  = { op = "play", animation = "spin" }
 "#;
 
@@ -286,10 +351,9 @@ fn instances_of_a_scene_play_their_own_animations() {
     let world = ecs.world();
     let doors: Vec<Entity> = world.storage::<Name>().unwrap().iter().filter(|(_, n)| n.as_str() == "door").map(|(e, _)| e).collect();
     assert_eq!(doors.len(), 2);
-    let side = |door: Entity| {
-        let parent = world.get::<okami_ecs::Parent>(door).unwrap().get();
-        world.get::<Transform>(parent).unwrap().translation.x
-    };
+    // Each door is the entity placing it: it turns where it was placed.
+    let side = |door: Entity| world.get::<Transform>(door).unwrap().translation.x;
+    assert_eq!(doors.iter().map(|&d| side(d).abs()).collect::<Vec<_>>(), [1.0, 1.0]);
     let turned = |door: Entity| world.get::<Transform>(door).unwrap().rotation.angle_between(glam::Quat::IDENTITY).to_degrees();
     for door in doors {
         if side(door) > 0.0 {
@@ -298,4 +362,349 @@ fn instances_of_a_scene_play_their_own_animations() {
             assert!(turned(door) < 1e-3, "the left door doesn't: {}", turned(door));
         }
     }
+}
+
+/// A game's signals, as it defines them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, okami_behaviour::BehaviourEnum)]
+enum GameSignal {
+    Look,
+}
+
+/// How `glide` turns what it moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, okami_behaviour::BehaviourEnum)]
+enum Turn {
+    Keep,
+    QuarterOver,
+}
+
+/// A game's block signalling a behaviour: `look` to the asker, once, on
+/// the fourth step, from above x = 1.
+#[derive(okami_block::Ports, Default)]
+struct Looker {
+    #[outbox(requests = okami_sim::SIGNALS)]
+    press: okami_block::Outbox<okami_sim::SignalMail>,
+    #[input]
+    names: okami_block::In<okami_ecs::Query<(Name,)>>,
+    #[state]
+    step: u32,
+}
+
+impl okami_block::Block for Looker {
+    fn process(&mut self, io: &okami_block::Io) {
+        self.step += 1;
+        if self.step != 4 {
+            return;
+        }
+        let names = io.read(self.names);
+        let Some((asker, _)) = names.view().iter().find(|(_, (n,))| n.as_str() == "asker") else {
+            return;
+        };
+        let value = okami_behaviour::Value::Vec3(okami_visual::glam::Vec3::new(1.0, 5.0, 0.0));
+        io.send(self.press, okami_sim::SignalMail { to: asker, signal: GameSignal::Look.into(), value, from: asker });
+    }
+}
+
+/// How far a glide is, told by its timeline: each quarter passed so far.
+#[derive(Clone, Debug, PartialEq)]
+struct Passed(Vec<u32>);
+
+impl okami_ecs::Component for Passed {}
+
+/// A game's own blocks: `above` (pure, a path of one place) and `glide` (a
+/// timeline, giving the walker a component at each quarter). The asker
+/// casts a ray, sends where it hit to the walker (inside a pushed and turned
+/// parent), which glides there by a timeline in the scene's root, and once
+/// it's over, goes on: it answers who asked.
+#[test]
+fn raycast_a_games_blocks_and_a_timeline_waited_for() {
+    use okami_behaviour::catalogue::{OpInfo, choice, data};
+    use okami_sim::{BehaviourBlocks, NewTimeline};
+    use okami_visual::glam::{Quat, Vec3};
+    static ABOVE: OpInfo = OpInfo::pure("above", &[data("of")], &["value"], "A path to a unit above `of`.");
+    static GLIDE: OpInfo =
+        OpInfo::timeline("glide", &[data("in"), data("to"), data("time"), choice::<Turn>("turn")], "Glide to `to`.");
+    let text = r#"
+[[entity]]
+name = "floor"
+[entity.Transform]
+translation = [0.0, -0.5, 0.0]
+[entity.BoxCollider]
+size = [10.0, 1.0, 10.0]
+
+[[entity]]
+name = "asker"
+[entity.Transform]
+[entity.Behaviour]
+graph = "ask"
+
+[[entity]]
+name = "pushed"
+[entity.Tags]
+holder = true
+[entity.Transform]
+translation = [3.0, 0.0, 0.0]
+rotation_degrees = [0.0, 90.0, 0.0]
+
+[[entity]]
+name = "walker"
+parent = "pushed"
+[entity.Tags]
+player = true
+[entity.Transform]
+scale = [2.0, 2.0, 2.0]
+[entity.Behaviour]
+graph = "walk"
+
+[behaviours.ask.variables]
+answered = false
+[behaviours.ask.nodes]
+look = { op = "on", signal = "look", then = "hit" }
+ray = { op = "raycast", origin = "look.value", direction = [0.0, -2.0, 0.0] }
+hit = { op = "branch", if = "ray.hit", then = "go" }
+go = { op = "send", signal = "go", to = { op = "child", of = { op = "child", of = { op = "parent" }, tag = "holder" }, tag = "player" }, value = "ray.point" }
+back = { op = "on", signal = "arrived", then = "done" }
+done = { op = "set_var", var = "answered", value = true }
+
+[behaviours.walk.nodes]
+go = { op = "on", signal = "go", then = "glide" }
+glide = { op = "glide", in = { op = "parent", of = { op = "parent" } }, to = { op = "above", of = "go.value" }, time = 1.0, turn = "quarter_over", then = "tell" }
+tell = { op = "send", signal = "arrived", to = "go.from" }
+"#;
+    let mut blocks = BehaviourBlocks::default();
+    blocks
+        .add_value(&ABOVE, |_, args| {
+            vec![args.vec3("of").map_or(okami_behaviour::Value::None, |v| okami_behaviour::Value::Points([v + Vec3::Y].into()))]
+        })
+        .unwrap();
+    blocks
+        .add_timeline(&GLIDE, |cx, args| {
+            let (within, time) = (args.entity("in")?, args.number("time")?);
+            let to = *args.points("to")?.last()?;
+            let (_, turned, from) = cx.world(cx.me())?.to_scale_rotation_translation();
+            let end = match args.choice("turn")? {
+                Turn::Keep => turned,
+                Turn::QuarterOver => Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            };
+            let poses = vec![(0.0, from, turned), (time, to, end)];
+            let passed = |n: u32| Passed((1..=n).collect());
+            // In any order: by time.
+            let timeline = NewTimeline::new(cx.me(), within, poses);
+            Some([4, 1, 3, 2].into_iter().fold(timeline, |t, n| t.set(time * n as f32 / 4.0, passed(n))))
+        })
+        .unwrap();
+    let ecs = Ecs::new();
+    let parallel = SimParallel::default()
+        .with_behaviour_blocks(blocks)
+        .with_game(vec![okami_sim::GameBlock::new("looker", Looker::default())]);
+    let mut ws = sim_with(&ecs, text, parallel);
+    let timelines = |ecs: &Ecs| ecs.world().storage::<okami_sim::TimelineEnd>().map_or(0, |s| s.len());
+    let place = |ecs: &Ecs| {
+        let world = ecs.world();
+        world.get::<okami_ecs::WorldTransform>(named(ecs, "walker")).unwrap().matrix().to_scale_rotation_translation()
+    };
+    let passed = |ecs: &Ecs| ecs.world().get::<Passed>(named(ecs, "walker")).map_or(0, |p| p.0.len());
+    let mut halfway = false;
+    let mut steps = 0;
+    while timelines(&ecs) == 0 {
+        ws.step();
+        steps += 1;
+        assert!(steps < 10, "a timeline is made");
+    }
+    {
+        let world = ecs.world();
+        let timeline = world.storage::<okami_sim::TimelineEnd>().unwrap().iter().next().unwrap().0;
+        let within = world.get::<okami_ecs::Parent>(timeline).unwrap().get();
+        assert_eq!(
+            Some(within),
+            world.get::<okami_ecs::Parent>(named(&ecs, "pushed")).map(|p| p.get()),
+            "above the walker"
+        );
+    }
+    let answered = |ecs: &Ecs| ecs.world().get::<Behaviour>(named(ecs, "asker")).unwrap().variable(0, 0);
+    while timelines(&ecs) == 1 {
+        assert_eq!(answered(&ecs), okami_behaviour::Value::Bool(false));
+        ws.step();
+        let x = place(&ecs).2.x;
+        halfway |= (1.1..2.9).contains(&x);
+        // From x = 3 to 1: what it was given is the quarters it's past.
+        let quarters = (3.0 - x) / 2.0 * 4.0;
+        assert_eq!(passed(&ecs), (quarters + 1e-3).floor() as usize, "at {x}");
+        steps += 1;
+        assert!(steps < 20, "it ends");
+    }
+    assert!(halfway, "it moved there over its time");
+    assert_eq!(passed(&ecs), 4, "the last one at its end");
+    let (scale, turned, at) = place(&ecs);
+    assert!(at.abs_diff_eq(Vec3::new(1.0, 1.0, 0.0), 1e-5), "the ray's hit (1, 0, 0), and one up: {at}");
+    assert!(
+        turned.dot(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)).abs() > 1.0 - 1e-5,
+        "turned in the world: {turned}"
+    );
+    assert!(scale.abs_diff_eq(Vec3::splat(2.0), 1e-5), "its scale kept");
+    assert_eq!(answered(&ecs), okami_behaviour::Value::Bool(true), "told back");
+}
+
+#[test]
+fn a_click_is_a_ray_through_the_camera() {
+    use okami_visual::glam::{UVec2, Vec2};
+    let camera = okami_visual::PlacedCamera::default();
+    let size = UVec2::new(800, 600);
+    let (origin, direction) = okami_sim::clicks::ray_through(&camera, Vec2::new(400.0, 300.0), size).unwrap();
+    let forward = camera.forward();
+    assert!(direction.abs_diff_eq(forward, 1e-4), "{direction} {forward}");
+    assert!((origin - camera.eye).cross(forward).length() < 1e-3, "{origin}");
+    assert!(okami_sim::clicks::ray_through(&camera, Vec2::ZERO, UVec2::ZERO).is_none(), "minimised");
+}
+
+/// The mouse: over the middle of the window, still, then gone.
+#[derive(okami_block::Ports, Default)]
+struct FakeMouse {
+    #[outbox(provides = okami_engine::input::POINTER_INPUT)]
+    pointer: okami_block::Outbox<okami_core::PointerEvent>,
+    #[outbox(provides = okami_engine::input::WINDOW_INPUT)]
+    window: okami_block::Outbox<okami_core::WindowEvent>,
+    #[state]
+    step: u32,
+}
+
+impl okami_block::Block for FakeMouse {
+    fn process(&mut self, io: &okami_block::Io) {
+        use okami_core::{Modifiers, PointerEvent, PointerEventKind, Timestamp, WindowEvent, WindowEventKind};
+        self.step += 1;
+        let time = Timestamp::default();
+        let pointer = |kind| PointerEvent { time, kind, modifiers: Modifiers::default() };
+        match self.step {
+            3 => {
+                io.send(self.window, WindowEvent { time, kind: WindowEventKind::Resized { width: 800, height: 600 } });
+                io.send(self.pointer, pointer(PointerEventKind::Moved { x: 400.0, y: 300.0 }));
+            }
+            // Moved, but to where it was.
+            8 => io.send(self.pointer, pointer(PointerEventKind::Moved { x: 400.0, y: 300.0 })),
+            12 => io.send(self.pointer, pointer(PointerEventKind::Left)),
+            _ => {}
+        }
+    }
+}
+
+/// What `mark` was told, each time.
+#[derive(Clone, Debug, PartialEq)]
+struct Marked(Option<glam::Vec3>);
+
+impl okami_ecs::Component for Marked {}
+
+/// The mouse moving runs `on_mouse_move`, with a ray that meets what's under
+/// it, once; leaving runs it again, the ray missing. A game's action block
+/// gives a component.
+#[test]
+fn a_mouse_move_reaches_a_games_action() {
+    use okami_behaviour::catalogue::{OpInfo, maybe};
+    static MARK: OpInfo = OpInfo::action("mark", &[maybe("at")], "Keep a place.");
+    static WAITS: OpInfo = OpInfo::timeline("mark_waits", &[], "");
+    let mut blocks = okami_sim::BehaviourBlocks::default();
+    assert!(blocks.add_action(&WAITS, |_, _, _| {}).is_err(), "a timeline isn't an action");
+    blocks.add_action(&MARK, |cx, args, writes| writes.set(cx.me(), Marked(args.vec3("at")))).unwrap();
+    let text = r#"
+[[entity]]
+name = "camera"
+[entity.Transform]
+translation = [0.0, 0.0, 10.0]
+[entity.Camera]
+
+[[entity]]
+name = "box"
+[entity.Transform]
+[entity.BoxCollider]
+size = [2.0, 2.0, 2.0]
+
+[[entity]]
+name = "watcher"
+[entity.Transform]
+[entity.Behaviour]
+graph = "watch"
+
+[behaviours.watch.variables]
+moves = 0
+[behaviours.watch.nodes]
+move = { op = "on_mouse_move", then = ["mark", "count"] }
+ray = { op = "raycast", origin = "move.origin", direction = "move.direction" }
+mark = { op = "mark", at = "ray.point" }
+count = { op = "set_var", var = "moves", value = { op = "add", a = "moves", b = 1 } }
+"#;
+    let ecs = Ecs::new();
+    let parallel = SimParallel::default()
+        .with_behaviour_blocks(blocks)
+        .with_game(vec![okami_sim::GameBlock::new("mouse", FakeMouse::default())]);
+    let mut ws = sim_with(&ecs, text, parallel);
+    let moves = |ecs: &Ecs| ecs.world().get::<Behaviour>(named(ecs, "watcher")).unwrap().variable(0, 0);
+    let marked = |ecs: &Ecs| ecs.world().get::<Marked>(named(ecs, "watcher")).cloned();
+    for _ in 0..10 {
+        ws.step();
+    }
+    let Some(Marked(Some(at))) = marked(&ecs) else { panic!("{:?}", marked(&ecs)) };
+    assert!(at.abs_diff_eq(glam::Vec3::Z, 1e-3), "the box's near face: {at}");
+    assert_eq!(moves(&ecs), okami_behaviour::Value::Number(1.0), "a still mouse says nothing more");
+    for _ in 0..6 {
+        ws.step();
+    }
+    assert_eq!(marked(&ecs), Some(Marked(None)), "it left");
+    assert_eq!(moves(&ecs), okami_behaviour::Value::Number(2.0));
+}
+
+#[test]
+fn a_node_no_block_does_fails_the_load() {
+    let e = load("[[entity]]\nname = \"a\"\n[entity.Behaviour]\ngraph = \"b\"\n[behaviours.b.nodes]\nt = { op = \"on_tick\", then = \"x\" }\nx = { op = \"teleport\", to = 1 }").unwrap_err();
+    assert!(e.contains("no node does `teleport`"), "{e}");
+}
+
+/// `find_path` through a scene's `NavGraph`, its entity moved and turned:
+/// from the nearest nodes, the places in the world.
+#[test]
+fn a_behaviour_finds_its_way_through_a_nav_graph() {
+    let text = r#"
+[[entity]]
+name = "map"
+[entity.Transform]
+translation = [10.0, 0.0, 0.0]
+rotation_degrees = [0.0, 90.0, 0.0]
+[entity.NavGraph]
+nodes = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 5, 0], [9, 9, 9]]
+edges = [[0, 1], [1, 2], [0, 3], [3, 2]]
+
+[[entity]]
+name = "walker"
+[entity.Transform]
+[entity.Behaviour]
+graph = "walk"
+
+[behaviours.walk.nodes]
+tick = { op = "on_tick", then = ["keep_path", "keep_cost", "keep_lost", "keep_none"] }
+map = { op = "entity", name = "map" }
+way = { op = "find_path", graph = "map", from = [10.2, 0.0, 0.1], to = [10.0, 0.1, -2.3] }
+keep_path = { op = "set_var", var = "path", value = "way.path" }
+keep_cost = { op = "set_var", var = "cost", value = "way.cost" }
+away = { op = "find_path", graph = "map", from = [10.0, 0.0, 0.0], to = [20.0, 9.0, -9.0] }
+keep_lost = { op = "set_var", var = "lost", value = "away.found" }
+no_graph = { op = "find_path", graph = "self", from = [0, 0, 0], to = [1, 0, 0] }
+keep_none = { op = "set_var", var = "none", value = "no_graph.found" }
+"#;
+    let ecs = Ecs::new();
+    let mut ws = sim_of(&ecs, text);
+    for _ in 0..4 {
+        ws.step();
+    }
+    let walker = named(&ecs, "walker");
+    let world = ecs.world();
+    let behaviour = world.get::<Behaviour>(walker).unwrap();
+    let scene: toml::Table = text.parse().unwrap();
+    let graph = okami_behaviour::Graph::read(scene["behaviours"]["walk"].as_table().unwrap()).unwrap();
+    let var = |name: &str| behaviour.variable(0, graph.variables().iter().position(|(n, _)| n == name).unwrap());
+    let path = var("path");
+    let path = path.as_points().expect("a path");
+    // The map's x is the world's −z.
+    let expected = [glam::Vec3::new(10.0, 0.0, 0.0), glam::Vec3::new(10.0, 0.0, -1.0), glam::Vec3::new(10.0, 0.0, -2.0)];
+    assert_eq!(path.len(), 3, "{path:?}");
+    assert!(path.iter().zip(expected).all(|(a, b)| a.abs_diff_eq(b, 1e-5)), "{path:?}");
+    assert_eq!(var("cost"), okami_behaviour::Value::Number(2.0));
+    assert_eq!(var("lost"), okami_behaviour::Value::Bool(false), "nothing joins them");
+    assert_eq!(var("none"), okami_behaviour::Value::Bool(false), "no graph on it");
 }

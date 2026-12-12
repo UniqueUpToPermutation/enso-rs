@@ -33,8 +33,8 @@ pub struct Scene {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneEntity {
     pub name: Option<String>,
-    /// Its parent's index (`None`: a root of the scene, a child of the
-    /// instance's entity).
+    /// Its parent's index (`None`: a top entity of the scene:
+    /// see [`Prefab`]).
     pub parent: Option<usize>,
 }
 
@@ -272,7 +272,8 @@ fn read_behaviours(
     for (name, value) in list {
         let here = format!("behaviour `{name}`");
         let toml::Value::Table(value) = value else { return Err(invalid(format!("{here}: write it as [behaviours.{name}]"))) };
-        let graph = Graph::read(value).map_err(|err| invalid(format!("{here}: {err}")))?;
+        // A game's own blocks may be unknown here: said when it's loaded.
+        let graph = Graph::read_open(value).map_err(|err| invalid(format!("{here}: {err}")))?;
         for entity in graph.names_used() {
             if !entities.iter().any(|e| e.name.as_deref() == Some(entity)) {
                 return Err(invalid(format!("{here}: no entity is named `{entity}`")));
@@ -290,6 +291,14 @@ fn read_behaviours(
             }
             if !machines.transitions.iter().any(|t| t.machine == machine && t.trigger.as_deref() == Some(trigger)) {
                 return Err(invalid(format!("{here}: no transition of `{machine}` waits for `{trigger}`")));
+            }
+        }
+        for (machine, state) in graph.states_used() {
+            if !machines.machines.iter().any(|m| m.name == machine) {
+                return Err(invalid(format!("{here}: no state machine is named `{machine}`")));
+            }
+            if !machines.states.iter().any(|s| s.machine == machine && s.name == state) {
+                return Err(invalid(format!("{here}: `{machine}` has no state `{state}`")));
             }
         }
         out.push((name.clone(), graph));
@@ -317,9 +326,9 @@ fn run_values(graph: &Graph, run: &FileRun) -> Result<Vec<(usize, okami_behaviou
             let Some(i) = graph.variables().iter().position(|(n, _)| n == name) else {
                 return Err(format!("it has no variable `{name}`"));
             };
-            let start = graph.variables()[i].1;
+            let start = &graph.variables()[i].1;
             match okami_behaviour::Value::from_toml(value) {
-                Some(v) if std::mem::discriminant(&v) == std::mem::discriminant(&start) => Ok((i, v)),
+                Some(v) if std::mem::discriminant(&v) == std::mem::discriminant(start) => Ok((i, v)),
                 // A variable with no starting value (only its nodes name it): any.
                 Some(v) if matches!(start, okami_behaviour::Value::None) => Ok((i, v)),
                 _ => {
@@ -458,6 +467,16 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
         if file.iter().any(|e| !e.behaviours.is_empty()) {
             if !skip_unknown {
                 for (name, graph) in &behaviours {
+                    if let Some((node, op)) = graph.unknown().first() {
+                        return Err(invalid(format!("behaviour `{name}`: node `{node}`: no node does `{op}`")));
+                    }
+                    if let Some(signals) = okami_behaviour::declared_signals() {
+                        let known: Vec<&str> = signals.iter().map(|s| s.name).collect();
+                        graph.check_signals(&known).map_err(|err| invalid(format!("behaviour `{name}`: {err}")))?;
+                    }
+                    if let Some(err) = graph.tags_used().into_iter().find_map(|t| crate::check_tag(t).err()) {
+                        return Err(invalid(format!("behaviour `{name}`: {err}")));
+                    }
                     if let Some(component) = graph.components_set().into_iter().find(|c| !registry.contains(c)) {
                         return Err(invalid(format!("behaviour `{name}`: no component type is registered as `{component}`")));
                     }
@@ -484,17 +503,21 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
                         (graph, run_values(&scene.graphs[graph].1, run).expect("checked by read"))
                     })
                     .collect();
-                let mut top = i;
-                while let Some(parent) = file[top].parent {
-                    top = parent;
-                }
-                delta.set(ids[i], Behaviour::new(scene.clone(), &runs, i, top, ids.clone()));
+                delta.set(ids[i], Behaviour::new(scene.clone(), &runs, i, ids.clone()));
             }
         }
         if let Some(animator) = animator(&file, tracks, &ids, &registry, skip_unknown, load)? {
             let id = delta.spawn();
             delta.set(id, Name::new("animation"));
             delta.set(id, animator);
+        }
+        // One top entity: the scene is that entity, wherever it's placed
+        // (but for one placing another scene: an entity has one `Prefab`).
+        let mut tops = file.iter().enumerate().filter(|(_, e)| e.parent.is_none());
+        if let (Some((top, entity)), None) = (tops.next(), tops.next())
+            && !entity.components.iter().any(|(c, _)| c == "Prefab")
+        {
+            delta.set_root(ids[top]);
         }
         let front =
             Scene { entities: file.into_iter().map(|e| SceneEntity { name: e.name, parent: e.parent }).collect() };
@@ -503,7 +526,7 @@ fn load_scene(compiled: &[u8], cx: &LoadContext, skip_unknown: bool) -> Result<(
 }
 
 /// The scene's animations as an [`Animator`] for its entities `ids`
-/// (`None`: it has no tracks); each animated component checked by making it with its
+/// (`None`: it has no tracks nor state machines); each animated component checked by making it with its
 /// tracks' first keys. With `skip_unknown`, tracks of components nobody
 /// registered are left out.
 fn animator(
@@ -539,7 +562,8 @@ fn animator(
         }
         kept.push(track);
     }
-    if kept.is_empty() {
+    // A machine animating nothing still runs: behaviours fire and ask it.
+    if kept.is_empty() && machines.machines.is_empty() {
         return Ok(None);
     }
     let file_tracks = Tracks { timeline: None, animations, tracks: kept };
@@ -572,11 +596,17 @@ fn animator(
 
 // ---- in a world ------------------------------------------------------------------------
 
-/// An instance of a scene: the entity it's on gets the scene's entities as
-/// children (its roots; the rest keep their parents), once the scene's
-/// data is in the world ([`SceneBackend`]). Database store does it, at the
+/// An instance of a scene, once the scene's data is in the world ([`SceneBackend`]). Database store does it, at the
 /// end of the step the `Prefab` is set, or of the step the data comes.
 /// Holding it keeps the scene loaded.
+///
+/// - **A scene with one top entity is that entity:** the one with the
+///   `Prefab` becomes it. It keeps the components it has itself (its
+///   `Transform`, its name: the placement's win, whole), gets the rest from
+///   the scene, and its tags are both's. So its parent is whatever the
+///   prefab was placed under, and its children are the top entity's.
+/// - **A scene with several** (a level), one whose top entity has a
+///   `Prefab` itself, and a glTF file's: its top entities become children.
 ///
 /// In a scene file, `[entity.Prefab] scene = "scenes/tree.scene.toml"`
 /// nests one scene in another. Setting a `Prefab` with another scene on

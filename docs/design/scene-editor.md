@@ -84,7 +84,8 @@ E7. **The first slice** (2026-12-05): the tree, properties and viewport;
   project's run command (`cargo run -p app`; a project may name another
   in `okami.toml`, as the examples do) and talks JSON lines over its stdin
   and stdout, as with `okami-material-preview`. It shows under
-  Workstreams too.
+  Workstreams too, and draws the debug visualizers turned on there
+  ([debug-draw](debug-draw.md) §4).
 
 ## 2. The helper (built: [okami-editor](../agents/okami-editor.md))
 
@@ -126,6 +127,16 @@ okami-preview's, made generic over the commands (owner, 2026-12-05:
   editor's; the first is what `through` looks through), and on stop puts
   the text back as it is by then. The extension refuses every edit
   meanwhile (Properties shows the entity disabled).
+  **The game's blocks are the same every play**, their `#[state]` kept:
+  only the world is new. A block remembering something about the scene
+  ("I've set it up") must forget it when the scene's entities are gone
+  (the stop's step runs with none), or keep it in components, which go
+  with the scene.
+  **The mouse is the game's** while it plays (owner, 2026-12-11: "can we
+  have mouse input in the editor window?"), as long as the view is the
+  scene's camera, which playing switches to: what a game works out from
+  the pointer is right only through its own camera. The camera button off
+  gives the mouse back to the view. Keys: not yet.
 - **The camera** is the editor's, not the scene's: an orbit camera
   (drag with the middle or right button orbits, scroll zooms, shift pans),
   framing the scene at first (Home: the scene's first camera, else every
@@ -145,6 +156,21 @@ okami-preview's, made generic over the commands (owner, 2026-12-05:
   what changed, relative to the parent (`moved { entity, translation |
   rotation_degrees | scale }`), which the scene editor writes into the
   text: one undo step per drag.
+- **Icons** (owner, 2026-12-11: "a component called editor icon for scenes
+  like the controller [...] handled by the sprite renderer"): an entity
+  with an `EditorIcon` (okami-visual; `icon`, one of VS Code's by name,
+  `color`, `size` in world units) gets a camera-facing `SpriteDraw` in the
+  editor's world (okami-preview's `EditorIcons`), so something that draws
+  nothing can be seen, clicked and moved. It's in front of everything (its
+  shader squeezes its depth against the near plane), icons among
+  themselves back to front, as all blended sprites. A nested scene's shows
+  where the scene is placed. **Lights have one by default** (owner,
+  2026-12-11), without the component: a sun (directional; ours, Codicons has
+  none) or a bulb (point), in the light's colour; an `EditorIcon` on the
+  light replaces it. **Cameras too**, but not while the view is
+  within 1.5 units of it: from Home it would cover everything. The component itself draws nothing: not in the
+  game, nor while the scene plays. A scene that draws nothing else has its
+  icons as its thumbnail.
 - **Frames:** as okami-preview's (JPEG, at most two in flight, up to 60 a
   second), at the viewport's size (`resize { width, height }`:
   `OffscreenTarget::resize`, so the GPU's copies of assets survive it).

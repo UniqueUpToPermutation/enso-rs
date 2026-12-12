@@ -51,15 +51,15 @@ const wanted = new Map();
 /**
  * Register `okami.inspectMaterial` and `okami.inspectFunction` (at
  * activation; the same thing, two menu titles). The argument names the
- * file: `{ project: { path }, content, file }` (a Projects view item, or
- * the content browser's request).
+ * file: `{ project: { path }, content, file, column? }` (a Projects view item,
+ * or the content browser's request; `column`: where to open it).
  * @param {vscode.ExtensionContext} context @param {vscode.OutputChannel} log
  */
 function register(context, log) {
   /** @param {any} item */
   const run = (item) => {
     if (item && item.project && typeof item.content === "string" && typeof item.file === "string") {
-      inspect(context, item.project.path, item.content, item.file, log);
+      inspect(context, item.project.path, item.content, item.file, log, item.column);
     }
   };
   context.subscriptions.push(
@@ -137,7 +137,7 @@ function notInContent(file) {
  * @param {vscode.ExtensionContext} _context @param {string} dir @param {string} rel @param {string} file
  * @param {vscode.OutputChannel} _log
  */
-async function inspect(_context, dir, rel, file, _log) {
+async function inspect(_context, dir, rel, file, _log, column) {
   // `file#gen.out`: that output first (or now, if it's open).
   const [name, part] = file.split("#");
   const full = content.resolveInside(path.join(dir, ...rel.split("/")), name);
@@ -149,7 +149,7 @@ async function inspect(_context, dir, rel, file, _log) {
     else wanted.set(key, part);
   }
   const viewType = name.toLowerCase().endsWith(".scene.toml") ? SCENE_VIEW_TYPE : VIEW_TYPE;
-  await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), viewType);
+  await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(full), viewType, column);
 }
 
 /**

@@ -4,8 +4,10 @@
 
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 1, 6.5]
+rotation_degrees = [-7.8831, 0, 0]
 [entity.Camera]
-target = [0.0, 0.1, 0.0]
 [entity.Sky]
 material = "#sky.material"
 
@@ -262,13 +264,13 @@ loop = true
 [[track]]
 animation = "camera"
 entity = "camera"
-field = "Camera.eye"
+field = "Transform"
 keys = [
-  { time = 0, value = [0, 1, 6.5] },
-  { time = 10, value = [1.5, 1, 6.5] },
-  { time = 20, value = [0, 1, 6.5] },
-  { time = 30, value = [-1.5, 1, 6.5] },
-  { time = 40, value = [0, 1, 6.5] },
+  { time = 0, translation = [0, 1, 6.5], rotation_degrees = [-7.8831, 0, 0] },
+  { time = 10, translation = [1.5, 1, 6.5], rotation_degrees = [-7.8831, 12.8759, 1.7673] },
+  { time = 20, translation = [0, 1, 6.5], rotation_degrees = [-7.8831, 0, 0] },
+  { time = 30, translation = [-1.5, 1, 6.5], rotation_degrees = [-7.8831, -12.8759, -1.7673] },
+  { time = 40, translation = [0, 1, 6.5], rotation_degrees = [-7.8831, 0, 0] },
 ]
 
 [[track]]

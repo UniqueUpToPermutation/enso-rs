@@ -20,7 +20,12 @@ The patch editor (egui-snarl) and the `okami` desktop app were removed on
   arrived or `rate` is due, runs `host.update()` at the engine's rate,
   sleeps with `WaitUntil`. Close → step, one last update, stop.
   `find(&engine)` returns the outboxes (by root type) for modules
-  configured later. The window reaches other modules through the
+  configured later. Or by tag (2026-12-11): each `WindowInput` outbox
+  provides one (`POINTER_INPUT`, `KEY_INPUT`, `TEXT_INPUT`,
+  `WINDOW_INPUT`, `ALL_INPUT`), so a block in another workstream (a game
+  block in the sim) gets the input with `#[inbox(requests = …)]`, linked
+  by the engine when its workstream is added. The first `Resized` is
+  posted when the window opens, so a requester learns the size at once. The window reaches other modules through the
   startup workstream: `resumed` opens it into a `OnceLock` slot and then
   calls `host.startup()`, which runs the startup block `OpenWindow` (it
   outputs the window, tag `okami_engine::window::WINDOW`, or fails if

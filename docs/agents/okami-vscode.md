@@ -133,7 +133,20 @@ host → okami:
 
 ```json
 {"type":"request_snapshot"}
+{"type":"visualizers","shown":["navigation","colliders"]}
 ```
+
+`visualizers`: all the debug visualizers that are on (`visualizers.js`
+`ALL`: `navigation`, `colliders`, `bounds`; kept in `workspaceState`), sent
+after each session's `hello` and to every session when one is turned on or
+off. `WriteVsCode` mails it under `VISUALIZERS` (`okami-vscode/src/
+visualizers.rs`, `okami_engine::visualizers`), and again with each new
+snapshot so a block added since hears it. The scene editor's helper, whose
+session is its pipes, reads the same line as a `SceneCommand`. The **okami
+Debugging** activity-bar tab holds the Workstreams view (`okami.sessions`)
+and the Visualizers view (`okami.visualizers`, a checkbox each; also the
+command of that name, a button on the Scene view). What draws them:
+[debug-draw](../design/debug-draw.md) §4.
 
 The webview speaks the same messages (the extension forwards `hello` and
 `snapshot` unchanged), plus view-only ones: `disconnected`, `select`
@@ -392,8 +405,7 @@ inspector's live preview):
   change of that file, however made, goes to the project's scene editors
   as `config { text }` (also after their helper's `ready`), shown at
   once. Shown by the Projects view's **Project Settings** item
-  (`okami.projectSettings`), the scene editor's gear button, and making
-  a project's `config/engine.toml` the active editor (the Explorer).
+  (`okami.projectSettings`) and making a project's `config/engine.toml` the active editor (the Explorer).
 - **graph:** `block { engine, block? }`; the view keeps a details-only
   `GraphView` (`set_selected` doesn't move the view) and calls
   `show_details`. Clicked types come out as `open_type { name }`, handled by
@@ -447,7 +459,10 @@ then every folder named `content` inside a crate = a folder under
 `crates/`, up to two levels deep, with a `Cargo.toml`; searched to depth
 6, skipping hidden, `target`, `node_modules` and the inside of content
 folders; a `**/content` watcher refreshes the tree, workspace only).
-Click → `okami.openContent` (hidden from the palette) →
+A file's click opens it (owner, 2026-12-11: `okami.openContentFile` →
+`contentPanel.openAsset`; the browser pointed at it without coming
+forward; *Show in Content Browser* in its menu selects it there). A
+folder's click → `okami.openContent` (hidden from the palette) →
 `contentPanel.showContent(ctx, project, log, rel, folder, file)`; inline **Build** →
 `okami.buildContent` with `{ project, content: rel }` →
 `buildContentCommand(rel)`: `content` runs the builder with no folders
@@ -666,8 +681,8 @@ in a project. Builds go to `target/<rel>` of the okami folder
   with no preview of its own (not a picture or font) shows its asset's, a
   library its first output's, each asked for once (named by what it's
   drawn from). **Going inside** (owner, 2026-12-07, "Go inside"):
-  the arrow in the corner of a scene's or library's tile (`is_generator`;
-  `inside_arrow`, `assets::corner_button`: an `interact` made after the
+  the open folder in the corner of a scene's or library's tile (`is_generator`;
+  `inside_button`, `assets::corner_button`: an `interact` made after the
   tile, so it's on top), or *Go Inside* in
   its menu, shows its generators' outputs and the other assets it names
   (`okami_webview::inside`, read from the file's text: files of the
@@ -1267,6 +1282,14 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
   `SkinnedDraw` (nothing there: a message). This scene's own outputs are
   written `#gen.out`. A new entity is selected. Textures and fonts
   aren't droppable yet.
+- **Run and debug a scene** (`sceneRun.js`, 2026-12-11): the Scene
+  panel's title bar has ▶ *Run Scene* (`okami.sceneRun`: `cargo run -p
+  app` in a terminal) and *Debug Scene* (`okami.sceneDebug`: CodeLLDB's
+  cargo launch, `vscode.debug.startDebugging`; without CodeLLDB it offers
+  to install it or to run instead) for the scene the panel shows, saved
+  first, started through `OKAMI_SCENE` (okami-engine). `launchFor(file)`
+  is the plain part (tested): only a project's own `content/` scenes, with
+  a `crates/app`.
 - **The Scene panel** (`sceneTree.js`, view `okami.scene` in the okami
   sidebar): the entities of the scene editor last active (`sceneEditor`'s
   hub: `currentEditor()`, `onDidChange` on a switch or a text change,
@@ -1409,7 +1432,11 @@ Design: [design/scene-editor.md](../design/scene-editor.md); the helper:
     kind (a file's by name, `assets::kind_of`; an output's as its
     generator says), those files and the outputs of that kind of the
     scenes and libraries there (this scene's first) as tiles; a click
-    sets the value (`set`; this scene's own output written `#gen.out`). Each field is a drop zone (`zone`:
+    sets the value (`set`; this scene's own output written `#gen.out`). A
+    button in the field (and by a selected file's title, `InspectModel::open`)
+    **opens the asset** (owner, 2026-12-11): `open { path }`, done by
+    `contentPanel.openAsset` as a double-click on its tile is: a file in its
+    editor, an output in the inspector. Each field is a drop zone (`zone`:
     component and key); the page (`acceptAssetDrops`) takes relayed
     `asset_drag`s (`drag_hover` while moving), over a zone, and hands the drop to
     the app as `asset_drop { zone, path, root }`: set if the root is the
@@ -1559,6 +1586,14 @@ Design: [design/state-machines.md](../design/state-machines.md) §6.
 
 Design: [design/behaviours.md](../design/behaviours.md) §7 step 2.
 
+- **The game's own blocks** come from the helper's `ready`
+  (`behaviour_blocks`, okami-editor's `behaviour_blocks()`), kept on the
+  scene editor (`editor.behaviourBlocks`) and posted before the scene as
+  `blocks { blocks, tags, signals, fields }` (what name pins' drop-downs
+  offer: the project's tags, the game's signals, each component's fields;
+  `BehavioursApp::options`, sent on as each pin's `options`). The view registers them in its catalogue (its menu
+  group *Game*); until they come, a node it doesn't know has no pins and
+  isn't called a mistake.
 - **A webview view** (`okami.behaviours`) in a panel container of its own,
   `okami-behaviours` (a bottom-panel tab after State Machines, icon
   `media/behaviours.svg`); `webviewHtml(…, "behaviours")` runs

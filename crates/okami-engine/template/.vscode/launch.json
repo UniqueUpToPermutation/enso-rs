@@ -1,0 +1,43 @@
+{
+  // Run and Debug (F5). The "current scene" ones start the scene open in
+  // the editor (a .scene.toml in content/) instead of config/engine.toml's
+  // [modules.sim] scene: the app reads it from OKAMI_SCENE.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // With the debugger: breakpoints, stepping. Needs the CodeLLDB
+      // extension (vadimcn.vscode-lldb, recommended in extensions.json).
+      "name": "okami: debug current scene",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "-p", "app"],
+        "filter": { "name": "app", "kind": "bin" }
+      },
+      "cwd": "${workspaceFolder}",
+      "env": { "OKAMI_SCENE": "${file}", "RUST_BACKTRACE": "1" }
+    },
+    {
+      // Without the debugger: `cargo run` in a terminal (VS Code's own
+      // "node-terminal" launcher runs any command; no extension needed).
+      "name": "okami: run current scene",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "cargo run -p app",
+      "cwd": "${workspaceFolder}",
+      "env": { "OKAMI_SCENE": "${file}" }
+    },
+    {
+      // The project's own scene (config/engine.toml), with the debugger.
+      "name": "okami: debug project",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "-p", "app"],
+        "filter": { "name": "app", "kind": "bin" }
+      },
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_BACKTRACE": "1" }
+    }
+  ]
+}

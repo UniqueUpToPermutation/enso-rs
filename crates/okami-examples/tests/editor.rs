@@ -17,8 +17,10 @@ const HEIGHT: u32 = 150;
 const SCENE: &str = r##"
 [[entity]]
 name = "camera"
+[entity.Transform]
+translation = [0, 1.5, 4]
+rotation_degrees = [-20.556, 0, 0]
 [entity.Camera]
-eye = [0, 1.5, 4]
 
 [[entity]]
 name = "cube"
@@ -232,7 +234,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     let text = |component: &str, field: &str| {
         defaults[component].iter().find(|d| d.field == field).map(|d| d.value.clone()).unwrap_or_default()
     };
-    assert_eq!(text("Camera", "eye"), "[0.0, 2.0, 6.0]");
+    assert_eq!(text("Camera", "near"), "0.1");
     assert_eq!(text("Camera", "fov_y"), "1.0471976", "as the f32 it is");
     assert_eq!(text("Transform", "rotation_degrees"), "[0.0, 0.0, 0.0]");
     assert_eq!(text("MeshDraw", "color"), "[1.0, 1.0, 1.0, 1.0]");
@@ -240,8 +242,8 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
 
     // Looking through the scene's camera, as its track has it.
     let flying = format!(
-        "{SCENE}\n[[track]]\nentity = \"camera\"\nfield = \"Camera.eye\"\n\
-         keys = [{{ time = 0, value = [0, 1.5, 4], interpolation = \"linear\" }}, {{ time = 2, value = [4, 1.5, 4] }}]\n"
+        "{SCENE}\n[[track]]\nentity = \"camera\"\nfield = \"Transform\"\n\
+         keys = [{{ time = 0, translation = [0, 1.5, 4], interpolation = \"linear\" }}, {{ time = 2, translation = [4, 1.5, 4] }}]\n"
     );
     assert_eq!(session.editor.scene(&flying), Ok(2));
     session.editor.set_time(1.0, None);
@@ -264,7 +266,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     assert!(session.editor.orbit().eye().distance(okami_visual::glam::Vec3::new(4.0, 1.5, 4.0)) < 1e-3, "{:?}", session.editor.orbit().eye());
     // A scene without a camera has none to look through.
     session.editor.set_through(true);
-    assert_eq!(session.editor.scene(&SCENE.replace("[entity.Camera]\neye = [0, 1.5, 4]\n", "")), Ok(2));
+    assert_eq!(session.editor.scene(&SCENE.replace("[entity.Camera]\n", "")), Ok(2));
     assert!(!session.editor.has_camera() && !session.editor.through());
     session.editor.set_through(true);
     assert!(!session.editor.through());
@@ -275,6 +277,7 @@ fn a_scene_from_text_is_drawn_and_its_entities_moved_turned_and_scaled_with_the_
     clicks_add_and_take_away(&mut session);
     drops_place(&mut session);
     default_material(&mut session);
+    icons_show(&mut session);
     session.stop();
 }
 
@@ -398,7 +401,8 @@ fn clicks_add_and_take_away(session: &mut Session) {
 
 /// Where a drop lands (`place`): on the cube, it says the cube (a
 /// material's target) and selects nothing; below the horizon, on the
-/// ground; above it, in front of the camera at its target's distance.
+/// ground; above it, in front of the camera, as far as what it
+/// turns around.
 fn drops_place(session: &mut Session) {
     use okami_visual::glam::Vec3;
     assert_eq!(session.editor.scene(SCENE), Ok(2));
@@ -421,7 +425,7 @@ fn drops_place(session: &mut Session) {
     let sky = place(session, Vec2::new(WIDTH as f32 / 2.0, 2.0));
     let camera = session.editor.view();
     let distance = sky[0].0.distance(camera.eye);
-    assert!((distance - camera.eye.distance(camera.target)).abs() < 1e-3, "in front of the camera: {:?}", sky[0].0);
+    assert!((distance - session.editor.orbit().distance).abs() < 1e-3, "in front of the camera: {:?}", sky[0].0);
     assert!(sky[0].0.y > 0.0 && sky[0].0 != Vec3::ZERO);
 }
 
@@ -448,6 +452,124 @@ fn default_material(session: &mut Session) {
         }
     }
     assert!(purple > 20 && orange > 20, "a purple and orange checker: {purple} purple, {orange} orange");
+}
+
+/// An entity with an `EditorIcon` (here behind the cube) is drawn as it, in
+/// front of everything but nearer icons, by the sprite renderer, and picked
+/// by a click; not while the scene plays.
+fn icons_show(session: &mut Session) {
+    use okami_visual::sprite::SpriteDraw;
+    let scene = format!(
+        "{SCENE}\n[[entity]]\nname = \"controller\"\n[entity.Transform]\ntranslation = [0, -0.5625, -1.5]\n[entity.EditorIcon]\nicon = \"circle-filled\"\ncolor = [0, 1, 0, 1]\n"
+    );
+    assert!(!okami_editor::choices()["EditorIcon"]["icon"].is_empty(), "a drop-down in Properties");
+    assert_eq!(session.editor.scene(&scene), Ok(3));
+    session.editor.select(None);
+    session.editor.home();
+    let centre = Vec2::new(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    let green = |image: &Image| matches!(pixel(image, centre), [r, g, b] if g > 200 && r < 60 && b < 60);
+    let drawn = (0..500).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        let image = session.render().expect("a frame");
+        if let (true, Ok(path)) = (green(&image), std::env::var("OKAMI_SAVE_ICON")) {
+            image::save_buffer(path, &image.pixels, image.width, image.height, image::ColorType::Rgba8).unwrap();
+        }
+        green(&image)
+    });
+    assert!(drawn, "the icon, in front of the cube before it");
+    session.editor.pointer(pointer(PointerKind::Down, centre));
+    session.editor.pointer(pointer(PointerKind::Up, centre));
+    session.render().unwrap();
+    assert_eq!(std::mem::take(&mut session.picks), [Some(2)], "the icon picked, not the cube");
+    // Icons among themselves, back to front: a nearer red one covers it,
+    // whichever is first in the file.
+    session.editor.select(None);
+    let nearer = "\n[[entity]]\nname = \"nearer\"\n[entity.Transform]\ntranslation = [0, 0.5625, 1.5]\n\
+                  [entity.EditorIcon]\nicon = \"circle-filled\"\ncolor = [1, 0, 0, 1]\n";
+    for text in [format!("{scene}{nearer}"), format!("{nearer}{scene}")] {
+        assert_eq!(session.editor.scene(&text), Ok(4));
+        let image = render_until_drawn(session);
+        assert!(matches!(pixel(&image, centre), [r, g, b] if r > 200 && g < 60 && b < 60), "{:?}", pixel(&image, centre));
+    }
+
+    // Lights have one without the component: a sun (its disc here) and a
+    // bulb, in their colour; one's own `EditorIcon` comes first.
+    let light = |name: &str, x: i32, more: &str| {
+        format!("\n[[entity]]\nname = \"{name}\"\n[entity.Transform]\ntranslation = [{x}, 0, 0]\n{more}")
+    };
+    let lit = "[[entity]]\nname = \"camera\"\n[entity.Transform]\ntranslation = [0, 0, 4]\n[entity.Camera]\n".to_owned()
+        + &light("sun", 0, "[entity.Light]\ncolor = [0, 2, 0]\n")
+        + &light("bulb", 1, "[entity.Light]\nkind = \"point\"\n")
+        + &light("own", -1, "[entity.Light]\n[entity.EditorIcon]\ncolor = [1, 0, 0, 1]\n");
+    assert_eq!(session.editor.scene(&lit), Ok(4));
+    session.editor.home();
+    let drawn = (0..500).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        green(&session.render().expect("a frame"))
+    });
+    assert!(drawn, "the sun, in its light's colour");
+    let sprite = |i: usize| session.editor.world().get::<SpriteDraw>(session.editor.entity(i).unwrap()).unwrap().clone();
+    assert_ne!(sprite(1).material, sprite(2).material, "a directional light's isn't a point's");
+    assert_eq!(sprite(3).color.to_array(), [1.0, 0.0, 0.0, 1.0], "its own icon");
+
+    // A camera's: not from Home (it's where the view is), but once the view
+    // is elsewhere. The gizmo moves it, but isn't there from inside it.
+    let second = "[[entity]]\nname = \"camera\"\n[entity.Transform]\ntranslation = [0, 0, 4]\n[entity.Camera]\n\n\
+                  [[entity]]\nname = \"second\"\n[entity.Camera]\n\
+                  [entity.EditorIcon]\nicon = \"circle-filled\"\ncolor = [0, 1, 0, 1]\n";
+    assert_eq!(session.editor.scene(second), Ok(2));
+    session.editor.home();
+    let drawn = (0..500).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        green(&session.render().expect("a frame"))
+    });
+    assert!(drawn, "the second camera, its own icon");
+    let sprites = |s: &Session| s.editor.world().storage::<SpriteDraw>().map_or(0, |s| s.len());
+    assert_eq!(sprites(session), 1, "not the one looked through");
+    session.editor.pointer(pointer(PointerKind::Down, centre));
+    session.editor.pointer(pointer(PointerKind::Up, centre));
+    session.render().unwrap();
+    assert_eq!(std::mem::take(&mut session.picks), [Some(1)], "the camera picked by its icon");
+    assert!(session.editor.gizmo().is_some(), "moving it gives it a `Transform`");
+    session.editor.select(Some(0));
+    assert!(session.editor.gizmo().is_none(), "the view is there");
+    session.editor.pointer(Pointer { delta: 2000.0, ..pointer(PointerKind::Wheel, centre) });
+    session.render().unwrap();
+    assert_eq!(sprites(session), 2, "from further off, the first one's too");
+    assert!(session.editor.gizmo().is_some(), "and it can be moved");
+    session.editor.select(None);
+
+    // Nothing at its sprite's sides: a line there was the texture's other
+    // side, as sampling wraps round. (189.1 pixels across: the middles of
+    // pixels 5 and 194 are just inside its edges.)
+    let alone = "[[entity]]\nname = \"camera\"\n[entity.Transform]\ntranslation = [0, 0, 4]\n[entity.Camera]\n\n[[entity]]\nname = \"controller\"\n\
+                 [entity.Transform]\n[entity.EditorIcon]\nicon = \"game\"\nsize = 5.823\n";
+    assert_eq!(session.editor.scene(alone), Ok(2));
+    session.editor.home();
+    let white = |image: &Image| (0..WIDTH).any(|x| pixel(image, Vec2::new(x as f32, centre.y)).iter().all(|&c| c > 180));
+    let image = (0..500).find_map(|_| {
+        thread::sleep(Duration::from_millis(10));
+        session.render().ok().filter(white)
+    });
+    let image = image.expect("the icon alone");
+    let background = pixel(&image, Vec2::new(2.0, 2.0));
+    for x in [4, 5, 6, 7, 8, 191, 192, 193, 194, 195] {
+        for y in 0..HEIGHT {
+            assert_eq!(pixel(&image, Vec2::new(x as f32, y as f32)), background, "a line by the icon at {x}, {y}");
+        }
+    }
+    assert_eq!(session.editor.scene(&scene), Ok(3));
+
+    let sprites = |s: &Session| s.editor.world().storage::<SpriteDraw>().map_or(0, |s| s.len());
+    assert_eq!(sprites(session), 1);
+    let play = session.editor.play().expect("it plays");
+    session.render().unwrap();
+    assert_eq!(sprites(session), 0, "out of the world while it plays");
+    let mut world = okami_ecs::World::new();
+    play.data.spawn_into(&mut world);
+    assert!(world.storage::<SpriteDraw>().is_none_or(|s| s.is_empty()), "the game gets no sprite for it");
+    session.editor.stop();
+    assert_eq!(sprites(session), 1, "back");
 }
 
 /// A click picks what's drawn there (render-passes.md §4): the cube, then

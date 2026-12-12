@@ -3,7 +3,7 @@
 
 use std::any::{Any, TypeId};
 
-use crate::{Changes, Component, Entity, World};
+use crate::{Changes, Component, Entity, Tags, World};
 
 /// One component type's values in a [`DynamicDelta`], type-erased.
 trait Column: Send + Sync {
@@ -12,8 +12,10 @@ trait Column: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn clone_box(&self) -> Box<dyn Column>;
-    /// Give each `local[i]` a copy of the values set on entity `i`.
-    fn spawn_into(&self, world: &mut World, local: &[Entity]);
+    /// Give each `local[i]` a copy of the values set on entity `i`. `root`:
+    /// one that was there already, whose own values stay (its tags are
+    /// added to).
+    fn spawn_into(&self, world: &mut World, local: &[Entity], root: Option<Entity>);
 }
 
 impl<T: Component + Clone> Column for Changes<T> {
@@ -32,10 +34,21 @@ impl<T: Component + Clone> Column for Changes<T> {
     fn clone_box(&self) -> Box<dyn Column> {
         Box::new(self.clone())
     }
-    fn spawn_into(&self, world: &mut World, local: &[Entity]) {
+    fn spawn_into(&self, world: &mut World, local: &[Entity], root: Option<Entity>) {
         let map = |e: Entity| if e.generation() == 0 { local.get(e.index() as usize).copied().unwrap_or(e) } else { e };
         for (source, value) in self.iter() {
             let (Some(value), Some(&entity)) = (value, local.get(source.index() as usize)) else { continue };
+            if root == Some(entity)
+                && let Some(own) = world.get::<T>(entity)
+            {
+                if let (Some(own), Some(tags)) =
+                    ((own as &dyn Any).downcast_ref::<Tags>(), (value as &dyn Any).downcast_ref::<Tags>())
+                {
+                    let both = own.union(tags);
+                    world.insert(entity, both);
+                }
+                continue;
+            }
             let mut value = value.clone();
             value.map_entities(&mut |e| map(e));
             world.insert(entity, value);
@@ -58,11 +71,12 @@ impl<T: Component + Clone> Column for Changes<T> {
 pub struct DynamicDelta {
     entities: u32,
     columns: Vec<Box<dyn Column>>,
+    root: Option<Entity>,
 }
 
 impl Clone for DynamicDelta {
     fn clone(&self) -> Self {
-        Self { entities: self.entities, columns: self.columns.iter().map(|c| c.clone_box()).collect() }
+        Self { entities: self.entities, columns: self.columns.iter().map(|c| c.clone_box()).collect(), root: self.root }
     }
 }
 
@@ -146,7 +160,32 @@ impl DynamicDelta {
     pub fn spawn_into(&self, world: &mut World) -> Vec<Entity> {
         let local: Vec<Entity> = (0..self.entities).map(|_| world.spawn()).collect();
         for column in &self.columns {
-            column.spawn_into(world, &local);
+            column.spawn_into(world, &local, None);
+        }
+        local
+    }
+
+    /// Say `root` (one of this delta's) is what an entity placing the scene
+    /// becomes ([`spawn_on`](Self::spawn_on)), not a child of it.
+    pub fn set_root(&mut self, root: Entity) {
+        self.root = Some(root).filter(|&e| self.contains(e));
+    }
+
+    /// What the entity placing the scene becomes ([`set_root`](Self::set_root)).
+    pub fn root(&self) -> Option<Entity> {
+        self.root
+    }
+
+    /// [`spawn_into`](Self::spawn_into), for the entity placing the scene:
+    /// its root ([`set_root`](Self::set_root)), if it has one, is `entity`
+    /// itself, which keeps the components it has already (those are the
+    /// placement's: where it is, what it's called) and gets the rest; its
+    /// tags are both's.
+    pub fn spawn_on(&self, world: &mut World, entity: Entity) -> Vec<Entity> {
+        let Some(root) = self.root else { return self.spawn_into(world) };
+        let local: Vec<Entity> = self.entities().map(|e| if e == root { entity } else { world.spawn() }).collect();
+        for column in &self.columns {
+            column.spawn_into(world, &local, Some(entity));
         }
         local
     }

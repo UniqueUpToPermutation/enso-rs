@@ -111,7 +111,7 @@ blocks, port marks, order edges and `MergeMode::Drain`
   component (graph index into an `Arc<SceneBehaviours>` shared by the
   scene's behaviours and instances: graphs, entity names, each entity's
   file tables (`bases`), the `LoadContext`; `me`, `top` (the topmost scene
-  ancestor: its parent is the instance), `entities` (the scene's, mapped
+  instance, the entity placing the scene), `entities` (the scene's, mapped
   per instance by `map_entities`), and its `runs`: each a graph and that
   behaviour's variables, read and written by `run` index). The importer's
   `read` takes `[entity.Behaviour]` out of the components (not
@@ -119,7 +119,8 @@ blocks, port marks, order edges and `MergeMode::Drain`
   <variable> = <value> }]`, the table itself as one, or empty), and
   `run_values` checks each entity's own values are its graph's variables,
   of their kind; `read_behaviours` reads
-  `[behaviours.<name>]` (`okami_behaviour::Graph::read`) and checks the
+  `[behaviours.<name>]` (`okami_behaviour::Graph::read_open`; nodes no registered block does are
+  an error only in `load_scene`, as unknown components are) and checks the
   names, animations, machines and triggers it uses; `load_scene` checks its
   `set` components are registered (unless `load_known`) and gives each
   such entity its `Behaviour`. `behaviours` is in
@@ -208,9 +209,18 @@ blocks, port marks, order edges and `MergeMode::Drain`
   entity's old one adds `Unexpanded { depth: 0 }`; `remove` of it drops
   the marker. `expand_prefabs()` loops until nothing changes: for each
   marked entity, its scene's `SceneBackend` (missing: keep waiting;
-  failed, or no `Prefab`: unmark), `data.spawn_into(self)`, roots
-  (entities without a `Parent`) parented to the entity, nested markers
+  failed, or no `Prefab`: unmark), `data.spawn_on(self, entity)` (the
+  delta's `root`, set by the scene importer for one top entity, is the
+  entity itself: its own components stay, `Tags` united, its `Animator`
+  told where it's placed, `Animator::place`), other roots
+  (entities without a `Parent`) parented to the entity, its `Behaviour`s
+  given their `instance`, nested markers
   get `depth + 1`; nothing past `MAX_SCENE_DEPTH`.
+- `tags.rs` ([tags](../design/tags.md)): `Tags` (an entity's, read-only
+  once set), the world's `TagSets` (a `HashSet<Entity>` per tag, kept by
+  `insert`/`remove`/`despawn` through `forget_tags`), the `In<Tagged>` pin
+  (marked as a query, so database load feeds it), and the process's
+  declared tags (`declare_tags`, called by the sim module's `configure`).
 - `delta.rs`: `ComponentSet` (tuples of 1–16 `Component + Clone`; `Columns`
   = a tuple of `Changes<T>` in a `Columns<T>` wrapper, so the macro can
   implement `Default` and `Clone` past std's twelve; hidden erased helpers `collect`/`apply`/...,

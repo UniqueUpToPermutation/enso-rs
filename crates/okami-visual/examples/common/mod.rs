@@ -122,9 +122,10 @@ impl Sim<'_> {
         self.get_mut(self.scene)
     }
 
-    /// Look through `camera` (on the scene's entity).
-    pub fn set_camera(&mut self, camera: Camera) {
+    /// Look through `camera` from `eye` at `target` (on the scene's entity).
+    pub fn set_camera(&mut self, camera: Camera, eye: okami_visual::glam::Vec3, target: okami_visual::glam::Vec3) {
         self.world.insert(self.scene, camera);
+        self.world.insert(self.scene, Transform::looking_at(eye, target));
     }
 
     /// Draw `material` behind everything (on the scene's entity).

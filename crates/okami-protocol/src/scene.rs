@@ -81,6 +81,9 @@ pub enum SceneCommand {
     /// live settings ([`SceneEvent::Ready`]'s `settings`) take effect at
     /// once. Sent when the helper is ready and whenever the text changes.
     Config { text: String },
+    /// The debug visualizers turned on ([`HostMessage::Visualizers`](crate::HostMessage::Visualizers),
+    /// which comes on the same pipe).
+    Visualizers { shown: Vec<String> },
     /// Stop (said when stdin closes).
     Quit,
     /// Anything this version doesn't know (ignored).
@@ -182,6 +185,17 @@ pub enum SceneEvent {
         /// edited in Properties): where each is in `config/engine.toml`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         settings: Vec<SettingsSection>,
+        /// The game's own blocks for behaviours: what the Behaviours view
+        /// offers beside the engine's.
+        #[serde(default)]
+        behaviour_blocks: Vec<BehaviourBlock>,
+        /// The project's tags.
+        #[serde(default)]
+        tags: Vec<String>,
+        /// The game's signals (a Rust enum's variants): all that behaviours
+        /// can name.
+        #[serde(default)]
+        signals: Vec<BehaviourChoice>,
     },
     /// A scene text was taken: it's what's drawn now.
     Loaded { entities: usize },
@@ -232,6 +246,51 @@ pub enum SceneEvent {
     /// the camera at its target's distance; `entity`, the file's entity
     /// drawn there (as `picked` says it), if any. Nothing is selected.
     Placed { point: [f32; 3], entity: Option<usize> },
+}
+
+/// A game's block for behaviours ([`SceneEvent::Ready`]): okami-behaviour's
+/// `OpInfo`, as data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BehaviourBlock {
+    pub op: String,
+    /// Does something, in an exec wire (otherwise it computes `outputs`).
+    #[serde(default)]
+    pub action: bool,
+    /// An action that takes time: its `then` runs when it's over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    #[serde(default)]
+    pub inputs: Vec<BehaviourPin>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    #[serde(default)]
+    pub doc: String,
+}
+
+/// An input of a [`BehaviourBlock`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BehaviourPin {
+    pub name: String,
+    /// A name written in the file, not a value wired.
+    #[serde(default)]
+    pub text: bool,
+    #[serde(default)]
+    pub optional: bool,
+    /// A `text` one that's one of the game's signals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signal: bool,
+    /// A `text` one that's one of these words; empty: any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<BehaviourChoice>,
+}
+
+/// A word a name pin can have: a Rust enum's variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BehaviourChoice {
+    pub name: String,
+    /// The variant's doc comment.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc: String,
 }
 
 /// A component field's default ([`SceneEvent::Ready`]).

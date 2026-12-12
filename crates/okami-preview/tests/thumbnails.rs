@@ -95,6 +95,26 @@ fn a_prefab_scene_draws_its_prefab() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A scene that draws nothing (a game's controller) shows its
+/// `EditorIcon`, a game's own components beside it skipped.
+#[test]
+fn a_scene_of_an_icon_draws_the_icon() {
+    let root = scratch("icon");
+    let content = root.join("content");
+    copy_dir(&self::content("static_mesh"), &content);
+    let scene = "[[entity]]\nname = \"controller\"\n[entity.Controller]\nspeed = 1\n[entity.EditorIcon]\nicon = \"circle-filled\"\n";
+    std::fs::write(content.join("scenes/controller.scene.toml"), scene).unwrap();
+    let out = root.join("out");
+    build(&content, &out, &Importers::builtin(), &BuildOptions::default()).unwrap();
+
+    let report = run(&content, &out).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let index = read_index(&out);
+    let drawn = image::open(out.join(FOLDER).join(&index.items["scenes/controller.scene.toml"].file)).unwrap().to_rgba8();
+    assert!(drawn_in_middle(&drawn), "the icon");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A glTF file of one red square (its data embedded), 2 units up.
 const SQUARE: &str = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
   "nodes":[{"name":"square","mesh":0,"translation":[0,2,0]}],

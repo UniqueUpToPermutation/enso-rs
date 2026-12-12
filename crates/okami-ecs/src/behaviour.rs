@@ -19,11 +19,11 @@ use crate::{Component, ComponentRegistry, DynamicValue, Entity, animation::set_f
 pub struct Behaviour {
     scene: Arc<SceneBehaviours>,
     runs: Vec<Run>,
-    /// This entity's place in its scene, and its topmost ancestor's there
-    /// (whose parent, at run time, is the instance: the entity with the
-    /// `Prefab`; the default scene is placed under one too).
+    /// This entity's place in its scene.
     me: usize,
-    top: usize,
+    /// The instance it's in: the entity with its scene's `Prefab` (the
+    /// default scene is placed by one too). `None`: made without one.
+    instance: Option<Entity>,
     /// The scene's entities, this instance's own.
     entities: Vec<Entity>,
 }
@@ -62,14 +62,13 @@ impl Behaviour {
         scene: Arc<SceneBehaviours>,
         runs: &[RunStart],
         me: usize,
-        top: usize,
         entities: Vec<Entity>,
     ) -> Self {
         let runs = runs
             .iter()
             .map(|(graph, own)| {
                 let mut variables: Vec<Value<Entity>> = scene.graphs[*graph].1.variables().iter().map(|(_, v)| v.constant()).collect();
-                for &(i, value) in own {
+                for &(i, ref value) in own {
                     if let Some(v) = variables.get_mut(i) {
                         *v = value.constant();
                     }
@@ -77,7 +76,7 @@ impl Behaviour {
                 Run { graph: *graph, variables }
             })
             .collect();
-        Self { scene, runs, me, top, entities }
+        Self { scene, runs, me, instance: None, entities }
     }
 
     /// How many behaviours it runs.
@@ -114,10 +113,14 @@ impl Behaviour {
         self.entities[self.me]
     }
 
-    /// The scene's topmost entity above it (itself, if it's at the top):
-    /// its parent is the instance.
-    pub fn top(&self) -> Entity {
-        self.entities[self.top]
+    /// The instance of its scene it's in: the entity placing the scene
+    /// (with the `Prefab`). `None`: its entities were made without one.
+    pub fn instance(&self) -> Option<Entity> {
+        self.instance
+    }
+
+    pub(crate) fn set_instance(&mut self, instance: Entity) {
+        self.instance = Some(instance);
     }
 
     /// The entity of its scene (this instance's) called `name`.
@@ -128,7 +131,7 @@ impl Behaviour {
 
     /// Behaviour `run`'s variable `i` (as it was when the step began).
     pub fn variable(&self, run: usize, i: usize) -> Value<Entity> {
-        self.runs.get(run).and_then(|r| r.variables.get(i)).copied().unwrap_or_default()
+        self.runs.get(run).and_then(|r| r.variables.get(i)).cloned().unwrap_or_default()
     }
 
     pub fn set_variable(&mut self, run: usize, i: usize, value: Value<Entity>) {
@@ -167,7 +170,7 @@ impl Component for Behaviour {
             *entity = map(*entity);
         }
         for value in self.runs.iter_mut().flat_map(|r| r.variables.iter_mut()) {
-            *value = value.map(&mut *map);
+            *value = std::mem::take(value).map(&mut *map);
         }
     }
 }
